@@ -173,6 +173,36 @@ in
         );
       }
 
+      {
+        # nixflix's prowlarr-applications oneshot orders after the *arr config
+        # services but has no readiness wait on Prowlarr itself. During a
+        # deploy, Prowlarr can spend minutes restarting (its own unit stays
+        # activating while ExecStartPost polls /ping), and a curl into a
+        # stopped API fails the whole activation and rolls it back. Wait for
+        # the API the same way before talking to it.
+        systemd.services."prowlarr-applications" = {
+          after = [ "prowlarr.service" ];
+          serviceConfig = {
+            TimeoutStartSec = 360;
+            ExecStartPre =
+              let
+                inherit (config.nixflix.prowlarr.config.hostConfig) port urlBase;
+              in
+              pkgs.writeShellScript "prowlarr-applications-wait-for-api" ''
+                for _ in $(${pkgs.coreutils}/bin/seq 1 300); do
+                  if ${pkgs.curl}/bin/curl -sf --max-time 5 "http://127.0.0.1:${toString port}${urlBase}/ping" >/dev/null 2>&1; then
+                    exit 0
+                  fi
+                  ${pkgs.coreutils}/bin/sleep 1
+                done
+
+                echo "Prowlarr API did not become ready" >&2
+                exit 1
+              '';
+          };
+        };
+      }
+
       (lib.mkIf cfg.ingress.enable {
         my.ingress.routes.seerr = {
           upstream = "http://127.0.0.1:${toString config.nixflix.seerr.port}";
