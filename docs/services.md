@@ -175,6 +175,34 @@ names; setting only one of the pair is rejected. The local ingress route uses
 the configured HTTP origin, so enabling the container's separate HTTPS mapping
 does not by itself create a public route.
 
+### EPUB CSS injection in the INBOX
+
+With `my.supernote.epubCss.enable`, a timer runs
+[`supernote-epub-css`](../packages/supernote-epub-css/default.nix) every
+`epubCss.interval` (default `2min`) over
+`${dataDir}/supernote_data/*/Supernote/INBOX/*.epub`. Each EPUB gets
+`epubCss.css` (default `html, body { font-size: 16pt; }`) added as a
+stylesheet referenced from every content document, with a manifest entry in
+the OPF. A marker member inside the archive (`META-INF/supernote-css-auto`)
+makes reruns idempotent; each write is a temporary file plus an atomic
+rename, and a zip that is still being written by the sync service is simply
+retried on the next run.
+
+Rewriting an EPUB alone is not enough for the change to reach devices: the
+service tracks every file's md5 and size in the `f_user_file` table, and
+device synchronisation compares against those values. The tool therefore
+also updates the matching row, matching the row by the content hash it read
+before rewriting so duplicate file names stay unambiguous, using the
+database credentials from the SOPS environment file mounted read-only into
+the MariaDB container. The password is expanded by the container's shell and
+never appears in a host process argument. A missing or ambiguous row is
+logged as a warning in the journal and retried on later runs; rewrites that
+happened while the database was unreachable are repaired the same way.
+
+Test the behaviour without touching the live tree by running the package
+with `--dry-run`; the package's own tests run as
+`supernote-epub-css.tests`.
+
 ## Ingress and Cloudflare Tunnel boundaries
 
 The local ingress module is [`nixos-modules/ingress.nix`](../nixos-modules/ingress.nix).

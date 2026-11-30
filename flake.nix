@@ -224,6 +224,7 @@
             f = pkgs.callPackage ./packages/f { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
+            supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
             triage-dispatcher = pkgs.callPackage ./packages/triage-dispatcher { };
             triage-state = pkgs.callPackage ./packages/triage-state { };
@@ -244,6 +245,7 @@
             httpcraft = config.packages.httpcraft.tests.smoke;
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
+            supernote-epub-css = config.packages.supernote-epub-css.tests;
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
             amp-runner = import ./nixos-modules/amp/tests.nix { inherit pkgs; };

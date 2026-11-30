@@ -26,6 +26,24 @@
       ];
       networkmanager.enable = true;
     };
+
+    services.postgresql.settings = {
+      # Every nixflix service (Radarr, Sonarr, Prowlarr, Seerr) shares this
+      # instance and its *arr apps hold per-database connection pools. From
+      # 2026-11-27 20:25 AEDT a pool grew past the default 100 slots and
+      # stayed there, breaking Radarr and Seerr with 53300 errors until the
+      # next reboot (logs could not pin which client leaked). Headroom and a
+      # server-side reaper guard against a repeat without a reboot.
+      max_connections = 300;
+
+      # Kill connections the client never reuses. Pooled *arr connections are
+      # picked up again well inside this window; the apps reconnect on the
+      # next query. idle_in_transaction_session_timeout catches clients that
+      # open a transaction and stall in it.
+      idle_session_timeout = "10min";
+      idle_in_transaction_session_timeout = "5min";
+    };
+
     # Keep Nix builds from monopolizing this shared media server.
     nix.settings = {
       max-jobs = 1;
@@ -109,6 +127,7 @@
       supernote = {
         enable = true;
         ingress.enable = true;
+        epubCss.enable = true;
         secrets = {
           mysqlRootPassword = "supernote/mysql-root-password";
           mysqlPassword = "supernote/mysql-password";
