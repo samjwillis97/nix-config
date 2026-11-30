@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 
@@ -122,6 +123,31 @@ in
       type = lib.types.bool;
       default = true;
       description = "Expose the fixed Supernote automatic synchronization port.";
+    };
+
+    epubCss = {
+      enable = lib.mkEnableOption ''
+        automatic CSS injection into EPUB files synced to the INBOX
+      '';
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.callPackage ../../packages/supernote-epub-css { };
+        defaultText = lib.literalExpression "pkgs.supernote-epub-css";
+        description = "The supernote-epub-css package providing the injection tool.";
+      };
+
+      css = lib.mkOption {
+        type = lib.types.str;
+        default = "html, body { font-size: 16pt; }";
+        description = "CSS text injected into every EPUB content document.";
+      };
+
+      interval = lib.mkOption {
+        type = lib.types.str;
+        default = "2min";
+        description = "How often to scan the INBOX directories for new EPUB files.";
+      };
     };
 
     images = {
@@ -267,19 +293,6 @@ in
         };
       };
 
-      systemd.tmpfiles.rules = map (directory: "d ${directory} 0750 root root -") [
-        cfg.dataDir
-        databaseDataDir
-        redisDataDir
-        supernoteDataDir
-        "${sndataDir}/cert"
-        "${sndataDir}/convert"
-        "${sndataDir}/logs/app"
-        "${sndataDir}/logs/cloud"
-        "${sndataDir}/logs/web"
-        "${sndataDir}/recycle"
-      ];
-
       sops.templates."supernote-environment" = lib.mkIf sopsSecretsConfigured {
         path = secretEnvironmentFile;
         mode = "0400";
@@ -291,48 +304,99 @@ in
         restartUnits = map (name: "${name}.service") containerNames;
       };
 
-      systemd.services = lib.mkMerge [
-        {
-          supernote-network = {
-            description = "Create the Supernote container network";
-            wantedBy = [ "multi-user.target" ];
-            wants = [
-              "network-online.target"
-              "${backend}.service"
-            ];
-            after = [
-              "network-online.target"
-              "${backend}.service"
-            ];
-            before = map (name: "${name}.service") containerNames;
-            path = [ runtimePackage ];
-            serviceConfig = {
-              Type = "oneshot";
-              RemainAfterExit = true;
-            };
-            script = ''
-              if ! ${runtime} network inspect ${lib.escapeShellArg cfg.networkName} >/dev/null 2>&1; then
-                ${runtime} network create ${lib.escapeShellArg cfg.networkName}
-              fi
-            '';
-          };
+      systemd = {
+        tmpfiles.rules = map (directory: "d ${directory} 0750 root root -") [
+          cfg.dataDir
+          databaseDataDir
+          redisDataDir
+          supernoteDataDir
+          "${sndataDir}/cert"
+          "${sndataDir}/convert"
+          "${sndataDir}/logs/app"
+          "${sndataDir}/logs/cloud"
+          "${sndataDir}/logs/web"
+          "${sndataDir}/recycle"
+        ];
 
-          supernote-mariadb.unitConfig.ConditionPathExists = [
-            secretEnvironmentFile
-            cfg.databaseInitScript
-          ];
-          supernote-redis.unitConfig.ConditionPathExists = secretEnvironmentFile;
-          supernote-service.unitConfig.ConditionPathExists = [
-            secretEnvironmentFile
-            cfg.databaseInitScript
-          ]
-          ++ lib.optionals (cfg.https.domain != null) certificateConditions;
-        }
-        (lib.genAttrs containerNames (_: {
-          requires = [ "supernote-network.service" ];
-          after = [ "supernote-network.service" ];
-        }))
-      ];
+        timers.supernote-epub-css = lib.mkIf cfg.epubCss.enable {
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnBootSec = "5min";
+            OnUnitActiveSec = cfg.epubCss.interval;
+            AccuracySec = "30s";
+          };
+        };
+
+        services = lib.mkMerge [
+          {
+            supernote-network = {
+              description = "Create the Supernote container network";
+              wantedBy = [ "multi-user.target" ];
+              wants = [
+                "network-online.target"
+                "${backend}.service"
+              ];
+              after = [
+                "network-online.target"
+                "${backend}.service"
+              ];
+              before = map (name: "${name}.service") containerNames;
+              path = [ runtimePackage ];
+              serviceConfig = {
+                Type = "oneshot";
+                RemainAfterExit = true;
+              };
+              script = ''
+                if ! ${runtime} network inspect ${lib.escapeShellArg cfg.networkName} >/dev/null 2>&1; then
+                  ${runtime} network create ${lib.escapeShellArg cfg.networkName}
+                fi
+              '';
+            };
+
+            supernote-mariadb.unitConfig.ConditionPathExists = [
+              secretEnvironmentFile
+              cfg.databaseInitScript
+            ];
+            supernote-redis.unitConfig.ConditionPathExists = secretEnvironmentFile;
+            supernote-service.unitConfig.ConditionPathExists = [
+              secretEnvironmentFile
+              cfg.databaseInitScript
+            ]
+            ++ lib.optionals (cfg.https.domain != null) certificateConditions;
+
+            supernote-epub-css = lib.mkIf cfg.epubCss.enable {
+              description = "Inject CSS into EPUB files in the Supernote INBOX";
+              documentation = [
+                "file://${toString ../../docs/services.md}#supernote-private-cloud"
+              ];
+              wantedBy = [ "multi-user.target" ];
+              after = [ "supernote-network.service" ];
+              unitConfig = {
+                # Without the environment file the tool cannot reconcile sync
+                # metadata; skip instead of failing repeatedly at boot.
+                ConditionPathExists = secretEnvironmentFile;
+              };
+              serviceConfig = {
+                Type = "oneshot";
+                ExecStart = lib.concatStringsSep " " [
+                  (lib.getExe cfg.epubCss.package)
+                  "--data-dir ${supernoteDataDir}"
+                  "--container-runtime ${runtime}"
+                  "--container supernote-mariadb"
+                  "--db-user ${cfg.databaseUser}"
+                  "--database supernotedb"
+                  "--container-environment-file /run/supernote-environment"
+                  "--css-file ${pkgs.writeText "supernote-epub-css.css" cfg.epubCss.css}"
+                ];
+              };
+            };
+          }
+          (lib.genAttrs containerNames (_: {
+            requires = [ "supernote-network.service" ];
+            after = [ "supernote-network.service" ];
+          }))
+        ];
+      };
       virtualisation.oci-containers.containers = {
         supernote-mariadb = {
           image = cfg.images.mariadb;
@@ -346,6 +410,12 @@ in
           volumes = [
             "${databaseDataDir}:/var/lib/mysql"
             "${cfg.databaseInitScript}:/docker-entrypoint-initdb.d/supernotedb.sql:ro"
+          ]
+          # Read-only copy of the secret environment so the epub CSS tool can
+          # expand MYSQL_PASSWORD inside the container shell instead of a
+          # host process argument.
+          ++ lib.optionals cfg.epubCss.enable [
+            "${secretEnvironmentFile}:/run/supernote-environment:ro"
           ];
         };
 
