@@ -135,6 +135,30 @@
         };
       };
 
+      # Open Private Cloud pilot (nixos-modules/supernote-opc). The vendor
+      # stack above stays deployed untouched as the rollback while this runs.
+      # Two steps before uncommenting this block:
+      #
+      #   1. Create the encrypted admin password (editor or any identity in
+      #      the supernote-opc creation rule):
+      #        nix develop -c sops secrets/supernote-opc/secrets.yaml
+      #      and add the key "supernote-opc/admin-password".
+      #   2. Add the ingress route and tunnel hostname with the reviewed
+      #      Cloudflare change: nix run .#cloudflare.plan (then apply).
+      #
+      # Then uncomment and deploy:
+      #
+      # secretModules.supernote-opc
+      #
+      # supernoteOpc = {
+      #   enable = true;
+      #   ingress.enable = true;
+      #   mcp.enable = true;
+      #   domain = "supernote-opc-teeny.williscloud.org";
+      #   adminEmail = "sam@williscloud.org";  # confirm address before deploy
+      #   secrets.adminPassword = "supernote-opc/admin-password";
+      # };
+
       media = {
         enable = true;
 
