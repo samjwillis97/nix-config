@@ -150,14 +150,14 @@
       #
       # secretModules.supernote-opc
       #
-      # supernoteOpc = {
-      #   enable = true;
-      #   ingress.enable = true;
-      #   mcp.enable = true;
-      #   domain = "supernote-opc-teeny.williscloud.org";
-      #   adminEmail = "sam@williscloud.org";  # confirm address before deploy
-      #   secrets.adminPassword = "supernote-opc/admin-password";
-      # };
+      supernoteOpc = {
+        enable = true;
+        ingress.enable = true;
+        mcp.enable = true;
+        domain = "supernote-opc-teeny.williscloud.org";
+        adminEmail = "sam@williscloud.org"; # confirm address before deploy
+        secrets.adminPassword = "supernote-opc/admin-password";
+      };
 
       media = {
         enable = true;
