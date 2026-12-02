@@ -172,7 +172,12 @@ in
       assertions = [
         {
           assertion = builtins.hasAttr cfg.secrets.adminPassword config.sops.secrets;
-          message = "my.supernoteOpc.secrets.adminPassword must reference a declared sops.secrets entry.";
+          message =
+            "my.supernoteOpc.secrets.adminPassword must reference a declared sops.secrets"
+            + " entry. The key \"${cfg.secrets.adminPassword}\" is not declared: import"
+            + " the secret module that declares it in the host's imports list (for"
+            + " teeny: secretModules.supernote-opc), and make sure its secrets.yaml"
+            + " is tracked by Git.";
         }
         {
           assertion = cfg.domain == null || cfg.ingress.enable;

@@ -14,6 +14,7 @@
     secretModules.supernote
     secretModules.amp
     secretModules.buildkite
+    secretModules.supernote-opc
   ];
 
   config = {
@@ -146,9 +147,8 @@
       #   2. Add the ingress route and tunnel hostname with the reviewed
       #      Cloudflare change: nix run .#cloudflare.plan (then apply).
       #
-      # Then uncomment and deploy:
-      #
-      # secretModules.supernote-opc
+      # The matching sops module import lives in the imports list at the top of
+      # this file (secretModules.supernote-opc); do not uncomment it here.
       #
       supernoteOpc = {
         enable = true;
