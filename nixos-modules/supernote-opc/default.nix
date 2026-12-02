@@ -128,6 +128,11 @@ in
         response="$(mktemp)"
         trap 'rm -f "$response"' EXIT
 
+        # The register API requires the password as a 32-character md5 hex
+        # digest, so the human-readable password from the sops secret is hashed
+        # here and never sent or logged in the clear.
+        password_hash="$(${pkgs.coreutils}/bin/printf '%s' "$ADMIN_PASSWORD" | ${pkgs.coreutils}/bin/md5sum | ${pkgs.coreutils}/bin/cut -d' ' -f1)"
+
         status="$(
           ${lib.getExe pkgs.curl} \
             --silent \
@@ -138,7 +143,7 @@ in
             --header 'Content-Type: application/json' \
             --data "$(${lib.getExe pkgs.jq} -n \
               --arg email "$ADMIN_EMAIL" \
-              --arg password "$ADMIN_PASSWORD" \
+              --arg password "$password_hash" \
               --arg userName "$ADMIN_USER_NAME" \
               '{email: $email, password: $password, userName: $userName}')" \
             http://127.0.0.1:${toString cfg.httpPort}/api/user/register
