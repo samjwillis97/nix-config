@@ -68,6 +68,21 @@
           enable = false;
           wantedBy = lib.mkForce [ ];
         };
+
+        # Recyclarr syncs into the *arr services, which are themselves
+        # restarting during a generation switch, so a switch-time restart (or
+        # a timer run overlapping one) collides with them and fails on the
+        # Sonarr DB timeout — which fails the whole activation and rolls the
+        # deploy back. Leave the running instance alone across switches (the
+        # next timer run applies config changes), and retry failed runs
+        # instead of staying failed until the next day.
+        recyclarr = {
+          restartIfChanged = false;
+          serviceConfig = {
+            Restart = "on-failure";
+            RestartSec = "5min";
+          };
+        };
       };
     };
 
