@@ -1,9 +1,53 @@
 {
   config,
   lib,
+  pkgs,
   secretModules,
   ...
 }:
+let
+  # Radarr and Sonarr can be unresponsive for minutes while a generation
+  # switch pulls a container image, and recyclarr's own HTTP client gives up
+  # after 100 s. A catch-up run started by the persistent timer during a
+  # switch therefore fails — and a failed (or auto-restarting) unit makes
+  # switch-to-configuration exit 4, which rolls the whole deploy back. Wait
+  # for both APIs to answer (authenticated, so the database is actually
+  # reachable) before syncing instead.
+  waitArrsReady = pkgs.writeShellScript "recyclarr-wait-for-arrs" ''
+    set -eu
+    sonarr_key="$(<"$CREDENTIALS_DIRECTORY/2__run_secrets_sonarr_api-key")"
+    radarr_key="$(<"$CREDENTIALS_DIRECTORY/1__run_secrets_radarr_api-key")"
+    attempts=40
+    until
+      ${lib.getExe pkgs.curl} -fsS -H "X-Api-Key: $sonarr_key" http://127.0.0.1:8989/api/v3/system/status >/dev/null &&
+        ${lib.getExe pkgs.curl} -fsS -H "X-Api-Key: $radarr_key" http://127.0.0.1:7878/api/v1/system/status >/dev/null
+    do
+      attempts=$((attempts - 1))
+      if [ "$attempts" -le 0 ]; then
+        echo "Radarr/Sonarr APIs not ready after 10 minutes" >&2
+        exit 1
+      fi
+      sleep 15
+    done
+  '';
+
+  # Retry the sync in-process: while this script sleeps between attempts the
+  # unit is "activating", which the activation's unit scan treats as healthy —
+  # unlike a failed unit or one sitting in auto-restart, either of which fails
+  # the whole switch.
+  recyclarrSync = pkgs.writeShellScript "recyclarr-sync-with-retries" ''
+    set -eu
+    attempt=1
+    until ${config.services.recyclarr.package}/bin/recyclarr sync --config /var/lib/recyclarr/config.yml; do
+      if [ "$attempt" -ge 3 ]; then
+        exit 1
+      fi
+      attempt=$((attempt + 1))
+      echo "recyclarr sync failed (attempt $attempt of 3); retrying in 60 s" >&2
+      sleep 60
+    done
+  '';
+in
 {
   imports = [
     ./hardware-configuration.nix
@@ -69,18 +113,17 @@
           wantedBy = lib.mkForce [ ];
         };
 
-        # Recyclarr syncs into the *arr services, which are themselves
-        # restarting during a generation switch, so a switch-time restart (or
-        # a timer run overlapping one) collides with them and fails on the
-        # Sonarr DB timeout — which fails the whole activation and rolls the
-        # deploy back. Leave the running instance alone across switches (the
-        # next timer run applies config changes), and retry failed runs
-        # instead of staying failed until the next day.
+        # Recyclarr must not fail a generation switch: see waitArrsReady and
+        # recyclarrSync above for how a switch-time run stays healthy. Don't
+        # restart it on unit changes (the running instance keeps syncing fine),
+        # and retry failed runs instead of staying failed until the next day.
         recyclarr = {
           restartIfChanged = false;
           serviceConfig = {
             Restart = "on-failure";
             RestartSec = "5min";
+            ExecStartPre = [ waitArrsReady ];
+            ExecStart = lib.mkForce recyclarrSync;
           };
         };
       };
