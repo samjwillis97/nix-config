@@ -14,6 +14,7 @@
     secretModules.supernote
     secretModules.amp
     secretModules.buildkite
+    secretModules.supernote-opc
   ];
 
   config = {
@@ -133,6 +134,29 @@
           mysqlPassword = "supernote/mysql-password";
           redisPassword = "supernote/redis-password";
         };
+      };
+
+      # Open Private Cloud pilot (nixos-modules/supernote-opc). The vendor
+      # stack above stays deployed untouched as the rollback while this runs.
+      # Two steps before uncommenting this block:
+      #
+      #   1. Create the encrypted admin password (editor or any identity in
+      #      the supernote-opc creation rule):
+      #        nix develop -c sops secrets/supernote-opc/secrets.yaml
+      #      and add the key "supernote-opc/admin-password".
+      #   2. Add the ingress route and tunnel hostname with the reviewed
+      #      Cloudflare change: nix run .#cloudflare.plan (then apply).
+      #
+      # The matching sops module import lives in the imports list at the top of
+      # this file (secretModules.supernote-opc); do not uncomment it here.
+      #
+      supernoteOpc = {
+        enable = true;
+        ingress.enable = true;
+        mcp.enable = true;
+        domain = "supernote-opc-teeny.williscloud.org";
+        adminEmail = "sam@williscloud.org"; # confirm address before deploy
+        secrets.adminPassword = "supernote-opc/admin-password";
       };
 
       media = {

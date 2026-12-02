@@ -203,6 +203,75 @@ Test the behaviour without touching the live tree by running the package
 with `--dry-run`; the package's own tests run as
 `supernote-epub-css.tests`.
 
+## Supernote Open Private Cloud pilot
+
+The pilot module is
+[`nixos-modules/supernote-opc/default.nix`](../nixos-modules/supernote-opc/default.nix).
+It runs the community
+[Open Private Cloud for Supernote](https://github.com/allenporter/supernote)
+server, a Python/asyncio and SQLite implementation of the same private cloud
+protocol, as a single container. It exists for evaluation against the vendor
+stack above: the two run in parallel with separate data directories and ports,
+and the vendor stack stays deployed untouched as the rollback. Do not enable
+both modules for the same device's sync traffic at the same time; the device
+points at exactly one server (Settings → Sync → Private Cloud).
+
+The module is opt-in through `my.supernoteOpc`. The container maps HTTP to a
+loopback host port (`httpPort`, default `19081`) and, with `mcp.enable`, the
+MCP server to a second loopback port (`mcpPort`, default `18081`). With
+`ingress.enable` the module adds an upstream ingress route with WebSocket
+proxying, because connected devices keep a live Socket.IO connection. Set
+`domain` to the route's public hostname so the server writes `base_url` into
+its `config.yaml`; the file itself is generated into
+`${dataDir}/config/config.yaml` on every container start.
+
+Everything the server persists lives in one bind mount at `my.supernoteOpc.dataDir`
+(default `/var/lib/supernote-opc`): the SQLite database, the user files, and
+`config/`. The container runs as UID 1000, and the tmpfiles rules create the
+data directory with that owner. A backup is one
+`sqlite3 /var/lib/supernote-opc/system/supernote.db '.backup ...'` snapshot
+taken together with the user-data directory.
+
+### Admin bootstrap
+
+`bootstrap.enable` (default) registers the first account through the
+`/api/user/register` endpoint with `adminEmail` and the password from the
+SOPS secret named by `secrets.adminPassword` (declared in
+[`secrets/supernote-opc/`](../secrets/supernote-opc/default.nix)). The first
+user on an empty server becomes the administrator, and the server then closes
+public registration. A successful registration drops
+`${dataDir}/.admin-registered`, so the one-shot does not run again; delete
+that marker to re-run against a fresh database. The registration is also a
+no-op when the server reports that the user already exists. If
+`bootstrap.enable` is false, register the first admin through the web UI on
+first open instead, and manage the password outside SOPS.
+
+### Pilot procedure
+
+Run these in order and stop at the first surprise; the vendor stack keeps
+serving until the device is repointed:
+
+1. Create `secrets/supernote-opc/secrets.yaml` with the
+   `supernote-opc/admin-password` key (`sops` on a machine whose identity is
+   in the file's creation rule).
+2. Review and apply the ingress route through the Terranix Cloudflare change
+   (the tunnel hostname follows the route, so the DNS record and tunnel
+   ingress are part of that plan).
+3. Enable the module on the host, deploy, then verify: the web UI loads over
+   the ingress domain, the admin account registered, and a test notebook
+   round-trips.
+4. Point the device at the new server and confirm a real sync. Until that
+   sync is confirmed, the device is still on the vendor stack.
+5. When the pilot is accepted, stop the vendor containers on a later change
+   and archive their data directory. When it is rejected, delete the pilot's
+   data directory and the route, and leave the vendor stack as it was.
+
+Seeding matters before step 4: the device only re-uploads what it holds
+locally, so files that exist only in the vendor cloud (agent-pushed EPUBs,
+recycle-bin items) need to be uploaded to the pilot server first, and the
+device should complete a full sync on the vendor stack before being
+repointed.
+
 ## Ingress and Cloudflare Tunnel boundaries
 
 The local ingress module is [`nixos-modules/ingress.nix`](../nixos-modules/ingress.nix).
