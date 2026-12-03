@@ -72,6 +72,19 @@ in
       '';
     };
 
+    mcpDomain = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        Public domain of the MCP ingress route (for example
+        supernote-opc-mcp-teeny.williscloud.org). When set, it is written to
+        the server's config.yaml as mcp_base_url so the MCP server's OAuth
+        protected-resource metadata advertises the public route instead of the
+        container's internal localhost address. Requires mcp.enable and
+        ingress.enable.
+      '';
+    };
+
     adminEmail = lib.mkOption {
       type = lib.types.str;
       description = "Email address of the first (admin) account created by the bootstrap one-shot.";
@@ -119,6 +132,9 @@ in
           }
           // lib.optionalAttrs (cfg.domain != null) {
             base_url = "https://${cfg.domain}";
+          }
+          // lib.optionalAttrs (cfg.mcpDomain != null) {
+            mcp_base_url = "https://${cfg.mcpDomain}";
           }
         )
       );
@@ -172,7 +188,21 @@ in
       '';
     in
     {
-      my.virtualisation.containers.enable = true;
+      my = {
+        virtualisation.containers.enable = true;
+
+        ingress.routes.supernote-opc = lib.mkIf cfg.ingress.enable {
+          upstream = "http://127.0.0.1:${toString cfg.httpPort}";
+          # The server keeps a live Socket.IO connection to connected devices.
+          websockets = true;
+        };
+
+        ingress.routes.supernote-opc-mcp = lib.mkIf (cfg.mcp.enable && cfg.mcpDomain != null) {
+          # Streamable HTTP: keep the connection upgrades alive for SSE responses.
+          upstream = "http://127.0.0.1:${toString cfg.mcpPort}";
+          websockets = true;
+        };
+      };
 
       assertions = [
         {
@@ -192,13 +222,11 @@ in
           assertion = !cfg.mcp.enable || cfg.mcpPort != cfg.httpPort;
           message = "my.supernoteOpc.mcpPort must differ from my.supernoteOpc.httpPort.";
         }
+        {
+          assertion = cfg.mcpDomain == null || (cfg.mcp.enable && cfg.ingress.enable);
+          message = "my.supernoteOpc.mcpDomain requires my.supernoteOpc.mcp.enable and my.supernoteOpc.ingress.enable.";
+        }
       ];
-
-      my.ingress.routes.supernote-opc = lib.mkIf cfg.ingress.enable {
-        upstream = "http://127.0.0.1:${toString cfg.httpPort}";
-        # The server keeps a live Socket.IO connection to connected devices.
-        websockets = true;
-      };
 
       sops.templates."supernote-opc-environment" = {
         path = secretEnvironmentFile;
