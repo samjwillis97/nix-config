@@ -1,0 +1,111 @@
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
+import { homedir } from "node:os"
+import path from "node:path"
+import { promisify } from "node:util"
+import { Plugin } from "@opencode/plugin"
+
+const exec = promisify(execFile)
+
+const BINARY = "@f@"
+const GIT = "@git@"
+const DEFAULT_ROOT = "~/code"
+const DEFAULT_DOMAIN = "github.com"
+const WORKTREE_PREFIX = "worktree "
+
+function expandHome(value: string) {
+  return value.startsWith("~/") ? path.join(homedir(), value.slice(2)) : value
+}
+
+// f stores a workspace at <root>/<domain>/<owner>/<repo>/<url-escaped-branch>,
+// so a canonical checkout sits three components below <root>/<domain>.
+function findOwnerRepo(root: string, domain: string, checkout: string) {
+  const parts = path.relative(path.join(root, domain), checkout).split(path.sep)
+  if (parts.length !== 3) {
+    return undefined
+  }
+
+  return { owner: parts[0], repo: parts[1] }
+}
+
+// The primary checkout has a .git directory; linked worktrees have a .git file.
+function isPrimaryCheckout(directory: string) {
+  return existsSync(path.join(directory, ".git", "HEAD"))
+}
+
+export default Plugin.define({
+  id: "sam.f-worktrees",
+
+  async setup(ctx) {
+    const options = ctx.options ?? {}
+    const root = expandHome(String(options.root ?? DEFAULT_ROOT))
+    const domain = String(options.domain ?? DEFAULT_DOMAIN)
+
+    const f = async (args: string[], signal?: AbortSignal) => {
+      const { stdout } = await exec(BINARY, ["-r", root, "-g", domain, ...args], { signal })
+      return stdout.trim()
+    }
+
+    // Ask git for the primary checkout so removal never targets the worktree
+    // that the command is running inside.
+    const primaryCheckout = async (directory: string, signal?: AbortSignal) => {
+      const { stdout } = await exec(GIT, ["-C", directory, "worktree", "list", "--porcelain"], { signal })
+      const line = stdout.split("\n").find((entry) => entry.startsWith(WORKTREE_PREFIX))
+      if (!line) {
+        throw new Error(`no checkout found for ${directory}`)
+      }
+
+      return line.slice(WORKTREE_PREFIX.length)
+    }
+
+    await ctx.worktree.transform((editor) => {
+      editor.add({
+        id: "f",
+
+        // OpenCode's requested name doubles as the branch name: f names the
+        // checkout after the branch, so the two only differ for names with
+        // path separators, which f url-escapes.
+        async create({ sourceDirectory, directory }, { signal }) {
+          const repo = findOwnerRepo(root, domain, sourceDirectory)
+          if (!repo) {
+            throw new Error(`${sourceDirectory} is not an f workspace; add it under ${root}/${domain} first`)
+          }
+
+          const branch = path.basename(directory)
+          return { directory: await f(["-e", `${repo.owner}/${repo.repo}/${branch}`], signal) }
+        },
+
+        async remove({ directory, force }, { signal }) {
+          const primary = await primaryCheckout(directory, signal)
+          const args = ["-C", primary, "worktree", "remove"]
+          if (force) {
+            args.push("--force")
+          }
+
+          args.push(directory)
+          await exec(GIT, args, { signal })
+        },
+
+        // f owns the workspace layout, so its listing is authoritative for
+        // everything under this repository. Projects outside the layout have
+        // no f-owned worktrees.
+        async list(sourceDirectory, { signal }) {
+          const repo = findOwnerRepo(root, domain, sourceDirectory)
+          if (!repo) {
+            return []
+          }
+
+          const repoRoot = path.join(root, domain, repo.owner, repo.repo) + path.sep
+          const paths = (await f(["-L"], signal))
+            .split("\n")
+            .filter((entry) => entry.startsWith(repoRoot))
+
+          return paths.map((directory) => ({
+            directory,
+            type: isPrimaryCheckout(directory) ? ("root" as const) : ("worktree" as const),
+          }))
+        },
+      })
+    })
+  },
+})

@@ -252,6 +252,7 @@
             buildkite-agents = import ./nixos-modules/buildkite/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
+            opencode-server = import ./nixos-modules/opencode/tests.nix { inherit pkgs; };
           };
 
           # deploy-rs' own package is built from source against our nixpkgs pin
