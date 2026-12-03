@@ -118,9 +118,10 @@ in
         lib.generators.toYAML { } (
           {
             # Legacy top-level aliases, supported identically by the server's
-            # config loader. The Web UI and background page rendering stay on
-            # for the pilot, but notebook preview rendering is disabled to
-            # keep peak memory low on teeny.
+            # config loader. Notebook preview rendering stays on: agents read
+            # handwritten notebook pages through get_page_image, which uses
+            # the same rasterizer. Measured peak memory on teeny (353 MiB
+            # container peak against 11 GiB host RAM) fits comfortably.
             proxy_mode = "relaxed";
             trusted_proxies = [
               "127.0.0.1"
@@ -128,7 +129,6 @@ in
             ];
             mcp_enabled = cfg.mcp.enable;
             mcp_port = 8081;
-            web_notebook_preview = false;
           }
           // lib.optionalAttrs (cfg.domain != null) {
             base_url = "https://${cfg.domain}";
