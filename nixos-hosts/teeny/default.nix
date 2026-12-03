@@ -212,6 +212,7 @@ in
         enable = true;
         ingress.enable = true;
         mcp.enable = true;
+        mcpDomain = "supernote-opc-mcp-teeny.williscloud.org";
         domain = "supernote-opc-teeny.williscloud.org";
         adminEmail = "sam@williscloud.org"; # confirm address before deploy
         secrets.adminPassword = "supernote-opc/admin-password";
