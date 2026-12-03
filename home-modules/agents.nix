@@ -1,4 +1,5 @@
 {
+  config,
   inputs,
   pkgs,
   lib,
@@ -91,16 +92,6 @@ let
         This machine runs nix-darwin, with a flake-based configuration.
         Adjust your defaults accordingly — it is not a typical MacOS box.
 
-        ## This machine's configuration
-        - The nix-darwin + home-manager config lives at
-          **`~/code/github.com/samjwillis97/nix-config/{BRANCH}`** (a flake).
-        - Apply changes:
-          `sudo darwin-rebuild switch --flake ~/code/github.com/samjwillis97/nix-config/{BRANCH}#.{CONFIG_NAME}`
-        - Validate *without* switching (prefer this while iterating):
-          - `nix flake check`
-          - `nix build .#darwinConfigurations.{CONFIG_NAME}...
-        - Run `nix fmt` on `.nix` files you touch, and keep the existing formatting/comment style.
-
         ## nix-darwin specifics
       ''}
     ${lib.optionalString (!isDarwin)
@@ -109,16 +100,6 @@ let
 
           This machine runs NixOS, with a flake-based configuration.
           Adjust your defaults accordingly — it is not a typical FHS Linux box.
-
-          ## This machine's configuration
-          - The NixOS + home-manager config lives at
-            **`~/code/github.com/samjwillis97/nix-config/main`** (a flake).
-          - Apply changes:
-            `sudo nixos-rebuild switch --flake ~/code/github.com/samjwillis97/nix-config/{BRANCH}#${hostname}`
-          - Validate *without* switching (prefer this while iterating):
-            - `nix flake check`
-            - `nix build .#nixosConfigurations.${hostname}.config.system.build.toplevel`
-          - Run `nix fmt` on `.nix` files you touch, and keep the existing formatting/comment style.
 
           ## NixOS specifics
           - **Pre-built/downloaded binaries won't likely run out of the box.** NixOS
@@ -161,6 +142,45 @@ let
         - `/usr/bin/env` exists, but almost nothing else lives in `/usr/bin` or
           `/bin` (except `/bin/sh`). Tools live in the Nix store (/nix/store) and on PATH.
   ";
+
+  # Checkout paths, rebuild commands, and the `f` workflow belong to a person's
+  # workstation. Keep them out of the host facts so another account, such as the
+  # headless OpenCode server, can replace or drop this section.
+  defaultPersonalSetup =
+    if isDarwin then
+      ''
+        ## This machine's configuration
+        - The nix-darwin + home-manager config lives at
+          **`~/code/github.com/samjwillis97/nix-config/{BRANCH}`** (a flake).
+        - Apply changes:
+          `sudo darwin-rebuild switch --flake ~/code/github.com/samjwillis97/nix-config/{BRANCH}#.{CONFIG_NAME}`
+        - Validate *without* switching (prefer this while iterating):
+          - `nix flake check`
+          - `nix build .#darwinConfigurations.{CONFIG_NAME}...
+        - Run `nix fmt` on `.nix` files you touch, and keep the existing formatting/comment style.
+
+        ## My personal setup
+        - I have code checked out at ~/code/<host>/<org>/<repo>/<branch> (e.g. ~/code/github.com/samjwillis97/nix-config/main).
+        - You can use `f` to check out code. Check here often if I have the source already when you are searching
+          for something.
+      ''
+    else
+      ''
+        ## This machine's configuration
+        - The NixOS + home-manager config lives at
+          **`~/code/github.com/samjwillis97/nix-config/main`** (a flake).
+        - Apply changes:
+          `sudo nixos-rebuild switch --flake ~/code/github.com/samjwillis97/nix-config/{BRANCH}#${hostname}`
+        - Validate *without* switching (prefer this while iterating):
+          - `nix flake check`
+          - `nix build .#nixosConfigurations.${hostname}.config.system.build.toplevel`
+        - Run `nix fmt` on `.nix` files you touch, and keep the existing formatting/comment style.
+
+        ## My personal setup
+        - I have code checked out at ~/code/<host>/<org>/<repo>/<branch> (e.g. ~/code/github.com/samjwillis97/nix-config/main).
+        - You can use `f` to check out code. Check here often if I have the source already when you are searching
+          for something.
+      '';
 
   codeStyle = ''
     ## Code style
@@ -215,6 +235,16 @@ in
       description = "Agent-agnostic system prompt / context, shared by all coding agents.";
     };
 
+    personalSetup = lib.mkOption {
+      type = lib.types.nullOr lib.types.lines;
+      default = defaultPersonalSetup;
+      description = ''
+        Markdown describing this account's checkout layout, rebuild workflow,
+        and other personal setup. Set to null to omit the section; set it to
+        replace the default when the account is not a normal workstation.
+      '';
+    };
+
     skills = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       default = [ ];
@@ -247,10 +277,7 @@ in
       ## General preferences
       - Match the surrounding code's style; don't reformat unrelated lines.
 
-      ## My personal setup
-      - I have code checked out at ~/code/<host>/<org>/<repo>/<branch> (e.g. ~/code/github.com/samjwillis97/nix-config/main).
-      - You can use `f` to check out code. Check here often if I have the source already when you are searching
-        for something.
+      ${lib.optionalString (config.my.agents.personalSetup != null) config.my.agents.personalSetup}
 
       ${codeStyle}
     '';
