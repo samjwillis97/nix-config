@@ -34,6 +34,8 @@
             scale = 1;
             x = 2560;
             y = 0;
+            # FreeSync range is 48-240 Hz over DisplayPort.
+            vrr = "on";
           };
           HDMI-A-1 = {
             mode = "2560x1440@144.000";

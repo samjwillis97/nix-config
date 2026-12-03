@@ -30,13 +30,21 @@
             name: monitor: monitor // { inherit name; }
           ) config.my.desktop.monitors;
           monitorNames = map (monitor: monitor.name) desktopMonitors;
-          niriOutputs = lib.concatMapStringsSep "\n" (monitor: ''
-            output "${monitor.name}" {
-              mode "${monitor.mode}"
-              scale ${toString monitor.scale}
-              position x=${toString monitor.x} y=${toString monitor.y}
-            }
-          '') desktopMonitors;
+          # Niri takes `variable-refresh-rate` as a bare flag, so it is emitted
+          # only for monitors that ask for it.
+          niriOutputs = lib.concatMapStringsSep "\n" (
+            monitor:
+            lib.concatLines (
+              [
+                ''output "${monitor.name}" {''
+                "  mode \"${monitor.mode}\""
+                "  scale ${toString monitor.scale}"
+                "  position x=${toString monitor.x} y=${toString monitor.y}"
+              ]
+              ++ lib.optional (monitor.vrr == "on") "  variable-refresh-rate"
+              ++ [ "}" ]
+            )
+          ) desktopMonitors;
           lockscreenWidgets = lib.listToAttrs (
             map (monitor: {
               name = "lockscreen-login-box@${monitor.name}";
