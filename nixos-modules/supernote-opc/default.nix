@@ -112,7 +112,13 @@ in
   config = lib.mkIf config.my.supernoteOpc.enable (
     let
       cfg = config.my.supernoteOpc;
-      secretEnvironmentFile = "/run/supernote-opc/environment";
+      # /run/supernote-opc is the container unit's RuntimeDirectory, so every
+      # stop/start (including every deploy switch) wipes it while sops only
+      # re-renders when its manifest changes. Render the environment to a
+      # sibling directory that no unit owns instead. sops-nix creates the
+      # parent directory when it renders templates, so no tmpfiles rule is
+      # needed.
+      secretEnvironmentFile = "/run/supernote-opc-register/environment";
       markerFile = "${cfg.dataDir}/.admin-registered";
       configFile = pkgs.writeText "supernote-opc-config.yaml" (
         lib.generators.toYAML { } (
@@ -252,6 +258,16 @@ in
             install -Dm 0644 ${configFile} ${cfg.dataDir}/config/config.yaml
           '';
           unitConfig.ConditionPathExists = cfg.dataDir;
+          # The oci-containers unit's ExecStop is `podman stop` with no -t
+          # flag, so podman applies its own 10-second default: SIGTERM, then
+          # SIGKILL (exit 137) before the server finishes shutting down, on
+          # every deploy switch. Give the server a real grace period and keep
+          # systemd's timeout (2 min) above it so systemd never wins the race
+          # before podman's stop does.
+          preStop = lib.mkForce ''
+            podman stop --ignore --time 90 --cidfile=/run/supernote-opc/ctr-id
+          '';
+          serviceConfig.TimeoutStopSec = lib.mkForce "2min";
         };
 
         services.supernote-opc-register = lib.mkIf cfg.bootstrap.enable {
