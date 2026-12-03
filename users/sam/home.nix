@@ -52,6 +52,10 @@
         enable = true;
       };
 
+      opencode = {
+        enable = true;
+      };
+
       chrome = {
         enable = true;
       };

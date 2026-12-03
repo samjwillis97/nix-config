@@ -9,6 +9,7 @@
     secretModules.tailscale
     secretModules.amp
     secretModules.buildkite
+    secretModules.opencode
   ];
 
   config = {
@@ -83,6 +84,35 @@
         agents.desktop.tags = {
           queue = "linux-selfhosted";
           host = "personal-desktop";
+        };
+      };
+
+      opencode = {
+        enable = true;
+        githubTokenFile = config.sops.secrets."opencode-github-token".path;
+        environmentFile = config.sops.secrets."opencode-env".path;
+
+        # Headless server, so each MCP server authenticates with a token
+        # from the environment file instead of an interactive OAuth flow.
+        settings = {
+          "$schema" = "https://opencode.ai/config.json";
+          mcp = {
+            posthog = {
+              type = "remote";
+              url = "https://mcp.posthog.com/mcp";
+              headers.Authorization = "Bearer {env:POSTHOG_API_KEY}";
+            };
+            supabase = {
+              type = "remote";
+              url = "https://mcp.supabase.com/mcp?read_only=true";
+              headers.Authorization = "Bearer {env:SUPABASE_ACCESS_TOKEN}";
+            };
+            fastmail = {
+              type = "remote";
+              url = "https://api.fastmail.com/mcp";
+              headers.Authorization = "Bearer {env:FASTMAIL_API_TOKEN}";
+            };
+          };
         };
       };
 
