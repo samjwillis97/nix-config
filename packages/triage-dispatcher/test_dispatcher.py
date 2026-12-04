@@ -82,6 +82,15 @@ class DispatcherTest(unittest.TestCase):
         self.assertIn("PRIORITY:<=3", query)
         self.assertIn("errors:>=2", query)
 
+    def test_default_query_ignores_leveled_info_lines_from_conmon(self):
+        query = dispatcher.build_query(self.args)
+        self.assertIn(
+            r'-(_COMM:conmon AND _msg:~"^(\\S+\\s+){1,2}(INFO|DEBUG)\\s")',
+            query,
+        )
+        # The exclusion is a pre-stats filter, so counts only see real errors.
+        self.assertLess(query.index("_COMM:conmon"), query.index("| stats"))
+
     def test_build_alerts_skips_noise_and_empty_units(self):
         rows = [
             {

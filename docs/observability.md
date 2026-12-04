@@ -156,6 +156,13 @@ default). Each run queries VictoriaLogs for `PRIORITY:<=3` journal errors groupe
 by host and systemd unit over the configured window (five minutes by default).
 Units with at least the threshold (five errors by default) become alerts.
 
+Podman's journald log driver (`conmon`) records everything a container writes to
+stderr at priority 3, whatever the app's own level. The query therefore skips
+`_COMM:conmon` entries whose message has an `INFO` or `DEBUG` level token right
+after the timestamp (for example `2026-12-05 08:35:13,443 INFO [...]`).
+Container lines without such a token, including `WARNING` and `ERROR`, still
+count.
+
 Before any Amp call, the dispatcher calls `triage-state check`; after a
 successful spawn it calls `record` with the thread URL. The gate prevents a
 flapping service from producing a thread per evaluation:
