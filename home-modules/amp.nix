@@ -7,6 +7,7 @@
 }:
 let
   filterPackages = lib.filter (lib.meta.availableOn pkgs.stdenv.hostPlatform);
+  llmAgentsPackages = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
 in
 {
   options.my.amp = {
@@ -14,13 +15,15 @@ in
   };
 
   config = lib.mkIf config.my.amp.enable {
-    home.packages = filterPackages [
-      inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.amp-desktop
-    ];
+    # amp-desktop only ships Linux packages upstream, so the attribute does not
+    # exist at all on Darwin; availableOn alone cannot guard a missing attribute.
+    home.packages = filterPackages (
+      lib.optional (llmAgentsPackages ? amp-desktop) llmAgentsPackages.amp-desktop
+    );
 
     programs.amp = {
       enable = true;
-      package = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.amp;
+      package = llmAgentsPackages.amp;
     };
   };
 
