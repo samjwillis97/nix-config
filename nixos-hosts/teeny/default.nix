@@ -212,6 +212,12 @@ in
         enable = true;
         ingress.enable = true;
         mcp.enable = true;
+        # Gemini OCR + embeddings and the LLM Wiki. Before deploying, add the
+        # key "supernote-opc/gemini-api-key" (a paid-tier Gemini API key) with:
+        #   nix develop -c sops secrets/supernote-opc/secrets.yaml
+        # Without it the deploy fails at secret activation.
+        ai.gemini.enable = true;
+        wiki.enable = true;
         mcpDomain = "supernote-opc-mcp-teeny.williscloud.org";
         domain = "supernote-opc-teeny.williscloud.org";
         adminEmail = "sam@williscloud.org"; # confirm address before deploy

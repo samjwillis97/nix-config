@@ -246,6 +246,31 @@ no-op when the server reports that the user already exists. If
 `bootstrap.enable` is false, register the first admin through the web UI on
 first open instead, and manage the password outside SOPS.
 
+### Gemini OCR and the LLM Wiki
+
+`ai.gemini.enable` gives the server a Google Gemini API key from the SOPS
+secret named by `ai.gemini.secret` (default `supernote-opc/gemini-api-key`).
+The key reaches the container as `SUPERNOTE_GEMINI_API_KEY` through a second
+rendered environment file, and the container restarts when the key changes.
+With the key the server OCRs synced notebooks (so `get_notebook_transcript`
+returns text), summarises them, and builds embeddings for semantic search. Use
+a key from a project with a billing account: Gemini's free tier trains on API
+data, and these are your handwritten notes.
+
+`wiki.enable` turns on the opt-in LLM Wiki and requires `ai.gemini.enable`.
+New notebook pages and tasks are compiled into a cross-linked Markdown wiki in
+the background; agents read and edit it over MCP, and the Web UI **Wiki** tab
+exports it as an Obsidian `.zip`. The compiler is capped by upstream's
+`wiki.daily_token_budget` (200,000 tokens a day by default). Enabling the wiki
+does not compile existing notebooks: start a backfill from the Wiki tab
+(`#/wiki`) and check the Diagnostics panel's dry-run on a notebook before
+trusting the output. Notebooks that synced before OCR was on may need to be
+reprocessed from the Web UI.
+
+The secret is declared only when `ai.gemini.enable` is true. Add the key with
+`nix develop -c sops secrets/supernote-opc/secrets.yaml` before enabling, or
+the deploy fails when sops-nix activates the secret.
+
 ### Pilot procedure
 
 Run these in order and stop at the first surprise; the vendor stack keeps
