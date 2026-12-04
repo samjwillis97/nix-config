@@ -37,6 +37,30 @@ in
       the loopback-only Open Private Cloud MCP port for agent access
     '';
 
+    ai.gemini = {
+      enable = lib.mkEnableOption ''
+        Google Gemini for the server's AI pipeline. The API key reaches the
+        container as SUPERNOTE_GEMINI_API_KEY, which turns on handwriting OCR
+        (so notebook transcripts exist), summaries and embeddings for hybrid
+        search. Use a key from a project with a billing account (paid tier):
+        the free tier trains on API data
+      '';
+
+      secret = lib.mkOption {
+        type = lib.types.str;
+        default = "supernote-opc/gemini-api-key";
+        description = "Name of the SOPS secret containing the Gemini API key.";
+      };
+    };
+
+    wiki.enable = lib.mkEnableOption ''
+      the opt-in LLM Wiki: a background compiler turns synced notebooks and
+      tasks into a cross-linked Markdown wiki that agents read and edit over
+      MCP and that can be exported as an Obsidian vault. Needs ai.gemini.enable
+      for the model that compiles it. Older notebooks are compiled by starting
+      a backfill from the Wiki tab of the Web UI
+    '';
+
     dataDir = lib.mkOption {
       type = pathOrString;
       default = "/var/lib/supernote-opc";
@@ -130,6 +154,11 @@ in
             mcp_enabled = cfg.mcp.enable;
             mcp_port = 8081;
           }
+          // lib.optionalAttrs cfg.wiki.enable {
+            # auto_compile defaults to true: new notebook pages and tasks are
+            # compiled into the wiki shortly after they sync.
+            wiki.enabled = true;
+          }
           // lib.optionalAttrs (cfg.domain != null) {
             base_url = "https://${cfg.domain}";
           }
@@ -215,6 +244,17 @@ in
             + " is tracked by Git.";
         }
         {
+          assertion = !cfg.ai.gemini.enable || builtins.hasAttr cfg.ai.gemini.secret config.sops.secrets;
+          message =
+            "my.supernoteOpc.ai.gemini.secret must reference a declared sops.secrets entry. The key"
+            + " \"${cfg.ai.gemini.secret}\" is not declared: add it to secrets/supernote-opc/secrets.yaml"
+            + " (nix develop -c sops secrets/supernote-opc/secrets.yaml).";
+        }
+        {
+          assertion = !cfg.wiki.enable || cfg.ai.gemini.enable;
+          message = "my.supernoteOpc.wiki.enable requires my.supernoteOpc.ai.gemini.enable, which supplies the model that compiles the wiki.";
+        }
+        {
           assertion = cfg.domain == null || cfg.ingress.enable;
           message = "my.supernoteOpc.domain requires my.supernoteOpc.ingress.enable.";
         }
@@ -227,6 +267,17 @@ in
           message = "my.supernoteOpc.mcpDomain requires my.supernoteOpc.mcp.enable and my.supernoteOpc.ingress.enable.";
         }
       ];
+
+      # Rendered to sops-nix's default /run/secrets/rendered/ directory, which
+      # no unit owns, so it survives container restarts. Changing the key
+      # restarts the container so the server picks it up.
+      sops.templates."supernote-opc-ai-environment" = lib.mkIf cfg.ai.gemini.enable {
+        mode = "0400";
+        content = ''
+          SUPERNOTE_GEMINI_API_KEY=${config.sops.placeholder.${cfg.ai.gemini.secret}}
+        '';
+        restartUnits = [ "supernote-opc.service" ];
+      };
 
       sops.templates."supernote-opc-environment" = {
         path = secretEnvironmentFile;
@@ -279,6 +330,9 @@ in
       virtualisation.oci-containers.containers.supernote-opc = {
         inherit (cfg) image;
         serviceName = "supernote-opc";
+        environmentFiles =
+          lib.optional cfg.ai.gemini.enable
+            config.sops.templates."supernote-opc-ai-environment".path;
         # Loopback-only mappings; the ingress module is the public boundary.
         ports = [
           "127.0.0.1:${toString cfg.httpPort}:8080"
