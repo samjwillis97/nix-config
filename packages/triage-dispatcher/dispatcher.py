@@ -37,12 +37,13 @@ def utc_now():
     )
 
 
-# Podman's journald log driver (conmon) files a container's stderr at priority 3
-# whatever the app's own level is, so a chatty app logging INFO lines to stderr
-# looks like a stream of errors. Ignore conmon entries that carry an explicit
-# INFO or DEBUG level token after the timestamp ("2026-12-05 08:35:13,443 INFO
-# ..."); conmon lines without a level token still count. The backslashes are
-# LogsQL string escapes, so "\\s" is the regexp \s.
+# Podman's journald log driver (conmon) files a container's stderr at
+# priority 3 whatever the app's own level is, so a chatty app logging INFO
+# lines to stderr looks like a stream of errors. Ignore conmon entries that
+# carry an explicit INFO or DEBUG level token after the timestamp
+# ("2026-12-05 08:35:13,443 INFO ..."); conmon lines without a level token
+# still count. The backslashes are LogsQL string escapes, so "\\s" is the
+# regexp \s.
 CONTAINER_NON_ERROR = (
     r'-(_COMM:conmon AND _msg:~"^(\\S+\\s+){1,2}(INFO|DEBUG)\\s")'
 )
