@@ -205,7 +205,7 @@ in
         default = "supernote-bridge/llm-api-key";
         description = ''
           Name of the SOPS secret containing the LLM provider API key. It is
-          declared only when llm.baseUrl is set.
+          loaded only when llm.baseUrl is set.
         '';
       };
 
@@ -214,8 +214,8 @@ in
         default = "supernote-bridge/caldav-password";
         description = ''
           Name of the SOPS secret containing the Fastmail app password. Create
-          an app password limited to Mail, Contacts & Calendars. It is declared
-          and loaded only when caldav.user is set.
+          an app password limited to Mail, Contacts & Calendars. It is loaded
+          only when caldav.user is set.
         '';
       };
     };

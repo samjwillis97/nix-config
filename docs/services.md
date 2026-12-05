@@ -268,9 +268,13 @@ does not compile existing notebooks: start a backfill from the Wiki tab
 trusting the output. Notebooks that synced before OCR was on may need to be
 reprocessed from the Web UI.
 
-The secret is declared only when `ai.gemini.enable` is true. Add the key with
-`nix develop -c sops secrets/supernote-opc/secrets.yaml` before enabling, or
-the deploy fails when sops-nix activates the secret.
+`secrets/supernote-opc/default.nix` declares all of its keys
+(`supernote-opc/admin-password`, `supernote-opc/gemini-api-key` and
+`supernote-opc/webhook-secret`) whenever the module is imported, as the media
+secrets do. Every key must exist in `secrets/supernote-opc/secrets.yaml`
+(`nix develop -c sops secrets/supernote-opc/secrets.yaml`) before the host
+deploys, even for features that are off, or sops-nix fails when it activates
+the missing secret.
 
 ### Webhook notifications
 
@@ -376,7 +380,10 @@ account), Thunderbird, or another CalDAV client. The bridge creates the
 
 ### Bridge secrets and setup
 
-The bridge can use four SOPS values. Add them with `nix develop -c sops`; do not
+The bridge uses four SOPS values. All of them must exist in their secrets file
+before a host that imports the secret module deploys, whether or not the
+matching feature is on (use a placeholder for one you are not using yet). Add
+them with `nix develop -c sops`; do not
 create or commit a plaintext YAML file:
 
 - `supernote-opc/webhook-secret` in `secrets/supernote-opc/secrets.yaml`,
@@ -385,11 +392,12 @@ create or commit a plaintext YAML file:
 - `supernote-bridge/opc-api-key` in `secrets/supernote-bridge/secrets.yaml`.
   Create the key in the OPC web UI under Settings, Access & API Keys; the
   bridge uses it for the event log and the task/file tools.
-- `supernote-bridge/caldav-password` in the same file, only when
-  `my.supernoteBridge.caldav.user` is set. Use the Fastmail app password.
-- `supernote-bridge/llm-api-key` in the same file, only when
-  `my.supernoteBridge.llm.baseUrl` is set. Use the key for the chosen model
-  provider.
+- `supernote-bridge/caldav-password` in the same file. Use the Fastmail app
+  password. The bridge loads it only when `my.supernoteBridge.caldav.user` is
+  set.
+- `supernote-bridge/llm-api-key` in the same file. Use the key for the chosen
+  model provider. The bridge loads it only when `my.supernoteBridge.llm.baseUrl`
+  is set.
 
 ```sh
 nix develop -c sops secrets/supernote-opc/secrets.yaml
@@ -401,8 +409,8 @@ as `secrets/supernote-opc` (`sam`, `sam-wsl-personal`, and `teeny`). The
 `supernote-opc/webhook-secret` declaration belongs to the OPC secret module;
 the bridge's default `webhookSecretFile` points at that generated path and the
 module asserts it is declared. The bridge's own keys are declared by
-[`secrets/supernote-bridge/default.nix`](../secrets/supernote-bridge/default.nix);
-the CalDAV key is declared only while `caldav.user` is set.
+[`secrets/supernote-bridge/default.nix`](../secrets/supernote-bridge/default.nix),
+which declares all three unconditionally.
 
 Import the bridge's secret module in the host, then enable both sides. The OPC
 webhook options are described in
