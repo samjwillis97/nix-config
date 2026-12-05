@@ -229,54 +229,66 @@ in
       # so the server reloads it.
       webhookConfigFile = config.sops.templates."supernote-opc-config".path;
       configSource = if cfg.webhooks.enable then webhookConfigFile else configFile;
-      bootstrapScript = pkgs.writeShellScript "supernote-opc-register" ''
-        set -euo pipefail
+      bootstrapScript =
+        pkgs.writeShellScript "supernote-opc-register" ''
+          set -euo pipefail
 
-        response="$(mktemp)"
-        trap 'rm -f "$response"' EXIT
+          response="$(mktemp)"
+          trap 'rm -f "$response"' EXIT
 
-        # The register API requires the password as a 32-character md5 hex
-        # digest, so the human-readable password from the sops secret is hashed
-        # here and never sent or logged in the clear.
-        password_hash="$(${pkgs.coreutils}/bin/printf '%s' "$ADMIN_PASSWORD" | ${pkgs.coreutils}/bin/md5sum | ${pkgs.coreutils}/bin/cut -d' ' -f1)"
+          # The register API requires the password as a 32-character md5 hex
+          # digest, so the human-readable password from the sops secret is hashed
+          # here and never sent or logged in the clear.
+          password_hash="$(${pkgs.coreutils}/bin/printf '%s' "$ADMIN_PASSWORD" | ${pkgs.coreutils}/bin/md5sum | ${pkgs.coreutils}/bin/cut -d' ' -f1)"
 
-        status="$(
-          ${lib.getExe pkgs.curl} \
-            --silent \
-            --show-error \
-            --output "$response" \
-            --write-out '%{http_code}' \
-            --request POST \
-            --header 'Content-Type: application/json' \
-            --data "$(${lib.getExe pkgs.jq} -n \
-              --arg email "$ADMIN_EMAIL" \
-              --arg password "$password_hash" \
-              --arg userName "$ADMIN_USER_NAME" \
-              '{email: $email, password: $password, userName: $userName}')" \
-            http://127.0.0.1:${toString cfg.httpPort}/api/user/register
-        )" || {
-          cat "$response" >&2
-          exit 1
-        }
+          status="$(
+            ${lib.getExe pkgs.curl} \
+              --silent \
+              --show-error \
+              --output "$response" \
+              --write-out '%{http_code}' \
+              --request POST \
+              --header 'Content-Type: application/json' \
+              --data "$(${lib.getExe pkgs.jq} -n \
+                --arg email "$ADMIN_EMAIL" \
+                --arg password "$password_hash" \
+                --arg userName "$ADMIN_USER_NAME" \
+                '{email: $email, password: $password, userName: $userName}')" \
+              http://127.0.0.1:${toString cfg.httpPort}/api/user/register
+          )" || {
+            cat "$response" >&2
+            exit 1
+          }
 
-        case "$status" in
-          200)
-            touch ${lib.escapeShellArg markerFile}
-            ;;
-          *)
-            # E0121: the user already exists. Registration ran before (or the
-            # account was created through the Web UI), so record the marker
-            # and move on; anything else fails the unit.
-            if ${lib.getExe pkgs.gnugrep} -q 'E0121' "$response"; then
+          case "$status" in
+            200)
               touch ${lib.escapeShellArg markerFile}
-            else
-              printf 'registration failed with HTTP %s:\n' "$status" >&2
-              cat "$response" >&2
-              exit 1
-            fi
-            ;;
-        esac
-      '';
+              ;;
+            *)
+              # E0121: the user already exists. Registration ran before (or the
+              # account was created through the Web UI), so record the marker
+              # and move on; anything else fails the unit.
+              if ${lib.getExe pkgs.gnugrep} -q 'E0121' "$response"; then
+                touch ${lib.escapeShellArg markerFile}
+              else
+                printf 'registration failed with HTTP %s:\n' "$status" >&2
+                cat "$response" >&2
+                exit 1
+              fi
+              ;;
+          esac
+        ''
+        + lib.optionalString cfg.webhooks.enable ''
+
+          # The server resolves each webhook endpoint's user only at startup and
+          # skips it when the account does not exist yet (verified by the
+          # supernote-bridge-opc VM check), so a server that started before this
+          # registration has no active webhook subscription. Restart it once the
+          # marker is written. --no-block queues the job: this unit requires the
+          # server, so a blocking restart would wait on its own restart, and the
+          # marker keeps this unit from running again afterwards.
+          ${config.systemd.package}/bin/systemctl restart --no-block supernote-opc.service
+        '';
     in
     {
       my = {
