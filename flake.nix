@@ -259,6 +259,9 @@
             supernote-bridge-caldav = import ./nixos-modules/supernote-bridge/tests-caldav.nix {
               inherit pkgs;
             };
+            supernote-bridge-e2e = import ./nixos-modules/supernote-bridge/tests-e2e.nix {
+              inherit pkgs;
+            };
           };
 
           # deploy-rs' own package is built from source against our nixpkgs pin
