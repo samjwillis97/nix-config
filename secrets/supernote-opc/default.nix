@@ -14,5 +14,13 @@
         sopsFile = ./secrets.yaml;
       };
     })
+    # Same pattern for the webhook HMAC secret: declare it only while webhooks
+    # are enabled, so the key can be added to secrets.yaml first and an unset
+    # key never breaks a deploy.
+    (lib.mkIf config.my.supernoteOpc.webhooks.enable {
+      ${config.my.supernoteOpc.webhooks.secret} = {
+        sopsFile = ./secrets.yaml;
+      };
+    })
   ];
 }
