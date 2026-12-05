@@ -42,6 +42,10 @@ const pageItemsSchema = `{
             "type": "number",
             "description": "How sure you are that this is a real item the writer intends, from 0 to 1."
           },
+          "reason": {
+            "type": "string",
+            "description": "One short sentence explaining the confidence. When confidence is below 0.9, say what is unclear."
+          },
           "matches": {
             "type": ["string", "null"],
             "description": "ID of an existing item this is a reworded or corrected version of, or null."
@@ -67,7 +71,7 @@ const pageItemsSchema = `{
             "description": "Event location when stated on the page, otherwise null."
           }
         },
-        "required": ["kind", "text", "detail", "quote", "confidence", "matches", "due", "start", "end", "all_day", "location"],
+        "required": ["kind", "text", "detail", "quote", "confidence", "reason", "matches", "due", "start", "end", "all_day", "location"],
         "additionalProperties": false
       }
     }

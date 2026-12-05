@@ -369,3 +369,33 @@ func TestBaselineRejectsNegativeKeepLast(t *testing.T) {
 		t.Errorf("exit code = %d, want 2", code)
 	}
 }
+
+func TestNewLoggerLevel(t *testing.T) {
+	cases := []struct {
+		level     string
+		wantDebug bool
+		wantErr   bool
+	}{
+		{level: "", wantDebug: false},
+		{level: "info", wantDebug: false},
+		{level: "DEBUG", wantDebug: true},
+		{level: "verbose", wantErr: true},
+	}
+	for _, tc := range cases {
+		var out bytes.Buffer
+		logger, err := newLogger(func(string) string { return tc.level }, &out)
+		if tc.wantErr {
+			if err == nil || !strings.Contains(err.Error(), envLogLevel) {
+				t.Fatalf("level %q: error = %v", tc.level, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("level %q: %v", tc.level, err)
+		}
+		logger.Debug("probe")
+		if got := strings.Contains(out.String(), "probe"); got != tc.wantDebug {
+			t.Fatalf("level %q: debug line logged = %v, want %v", tc.level, got, tc.wantDebug)
+		}
+	}
+}

@@ -625,6 +625,11 @@ pkgs.testers.runNixOSTest {
     assert len(todos) == 1, todos
     assert ics_value(todos[0]["data"], "UID") == "supernote-task-" + opc_task_id + "@supernote", todos[0]
     assert ics_value(todos[0]["data"], "SUMMARY") == "Buy milk", todos[0]
+    # Every written item is logged with its outcome, and the info log never
+    # contains page text.
+    assert journal_count("outcome=synced") >= 2, bridge_journal()
+    assert journal_count('msg="page extracted"') >= 1, bridge_journal()
+    assert "buy milk" not in bridge_journal().lower(), bridge_journal()
     print(
         "SCENARIO 1 PASS: task", opc_task_id, "event start", expected_start,
         "event end", expected_end, "vTODO", ics_value(todos[0]["data"], "UID"),
@@ -828,6 +833,8 @@ pkgs.testers.runNixOSTest {
         ics_value(event["data"], "SUMMARY") != "Call plumber"
         for event in caldav("events", calendar_href)
     )
+    assert journal_count("outcome=proposed") == 1, bridge_journal()
+    assert journal_count("confidence 0.30 is below the 0.70 threshold") == 1, bridge_journal()
     # Outbox pages are Markdown rendered onto BGLAYER by append_notebook_pages,
     # so OPC's blank-page guard never OCRs them. Record the real behavior.
     outbox_transcript = transcript(outbox["file_id"])
