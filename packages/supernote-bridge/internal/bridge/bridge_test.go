@@ -15,7 +15,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/opc"
 )
@@ -157,7 +159,7 @@ func TestProcessUsesNotebookFileNameAllowlist(t *testing.T) {
 		EventType: "note.processing_completed",
 		Payload:   json.RawMessage(`{"file_path":"Note/DAILY.note"}`),
 	}
-	if err := b.Process(allowed); err != nil {
+	if err := b.Process(context.Background(), allowed); err != nil {
 		t.Fatalf("Process allowed event: %v", err)
 	}
 	out := buf.String()
@@ -174,7 +176,7 @@ func TestProcessUsesNotebookFileNameAllowlist(t *testing.T) {
 		EventType: "note.processing_completed",
 		Payload:   json.RawMessage(`{"file_path":"Note/OTHER.note"}`),
 	}
-	if err := b.Process(skipped); err != nil {
+	if err := b.Process(context.Background(), skipped); err != nil {
 		t.Fatalf("Process skipped event: %v", err)
 	}
 	out = buf.String()
@@ -242,7 +244,7 @@ func TestCatchUpPagesInOrderAndPersistsAfterEachPage(t *testing.T) {
 	b := New(Options{Source: source, Store: store, Logger: testLogger()})
 
 	var processed []string
-	b.process = func(event opc.Event) error {
+	b.process = func(_ context.Context, event opc.Event) error {
 		processed = append(processed, event.Seq)
 		return nil
 	}
@@ -305,7 +307,7 @@ func TestCatchUpDoesNotPersistCursorWhenProcessingFails(t *testing.T) {
 			}}
 			store := &fakeStore{cursor: "start"}
 			b := New(Options{Source: source, Store: store, Logger: testLogger()})
-			b.process = func(event opc.Event) error {
+			b.process = func(_ context.Context, event opc.Event) error {
 				if event.Seq == tt.failSeq {
 					return errors.New("processing failed")
 				}
@@ -341,7 +343,7 @@ func TestCatchUpFirstRunFastForwardsWithoutProcessing(t *testing.T) {
 	b := New(Options{Source: source, Store: store, Logger: testLogger()})
 
 	processed := 0
-	b.process = func(opc.Event) error {
+	b.process = func(context.Context, opc.Event) error {
 		processed++
 		return nil
 	}
@@ -384,7 +386,7 @@ func TestCatchUpFinishesPageBeforeStopping(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var processed []string
-	b.process = func(event opc.Event) error {
+	b.process = func(_ context.Context, event opc.Event) error {
 		processed = append(processed, event.Seq)
 		if event.Seq == "2" {
 			cancel()
@@ -403,6 +405,353 @@ func TestCatchUpFinishesPageBeforeStopping(t *testing.T) {
 	}
 	if store.cursor != "t1" {
 		t.Fatalf("cursor = %q, want t1", store.cursor)
+	}
+}
+
+type handlerCall struct {
+	fileID   string
+	filePath string
+}
+
+type fakeHandler struct {
+	calls []handlerCall
+	err   error
+}
+
+func (h *fakeHandler) HandleFile(_ context.Context, fileID, filePath string) error {
+	h.calls = append(h.calls, handlerCall{fileID: fileID, filePath: filePath})
+	return h.err
+}
+
+func TestProcessCallsFileHandlerForCompletedAllowlistedNotebook(t *testing.T) {
+	payload := func(fileID, filePath string) json.RawMessage {
+		fields := map[string]string{"file_id": fileID, "file_path": filePath}
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+
+	tests := []struct {
+		name      string
+		eventType string
+		payload   json.RawMessage
+		notebooks []string
+		wantCalls int
+	}{
+		{
+			name:      "completed allowlisted notebook",
+			eventType: "note.processing_completed",
+			payload:   payload("file-1", "/NOTE/DAILY.note"),
+			notebooks: []string{"DAILY.note"},
+			wantCalls: 1,
+		},
+		{
+			name:      "camel case file id",
+			eventType: "note.processing_completed",
+			payload:   json.RawMessage(`{"fileId":"file-2","filePath":"/NOTE/DAILY.note"}`),
+			notebooks: []string{"DAILY.note"},
+			wantCalls: 1,
+		},
+		{
+			name:      "other event type",
+			eventType: "note.transcription_completed",
+			payload:   payload("file-3", "/NOTE/DAILY.note"),
+			notebooks: []string{"DAILY.note"},
+		},
+		{
+			name:      "notebook outside allowlist",
+			eventType: "note.processing_completed",
+			payload:   payload("file-4", "/NOTE/OTHER.note"),
+			notebooks: []string{"DAILY.note"},
+		},
+		{
+			name:      "missing file id",
+			eventType: "note.processing_completed",
+			payload:   json.RawMessage(`{"file_path":"/NOTE/DAILY.note"}`),
+			notebooks: []string{"DAILY.note"},
+		},
+		{
+			name:      "missing file path",
+			eventType: "note.processing_completed",
+			payload:   json.RawMessage(`{"file_id":"file-5"}`),
+			notebooks: []string{"DAILY.note"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &fakeHandler{}
+			b := New(Options{Notebooks: tt.notebooks, Handler: handler, Logger: testLogger()})
+			event := opc.Event{Seq: "1", EventType: tt.eventType, Payload: tt.payload}
+			if err := b.Process(context.Background(), event); err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			if len(handler.calls) != tt.wantCalls {
+				t.Fatalf("handler calls = %v, want %d", handler.calls, tt.wantCalls)
+			}
+			if tt.wantCalls == 1 {
+				want := handlerCall{fileID: "file-1", filePath: "/NOTE/DAILY.note"}
+				if json.Valid(tt.payload) && strings.Contains(string(tt.payload), "file-2") {
+					want = handlerCall{fileID: "file-2", filePath: "/NOTE/DAILY.note"}
+				}
+				if handler.calls[0] != want {
+					t.Fatalf("handler call = %+v, want %+v", handler.calls[0], want)
+				}
+			}
+		})
+	}
+}
+
+func TestProcessReturnsFileHandlerError(t *testing.T) {
+	handler := &fakeHandler{err: errors.New("pipeline exploded")}
+	b := New(Options{
+		Notebooks: []string{"DAILY.note"},
+		Handler:   handler,
+		Logger:    testLogger(),
+	})
+	event := opc.Event{
+		Seq:       "7",
+		EventType: "note.processing_completed",
+		Payload:   json.RawMessage(`{"file_id":"file-7","file_path":"/NOTE/DAILY.note"}`),
+	}
+	err := b.Process(context.Background(), event)
+	if err == nil || !strings.Contains(err.Error(), "pipeline exploded") {
+		t.Fatalf("Process error = %v, want the handler error", err)
+	}
+}
+
+func TestCatchUpHandlerErrorLeavesCursorUnchanged(t *testing.T) {
+	source := &fakeSource{fn: func(listCall) (opc.EventsPage, error) {
+		return opc.EventsPage{
+			Events: []opc.Event{{
+				Seq:       "8",
+				EventType: "note.processing_completed",
+				Payload:   json.RawMessage(`{"file_id":"file-8","file_path":"/NOTE/DAILY.note"}`),
+			}},
+			NextSyncToken: "t1",
+		}, nil
+	}}
+	store := &fakeStore{cursor: "start"}
+	handler := &fakeHandler{err: errors.New("handler failed")}
+	b := New(Options{
+		Source:    source,
+		Store:     store,
+		Notebooks: []string{"DAILY.note"},
+		Handler:   handler,
+		Logger:    testLogger(),
+	})
+
+	if err := b.catchUp(context.Background()); err == nil {
+		t.Fatal("catchUp succeeded, want the handler error")
+	}
+	if store.cursor != "start" {
+		t.Fatalf("cursor = %q, want start", store.cursor)
+	}
+	if len(store.sets) != 0 {
+		t.Fatalf("cursor writes = %v, want none", store.sets)
+	}
+	if len(handler.calls) != 1 || handler.calls[0] != (handlerCall{fileID: "file-8", filePath: "/NOTE/DAILY.note"}) {
+		t.Fatalf("handler calls = %+v, want one with file-8", handler.calls)
+	}
+}
+
+func TestRunRunsJobsAtStartupAndOnInjectedClock(t *testing.T) {
+	var listCalls atomic.Int32
+	source := &fakeSource{fn: func(listCall) (opc.EventsPage, error) {
+		listCalls.Add(1)
+		return opc.EventsPage{NextSyncToken: "t1"}, nil
+	}}
+	store := &fakeStore{cursor: "start"}
+
+	var clock atomic.Int64
+	start := time.Date(2026, time.December, 5, 9, 0, 0, 0, time.UTC)
+	clock.Store(start.UnixNano())
+
+	type timerRequest struct {
+		wait time.Duration
+		ch   chan time.Time
+	}
+	requests := make(chan timerRequest, 8)
+
+	started := make(chan int, 8)
+	var runs atomic.Int32
+	b := New(Options{
+		Source: source,
+		Store:  store,
+		Logger: testLogger(),
+		Jobs: []Job{{
+			Name:     "test-job",
+			Interval: time.Minute,
+			Run: func(context.Context) error {
+				n := int(runs.Add(1))
+				if n == 1 && listCalls.Load() == 0 {
+					t.Error("startup job ran before the first catch-up")
+				}
+				started <- n
+				return nil
+			},
+		}},
+	})
+	b.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	b.newTimer = func(wait time.Duration) (<-chan time.Time, func()) {
+		ch := make(chan time.Time, 1)
+		requests <- timerRequest{wait: wait, ch: ch}
+		return ch, func() {}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitForValue(t, started, "startup job run")
+	if listCalls.Load() != 1 {
+		t.Fatalf("ListEvents calls at startup job = %d, want 1", listCalls.Load())
+	}
+
+	request := waitForValue(t, requests, "job timer request")
+	if request.wait != time.Minute {
+		t.Fatalf("first job wait = %v, want 1m", request.wait)
+	}
+	clock.Store(start.Add(2 * time.Minute).UnixNano())
+	request.ch <- start.Add(2 * time.Minute)
+	waitForValue(t, started, "scheduled job run")
+	if listCalls.Load() != 1 {
+		t.Fatalf("job run triggered a catch-up: ListEvents calls = %d", listCalls.Load())
+	}
+}
+
+func TestRunRunsJobsInWorkerWithoutOverlappingCatchUp(t *testing.T) {
+	var listCalls atomic.Int32
+	secondCatchUp := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	source := &fakeSource{fn: func(listCall) (opc.EventsPage, error) {
+		switch listCalls.Add(1) {
+		case 2:
+			close(secondCatchUp)
+			<-releaseSecond
+		}
+		return opc.EventsPage{NextSyncToken: "t2"}, nil
+	}}
+	store := &fakeStore{cursor: "start"}
+
+	jobStarted := make(chan struct{})
+	releaseJob := make(chan struct{})
+	b := New(Options{
+		Source: source,
+		Store:  store,
+		Logger: testLogger(),
+		Jobs: []Job{{
+			Name:     "blocking-job",
+			Interval: time.Hour,
+			Run: func(context.Context) error {
+				close(jobStarted)
+				<-releaseJob
+				return nil
+			},
+		}},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitForSignal(t, jobStarted, "startup job")
+	b.kickWorker()
+
+	select {
+	case <-secondCatchUp:
+		t.Fatal("catch-up ran while the startup job was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if listCalls.Load() != 1 {
+		t.Fatalf("ListEvents calls during job = %d, want 1", listCalls.Load())
+	}
+
+	close(releaseJob)
+	waitForSignal(t, secondCatchUp, "kicked catch-up")
+	close(releaseSecond)
+}
+
+func TestRunLogsJobErrorsAndKeepsRunning(t *testing.T) {
+	var listCalls atomic.Int32
+	source := &fakeSource{fn: func(listCall) (opc.EventsPage, error) {
+		listCalls.Add(1)
+		return opc.EventsPage{NextSyncToken: "t1"}, nil
+	}}
+	store := &fakeStore{cursor: "start"}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	var runs atomic.Int32
+	secondRun := make(chan struct{})
+	b := New(Options{
+		Source: source,
+		Store:  store,
+		Logger: logger,
+		Jobs: []Job{{
+			Name:     "failing-job",
+			Interval: 10 * time.Millisecond,
+			Run: func(context.Context) error {
+				if runs.Add(1) == 2 {
+					close(secondRun)
+				}
+				return errors.New("job failed")
+			},
+		}},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.Run(ctx)
+	}()
+	waitForSignal(t, secondRun, "second failing job run")
+	cancel()
+	<-done
+
+	if !strings.Contains(buf.String(), "periodic job failed") {
+		t.Fatalf("job error was not logged at error level:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "job=failing-job") {
+		t.Fatalf("job error log does not name the job:\n%s", buf.String())
+	}
+}
+
+func waitForSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func waitForValue[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
 	}
 }
 
@@ -438,7 +787,7 @@ func TestCatchUpRecoversFromExpiredCursor(t *testing.T) {
 	b := New(Options{Source: source, Store: store, Logger: testLogger()})
 
 	processed := 0
-	b.process = func(opc.Event) error {
+	b.process = func(context.Context, opc.Event) error {
 		processed++
 		return nil
 	}

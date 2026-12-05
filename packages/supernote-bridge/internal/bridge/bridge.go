@@ -41,6 +41,19 @@ type CursorStore interface {
 	SetCursor(ctx context.Context, cursor string) error
 }
 
+// FileHandler processes one notebook file after OPC reports that processing
+// completed.
+type FileHandler interface {
+	HandleFile(ctx context.Context, fileID, filePath string) error
+}
+
+// Job is periodic work run by the bridge's single worker.
+type Job struct {
+	Name     string
+	Interval time.Duration
+	Run      func(ctx context.Context) error
+}
+
 // Options configures a Bridge.
 type Options struct {
 	Source            EventSource
@@ -48,6 +61,8 @@ type Options struct {
 	WebhookSecret     []byte
 	Notebooks         []string
 	ReconcileInterval time.Duration
+	Handler           FileHandler
+	Jobs              []Job
 	Logger            *slog.Logger
 }
 
@@ -58,9 +73,13 @@ type Bridge struct {
 	secret    []byte
 	allowed   map[string]struct{}
 	reconcile time.Duration
+	handler   FileHandler
+	jobs      []Job
 	log       *slog.Logger
 	kick      chan struct{}
-	process   func(opc.Event) error
+	process   func(context.Context, opc.Event) error
+	now       func() time.Time
+	newTimer  func(time.Duration) (<-chan time.Time, func())
 }
 
 // New creates a Bridge.
@@ -79,8 +98,15 @@ func New(opts Options) *Bridge {
 		secret:    opts.WebhookSecret,
 		allowed:   allowed,
 		reconcile: opts.ReconcileInterval,
+		handler:   opts.Handler,
+		jobs:      append([]Job(nil), opts.Jobs...),
 		log:       logger,
 		kick:      make(chan struct{}, 1),
+		now:       time.Now,
+		newTimer: func(wait time.Duration) (<-chan time.Time, func()) {
+			timer := time.NewTimer(wait)
+			return timer.C, func() { timer.Stop() }
+		},
 	}
 	b.process = b.Process
 	return b
@@ -153,8 +179,10 @@ func (b *Bridge) kickWorker() {
 	}
 }
 
-// Run catches up at startup, then on each kick and reconcile tick. It stops
-// between pages when ctx is cancelled so the current page can finish.
+// Run catches up at startup, then on each kick and reconcile tick, and runs
+// periodic jobs on their own intervals. Everything runs in this one goroutine,
+// so a job never overlaps catch-up. It stops between pages when ctx is
+// cancelled so the current page can finish.
 func (b *Bridge) Run(ctx context.Context) {
 	var tick <-chan time.Time
 	if b.reconcile > 0 {
@@ -164,18 +192,97 @@ func (b *Bridge) Run(ctx context.Context) {
 	}
 
 	b.runCatchUp(ctx)
+	jobs := b.startJobs(ctx)
 	for {
 		if ctx.Err() != nil {
 			return
 		}
+
+		var jobTimer <-chan time.Time
+		stopJobTimer := func() {}
+		if next, ok := nextJobTime(jobs); ok {
+			wait := next.Sub(b.now())
+			if wait < 0 {
+				wait = 0
+			}
+			jobTimer, stopJobTimer = b.newTimer(wait)
+		}
+
 		select {
 		case <-ctx.Done():
+			stopJobTimer()
 			return
 		case <-b.kick:
+			stopJobTimer()
 			b.runCatchUp(ctx)
 		case <-tick:
+			stopJobTimer()
 			b.runCatchUp(ctx)
+		case <-jobTimer:
+			stopJobTimer()
+			b.runDueJobs(ctx, jobs)
 		}
+	}
+}
+
+type scheduledJob struct {
+	job  Job
+	next time.Time
+}
+
+// startJobs runs each accepted job once after the first catch-up and schedules
+// its first interval.
+func (b *Bridge) startJobs(ctx context.Context) []scheduledJob {
+	jobs := make([]scheduledJob, 0, len(b.jobs))
+	for _, job := range b.jobs {
+		if job.Run == nil || job.Interval <= 0 {
+			b.log.Warn("skipping periodic job with no run function or a non-positive interval",
+				"job", job.Name, "interval", job.Interval)
+			continue
+		}
+		if ctx.Err() != nil {
+			return jobs
+		}
+		b.runJob(ctx, job)
+		jobs = append(jobs, scheduledJob{job: job, next: b.now().Add(job.Interval)})
+	}
+	return jobs
+}
+
+func nextJobTime(jobs []scheduledJob) (time.Time, bool) {
+	if len(jobs) == 0 {
+		return time.Time{}, false
+	}
+	next := jobs[0].next
+	for _, job := range jobs[1:] {
+		if job.next.Before(next) {
+			next = job.next
+		}
+	}
+	return next, true
+}
+
+func (b *Bridge) runDueJobs(ctx context.Context, jobs []scheduledJob) {
+	now := b.now()
+	for i := range jobs {
+		if jobs[i].next.After(now) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		b.runJob(ctx, jobs[i].job)
+		jobs[i].next = b.now().Add(jobs[i].job.Interval)
+	}
+}
+
+func (b *Bridge) runJob(ctx context.Context, job Job) {
+	if err := job.Run(ctx); err != nil {
+		if ctx.Err() != nil {
+			b.log.Debug("periodic job stopped during shutdown", "job", job.Name, "error", err)
+			return
+		}
+		b.log.Error("periodic job failed", "job", job.Name, "error", err)
 	}
 }
 
@@ -189,7 +296,7 @@ func (b *Bridge) catchUp(ctx context.Context) error {
 	return b.catchUpWith(ctx, b.process)
 }
 
-func (b *Bridge) catchUpWith(ctx context.Context, process func(opc.Event) error) error {
+func (b *Bridge) catchUpWith(ctx context.Context, process func(context.Context, opc.Event) error) error {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -220,7 +327,7 @@ func (b *Bridge) catchUpWith(ctx context.Context, process func(opc.Event) error)
 		}
 
 		for _, event := range page.Events {
-			if err := process(event); err != nil {
+			if err := process(ctx, event); err != nil {
 				return fmt.Errorf("process event %s: %w", event.Seq, err)
 			}
 		}
@@ -267,8 +374,10 @@ func (b *Bridge) fastForward(ctx context.Context) error {
 	}
 }
 
-// Process handles one new event. This skeleton only logs it.
-func (b *Bridge) Process(event opc.Event) error {
+// Process handles one new event. A completed page-processing event for an
+// allowlisted notebook is handed to the configured FileHandler; everything
+// else is logged only.
+func (b *Bridge) Process(ctx context.Context, event opc.Event) error {
 	filePath := payloadFilePath(event.Payload)
 	if filePath != "" && !b.notebookAllowed(filePath) {
 		b.log.Debug("skipping event for notebook outside allowlist",
@@ -276,11 +385,28 @@ func (b *Bridge) Process(event opc.Event) error {
 		return nil
 	}
 
+	fileID := payloadFileID(event.Payload)
 	attrs := []any{"event_type", event.EventType, "seq", event.Seq}
 	if filePath != "" {
 		attrs = append(attrs, "file_path", filePath)
 	}
+	if fileID != "" {
+		attrs = append(attrs, "file_id", fileID)
+	}
 	b.log.Info("processing notebook event", attrs...)
+
+	if b.handler == nil ||
+		event.EventType != "note.processing_completed" ||
+		fileID == "" ||
+		filePath == "" {
+		return nil
+	}
+	if err := b.handler.HandleFile(ctx, fileID, filePath); err != nil {
+		b.log.Error("notebook file handler failed",
+			"event_type", event.EventType, "seq", event.Seq,
+			"file_path", filePath, "file_id", fileID, "error", err)
+		return fmt.Errorf("handle file %s: %w", fileID, err)
+	}
 	return nil
 }
 
@@ -304,4 +430,21 @@ func payloadFilePath(payload json.RawMessage) string {
 		return fields.FilePath
 	}
 	return fields.FilePathCamel
+}
+
+func payloadFileID(payload json.RawMessage) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	var fields struct {
+		FileID      string `json:"file_id"`
+		FileIDCamel string `json:"fileId"`
+	}
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return ""
+	}
+	if fields.FileID != "" {
+		return fields.FileID
+	}
+	return fields.FileIDCamel
 }

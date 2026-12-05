@@ -4,30 +4,70 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/bridge"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/caldav"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/config"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/llm"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/opc"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/pipeline"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/state"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/tasksync"
 )
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
-	if err := run(logger); err != nil {
-		logger.Error("supernote-bridge failed", "error", err)
-		os.Exit(1)
+	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr, os.Getenv, logger))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, logger *slog.Logger) int {
+	command := "serve"
+	if len(args) > 0 {
+		command = args[0]
+		for _, arg := range args[1:] {
+			if arg == "-h" || arg == "--help" || arg == "help" {
+				printCommandHelp(stdout, command)
+				return 0
+			}
+		}
+	}
+
+	switch command {
+	case "serve":
+		return runServe(ctx, getenv, logger)
+	case "init":
+		return runInit(ctx, stdout, getenv, logger)
+	case "doctor":
+		return runDoctor(ctx, stdout, getenv, logger)
+	case "help", "-h", "--help":
+		printUsage(stdout)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "supernote-bridge: unknown command %q\n\n", command)
+		printUsage(stderr)
+		return 2
 	}
 }
 
-func run(logger *slog.Logger) error {
-	cfg, err := config.Load(os.Getenv)
+func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
+	if err := serve(ctx, getenv, logger); err != nil {
+		logger.Error("supernote-bridge failed", "error", err)
+		return 1
+	}
+	return 0
+}
+
+func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
+	cfg, err := config.Load(getenv)
 	if err != nil {
 		return err
 	}
@@ -38,6 +78,15 @@ func run(logger *slog.Logger) error {
 		"dry_run", cfg.DryRun,
 		"reconcile_interval", cfg.ReconcileInterval,
 		"notebooks", cfg.Notebooks,
+		"inference", cfg.LLM.Enabled(),
+		"caldav", cfg.CalDAV.Enabled(),
+		"task_sync", cfg.CalDAV.Enabled() && cfg.TaskSyncInterval > 0,
+		"task_sync_interval", cfg.TaskSyncInterval,
+		"calendar", cfg.CalendarName,
+		"task_list", cfg.TaskListName,
+		"timezone", cfg.Timezone,
+		"min_confidence", cfg.MinConfidence,
+		"outbox", cfg.OutboxDir+"/"+cfg.OutboxFileName,
 	)
 
 	store, err := state.Open(cfg.StateDir)
@@ -50,13 +99,91 @@ func run(logger *slog.Logger) error {
 		}
 	}()
 
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	source := opc.NewClient(cfg.OPC.MCPURL, cfg.OPC.APIKey, &http.Client{Timeout: 30 * time.Second})
+
+	var caldavClient *caldav.Client
+	var calendarCol, taskListCol caldav.Collection
+	if cfg.CalDAV.Enabled() {
+		caldavClient = caldav.NewClient(cfg.CalDAV.URL, cfg.CalDAV.User, cfg.CalDAV.Password, &http.Client{Timeout: 30 * time.Second})
+		calendarCol, err = caldavClient.EnsureCollection(ctx, cfg.CalendarName, []string{"VEVENT"})
+		if err != nil {
+			return fmt.Errorf("ensure Fastmail calendar %q: %w", cfg.CalendarName, err)
+		}
+		taskListCol, err = caldavClient.EnsureCollection(ctx, cfg.TaskListName, []string{"VTODO"})
+		if err != nil {
+			return fmt.Errorf("ensure Fastmail task list %q: %w", cfg.TaskListName, err)
+		}
+		logger.Info("Fastmail collections ready",
+			"calendar", calendarCol.Name, "calendar_href", calendarCol.Href,
+			"task_list", taskListCol.Name, "task_list_href", taskListCol.Href)
+	}
+
+	var fileHandler bridge.FileHandler
+	if cfg.LLM.Enabled() {
+		llmClient := llm.NewClient(cfg.LLM.BaseURL, cfg.LLM.Model, cfg.LLM.APIKey,
+			llm.Mode(cfg.LLM.StructuredOutput), &http.Client{Timeout: 120 * time.Second})
+		var calendarAPI pipeline.Calendar
+		if cfg.CalDAV.Enabled() {
+			calendarAPI = pipeline.NewCalendar(caldavClient, calendarCol)
+		}
+		fileHandler = pipeline.New(pipeline.Options{
+			OPC:           source,
+			LLM:           llmClient,
+			Calendar:      calendarAPI,
+			Store:         store,
+			Loc:           cfg.Loc,
+			DryRun:        cfg.DryRun,
+			MinConfidence: cfg.MinConfidence,
+			Outbox:        pipeline.Outbox{Dir: cfg.OutboxDir, FileName: cfg.OutboxFileName},
+			Now:           time.Now,
+			Logger:        logger,
+		})
+	} else {
+		logger.Warn("page inference is disabled because SUPERNOTE_BRIDGE_LLM_BASE_URL is not set")
+	}
+
+	var jobs []bridge.Job
+	if cfg.CalDAV.Enabled() && cfg.TaskSyncInterval > 0 {
+		syncer := tasksync.New(tasksync.Options{
+			OPC:    source,
+			List:   tasksync.NewTaskList(caldavClient, taskListCol),
+			Store:  store,
+			DryRun: cfg.DryRun,
+			Loc:    cfg.Loc,
+			Now:    time.Now,
+			Logger: logger,
+		})
+		jobs = append(jobs, bridge.Job{
+			Name:     "task-sync",
+			Interval: cfg.TaskSyncInterval,
+			Run: func(ctx context.Context) error {
+				result, err := syncer.Run(ctx)
+				if err != nil {
+					return err
+				}
+				logger.Info("task sync completed",
+					"created_remote", result.CreatedRemote,
+					"updated_remote", result.UpdatedRemote,
+					"deleted_remote", result.DeletedRemote,
+					"completed_local", result.CompletedLocal,
+					"reopened_local", result.ReopenedLocal,
+					"skipped", result.Skipped)
+				return nil
+			},
+		})
+	}
+
 	b := bridge.New(bridge.Options{
 		Source:            source,
 		Store:             store,
 		WebhookSecret:     cfg.WebhookSecret,
 		Notebooks:         cfg.Notebooks,
 		ReconcileInterval: cfg.ReconcileInterval,
+		Handler:           fileHandler,
+		Jobs:              jobs,
 		Logger:            logger,
 	})
 
@@ -65,9 +192,6 @@ func run(logger *slog.Logger) error {
 		Handler:           b.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	workerCtx, stopWorker := context.WithCancel(context.Background())
 	defer stopWorker()
