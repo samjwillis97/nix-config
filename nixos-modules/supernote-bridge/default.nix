@@ -10,8 +10,10 @@
 # Open Private Cloud (nixos-modules/supernote-opc) POSTs a signed webhook when
 # a notebook page has been processed. The bridge receives that webhook and
 # catches up the server's event log over its loopback MCP port from a saved
-# cursor. It is a skeleton today: it logs what it sees and writes nothing back
-# to OPC or Fastmail.
+# cursor. For each completed notebook it runs page inference, writes extracted
+# tasks to OPC, writes extracted events to a Fastmail CalDAV calendar, and
+# optionally mirrors task completion with a Fastmail VTODO list. In dry-run
+# mode it records proposals in an outbox notebook instead of writing changes.
 #
 # The webhook crosses from the OPC container to the host. The container reaches
 # the host through Podman's bridge gateway (normally 10.88.0.1), so the server
@@ -44,14 +46,15 @@ let
       "/run/secrets/${opcWebhookSecretName}";
 
   llmEnabled = cfg.llm.baseUrl != null;
+  caldavEnabled = cfg.caldav.user != null;
 in
 {
   options.my.supernoteBridge = {
     enable = lib.mkEnableOption ''
       the Supernote Open Private Cloud event bridge. It receives OPC's signed
       webhook, catches up the event log over OPC's MCP port from a saved
-      cursor, and logs what it finds; the current skeleton writes nothing back
-      to OPC or Fastmail
+      cursor, runs page inference, writes tasks to OPC and events to Fastmail,
+      and optionally syncs task completion with a Fastmail VTODO list
     '';
 
     package = lib.mkOption {
@@ -134,6 +137,67 @@ in
       '';
     };
 
+    caldav = {
+      url = lib.mkOption {
+        type = lib.types.str;
+        default = "https://caldav.fastmail.com";
+        description = "CalDAV base URL. Fastmail's endpoint is the default.";
+      };
+
+      user = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          Fastmail login email used for CalDAV. Null disables CalDAV, events,
+          and task sync; the bridge then only writes tasks to OPC and logs
+          notebook events.
+        '';
+      };
+    };
+
+    calendarName = lib.mkOption {
+      type = lib.types.str;
+      default = "Supernote";
+      description = "Display name of the Fastmail calendar that receives extracted events.";
+    };
+
+    taskListName = lib.mkOption {
+      type = lib.types.str;
+      default = "Supernote Tasks";
+      description = "Display name of the Fastmail VTODO list used for task sync.";
+    };
+
+    timezone = lib.mkOption {
+      type = lib.types.str;
+      default = "Australia/Sydney";
+      description = "IANA time zone used to interpret dates written on notebook pages.";
+    };
+
+    minConfidence = lib.mkOption {
+      type = lib.types.float;
+      default = 0.7;
+      description = "Lowest model confidence, in (0, 1], accepted for a task or event.";
+    };
+
+    taskSyncInterval = lib.mkOption {
+      type = lib.types.str;
+      default = "2m";
+      description = ''
+        Go duration between Fastmail task-list syncs (for example "2m" or
+        "15m"). "0" disables task sync. Fastmail cannot push task changes, so
+        the list is polled.
+      '';
+    };
+
+    outbox = lib.mkOption {
+      type = lib.types.str;
+      default = "/NOTE/Supernote Bridge.note";
+      description = ''
+        Absolute OPC path of the notebook that receives dry-run proposals.
+        The directory must already exist in OPC.
+      '';
+    };
+
     secrets = {
       opcApiKey = lib.mkOption {
         type = lib.types.str;
@@ -151,6 +215,16 @@ in
         description = ''
           Name of the SOPS secret containing the LLM provider API key. It is
           declared only when llm.baseUrl is set.
+        '';
+      };
+
+      caldavPassword = lib.mkOption {
+        type = lib.types.str;
+        default = "supernote-bridge/caldav-password";
+        description = ''
+          Name of the SOPS secret containing the Fastmail app password. Create
+          an app password limited to Mail, Contacts & Calendars. It is declared
+          and loaded only when caldav.user is set.
         '';
       };
     };
@@ -217,6 +291,19 @@ in
           assertion = !llmEnabled || cfg.llm.model != null;
           message = "my.supernoteBridge.llm.model must be set when my.supernoteBridge.llm.baseUrl is set.";
         }
+        {
+          assertion = !caldavEnabled || builtins.hasAttr cfg.secrets.caldavPassword config.sops.secrets;
+          message =
+            "my.supernoteBridge.secrets.caldavPassword must reference a declared sops.secrets entry when"
+            + " my.supernoteBridge.caldav.user is set. The key \"${cfg.secrets.caldavPassword}\" is not"
+            + " declared: add it to secrets/supernote-bridge/secrets.yaml (nix develop -c sops"
+            + " secrets/supernote-bridge/secrets.yaml) and import secretModules.supernote-bridge"
+            + " in the host.";
+        }
+        {
+          assertion = cfg.minConfidence > 0 && cfg.minConfidence <= 1;
+          message = "my.supernoteBridge.minConfidence must be in (0, 1].";
+        }
       ];
 
       networking.firewall.interfaces = lib.mkIf (cfg.firewallInterface != null) {
@@ -244,9 +331,20 @@ in
           SUPERNOTE_BRIDGE_WEBHOOK_SECRET_FILE = "%d/webhook-secret";
           SUPERNOTE_BRIDGE_NOTEBOOKS = lib.concatStringsSep "," cfg.notebooks;
           SUPERNOTE_BRIDGE_DRY_RUN = lib.boolToString cfg.dryRun;
+          SUPERNOTE_BRIDGE_CALDAV_URL = cfg.caldav.url;
+          SUPERNOTE_BRIDGE_CALENDAR_NAME = cfg.calendarName;
+          SUPERNOTE_BRIDGE_TASK_LIST_NAME = cfg.taskListName;
+          SUPERNOTE_BRIDGE_TIMEZONE = cfg.timezone;
+          SUPERNOTE_BRIDGE_MIN_CONFIDENCE = builtins.toJSON cfg.minConfidence;
+          SUPERNOTE_BRIDGE_TASK_SYNC_INTERVAL = cfg.taskSyncInterval;
+          SUPERNOTE_BRIDGE_OUTBOX = cfg.outbox;
         }
         // lib.optionalAttrs (cfg.reconcileInterval != null) {
           SUPERNOTE_BRIDGE_RECONCILE_INTERVAL = cfg.reconcileInterval;
+        }
+        // lib.optionalAttrs caldavEnabled {
+          SUPERNOTE_BRIDGE_CALDAV_USER = cfg.caldav.user;
+          SUPERNOTE_BRIDGE_CALDAV_PASSWORD_FILE = "%d/caldav-password";
         }
         // lib.optionalAttrs llmEnabled {
           SUPERNOTE_BRIDGE_LLM_BASE_URL = cfg.llm.baseUrl;
@@ -270,6 +368,9 @@ in
           ]
           ++ lib.optionals llmEnabled [
             "llm-api-key:${secretPath cfg.secrets.llmApiKey}"
+          ]
+          ++ lib.optionals caldavEnabled [
+            "caldav-password:${secretPath cfg.secrets.caldavPassword}"
           ];
 
           NoNewPrivileges = true;

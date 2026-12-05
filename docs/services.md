@@ -328,10 +328,21 @@ The bridge module is
 [`nixos-modules/supernote-bridge/default.nix`](../nixos-modules/supernote-bridge/default.nix).
 It runs the Go `supernote-bridge` service from
 [`packages/supernote-bridge`](../packages/supernote-bridge), which receives
-Open Private Cloud's webhook, catches up the server's event log from a saved
-cursor, and logs what it sees. It is a skeleton today: it writes nothing to OPC
-or Fastmail yet, and `dryRun` defaults to `true`. Treat its output as a way to
-check the event stream, not as an automation that changes notes or sends mail.
+Open Private Cloud's signed webhook and catches up the server's event log from
+a saved cursor. For each `note.processing_completed` event in an allowlisted
+notebook it reads the page transcript through OPC's MCP tools and asks the
+configured LLM to extract tasks and events one page at a time. Tasks are
+written back to Supernote To-Do through OPC; events are written to a Fastmail
+CalDAV calendar. A periodic job mirrors completion state between OPC tasks and
+a Fastmail VTODO list in both directions.
+
+`dryRun` defaults to `true`. In that mode inference still runs and the proposed
+items are appended to an outbox notebook
+(`outbox`, default `/NOTE/Supernote Bridge.note`) instead of changing OPC or
+Fastmail. Live writes start only when a host sets `dryRun = false`. When
+`llm.baseUrl` is unset, inference is disabled and the bridge logs completed
+notebooks only. When `caldav.user` is null, CalDAV is disabled: tasks still go
+to OPC, but events and task sync are skipped.
 
 The webhook crosses from the OPC Podman container to the host. The server binds
 `listenAddress`:`port` (default `0.0.0.0:18090`) and the module opens that TCP
@@ -341,33 +352,43 @@ Podman's bridge interface may not exist yet when the unit starts, and binding
 its address directly would fail the first start. Do not replace the firewall
 restriction with a LAN-wide rule. If Podman's bridge has another name, set
 `firewallInterface`; `null` leaves the port closed when another rule already
-permits the traffic.
+permits the traffic. The `supernote-bridge-opc` VM check exercises the real
+container-to-host webhook path.
 
-The module also passes OPC's MCP endpoint (`opcMcpUrl`, default
-`http://127.0.0.1:18081/mcp`), the tracked notebooks (`notebooks`, default
-`[ "DAILY.note" ]`), and an optional `reconcileInterval` Go duration to the
-service. When `llm.baseUrl` is set it passes the provider URL, model,
-structured-output mode, and API key as well. The service keeps its cursor in
-`/var/lib/supernote-bridge`, a systemd `StateDirectory`; deleting that
-directory makes the next start catch up from the beginning of the retained
-event log.
+The module passes OPC's MCP endpoint (`opcMcpUrl`, default
+`http://127.0.0.1:18081/mcp`) and the tracked notebooks (`notebooks`, default
+`[ "DAILY.note" ]`). Other options are `caldav.url` (default
+`https://caldav.fastmail.com`), `caldav.user`, `calendarName` (default
+`Supernote`), `taskListName` (default `Supernote Tasks`), `timezone` (default
+`Australia/Sydney`), `minConfidence` (default `0.7`, must be in `(0, 1]`),
+`taskSyncInterval` (default `2m`; `0` disables polling), the `outbox` path, and
+the optional `reconcileInterval` catch-up interval.
+
+### Fastmail setup
+
+CalDAV requires a Fastmail plan that includes calendars. In Fastmail, create an
+app password limited to **Mail, Contacts & Calendars**; do not use the account
+password. Fastmail does not expose CalDAV tasks in its web interface, so the
+task list is normally viewed in Apple Reminders (add Fastmail as a CalDAV
+account), Thunderbird, or another CalDAV client. The bridge creates the
+`calendarName` and `taskListName` collections when they do not exist.
 
 ### Bridge secrets and setup
 
-The bridge needs three values, all encrypted with SOPS:
+The bridge can use four SOPS values. Add them with `nix develop -c sops`; do not
+create or commit a plaintext YAML file:
 
 - `supernote-opc/webhook-secret` in `secrets/supernote-opc/secrets.yaml`,
   shared with OPC. Generate it once with `openssl rand -hex 32` and use the
   same value in `my.supernoteOpc.webhooks.secret` (the default name).
 - `supernote-bridge/opc-api-key` in `secrets/supernote-bridge/secrets.yaml`.
   Create the key in the OPC web UI under Settings, Access & API Keys; the
-  bridge uses it to read the event log over MCP.
+  bridge uses it for the event log and the task/file tools.
+- `supernote-bridge/caldav-password` in the same file, only when
+  `my.supernoteBridge.caldav.user` is set. Use the Fastmail app password.
 - `supernote-bridge/llm-api-key` in the same file, only when
   `my.supernoteBridge.llm.baseUrl` is set. Use the key for the chosen model
   provider.
-
-Add the values with `nix develop -c sops`; do not create or commit a plaintext
-YAML file:
 
 ```sh
 nix develop -c sops secrets/supernote-opc/secrets.yaml
@@ -378,8 +399,9 @@ The new group's creation rule in `.sops.yaml` encrypts to the same recipients
 as `secrets/supernote-opc` (`sam`, `sam-wsl-personal`, and `teeny`). The
 `supernote-opc/webhook-secret` declaration belongs to the OPC secret module;
 the bridge's default `webhookSecretFile` points at that generated path and the
-module asserts it is declared. The bridge's own two keys are declared by
-[`secrets/supernote-bridge/default.nix`](../secrets/supernote-bridge/default.nix).
+module asserts it is declared. The bridge's own keys are declared by
+[`secrets/supernote-bridge/default.nix`](../secrets/supernote-bridge/default.nix);
+the CalDAV key is declared only while `caldav.user` is set.
 
 Import the bridge's secret module in the host, then enable both sides. The OPC
 webhook options are described in
@@ -397,8 +419,15 @@ webhook options are described in
 
   my.supernoteBridge = {
     enable = true;
-    # dryRun defaults to true; the skeleton only logs until it is turned off.
+    # dryRun defaults to true; review the outbox before turning it off.
     notebooks = [ "DAILY.note" ];
+    caldav.user = "you@fastmail.com";
+    calendarName = "Supernote";
+    taskListName = "Supernote Tasks";
+    timezone = "Australia/Sydney";
+    minConfidence = 0.7;
+    taskSyncInterval = "2m";
+    outbox = "/NOTE/Supernote Bridge.note";
     llm = {
       # Example only: any OpenAI-compatible endpoint works.
       baseUrl = "https://openrouter.ai/api/v1";
@@ -409,12 +438,58 @@ webhook options are described in
 }
 ```
 
-The `llm` block is optional; `baseUrl` requires `model`, and the LLM key is
-declared only when the block is present. OpenRouter is an example, not a
-requirement: set `baseUrl`, `model`, and the provider key that matches them.
-The provider URL and model are ordinary configuration; the API key is loaded as
-a systemd credential from the SOPS runtime file and does not enter the Nix
-store.
+Both the `caldav` and `llm` blocks are optional. `caldav.user` requires the
+CalDAV app password secret; `llm.baseUrl` requires `llm.model`. OpenRouter is an
+example, not a requirement. Provider URLs, model names, dates, and paths are
+ordinary configuration; API keys are loaded as systemd credentials from the
+SOPS runtime files and do not enter the Nix store.
+
+### Initialising and checking
+
+The service does not create Fastmail collections until it starts, and a typo in
+the account or app password otherwise shows up as a failed unit. Run the
+`init` and `doctor` subcommands first. They read the same environment as the
+unit, including `%d` credential paths, so run them as a transient systemd unit
+with the unit's environment and credentials copied from the SOPS runtime files.
+Run this while the service is running, so any credential path that
+`systemctl show` has already expanded still exists:
+
+```sh
+bridge=$(nix build --no-link --print-out-paths .#supernote-bridge)/bin/supernote-bridge
+
+sudo systemd-run --wait --pipe --collect \
+  --property=Environment="$(systemctl show supernote-bridge.service -p Environment --value)" \
+  --property=LoadCredential=opc-api-key:/run/secrets/supernote-bridge/opc-api-key \
+  --property=LoadCredential=webhook-secret:/run/secrets/supernote-opc/webhook-secret \
+  --property=LoadCredential=caldav-password:/run/secrets/supernote-bridge/caldav-password \
+  "$bridge" init
+```
+
+`init` ensures both collections exist and prints their names and hrefs.
+`doctor` runs live checks against OPC MCP, CalDAV discovery, the event calendar,
+the task list, and the LLM. Each step prints one `PASS name: detail` or
+`FAIL name: detail` line and the command exits non-zero if any step fails. Use
+the same `systemd-run` invocation with `doctor` instead of `init`, adding
+`--property=LoadCredential=llm-api-key:/run/secrets/supernote-bridge/llm-api-key`
+when the LLM is configured. Include only credentials the host actually loads; a
+missing `LoadCredential` source makes the transient unit fail before the
+command runs. A feature that is not configured reports `FAIL`, so `doctor` is a
+full-setup check rather than a partial one.
+
+The calendar check creates a `VEVENT` with a random UID, reads it back with a
+CalDAV `REPORT`, updates it with `If-Match`, and deletes it. The task-list check
+does the same with a `VTODO`. Every test object's title starts with
+`supernote-bridge doctor`, and cleanup runs even when a later step fails.
+
+### Dry-run to live
+
+Leave `dryRun = true` for the first deployment, run `init` and `doctor`, then
+let the bridge process notebooks for about a week. Review the outbox notebook
+for missed, duplicated, or wrongly interpreted items and tune
+`minConfidence`, the notebook allowlist, and the inference prompt/provider as
+needed. When the proposals look right, set `dryRun = false` and deploy again.
+From then on the bridge writes tasks and events, and the task sync mirrors
+completion state. The outbox is not written in live mode.
 
 ### Checking the bridge
 
@@ -425,20 +500,34 @@ journalctl -u supernote-bridge.service -f
 
 A healthy unit starts after `supernote-opc.service`; the relationship is a soft
 `Wants`/`After`, so a failed OPC unit does not stop the bridge from starting.
-The journal shows the received webhook and the event-log catch-up. The webhook
-URL in `my.supernoteOpc.webhooks.url` must be the Podman gateway address,
-normally `10.88.0.1`, on the bridge's port; confirm the gateway on the host
-before relying on it (`podman network inspect podman`). The firewall rule opens
-the port only on `firewallInterface`. The container-to-host delivery has not
-been exercised end to end yet: confirm the gateway address and a real
-page-processed delivery with the first deployment. If no webhook arrives, check
-the OPC webhook configuration and the container-to-host route before changing
-the bridge.
+The startup log names the enabled features and the Fastmail collections, and
+the journal shows webhooks, catch-up pages, inference actions, and task-sync
+counts. The webhook URL in `my.supernoteOpc.webhooks.url` must be the Podman
+gateway address, normally `10.88.0.1`, on the bridge's port; confirm the gateway
+on the host before relying on it (`podman network inspect podman`). The
+firewall rule opens the port only on `firewallInterface`. If no webhook
+arrives, check the OPC webhook configuration and the container-to-host route
+before changing the bridge.
 
-The bridge keeps its cursor in `/var/lib/supernote-bridge`. The directory is
-owned by the service's dynamic user and is not backed up; deleting it makes the
-bridge catch up from the start of OPC's retained event log. Nothing else in the
-service is stateful today.
+The service keeps its cursor, page hashes, extracted items, and OPC/CalDAV
+mappings in `/var/lib/supernote-bridge`, a systemd `StateDirectory`. The
+directory is owned by the service's dynamic user and is not backed up. Deleting
+it makes the next start catch up from the beginning of OPC's retained event log
+and loses the deduplication mappings, so tasks and events can be created again.
+Do not delete it to "reset" the bridge without expecting duplicates.
+
+### Known limitations
+
+- The task sync mirrors completion state only. A title edited in Reminders or
+  another CalDAV client is overwritten from OPC on the next sync; due dates,
+  details, and links are not edited from the CalDAV side either.
+- Reminders or tasks created by hand in the Fastmail task list have no OPC
+  mapping and are ignored.
+- Fastmail cannot push CalDAV changes, so the task list is polled every
+  `taskSyncInterval`. A completion made in Reminders can take that long to
+  reach OPC, and vice versa.
+- Fastmail has no web interface for CalDAV tasks; use a CalDAV client to view
+  the `taskListName` list.
 
 ## Ingress and Cloudflare Tunnel boundaries
 
