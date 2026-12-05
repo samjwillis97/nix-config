@@ -222,6 +222,7 @@
         {
           packages = {
             f = pkgs.callPackage ./packages/f { };
+            supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
@@ -242,6 +243,7 @@
           };
 
           checks = {
+            supernote-bridge = config.packages.supernote-bridge;
             httpcraft = config.packages.httpcraft.tests.smoke;
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
