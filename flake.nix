@@ -254,10 +254,7 @@
             buildkite-agents = import ./nixos-modules/buildkite/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
-            supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix {
-              inherit pkgs;
-              sopsModule = inputs.sops-nix.nixosModules.sops;
-            };
+            supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
             supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix { inherit pkgs; };
           };
 

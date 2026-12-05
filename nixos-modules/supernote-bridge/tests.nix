@@ -1,6 +1,5 @@
 {
   pkgs,
-  sopsModule,
 }:
 
 # End-to-end check for the Supernote OPC webhook bridge.
@@ -15,41 +14,28 @@ let
   webhookSecret = "test-webhook-secret";
   opcApiKey = "test-opc-api-key";
 
-  # A throwaway age key and SOPS file for the test VM. The plaintext values are
-  # fixed so the test script can sign webhooks with the same secret the bridge
-  # loads through LoadCredential.
-  testSecrets =
-    pkgs.runCommand "supernote-bridge-test-secrets"
-      {
-        nativeBuildInputs = [
-          pkgs.age
-          pkgs.sops
-        ];
-      }
-      ''
-        export HOME=$TMPDIR
-        mkdir -p $out
-
-        age-keygen -o $out/age.key
-        recipient=$(age-keygen -y $out/age.key)
-
-        cat > .sops.yaml <<EOF
-        creation_rules:
-          - path_regex: .*
-            age: $recipient
-        EOF
-
-        cat > plain.yaml <<EOF
-        supernote-opc:
-          webhook-secret: ${webhookSecret}
-        supernote-bridge:
-          opc-api-key: ${opcApiKey}
-        EOF
-
-        sops --encrypt --config .sops.yaml \
-          --input-type yaml --output-type yaml \
-          plain.yaml > $out/secrets.yaml
-      '';
+  # The module only reads config.sops.secrets.<name>.path, so a stand-in
+  # option with plain files replaces sops-nix. The real sops module needs an
+  # encrypted file at evaluation time, which would be import from derivation
+  # and fails the flake-wide evaluation check in CI.
+  fakeSops =
+    { lib, ... }:
+    {
+      options.sops.secrets = lib.mkOption {
+        default = { };
+        type = lib.types.attrsOf (
+          lib.types.submodule (
+            { name, ... }:
+            {
+              options.path = lib.mkOption {
+                type = lib.types.str;
+                default = "/run/secrets/${name}";
+              };
+            }
+          )
+        );
+      };
+    };
 
   noteEvent = seq: {
     seq = toString seq;
@@ -321,20 +307,14 @@ pkgs.testers.runNixOSTest {
     { ... }:
     {
       imports = [
-        sopsModule
         ./default.nix
+        fakeSops
       ];
 
       networking.hostName = "machine";
 
-      sops = {
-        age.keyFile = "/etc/sops-age-key";
-        defaultSopsFile = testSecrets + "/secrets.yaml";
-        secrets."supernote-opc/webhook-secret" = { };
-        secrets."supernote-bridge/opc-api-key" = { };
-      };
-
-      environment.etc."sops-age-key".source = testSecrets + "/age.key";
+      sops.secrets."supernote-opc/webhook-secret" = { };
+      sops.secrets."supernote-bridge/opc-api-key" = { };
 
       my.supernoteBridge = {
         enable = true;
@@ -343,25 +323,43 @@ pkgs.testers.runNixOSTest {
         opcMcpUrl = "http://127.0.0.1:18081/mcp";
       };
 
-      systemd.services.stub-opc = {
-        wantedBy = [ "multi-user.target" ];
-        before = [ "supernote-bridge.service" ];
-        environment.STUB_INITIAL_EVENTS = "${initialEvents}";
-        serviceConfig = {
-          Type = "simple";
-          StateDirectory = "stub-opc";
-          ExecStart = "${pkgs.python3}/bin/python3 ${stubOpc}";
-          # Type=simple reports started before Python binds the socket, so
-          # hold the unit's start job until the MCP port answers. The bridge
-          # orders itself after this unit, which keeps the first catch-up from
-          # racing the stub.
-          ExecStartPost = "${pkgs.coreutils}/bin/timeout 30 ${pkgs.bash}/bin/bash -c 'until ${pkgs.curl}/bin/curl -s -o /dev/null http://127.0.0.1:18081/mcp; do sleep 0.1; done'";
+      systemd = {
+        tmpfiles.settings."10-test-secrets" = {
+          "/run/secrets".d.mode = "0755";
+          "/run/secrets/supernote-opc".d.mode = "0755";
+          "/run/secrets/supernote-bridge".d.mode = "0755";
+          "/run/secrets/supernote-opc/webhook-secret".f = {
+            mode = "0400";
+            argument = webhookSecret;
+          };
+          "/run/secrets/supernote-bridge/opc-api-key".f = {
+            mode = "0400";
+            argument = opcApiKey;
+          };
         };
-      };
 
-      systemd.services.supernote-bridge = {
-        wants = [ "stub-opc.service" ];
-        after = [ "stub-opc.service" ];
+        services = {
+          stub-opc = {
+            wantedBy = [ "multi-user.target" ];
+            before = [ "supernote-bridge.service" ];
+            environment.STUB_INITIAL_EVENTS = "${initialEvents}";
+            serviceConfig = {
+              Type = "simple";
+              StateDirectory = "stub-opc";
+              ExecStart = "${pkgs.python3}/bin/python3 ${stubOpc}";
+              # Type=simple reports started before Python binds the socket, so
+              # hold the unit's start job until the MCP port answers. The bridge
+              # orders itself after this unit, which keeps the first catch-up from
+              # racing the stub.
+              ExecStartPost = "${pkgs.coreutils}/bin/timeout 30 ${pkgs.bash}/bin/bash -c 'until ${pkgs.curl}/bin/curl -s -o /dev/null http://127.0.0.1:18081/mcp; do sleep 0.1; done'";
+            };
+          };
+
+          supernote-bridge = {
+            wants = [ "stub-opc.service" ];
+            after = [ "stub-opc.service" ];
+          };
+        };
       };
     };
 
