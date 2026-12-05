@@ -11,6 +11,8 @@ package caldav
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -259,7 +261,10 @@ func (c *Client) EnsureCollection(ctx context.Context, name string, components [
 		return col, nil
 	}
 
-	href := strings.TrimSuffix(home, "/") + "/" + url.PathEscape(name) + "/"
+	// Fastmail (Cyrus) answers 400 to MKCALENDAR when the path segment is the
+	// display name, so name the collection with a UUID-shaped id like other
+	// CalDAV clients do. The id is derived from the name, so it is stable.
+	href := strings.TrimSuffix(home, "/") + "/" + collectionID(name) + "/"
 	resp, err := c.do(ctx, "MKCALENDAR", href, []byte(mkcalendarBody(name, wanted)), xmlHeaders(""))
 	if err != nil {
 		return Collection{}, err
@@ -294,8 +299,9 @@ func (c *Client) EnsureCollection(ctx context.Context, name string, components [
 		return Collection{}, fmt.Errorf("caldav: MKCALENDAR %s: collection could not be created (HTTP %d) and no matching collection exists", href, code)
 	default:
 		code := resp.StatusCode
+		detail := bodySnippet(resp)
 		closeBody(resp)
-		return Collection{}, fmt.Errorf("caldav: MKCALENDAR %s: unexpected HTTP status %d", href, code)
+		return Collection{}, c.redact(fmt.Errorf("caldav: MKCALENDAR %s: unexpected HTTP status %d%s", href, code, detail))
 	}
 }
 
@@ -666,6 +672,29 @@ func readXML(resp *http.Response, value any) error {
 	return nil
 }
 
+// collectionID returns a stable UUID-shaped identifier for a collection name.
+func collectionID(name string) string {
+	sum := sha1.Sum([]byte("supernote-bridge/" + name))
+	sum[6] = sum[6]&0x0f | 0x50
+	sum[8] = sum[8]&0x3f | 0x80
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// bodySnippet returns the start of an error response body for an error
+// message, formatted as ": <text>", or "" when the body is empty.
+func bodySnippet(resp *http.Response) string {
+	if resp == nil || resp.Body == nil {
+		return ""
+	}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	text := strings.Join(strings.Fields(string(data)), " ")
+	if text == "" {
+		return ""
+	}
+	return ": " + text
+}
+
 func closeBody(resp *http.Response) {
 	if resp == nil || resp.Body == nil {
 		return
@@ -754,10 +783,12 @@ func cleanETag(etag string) string {
 	return `"` + etag + `"`
 }
 
+// The mkcalendar root element belongs to the CalDAV namespace (RFC 4791,
+// section 5.3.1), not DAV:. Fastmail rejects the wrong namespace with 400.
 func mkcalendarBody(name string, components []string) string {
 	var b strings.Builder
 	b.WriteString(xmlHeader)
-	b.WriteString(`<d:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">`)
+	b.WriteString(`<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">`)
 	b.WriteString(`<d:set><d:prop>`)
 	b.WriteString(`<d:displayname>`)
 	b.WriteString(escapeXMLText(name))
@@ -769,7 +800,7 @@ func mkcalendarBody(name string, components []string) string {
 		b.WriteString(`"/>`)
 	}
 	b.WriteString(`</c:supported-calendar-component-set>`)
-	b.WriteString(`</d:prop></d:set></d:mkcalendar>`)
+	b.WriteString(`</d:prop></d:set></c:mkcalendar>`)
 	return b.String()
 }
 
