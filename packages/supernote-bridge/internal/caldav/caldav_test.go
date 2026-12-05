@@ -358,7 +358,7 @@ func TestEnsureCollectionFindsExistingMatch(t *testing.T) {
 	if collection.Href != "/calendars/user/Tasks/" || collection.Name != "Tasks" {
 		t.Fatalf("EnsureCollection = %+v", collection)
 	}
-	if got := stub.count("MKCALENDAR", "/calendars/user/Tasks/"); got != 0 {
+	if got := stub.count("MKCALENDAR", "/calendars/user/"+collectionID("Tasks")+"/"); got != 0 {
 		t.Fatalf("EnsureCollection made %d MKCALENDAR requests for an existing collection, want 0", got)
 	}
 }
@@ -381,7 +381,7 @@ func TestEnsureCollectionCreatesExactRequest(t *testing.T) {
 				entry = `<d:response><d:href>/calendars/user/Tasks/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Tasks</d:displayname><c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`
 			}
 			writeMultiStatus(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">`+entry+`</d:multistatus>`)
-		case r.Method == "MKCALENDAR" && r.URL.Path == "/calendars/user/Tasks/":
+		case r.Method == "MKCALENDAR" && r.URL.Path == "/calendars/user/"+collectionID("Tasks")+"/":
 			mu.Lock()
 			created = true
 			mu.Unlock()
@@ -405,12 +405,12 @@ func TestEnsureCollectionCreatesExactRequest(t *testing.T) {
 		t.Fatalf("created collection components = %v", collection.Components)
 	}
 
-	request, ok := stub.first("MKCALENDAR", "/calendars/user/Tasks/")
+	request, ok := stub.first("MKCALENDAR", "/calendars/user/"+collectionID("Tasks")+"/")
 	if !ok {
 		t.Fatalf("no MKCALENDAR request; requests: %+v", stub.all())
 	}
 	wantBody := `<?xml version="1.0" encoding="utf-8"?>` + "\n" +
-		`<d:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>Tasks</d:displayname><c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop></d:set></d:mkcalendar>`
+		`<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>Tasks</d:displayname><c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>`
 	if string(request.Body) != wantBody {
 		t.Fatalf("MKCALENDAR body:\n%s\nwant:\n%s", request.Body, wantBody)
 	}
@@ -428,7 +428,7 @@ func TestEnsureCollectionCreatesExactRequest(t *testing.T) {
 	if again.Href != collection.Href {
 		t.Fatalf("second EnsureCollection href = %q, want %q", again.Href, collection.Href)
 	}
-	if got := stub.count("MKCALENDAR", "/calendars/user/Tasks/"); got != 1 {
+	if got := stub.count("MKCALENDAR", "/calendars/user/"+collectionID("Tasks")+"/"); got != 1 {
 		t.Fatalf("EnsureCollection made %d MKCALENDAR requests, want 1", got)
 	}
 }
@@ -442,7 +442,7 @@ func TestEnsureCollectionDoesNotReuseDifferentComponentSet(t *testing.T) {
 		switch {
 		case r.Method == "PROPFIND" && r.URL.Path == "/calendars/user/":
 			writeMultiStatus(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/calendars/user/Tasks/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Tasks</d:displayname><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`)
-		case r.Method == "MKCALENDAR" && r.URL.Path == "/calendars/user/Tasks/":
+		case r.Method == "MKCALENDAR" && r.URL.Path == "/calendars/user/"+collectionID("Tasks")+"/":
 			if !strings.Contains(string(body), `<c:comp name="VTODO"/>`) {
 				t.Errorf("MKCALENDAR body does not request VTODO:\n%s", body)
 			}
@@ -457,7 +457,7 @@ func TestEnsureCollectionDoesNotReuseDifferentComponentSet(t *testing.T) {
 	if _, err := client.EnsureCollection(context.Background(), "Tasks", []string{"VTODO"}); err != nil {
 		t.Fatalf("EnsureCollection: %v", err)
 	}
-	if got := stub.count("MKCALENDAR", "/calendars/user/Tasks/"); got != 1 {
+	if got := stub.count("MKCALENDAR", "/calendars/user/"+collectionID("Tasks")+"/"); got != 1 {
 		t.Fatalf("EnsureCollection reused a same-named VEVENT calendar: MKCALENDAR count = %d", got)
 	}
 }
@@ -645,7 +645,7 @@ func TestEnsureCollectionConflictRechecks(t *testing.T) {
 				entry = `<d:response><d:href>/calendars/user/Tasks/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Tasks</d:displayname><c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`
 			}
 			writeMultiStatus(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">`+entry+`</d:multistatus>`)
-		case r.Method == "MKCALENDAR" && r.URL.Path == "/calendars/user/Tasks/":
+		case r.Method == "MKCALENDAR" && r.URL.Path == "/calendars/user/"+collectionID("Tasks")+"/":
 			// Radicale reports an existing collection this way instead of
 			// the RFC 4791 405.
 			w.WriteHeader(http.StatusConflict)
@@ -789,5 +789,35 @@ func TestInvalidBaseURLIsReported(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), testPassword) {
 		t.Fatalf("error text contains the password: %v", err)
+	}
+}
+
+func TestEnsureCollectionErrorIncludesServerResponse(t *testing.T) {
+	_, server := newStub(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		requireBasicAuth(t, r)
+		if serveDiscovery(w, r) {
+			return
+		}
+		switch r.Method {
+		case "PROPFIND":
+			writeMultiStatus(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>`)
+		case "MKCALENDAR":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("<html><body>The request was not understood\n by this server</body></html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := newTestClient(t, server)
+
+	_, err := client.EnsureCollection(context.Background(), "Tasks", []string{"VTODO"})
+	if err == nil {
+		t.Fatal("EnsureCollection succeeded against a server that answers 400")
+	}
+	if !strings.Contains(err.Error(), "HTTP 400") && !strings.Contains(err.Error(), "status 400") {
+		t.Errorf("error does not name the status: %v", err)
+	}
+	if !strings.Contains(err.Error(), "The request was not understood by this server") {
+		t.Errorf("error does not include the response body: %v", err)
 	}
 }
