@@ -338,13 +338,22 @@ notebook it reads the page transcript through OPC's MCP tools and asks the
 configured LLM to extract tasks and events one page at a time. Tasks are
 written back to Supernote To-Do through OPC; events are written to a Fastmail
 CalDAV calendar. A periodic job mirrors completion state between OPC tasks and
-a Fastmail VTODO list in both directions.
+a Fastmail VTODO list in both directions. A task or event carries only the
+model's own detail as its notes, never the raw handwriting, and a reminder adds
+the line `From Supernote: NOTEBOOK, page N` (without the notebook name when OPC
+cannot list it).
 
 Items the model is less sure of than `minConfidence` are not written. They are
 appended to an outbox notebook (`outbox`, default `/NOTE/Supernote Bridge.note`)
 so they can be reviewed on the tablet. There is no dry-run mode: everything at
 or above the threshold is written as soon as its page is processed, and a page
-is only reprocessed when its text changes. When
+is only reprocessed when its text changes. OPC re-reads the handwriting of a
+notebook each time the device syncs it, and the new reading often differs
+slightly, so the bridge stores the text it last processed and compares words
+rather than hashes: dropped bullets, punctuation, spacing and small misreadings
+are ignored, while a new word, a removed-and-replaced word, or any change to a
+number, day, month, or time counts as an edit. Text that is only deleted is not
+an edit, so a page you crossed something out of is not processed again. When
 `llm.baseUrl` is unset, inference is disabled and the bridge logs completed
 notebooks only. When `caldav.user` is null, CalDAV is disabled: tasks still go
 to OPC, but events and task sync are skipped.
@@ -552,10 +561,10 @@ Do not delete it to "reset" the bridge without expecting duplicates.
 
 ### Why an item was or was not written
 
-Each page the model reads logs one `page extracted` line with the page date and
+Each page the model reads logs one `page extracted` line with the date it resolved relative dates from and
 how many items it returned or had rejected. Each item then logs one
 `extracted item handled` line with its kind, `confidence`, `outcome`
-(`synced`, `proposed`, `duplicate` or `skipped`) and the `when` it resolved
+(`synced`, `proposed`, `duplicate`, `unchanged` or `skipped`) and the `when` it resolved
 to. A held-back item adds `why`, such as the confidence being below the
 threshold. These lines never contain page text. Successful tasks and events
 are logged as `synced`, so a page that produced nothing now says
@@ -563,6 +572,13 @@ are logged as `synced`, so a page that produced nothing now says
 
 The outbox page repeats the reason (`Not written because`) and the model's
 own one-sentence `Model note` explaining its confidence.
+
+Relative dates such as "tomorrow" or "Thursday" resolve from the day the
+bridge reads the page, not from the date OPC infers for the page. That inferred
+date is when the page was started, and a page is often written over several
+days. A line that was already written keeps its task or event unchanged when
+the page is read again later, so a "tomorrow" written on Saturday is not moved
+to Monday when you add another line on Sunday.
 
 To see exactly what the model received and replied, set
 `my.supernoteBridge.logLevel = "debug"` for a while. It also logs the page text,

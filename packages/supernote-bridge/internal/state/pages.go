@@ -41,3 +41,29 @@ func (d *data) SetPageHash(ctx context.Context, fileID, pageID, hash string) err
 	}
 	return nil
 }
+
+// PageText returns the text stored with a page's hash. It is empty when the
+// page has no row or its row predates text storage.
+func (d *data) PageText(ctx context.Context, fileID, pageID string) (string, error) {
+	var text string
+	err := d.q.QueryRowContext(ctx,
+		`SELECT text FROM pages WHERE file_id = ? AND page_id = ?`, fileID, pageID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read page text for %s/%s: %w", fileID, pageID, err)
+	}
+	return text, nil
+}
+
+// SetPageText stores the text whose hash SetPageHash recorded for a page. It
+// does nothing when the page has no row, so call SetPageHash first.
+func (d *data) SetPageText(ctx context.Context, fileID, pageID, text string) error {
+	_, err := d.q.ExecContext(ctx,
+		`UPDATE pages SET text = ? WHERE file_id = ? AND page_id = ?`, text, fileID, pageID)
+	if err != nil {
+		return fmt.Errorf("write page text for %s/%s: %w", fileID, pageID, err)
+	}
+	return nil
+}

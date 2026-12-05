@@ -378,7 +378,7 @@ func TestExtractValidation(t *testing.T) {
 				req.PageText = tt.pageText
 			}
 			if !tt.pageDate.IsZero() {
-				req.PageDate = tt.pageDate
+				req.Today = tt.pageDate
 			}
 			fake := &fakeCompleter{replies: []string{tt.reply}}
 

@@ -45,3 +45,35 @@ func TestSetPageHashUpdatesInPlace(t *testing.T) {
 		t.Fatal("SetPageHash accepted an empty hash")
 	}
 }
+
+func TestPageTextRoundTripsAndNeedsARow(t *testing.T) {
+	store := openTestStore(t, t.TempDir(), func() time.Time { return testTime })
+	ctx := context.Background()
+
+	if text, err := store.PageText(ctx, "file-1", "page-1"); err != nil || text != "" {
+		t.Fatalf("PageText without a row = %q, %v, want empty", text, err)
+	}
+	if err := store.SetPageText(ctx, "file-1", "page-1", "ignored"); err != nil {
+		t.Fatalf("SetPageText without a row: %v", err)
+	}
+	if text, _ := store.PageText(ctx, "file-1", "page-1"); text != "" {
+		t.Fatalf("SetPageText created text without a row: %q", text)
+	}
+
+	if err := store.SetPageHash(ctx, "file-1", "page-1", "hash-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPageText(ctx, "file-1", "page-1", "call vet\nthursday"); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := store.PageText(ctx, "file-1", "page-1"); err != nil || text != "call vet\nthursday" {
+		t.Fatalf("PageText = %q, %v", text, err)
+	}
+	// Writing a new hash keeps the stored text until it is replaced.
+	if err := store.SetPageHash(ctx, "file-1", "page-1", "hash-2"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := store.PageText(ctx, "file-1", "page-1"); text != "call vet\nthursday" {
+		t.Fatalf("text after a new hash = %q", text)
+	}
+}

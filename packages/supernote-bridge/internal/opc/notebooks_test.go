@@ -37,3 +37,27 @@ func TestFindNotebookMatchesExactName(t *testing.T) {
 		t.Errorf("missing notebook error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestNotebookNamesMapsFileIDsToNames(t *testing.T) {
+	fake, server := newFakeServer(t, "json")
+	var gotArgs map[string]any
+	fake.onTool = func(_ string, args map[string]any) toolReply {
+		gotArgs = args
+		return toolReply{Structured: map[string]any{"success": true, "notebooks": []any{
+			map[string]any{"fileId": "783558534297027482", "fileName": "DAILY.note"},
+			map[string]any{"fileId": 42, "fileName": "WORK.note"},
+		}}}
+	}
+	client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
+
+	names, err := client.NotebookNames(context.Background())
+	if err != nil {
+		t.Fatalf("NotebookNames() error = %v", err)
+	}
+	if names["783558534297027482"] != "DAILY.note" || names["42"] != "WORK.note" || len(names) != 2 {
+		t.Errorf("names = %v", names)
+	}
+	if _, filtered := gotArgs["name_filter"]; filtered {
+		t.Errorf("name_filter was sent when listing every notebook: %v", gotArgs)
+	}
+}

@@ -27,7 +27,7 @@ type Existing struct {
 // Request is one page extraction request.
 type Request struct {
 	PageText string
-	PageDate time.Time      // the page's date; only the date part is used
+	Today    time.Time      // the date the page is being read; only the date part is used. Relative dates resolve from it
 	Loc      *time.Location // the owner's timezone, such as Australia/Sydney
 	Existing []Existing
 }
@@ -95,9 +95,9 @@ func Extract(ctx context.Context, c Completer, req Request) (Result, error) {
 	return result, nil
 }
 
-// pageDate returns the page's calendar date at midnight in the request's
-// location. Only PageDate's date part is used, as the request documents.
-func pageDate(req Request) time.Time {
-	date := req.PageDate
+// referenceDate returns today's calendar date at midnight in the request's
+// location. Only Today's date part is used, as the request documents.
+func referenceDate(req Request) time.Time {
+	date := req.Today
 	return time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, req.Loc)
 }

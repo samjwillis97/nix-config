@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	schemaVersion = 2
+	schemaVersion = 3
 	cursorKey     = "opc_sync_token"
 )
 
@@ -179,6 +179,15 @@ var migrations = []migration{
 				ref TEXT NOT NULL DEFAULT '',
 				detail TEXT NOT NULL DEFAULT ''
 			)`,
+		},
+	},
+	{
+		version: 3,
+		statements: []string{
+			// The text last processed for a page, so a later change can be told
+			// apart from OCR wobble after the device re-syncs. Rows written
+			// before this migration have no text until the next pass fills it.
+			`ALTER TABLE pages ADD COLUMN text TEXT NOT NULL DEFAULT ''`,
 		},
 	},
 }

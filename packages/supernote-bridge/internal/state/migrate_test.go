@@ -192,3 +192,42 @@ func TestOpenTwiceIsNoOp(t *testing.T) {
 		t.Fatalf("page hash = %q, %v, want hash-1, true", hash, ok)
 	}
 }
+
+func TestMigrationFromVersionTwoKeepsPagesAndAddsEmptyText(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	createRawDatabase(t, filepath.Join(dir, "state.db"),
+		oldSchemaStatements(
+			`INSERT INTO schema_version (version) VALUES (2)`,
+			`CREATE TABLE pages (
+				file_id TEXT NOT NULL,
+				page_id TEXT NOT NULL,
+				hash TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				PRIMARY KEY (file_id, page_id)
+			)`,
+			`INSERT INTO pages (file_id, page_id, hash, updated_at) VALUES ('file-1', 'page-1', 'hash-1', '2026-12-05T00:00:00Z')`,
+		)...,
+	)
+
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open version 2 database: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	hash, ok, err := store.PageHash(ctx, "file-1", "page-1")
+	if err != nil || !ok || hash != "hash-1" {
+		t.Fatalf("PageHash = %q, %v, %v, want the existing hash kept", hash, ok, err)
+	}
+	if text, err := store.PageText(ctx, "file-1", "page-1"); err != nil || text != "" {
+		t.Fatalf("PageText = %q, %v, want empty for a row from before text was stored", text, err)
+	}
+	var version int
+	if err := store.db.QueryRowContext(ctx, `SELECT version FROM schema_version LIMIT 1`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != schemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, schemaVersion)
+	}
+}
