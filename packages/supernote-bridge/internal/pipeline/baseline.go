@@ -58,6 +58,9 @@ func (p *Pipeline) Baseline(ctx context.Context, fileID string, keepLast int) (B
 		if err := p.store.SetPageHash(ctx, fileID, pageID, hash); err != nil {
 			return result, err
 		}
+		if err := p.store.SetPageText(ctx, fileID, pageID, page.Text); err != nil {
+			return result, err
+		}
 		result.Marked++
 	}
 	return result, nil

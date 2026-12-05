@@ -338,13 +338,22 @@ notebook it reads the page transcript through OPC's MCP tools and asks the
 configured LLM to extract tasks and events one page at a time. Tasks are
 written back to Supernote To-Do through OPC; events are written to a Fastmail
 CalDAV calendar. A periodic job mirrors completion state between OPC tasks and
-a Fastmail VTODO list in both directions.
+a Fastmail VTODO list in both directions. A task or event carries only the
+model's own detail as its notes, never the raw handwriting, and a reminder adds
+the line `From Supernote: NOTEBOOK, page N` (without the notebook name when OPC
+cannot list it).
 
 Items the model is less sure of than `minConfidence` are not written. They are
 appended to an outbox notebook (`outbox`, default `/NOTE/Supernote Bridge.note`)
 so they can be reviewed on the tablet. There is no dry-run mode: everything at
 or above the threshold is written as soon as its page is processed, and a page
-is only reprocessed when its text changes. When
+is only reprocessed when its text changes. OPC re-reads the handwriting of a
+notebook each time the device syncs it, and the new reading often differs
+slightly, so the bridge stores the text it last processed and compares words
+rather than hashes: dropped bullets, punctuation, spacing and small misreadings
+are ignored, while a new word, a removed-and-replaced word, or any change to a
+number, day, month, or time counts as an edit. Text that is only deleted is not
+an edit, so a page you crossed something out of is not processed again. When
 `llm.baseUrl` is unset, inference is disabled and the bridge logs completed
 notebooks only. When `caldav.user` is null, CalDAV is disabled: tasks still go
 to OPC, but events and task sync are skipped.

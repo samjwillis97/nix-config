@@ -625,6 +625,12 @@ pkgs.testers.runNixOSTest {
     assert len(todos) == 1, todos
     assert ics_value(todos[0]["data"], "UID") == "supernote-task-" + opc_task_id + "@supernote", todos[0]
     assert ics_value(todos[0]["data"], "SUMMARY") == "Buy milk", todos[0]
+    # The reminder names the notebook and page, not the opaque file ID, and
+    # does not repeat the handwriting.
+    todo_notes = ics_value(todos[0]["data"], "DESCRIPTION").replace("\\,", ",")
+    assert todo_notes.startswith("From Supernote: DAILY, page "), todo_notes
+    assert "buy milk" not in todo_notes.lower(), todo_notes
+    assert str(file_id) not in todo_notes, todo_notes
     # Every written item is logged with its outcome, and the info log never
     # contains page text.
     assert journal_count("outcome=synced") >= 2, bridge_journal()
@@ -959,7 +965,7 @@ pkgs.testers.runNixOSTest {
         if "level=ERROR" in line
     ]
     assert errors == [], errors
-    assert state_rows("select version from schema_version") == "2", state_rows(
+    assert state_rows("select version from schema_version") == "3", state_rows(
         "select version from schema_version"
     )
     hardening = machine.succeed(
@@ -975,7 +981,7 @@ pkgs.testers.runNixOSTest {
     assert len(caldav("events", calendar_href)) == 2
     assert len(caldav("todos", task_list_href)) == 2
     print(
-        "SCENARIO 10 PASS: unit active and hardened, schema 2, no bridge ERROR lines; "
+        "SCENARIO 10 PASS: unit active and hardened, schema 3, no bridge ERROR lines; "
         "outbox", outbox["path"],
     )
     print("ALL SCENARIOS PASS")

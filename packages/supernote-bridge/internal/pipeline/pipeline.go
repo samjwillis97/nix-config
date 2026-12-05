@@ -185,6 +185,7 @@ type pageRun struct {
 	actions []action
 	seen    map[string]bool
 	success bool
+	text    string // the page text the model read, stored with the page hash
 }
 
 type action struct {
@@ -207,8 +208,27 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		p.pageFailure(ctx, run.fileID, pageID, page.Index, "read page hash", err)
 		return
 	}
-	if ok && previous == hash {
-		return
+	if ok {
+		processedText, err := p.store.PageText(ctx, run.fileID, pageID)
+		if err != nil {
+			p.pageFailure(ctx, run.fileID, pageID, page.Index, "read page text", err)
+			return
+		}
+		if previous == hash {
+			// Rows written before page text was stored have none; fill it in
+			// so a later re-read of the handwriting can be compared.
+			if processedText == "" {
+				if err := p.store.SetPageText(ctx, run.fileID, pageID, page.Text); err != nil {
+					p.log.Warn("could not store page text", "file_id", run.fileID, "page", page.Index+1, "error", err)
+				}
+			}
+			return
+		}
+		if processedText != "" && !pageChanged(processedText, page.Text) {
+			p.log.Info("page text differs only by how the handwriting was read; not processing again",
+				"file_id", run.fileID, "page", page.Index+1)
+			return
+		}
 	}
 
 	summaries, err := p.store.PageItemSummaries(ctx, run.fileID, pageID)
@@ -253,6 +273,7 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		fileID: run.fileID,
 		pageID: pageID,
 		page:   page.Index + 1,
+		text:   page.Text,
 		seen:   map[string]bool{},
 	}
 	failed := false
@@ -596,7 +617,10 @@ func (p *Pipeline) persistPage(ctx context.Context, pr *pageRun, hash string) er
 			}
 		}
 		if pr.success {
-			return tx.SetPageHash(ctx, pr.fileID, pr.pageID, hash)
+			if err := tx.SetPageHash(ctx, pr.fileID, pr.pageID, hash); err != nil {
+				return err
+			}
+			return tx.SetPageText(ctx, pr.fileID, pr.pageID, pr.text)
 		}
 		return nil
 	})
@@ -694,13 +718,11 @@ func normalizeText(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
+// itemDetail is the notes text for a task or event: only the model's own
+// detail. The handwritten quote stays in the state database; echoing OCR text
+// such as "• Go to Aldi tomorrow" under the title only adds noise.
 func itemDetail(item infer.Item) string {
-	detail := strings.TrimSpace(item.Detail)
-	quote := strings.TrimSpace(item.Quote)
-	if detail == "" {
-		return quote
-	}
-	return detail + "\n\n" + quote
+	return strings.TrimSpace(item.Detail)
 }
 
 // payloadItem is the JSON stored in state.Item.Payload. It is also the basis

@@ -33,6 +33,9 @@ type fakeOPC struct {
 	includeAll bool
 	listErr    error
 	updateErr  error
+	names      map[string]string
+	nameCalls  int
+	nameErr    error
 }
 
 func newFakeOPC(tasks ...opc.Task) *fakeOPC {
@@ -439,6 +442,7 @@ func TestFirstPassCreatesOpenTasksOnly(t *testing.T) {
 		opc.Task{ID: "t2", Title: "Already done", Status: "completed", UpdateTime: 1000},
 		opc.Task{ID: "t3", Title: "Linked only", Status: "needsAction", UpdateTime: 1000, LinkFileID: "nb-2", LinkPage: 7},
 	)
+	source.names = map[string]string{"nb-1": "DAILY.note"}
 	list := newFakeList()
 	store := openStore(t)
 	syncer := newTestSyncer(t, source, list, store)
@@ -458,7 +462,7 @@ func TestFirstPassCreatesOpenTasksOnly(t *testing.T) {
 	if todo.UID != todoUID("t1") || todo.Summary != "Buy milk" {
 		t.Fatalf("t1 VTODO = %+v, want UID %q and summary \"Buy milk\"", todo, todoUID("t1"))
 	}
-	if todo.Description != "2 litres\nSupernote: nb-1 page 3" {
+	if todo.Description != "2 litres\nFrom Supernote: DAILY, page 3" {
 		t.Errorf("t1 description = %q, want detail plus link line", todo.Description)
 	}
 	if todo.Status != "NEEDS-ACTION" {
@@ -469,7 +473,7 @@ func TestFirstPassCreatesOpenTasksOnly(t *testing.T) {
 	}
 
 	linked := list.todo(todoUID("t3"))
-	if linked.Description != "Supernote: nb-2 page 7" {
+	if linked.Description != "From Supernote, page 7" {
 		t.Errorf("t3 description = %q, want just the link line", linked.Description)
 	}
 	if linked.Due != nil {
@@ -1111,5 +1115,63 @@ func TestDueMidnightInSydneyIsDateOnly(t *testing.T) {
 	wantTimed := time.Date(2026, 10, 4, 22, 30, 0, 0, time.UTC)
 	if !timedTodo.Due.Equal(wantTimed) {
 		t.Errorf("timed due = %v, want %v", timedTodo.Due, wantTimed)
+	}
+}
+
+func (f *fakeOPC) NotebookNames(context.Context) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nameCalls++
+	return f.names, f.nameErr
+}
+
+func TestReminderNamesTheNotebookAndFallsBackWithoutOne(t *testing.T) {
+	source := newFakeOPC(
+		opc.Task{ID: "t1", Title: "Known", UpdateTime: 1000, LinkFileID: "nb-1", LinkPage: 43},
+		opc.Task{ID: "t2", Title: "Unknown notebook", UpdateTime: 1000, LinkFileID: "nb-gone", LinkPage: 2},
+	)
+	source.names = map[string]string{"nb-1": "DAILY.note"}
+	list := newFakeList()
+	syncer := newTestSyncer(t, source, list, openStore(t))
+
+	if _, err := syncer.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := list.todo(todoUID("t1")).Description; got != "From Supernote: DAILY, page 43" {
+		t.Errorf("known notebook description = %q", got)
+	}
+	if got := list.todo(todoUID("t2")).Description; got != "From Supernote, page 2" {
+		t.Errorf("unknown notebook description = %q", got)
+	}
+}
+
+func TestNotebookNamesAreFetchedOnlyForUnknownNotebooks(t *testing.T) {
+	source := newFakeOPC(opc.Task{ID: "t1", Title: "Known", UpdateTime: 1000, LinkFileID: "nb-1", LinkPage: 1})
+	source.names = map[string]string{"nb-1": "DAILY.note"}
+	syncer := newTestSyncer(t, source, newFakeList(), openStore(t))
+
+	for i := 0; i < 3; i++ {
+		if _, err := syncer.Run(context.Background()); err != nil {
+			t.Fatalf("Run %d: %v", i, err)
+		}
+	}
+	if source.nameCalls != 1 {
+		t.Errorf("NotebookNames calls over 3 passes = %d, want 1", source.nameCalls)
+	}
+}
+
+func TestNotebookNameFailureDoesNotFailThePass(t *testing.T) {
+	source := newFakeOPC(opc.Task{ID: "t1", Title: "Task", UpdateTime: 1000, LinkFileID: "nb-1", LinkPage: 5})
+	source.nameErr = errFakeFailure
+	list := newFakeList()
+	syncer := newTestSyncer(t, source, list, openStore(t))
+
+	result, err := syncer.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requireResult(t, result, Result{CreatedRemote: 1})
+	if got := list.todo(todoUID("t1")).Description; got != "From Supernote, page 5" {
+		t.Errorf("description = %q, want the page line without a notebook", got)
 	}
 }

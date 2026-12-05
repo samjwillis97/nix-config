@@ -48,6 +48,9 @@ const (
 type OPC interface {
 	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, error)
 	UpdateTask(ctx context.Context, u opc.TaskUpdate) error
+	// NotebookNames maps notebook file IDs to file names, for the page line in a
+	// reminder.
+	NotebookNames(ctx context.Context) (map[string]string, error)
 }
 
 // TaskList is the CalDAV VTODO collection the sync keeps in step with OPC.
@@ -97,6 +100,11 @@ type Syncer struct {
 	now   func() time.Time
 	log   *slog.Logger
 
+	// names caches notebook file names by file ID. It is refreshed only when a
+	// task links to a notebook that is not in it, so a pass without new
+	// notebooks makes no extra OPC call.
+	names map[string]string
+
 	mu sync.Mutex
 }
 
@@ -143,6 +151,7 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return result, fmt.Errorf("tasksync: list OPC tasks: %w", err)
 	}
+	s.refreshNotebookNames(ctx, tasks)
 	objects, err := s.list.List(ctx)
 	if err != nil {
 		return result, fmt.Errorf("tasksync: list VTODOs: %w", err)
@@ -538,7 +547,7 @@ func (s *Syncer) buildTodo(task opc.Task, status string, completed *time.Time) c
 	return caldav.Todo{
 		UID:          todoUID(task.ID),
 		Summary:      task.Title,
-		Description:  todoDescription(task),
+		Description:  s.todoDescription(task),
 		Due:          due,
 		DueAllDay:    allDay,
 		Completed:    completed,
@@ -581,14 +590,41 @@ func isOpen(task opc.Task) bool {
 	return !strings.EqualFold(strings.TrimSpace(task.Status), "completed")
 }
 
-// todoDescription is the OPC detail followed by a link back to the notebook
-// page that created the task, when the task came from one.
-func todoDescription(task opc.Task) string {
+// refreshNotebookNames fetches notebook names when a task links to a notebook
+// that is not cached. A failure is logged and the reminder then omits the
+// notebook name; it never fails the pass.
+func (s *Syncer) refreshNotebookNames(ctx context.Context, tasks []opc.Task) {
+	missing := false
+	for _, task := range tasks {
+		if _, ok := s.names[task.LinkFileID]; task.LinkFileID != "" && !ok {
+			missing = true
+			break
+		}
+	}
+	if !missing {
+		return
+	}
+	names, err := s.opc.NotebookNames(ctx)
+	if err != nil {
+		s.log.Warn("tasksync: could not list notebook names; reminders omit the notebook", "error", err)
+		return
+	}
+	s.names = names
+}
+
+// todoDescription is the OPC detail followed by the notebook and page that
+// created the task, when the task came from one. The notebook file ID is not
+// shown, because it is opaque in Reminders; the notebook's name is used, and
+// left out when it is unknown.
+func (s *Syncer) todoDescription(task opc.Task) string {
 	description := task.Detail
 	if task.LinkFileID == "" {
 		return description
 	}
-	line := fmt.Sprintf("Supernote: %s page %d", task.LinkFileID, task.LinkPage)
+	line := fmt.Sprintf("From Supernote, page %d", task.LinkPage)
+	if name := strings.TrimSuffix(s.names[task.LinkFileID], ".note"); name != "" {
+		line = fmt.Sprintf("From Supernote: %s, page %d", name, task.LinkPage)
+	}
 	if description == "" {
 		return line
 	}

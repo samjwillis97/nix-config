@@ -582,7 +582,7 @@ func TestDueTimeIsLocalEpochMilliseconds(t *testing.T) {
 	if utc := time.Date(2026, time.January, 15, 15, 0, 0, 0, time.UTC).UnixMilli(); created[0].DueTime == utc {
 		t.Error("due time was interpreted as UTC, not Australia/Sydney")
 	}
-	if wantDetail := "Call ahead\n\ncall the dentist tomorrow at 3"; created[0].Detail != wantDetail {
+	if wantDetail := "Call ahead"; created[0].Detail != wantDetail {
 		t.Errorf("task detail = %q, want %q", created[0].Detail, wantDetail)
 	}
 	if created[0].LinkedFileID != "file-1" {
@@ -886,5 +886,125 @@ func TestEachItemOutcomeIsLoggedAndHeldBackItemsExplainWhy(t *testing.T) {
 	}
 	if strings.Contains(outbox, "Errand one") {
 		t.Errorf("outbox lists the item that was written:\n%s", outbox)
+	}
+}
+
+func TestItemWithoutModelDetailHasNoNotes(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "- Go to Aldi tomorrow\n- Dinner with Mum Saturday 6pm", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t,
+			taskItem("Go to Aldi", "- Go to Aldi tomorrow", 0.9, map[string]any{"due": "2026-12-06"}),
+			eventItem("Dinner with Mum", "- Dinner with Mum Saturday 6pm", 0.9, map[string]any{
+				"start": "2026-12-12T18:00",
+			}),
+		), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	created := f.opc.createdTasks()
+	if len(created) != 1 || created[0].Detail != "" {
+		t.Errorf("created tasks = %+v, want one task with no detail", created)
+	}
+	if f.cal.putCount() != 1 || f.cal.lastPut().Event.Description != "" {
+		t.Errorf("calendar puts = %d, last = %+v, want one event with no description",
+			f.cal.putCount(), f.cal.lastPut().Event)
+	}
+	if row := f.itemForQuote(t, "file-1", "p1", "- Go to Aldi tomorrow"); row.Quote == "" {
+		t.Error("the quote is no longer stored with the item")
+	}
+}
+
+func TestRereadHandwritingIsNotProcessedAgainButARealEditIs(t *testing.T) {
+	f := newFixture(t)
+	original := "- call vet thursday 2pm\n- recent claims review"
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: original, Date: "2026-12-05"}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Call vet", "call vet thursday 2pm", 0.9, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	firstHash, _ := f.pageHash(t, "file-1", "p1")
+
+	// The device syncs again and OPC reads the same handwriting differently.
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "call vet thursday 2pm\nrecentclaims review", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() after re-read error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 1 {
+		t.Errorf("model calls after a re-read = %d, want 1", got)
+	}
+	if hash, _ := f.pageHash(t, "file-1", "p1"); hash != firstHash {
+		t.Errorf("page hash changed on a re-read: %q, want %q", hash, firstHash)
+	}
+
+	// A change of day is a real edit, even though it is a single word.
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "call vet friday 2pm\nrecentclaims review", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() after edit error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 2 {
+		t.Errorf("model calls after a real edit = %d, want 2", got)
+	}
+}
+
+func TestPageTextIsStoredForRowsThatPredateIt(t *testing.T) {
+	f := newFixture(t)
+	text := "call vet thursday 2pm"
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: text, Date: "2026-12-05"}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Call vet", "call vet thursday", 0.9, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+	// A row from before page text was stored: a hash and no text.
+	if err := f.store.SetPageHash(ctx, "file-1", "p1", textHash(text)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if stored, err := f.store.PageText(ctx, "file-1", "p1"); err != nil || stored != text {
+		t.Fatalf("stored text = %q, %v, want the page text filled in", stored, err)
+	}
+
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: "call vet thursday 2 pm", Date: "2026-12-05"}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() after re-read error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 0 {
+		t.Errorf("model calls = %d, want 0: the filled-in text should let a re-read be recognised", got)
+	}
+}
+
+func TestChangedPageWithNoStoredTextIsProcessed(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: "call vet thursday", Date: "2026-12-05"}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Call vet", "call vet thursday", 0.9, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	if err := f.store.SetPageHash(context.Background(), "file-1", "p1", "hash-of-older-text"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 1 {
+		t.Errorf("model calls = %d, want 1: with nothing to compare against, a different hash is a change", got)
 	}
 }

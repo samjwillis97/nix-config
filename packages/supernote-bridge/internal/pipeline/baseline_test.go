@@ -80,3 +80,24 @@ func TestBaselineKeepsExistingHashes(t *testing.T) {
 		t.Errorf("hash = %q, want the existing hash left alone so an edited page is still processed", hash)
 	}
 }
+
+func TestBaselineStoresPageTextSoARereadIsNotAChange(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: "recent claims review", Date: "2026-09-01"}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Review", "recentclaims review", 0.9, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if _, err := p.Baseline(ctx, "file-1", 0); err != nil {
+		t.Fatalf("Baseline() error = %v", err)
+	}
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: "recentclaims review", Date: "2026-09-01"}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/DAILY.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 0 {
+		t.Errorf("model calls = %d, want 0 for a baselined page that was only read differently", got)
+	}
+}
