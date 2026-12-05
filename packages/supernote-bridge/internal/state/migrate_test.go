@@ -1,0 +1,194 @@
+package state
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+)
+
+// oldSchemaV1 is the DDL the previous version of this package created. The
+// migration tests build a database with it to prove that upgrading a real
+// deployed state file preserves its data.
+var oldSchemaV1 = []string{
+	`CREATE TABLE schema_version (version INTEGER NOT NULL)`,
+	`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+}
+
+func oldSchemaStatements(extra ...string) []string {
+	statements := make([]string, 0, len(oldSchemaV1)+len(extra))
+	statements = append(statements, oldSchemaV1...)
+	return append(statements, extra...)
+}
+
+func TestMigrationFromOldSchema(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	createRawDatabase(t, path,
+		oldSchemaStatements(
+			`INSERT INTO schema_version (version) VALUES (1)`,
+			`INSERT INTO meta (key, value) VALUES ('opc_sync_token', 'cursor-old')`,
+			`INSERT INTO meta (key, value) VALUES ('other', 'kept')`,
+		)...,
+	)
+
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open old database: %v", err)
+	}
+
+	cursor, err := store.Cursor(ctx)
+	if err != nil {
+		t.Fatalf("Cursor: %v", err)
+	}
+	if cursor != "cursor-old" {
+		t.Fatalf("cursor = %q, want cursor-old", cursor)
+	}
+	var other string
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT value FROM meta WHERE key = 'other'`).Scan(&other); err != nil {
+		t.Fatalf("read preserved meta row: %v", err)
+	}
+	if other != "kept" {
+		t.Fatalf("meta other = %q, want kept", other)
+	}
+
+	var version int
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT version FROM schema_version LIMIT 1`).Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != schemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, schemaVersion)
+	}
+	for _, table := range []string{"pages", "items", "task_map", "event_map", "actions"} {
+		if !tableExists(t, store.db, table) {
+			t.Fatalf("migrated database is missing table %q", table)
+		}
+	}
+
+	if err := store.SetPageHash(ctx, "file-1", "page-1", "hash-1"); err != nil {
+		t.Fatalf("SetPageHash on migrated database: %v", err)
+	}
+	if err := store.UpsertItem(ctx, testItem("item-1")); err != nil {
+		t.Fatalf("UpsertItem on migrated database: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen migrated database: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	cursor, err = reopened.Cursor(ctx)
+	if err != nil {
+		t.Fatalf("Cursor after reopen: %v", err)
+	}
+	if cursor != "cursor-old" {
+		t.Fatalf("cursor after reopen = %q, want cursor-old", cursor)
+	}
+	hash, ok, err := reopened.PageHash(ctx, "file-1", "page-1")
+	if err != nil {
+		t.Fatalf("PageHash after reopen: %v", err)
+	}
+	if !ok || hash != "hash-1" {
+		t.Fatalf("page hash after reopen = %q, %v, want hash-1, true", hash, ok)
+	}
+	if _, err := reopened.Item(ctx, "item-1"); err != nil {
+		t.Fatalf("Item after reopen: %v", err)
+	}
+	if count := countRows(t, reopened.db, "schema_version"); count != 1 {
+		t.Fatalf("schema_version rows after reopen = %d, want 1", count)
+	}
+}
+
+func TestFailedMigrationRollsBack(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	createRawDatabase(t, path,
+		oldSchemaStatements(
+			`INSERT INTO schema_version (version) VALUES (1)`,
+			`INSERT INTO meta (key, value) VALUES ('opc_sync_token', 'cursor-old')`,
+			// The migration's final statement creates actions, so this
+			// conflict fails after pages, items, task_map and event_map have
+			// already been created in the same transaction.
+			`CREATE TABLE actions (placeholder INTEGER NOT NULL)`,
+		)...,
+	)
+
+	store, err := Open(dir)
+	if err == nil {
+		_ = store.Close()
+		t.Fatal("Open succeeded, want a migration error")
+	}
+
+	db := openRaw(t, path)
+	defer func() { _ = db.Close() }()
+
+	var version int
+	if err := db.QueryRow(`SELECT version FROM schema_version LIMIT 1`).Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != 1 {
+		t.Fatalf("schema version after failed migration = %d, want 1", version)
+	}
+	for _, table := range []string{"pages", "items", "task_map", "event_map"} {
+		if tableExists(t, db, table) {
+			t.Fatalf("table %q survived a failed migration", table)
+		}
+	}
+	if !tableExists(t, db, "actions") {
+		t.Fatal("pre-existing actions table disappeared")
+	}
+	var cursor string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'opc_sync_token'`).Scan(&cursor); err != nil {
+		t.Fatalf("read cursor after failed migration: %v", err)
+	}
+	if cursor != "cursor-old" {
+		t.Fatalf("cursor after failed migration = %q, want cursor-old", cursor)
+	}
+}
+
+func TestOpenTwiceIsNoOp(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	if err := store.SetPageHash(ctx, "file-1", "page-1", "hash-1"); err != nil {
+		t.Fatalf("SetPageHash: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("second Open: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	var version int
+	if err := reopened.db.QueryRowContext(ctx,
+		`SELECT version FROM schema_version LIMIT 1`).Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != schemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, schemaVersion)
+	}
+	if count := countRows(t, reopened.db, "schema_version"); count != 1 {
+		t.Fatalf("schema_version rows = %d, want 1", count)
+	}
+	hash, ok, err := reopened.PageHash(ctx, "file-1", "page-1")
+	if err != nil {
+		t.Fatalf("PageHash: %v", err)
+	}
+	if !ok || hash != "hash-1" {
+		t.Fatalf("page hash = %q, %v, want hash-1, true", hash, ok)
+	}
+}
