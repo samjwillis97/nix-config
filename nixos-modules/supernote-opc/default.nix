@@ -61,6 +61,43 @@ in
       a backfill from the Wiki tab of the Web UI
     '';
 
+    webhooks = {
+      enable = lib.mkEnableOption ''
+        signed outbound webhooks from the Open Private Cloud server to the
+        bridge. The endpoint secret has no environment-variable equivalent, so
+        enabling this renders config.yaml from SOPS at activation instead of
+        from the Nix store. OPC signs each request body with HMAC-SHA256 and
+        sends the digest in the X-Supernote-Signature header
+      '';
+
+      url = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "http://10.88.0.1:18090/webhook";
+        description = ''
+          URL of the bridge endpoint that receives the webhooks. The server
+          posts from inside its container, so use the host address of the
+          bridge (for example the container network gateway) rather than a
+          loopback address.
+        '';
+      };
+
+      events = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ "note.processing_completed" ];
+        description = ''
+          Open Private Cloud event names that trigger the endpoint. Exact
+          names, namespace wildcards such as note.*, and * are supported.
+        '';
+      };
+
+      secret = lib.mkOption {
+        type = lib.types.str;
+        default = "supernote-opc/webhook-secret";
+        description = "Name of the SOPS secret containing the webhook HMAC secret.";
+      };
+    };
+
     dataDir = lib.mkOption {
       type = pathOrString;
       default = "/var/lib/supernote-opc";
@@ -144,83 +181,114 @@ in
       # needed.
       secretEnvironmentFile = "/run/supernote-opc-register/environment";
       markerFile = "${cfg.dataDir}/.admin-registered";
-      configFile = pkgs.writeText "supernote-opc-config.yaml" (
-        lib.generators.toYAML { } (
-          {
-            # Legacy top-level aliases, supported identically by the server's
-            # config loader. Notebook preview rendering stays on: agents read
-            # handwritten notebook pages through get_page_image, which uses
-            # the same rasterizer. Measured peak memory on teeny (353 MiB
-            # container peak against 11 GiB host RAM) fits comfortably.
-            proxy_mode = "relaxed";
-            trusted_proxies = [
-              "127.0.0.1"
-              "::1"
-            ];
-            mcp_enabled = cfg.mcp.enable;
-            mcp_port = 8081;
-          }
-          // lib.optionalAttrs cfg.wiki.enable {
-            # auto_compile defaults to true: new notebook pages and tasks are
-            # compiled into the wiki shortly after they sync.
-            wiki.enabled = true;
-          }
-          // lib.optionalAttrs (cfg.domain != null) {
-            base_url = "https://${cfg.domain}";
-          }
-          // lib.optionalAttrs (cfg.mcpDomain != null) {
-            mcp_base_url = "https://${cfg.mcpDomain}";
-          }
-        )
-      );
-      bootstrapScript = pkgs.writeShellScript "supernote-opc-register" ''
-        set -euo pipefail
+      # The server configuration shared by both deployment modes. It never
+      # contains a secret: webhook secrets have no environment-variable
+      # equivalent, so the webhooks block is only ever rendered from SOPS into
+      # the template below, never into this store file.
+      baseConfig = {
+        # Legacy top-level aliases, supported identically by the server's
+        # config loader. Notebook preview rendering stays on: agents read
+        # handwritten notebook pages through get_page_image, which uses
+        # the same rasterizer. Measured peak memory on teeny (353 MiB
+        # container peak against 11 GiB host RAM) fits comfortably.
+        proxy_mode = "relaxed";
+        trusted_proxies = [
+          "127.0.0.1"
+          "::1"
+        ];
+        mcp_enabled = cfg.mcp.enable;
+        mcp_port = 8081;
+      }
+      // lib.optionalAttrs cfg.wiki.enable {
+        # auto_compile defaults to true: new notebook pages and tasks are
+        # compiled into the wiki shortly after they sync.
+        wiki.enabled = true;
+      }
+      // lib.optionalAttrs (cfg.domain != null) {
+        base_url = "https://${cfg.domain}";
+      }
+      // lib.optionalAttrs (cfg.mcpDomain != null) {
+        mcp_base_url = "https://${cfg.mcpDomain}";
+      };
+      webhookConfig = lib.optionalAttrs cfg.webhooks.enable {
+        webhooks = {
+          enabled = true;
+          endpoints = [
+            {
+              inherit (cfg.webhooks) url events;
+              user = cfg.adminEmail;
+              secret = config.sops.placeholder.${cfg.webhooks.secret};
+            }
+          ];
+        };
+      };
+      configFile = pkgs.writeText "supernote-opc-config.yaml" (lib.generators.toYAML { } baseConfig);
+      # sops-nix renders templates under /run/secrets/rendered, which no unit
+      # owns, so the file survives container restarts (unlike the unit's
+      # RuntimeDirectory). Changing the rendered content restarts the container
+      # so the server reloads it.
+      webhookConfigFile = config.sops.templates."supernote-opc-config".path;
+      configSource = if cfg.webhooks.enable then webhookConfigFile else configFile;
+      bootstrapScript =
+        pkgs.writeShellScript "supernote-opc-register" ''
+          set -euo pipefail
 
-        response="$(mktemp)"
-        trap 'rm -f "$response"' EXIT
+          response="$(mktemp)"
+          trap 'rm -f "$response"' EXIT
 
-        # The register API requires the password as a 32-character md5 hex
-        # digest, so the human-readable password from the sops secret is hashed
-        # here and never sent or logged in the clear.
-        password_hash="$(${pkgs.coreutils}/bin/printf '%s' "$ADMIN_PASSWORD" | ${pkgs.coreutils}/bin/md5sum | ${pkgs.coreutils}/bin/cut -d' ' -f1)"
+          # The register API requires the password as a 32-character md5 hex
+          # digest, so the human-readable password from the sops secret is hashed
+          # here and never sent or logged in the clear.
+          password_hash="$(${pkgs.coreutils}/bin/printf '%s' "$ADMIN_PASSWORD" | ${pkgs.coreutils}/bin/md5sum | ${pkgs.coreutils}/bin/cut -d' ' -f1)"
 
-        status="$(
-          ${lib.getExe pkgs.curl} \
-            --silent \
-            --show-error \
-            --output "$response" \
-            --write-out '%{http_code}' \
-            --request POST \
-            --header 'Content-Type: application/json' \
-            --data "$(${lib.getExe pkgs.jq} -n \
-              --arg email "$ADMIN_EMAIL" \
-              --arg password "$password_hash" \
-              --arg userName "$ADMIN_USER_NAME" \
-              '{email: $email, password: $password, userName: $userName}')" \
-            http://127.0.0.1:${toString cfg.httpPort}/api/user/register
-        )" || {
-          cat "$response" >&2
-          exit 1
-        }
+          status="$(
+            ${lib.getExe pkgs.curl} \
+              --silent \
+              --show-error \
+              --output "$response" \
+              --write-out '%{http_code}' \
+              --request POST \
+              --header 'Content-Type: application/json' \
+              --data "$(${lib.getExe pkgs.jq} -n \
+                --arg email "$ADMIN_EMAIL" \
+                --arg password "$password_hash" \
+                --arg userName "$ADMIN_USER_NAME" \
+                '{email: $email, password: $password, userName: $userName}')" \
+              http://127.0.0.1:${toString cfg.httpPort}/api/user/register
+          )" || {
+            cat "$response" >&2
+            exit 1
+          }
 
-        case "$status" in
-          200)
-            touch ${lib.escapeShellArg markerFile}
-            ;;
-          *)
-            # E0121: the user already exists. Registration ran before (or the
-            # account was created through the Web UI), so record the marker
-            # and move on; anything else fails the unit.
-            if ${lib.getExe pkgs.gnugrep} -q 'E0121' "$response"; then
+          case "$status" in
+            200)
               touch ${lib.escapeShellArg markerFile}
-            else
-              printf 'registration failed with HTTP %s:\n' "$status" >&2
-              cat "$response" >&2
-              exit 1
-            fi
-            ;;
-        esac
-      '';
+              ;;
+            *)
+              # E0121: the user already exists. Registration ran before (or the
+              # account was created through the Web UI), so record the marker
+              # and move on; anything else fails the unit.
+              if ${lib.getExe pkgs.gnugrep} -q 'E0121' "$response"; then
+                touch ${lib.escapeShellArg markerFile}
+              else
+                printf 'registration failed with HTTP %s:\n' "$status" >&2
+                cat "$response" >&2
+                exit 1
+              fi
+              ;;
+          esac
+        ''
+        + lib.optionalString cfg.webhooks.enable ''
+
+          # The server resolves each webhook endpoint's user only at startup and
+          # skips it when the account does not exist yet (verified by the
+          # supernote-bridge-opc VM check), so a server that started before this
+          # registration has no active webhook subscription. Restart it once the
+          # marker is written. --no-block queues the job: this unit requires the
+          # server, so a blocking restart would wait on its own restart, and the
+          # marker keeps this unit from running again afterwards.
+          ${config.systemd.package}/bin/systemctl restart --no-block supernote-opc.service
+        '';
     in
     {
       my = {
@@ -257,6 +325,17 @@ in
             + " (nix develop -c sops secrets/supernote-opc/secrets.yaml).";
         }
         {
+          assertion = !cfg.webhooks.enable || builtins.hasAttr cfg.webhooks.secret config.sops.secrets;
+          message =
+            "my.supernoteOpc.webhooks.secret must reference a declared sops.secrets entry. The key"
+            + " \"${cfg.webhooks.secret}\" is not declared: add it to secrets/supernote-opc/secrets.yaml"
+            + " (nix develop -c sops secrets/supernote-opc/secrets.yaml).";
+        }
+        {
+          assertion = !cfg.webhooks.enable || cfg.webhooks.url != "";
+          message = "my.supernoteOpc.webhooks.url must be set when my.supernoteOpc.webhooks.enable is true.";
+        }
+        {
           assertion = !cfg.wiki.enable || cfg.ai.gemini.enable;
           message = "my.supernoteOpc.wiki.enable requires my.supernoteOpc.ai.gemini.enable, which supplies the model that compiles the wiki.";
         }
@@ -275,24 +354,37 @@ in
       ];
 
       # Rendered to sops-nix's default /run/secrets/rendered/ directory, which
-      # no unit owns, so it survives container restarts. Changing the key
+      # no unit owns, so these survive container restarts. Changing a key
       # restarts the container so the server picks it up.
-      sops.templates."supernote-opc-ai-environment" = lib.mkIf cfg.ai.gemini.enable {
-        mode = "0400";
-        content = ''
-          SUPERNOTE_GEMINI_API_KEY=${config.sops.placeholder.${cfg.ai.gemini.secret}}
-        '';
-        restartUnits = [ "supernote-opc.service" ];
-      };
+      sops.templates = {
+        "supernote-opc-ai-environment" = lib.mkIf cfg.ai.gemini.enable {
+          mode = "0400";
+          content = ''
+            SUPERNOTE_GEMINI_API_KEY=${config.sops.placeholder.${cfg.ai.gemini.secret}}
+          '';
+          restartUnits = [ "supernote-opc.service" ];
+        };
 
-      sops.templates."supernote-opc-environment" = {
-        path = secretEnvironmentFile;
-        mode = "0400";
-        content = ''
-          ADMIN_EMAIL=${cfg.adminEmail}
-          ADMIN_USER_NAME=${lib.head (lib.splitString "@" cfg.adminEmail)}
-          ADMIN_PASSWORD=${config.sops.placeholder.${cfg.secrets.adminPassword}}
-        '';
+        # Webhook endpoint secrets have no environment-variable equivalent, so
+        # the whole config is rendered from SOPS at activation. The file is
+        # readable only by the container user, which owns dataDir (uid/gid 1000).
+        "supernote-opc-config" = lib.mkIf cfg.webhooks.enable {
+          mode = "0640";
+          uid = 1000;
+          gid = 1000;
+          content = lib.generators.toYAML { } (baseConfig // webhookConfig);
+          restartUnits = [ "supernote-opc.service" ];
+        };
+
+        "supernote-opc-environment" = {
+          path = secretEnvironmentFile;
+          mode = "0400";
+          content = ''
+            ADMIN_EMAIL=${cfg.adminEmail}
+            ADMIN_USER_NAME=${lib.head (lib.splitString "@" cfg.adminEmail)}
+            ADMIN_PASSWORD=${config.sops.placeholder.${cfg.secrets.adminPassword}}
+          '';
+        };
       };
 
       systemd = {
@@ -303,10 +395,14 @@ in
 
         services.supernote-opc = {
           # The server reads /data/config/config.yaml inside the container, which
-          # is this dataDir's config subdirectory. Refresh it from the store on
-          # every start so configuration changes in Nix reach the server.
+          # is this dataDir's config subdirectory. Refresh it on every start so
+          # configuration changes in Nix (or in the SOPS-rendered template when
+          # webhooks are enabled) reach the server. The webhook copy is owned by
+          # the container user and has no world access.
           preStart = ''
-            install -Dm 0644 ${configFile} ${cfg.dataDir}/config/config.yaml
+            install -Dm ${
+              if cfg.webhooks.enable then "0640 -o 1000 -g 1000" else "0644"
+            } ${configSource} ${cfg.dataDir}/config/config.yaml
           '';
           unitConfig.ConditionPathExists = cfg.dataDir;
           # The oci-containers unit's ExecStop is `podman stop` with no -t

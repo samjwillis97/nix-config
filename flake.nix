@@ -222,6 +222,7 @@
         {
           packages = {
             f = pkgs.callPackage ./packages/f { };
+            supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
@@ -242,6 +243,7 @@
           };
 
           checks = {
+            supernote-bridge = config.packages.supernote-bridge;
             httpcraft = config.packages.httpcraft.tests.smoke;
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
@@ -252,6 +254,14 @@
             buildkite-agents = import ./nixos-modules/buildkite/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
+            supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
+            supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix { inherit pkgs; };
+            supernote-bridge-caldav = import ./nixos-modules/supernote-bridge/tests-caldav.nix {
+              inherit pkgs;
+            };
+            supernote-bridge-e2e = import ./nixos-modules/supernote-bridge/tests-e2e.nix {
+              inherit pkgs;
+            };
           };
 
           # deploy-rs' own package is built from source against our nixpkgs pin
