@@ -242,10 +242,10 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		return
 	}
 
-	pageDate := p.pageDate(page)
+	today := p.today()
 	result, err := infer.Extract(ctx, p.llm, infer.Request{
 		PageText: page.Text,
-		PageDate: pageDate,
+		Today:    today,
 		Loc:      p.loc,
 		Existing: existingItems(summaries),
 	})
@@ -257,7 +257,7 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		return
 	}
 	p.log.Info("page extracted",
-		"file_id", run.fileID, "page", page.Index+1, "page_date", pageDate.Format("2006-01-02"),
+		"file_id", run.fileID, "page", page.Index+1, "today", today.Format("2006-01-02"),
 		"text_chars", len(page.Text), "items", len(result.Items), "rejected", len(result.Rejected))
 	p.log.Debug("page extraction input and output",
 		"file_id", run.fileID, "page", page.Index+1, "page_text", page.Text, "model_reply", result.Reply)
@@ -281,7 +281,7 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		if ctx.Err() != nil {
 			return
 		}
-		if err := p.handleItem(ctx, item, items, pageDate, run, pr); err != nil {
+		if err := p.handleItem(ctx, item, items, today, run, pr); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -307,7 +307,7 @@ func (p *Pipeline) handleItem(
 	ctx context.Context,
 	item infer.Item,
 	existing []state.Item,
-	pageDate time.Time,
+	today time.Time,
 	run *fileRun,
 	pr *pageRun,
 ) error {
@@ -319,7 +319,14 @@ func (p *Pipeline) handleItem(
 		return nil
 	}
 	pr.seen[id] = true
-	payload, payloadHash, err := itemPayload(item, pageDate)
+	if stored != nil && stored.Status == state.ItemStatusWritten &&
+		normalizeText(stored.Quote) == normalizeText(item.Quote) {
+		// The same line is already written. Reading it again against a later
+		// today would move "tomorrow" a day on and rewrite the task or event.
+		p.logItem(run, pr, item, "unchanged", "this line was already written")
+		return nil
+	}
+	payload, payloadHash, err := itemPayload(item, today)
 	if err != nil {
 		return fmt.Errorf("encode item %q: %w", id, err)
 	}
@@ -637,15 +644,11 @@ func (p *Pipeline) pageFailure(ctx context.Context, fileID, pageID string, index
 	}
 }
 
-// pageDate resolves the page's date, falling back to today in the owner's
-// timezone when the transcript has none.
-func (p *Pipeline) pageDate(page opc.Page) time.Time {
-	if raw := strings.TrimSpace(page.Date); raw != "" {
-		if date, err := time.ParseInLocation("2006-01-02", raw, p.loc); err == nil {
-			return date
-		}
-		p.log.Warn("ignoring invalid page date", "page", page.Index+1, "date", raw)
-	}
+// today is the current date in the owner's timezone. Relative dates on a page
+// ("tomorrow", "Thursday") resolve from it, not from the page's own date: a
+// page is started on one day and written on over several, so the page date
+// can be days older than the line being read.
+func (p *Pipeline) today() time.Time {
 	now := p.now().In(p.loc)
 	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, p.loc)
 }
@@ -740,10 +743,10 @@ type payloadItem struct {
 	End        *time.Time `json:"end,omitempty"`
 	AllDay     bool       `json:"all_day,omitempty"`
 	Location   string     `json:"location,omitempty"`
-	PageDate   string     `json:"page_date,omitempty"`
+	ReadDate   string     `json:"read_date,omitempty"`
 }
 
-func itemPayload(item infer.Item, pageDate time.Time) (payload, hash string, err error) {
+func itemPayload(item infer.Item, today time.Time) (payload, hash string, err error) {
 	stored := payloadItem{
 		Kind:       item.Kind,
 		Text:       item.Text,
@@ -757,7 +760,7 @@ func itemPayload(item infer.Item, pageDate time.Time) (payload, hash string, err
 		End:        timePointer(item.End),
 		AllDay:     item.AllDay,
 		Location:   item.Location,
-		PageDate:   pageDate.Format("2006-01-02"),
+		ReadDate:   today.Format("2006-01-02"),
 	}
 	encoded, err := json.Marshal(stored)
 	if err != nil {
@@ -765,11 +768,11 @@ func itemPayload(item infer.Item, pageDate time.Time) (payload, hash string, err
 	}
 
 	// The outbox fingerprint describes the proposal a person sees, not the
-	// model's identity hint or the page date, so a re-extraction that now
+	// model's identity hint or the date it was read, so a re-extraction that now
 	// matches the stored item does not show the same proposal again.
 	fingerprint := stored
 	fingerprint.Matches = ""
-	fingerprint.PageDate = ""
+	fingerprint.ReadDate = ""
 	encodedFingerprint, err := json.Marshal(fingerprint)
 	if err != nil {
 		return "", "", err

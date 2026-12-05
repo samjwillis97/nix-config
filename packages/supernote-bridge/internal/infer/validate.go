@@ -10,7 +10,7 @@ import (
 )
 
 // maxItemDistanceDays is how far a task due date or event start may be from
-// the page date. Comparing calendar days avoids DST making a year 365 days
+// today. Comparing calendar days avoids DST making a year 365 days
 // long or short.
 const maxItemDistanceDays = 365
 
@@ -47,7 +47,7 @@ func validateItems(rawItems []json.RawMessage, req Request) Result {
 		}
 	}
 
-	page := pageDate(req)
+	page := referenceDate(req)
 	normalizedPage := normalizeText(req.PageText)
 
 	var result Result
@@ -123,7 +123,7 @@ func validateItem(raw json.RawMessage, loc *time.Location, page time.Time, norma
 		}
 		if due != nil {
 			if abs(daysBetween(page, *due)) > maxItemDistanceDays {
-				return Item{}, fmt.Sprintf("due %s is more than one year from the page date", due.Format("2006-01-02"))
+				return Item{}, fmt.Sprintf("due %s is more than one year from today", due.Format("2006-01-02"))
 			}
 			if reason := weekdayMismatch(quote, *due); reason != "" {
 				return Item{}, reason
@@ -140,7 +140,7 @@ func validateItem(raw json.RawMessage, loc *time.Location, page time.Time, norma
 			return Item{}, "event start is required"
 		}
 		if abs(daysBetween(page, *start)) > maxItemDistanceDays {
-			return Item{}, fmt.Sprintf("start %s is more than one year from the page date", start.Format("2006-01-02"))
+			return Item{}, fmt.Sprintf("start %s is more than one year from today", start.Format("2006-01-02"))
 		}
 
 		item.Start = *start

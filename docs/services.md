@@ -561,10 +561,10 @@ Do not delete it to "reset" the bridge without expecting duplicates.
 
 ### Why an item was or was not written
 
-Each page the model reads logs one `page extracted` line with the page date and
+Each page the model reads logs one `page extracted` line with the date it resolved relative dates from and
 how many items it returned or had rejected. Each item then logs one
 `extracted item handled` line with its kind, `confidence`, `outcome`
-(`synced`, `proposed`, `duplicate` or `skipped`) and the `when` it resolved
+(`synced`, `proposed`, `duplicate`, `unchanged` or `skipped`) and the `when` it resolved
 to. A held-back item adds `why`, such as the confidence being below the
 threshold. These lines never contain page text. Successful tasks and events
 are logged as `synced`, so a page that produced nothing now says
@@ -572,6 +572,13 @@ are logged as `synced`, so a page that produced nothing now says
 
 The outbox page repeats the reason (`Not written because`) and the model's
 own one-sentence `Model note` explaining its confidence.
+
+Relative dates such as "tomorrow" or "Thursday" resolve from the day the
+bridge reads the page, not from the date OPC infers for the page. That inferred
+date is when the page was started, and a page is often written over several
+days. A line that was already written keeps its task or event unchanged when
+the page is read again later, so a "tomorrow" written on Saturday is not moved
+to Monday when you add another line on Sunday.
 
 To see exactly what the model received and replied, set
 `my.supernoteBridge.logLevel = "debug"` for a while. It also logs the page text,

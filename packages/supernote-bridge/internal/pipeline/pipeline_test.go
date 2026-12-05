@@ -1008,3 +1008,61 @@ func TestChangedPageWithNoStoredTextIsProcessed(t *testing.T) {
 		t.Errorf("model calls = %d, want 1: with nothing to compare against, a different hash is a change", got)
 	}
 }
+
+func TestRelativeDatesResolveFromTodayNotThePageDate(t *testing.T) {
+	f := newFixture(t) // today is Saturday 2026-12-05
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "go to aldi tomorrow", Date: "2026-12-04",
+	}})
+	var prompt string
+	f.llm.reply = func(_ int, user string) (string, error) {
+		prompt = user
+		return replyJSON(t, taskItem("Go to Aldi", "go to aldi tomorrow", 0.9, map[string]any{"due": "2026-12-06"})), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if !strings.Contains(prompt, "Today: Saturday 2026-12-05") {
+		t.Errorf("prompt does not state today's date:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "2026-12-04") || strings.Contains(prompt, "Friday") {
+		t.Errorf("prompt still carries the page date:\n%s", prompt)
+	}
+}
+
+func TestWrittenLineIsNotRewrittenWhenReadAgainOnALaterDay(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: "go to aldi tomorrow", Date: "2026-12-04"}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		// The model resolves "tomorrow" from the Today line it is given.
+		due := "2026-12-06"
+		if strings.Contains(user, "Today: Monday 2026-12-07") {
+			due = "2026-12-08"
+		}
+		return replyJSON(t, taskItem("Go to Aldi", "go to aldi tomorrow", 0.9, map[string]any{"due": due})), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	wantDue := time.Date(2026, time.December, 6, 0, 0, 0, 0, f.loc).UnixMilli()
+	if created := f.opc.createdTasks(); len(created) != 1 || created[0].DueTime != wantDue {
+		t.Fatalf("created tasks = %+v, want one due 2026-12-06", created)
+	}
+
+	// Two days later a new line is added; the old line is read again.
+	f.now = f.now.Add(48 * time.Hour)
+	f.opc.setPages([]opc.Page{{ID: "p1", Index: 0, Text: "go to aldi tomorrow\nbook dentist", Date: "2026-12-04"}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+	if updates := f.opc.taskUpdates(); len(updates) != 0 {
+		t.Errorf("task updates = %+v, want none: the old line must keep its date", updates)
+	}
+	if got := len(f.opc.createdTasks()); got != 1 {
+		t.Errorf("created tasks = %d, want 1", got)
+	}
+}

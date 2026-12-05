@@ -52,7 +52,7 @@ func testRequest(t *testing.T, pageText string) Request {
 	t.Helper()
 	return Request{
 		PageText: pageText,
-		PageDate: time.Date(2026, time.December, 6, 0, 0, 0, 0, time.UTC),
+		Today:    time.Date(2026, time.December, 6, 0, 0, 0, 0, time.UTC),
 		Loc:      sydney(t),
 	}
 }
@@ -138,19 +138,19 @@ func TestExtractPrompt(t *testing.T) {
 	}
 }
 
-func TestExtractUsesPageDatePart(t *testing.T) {
+func TestExtractUsesTodaysDatePart(t *testing.T) {
 	req := testRequest(t, "a note")
-	// In Sydney this instant is Monday, but PageDate's date part is Sunday.
-	req.PageDate = time.Date(2026, time.December, 6, 23, 30, 0, 0, time.UTC)
+	// In Sydney this instant is Monday, but Today's date part is Sunday.
+	req.Today = time.Date(2026, time.December, 6, 23, 30, 0, 0, time.UTC)
 	fake := &fakeCompleter{replies: []string{`{"items":[]}`}}
 
 	mustExtract(t, fake, req)
 	user := fake.users[0]
 	if !strings.Contains(user, "Sunday 2026-12-06") {
-		t.Errorf("user prompt does not use PageDate's date part:\n%s", user)
+		t.Errorf("user prompt does not use Today's date part:\n%s", user)
 	}
 	if strings.Contains(user, "Monday 2026-12-07") {
-		t.Errorf("user prompt converted PageDate to the timezone:\n%s", user)
+		t.Errorf("user prompt converted Today to the timezone:\n%s", user)
 	}
 }
 
@@ -426,7 +426,7 @@ func TestExtractRequiresLocation(t *testing.T) {
 
 func TestExtractParsesTimesInSydneyAroundDST(t *testing.T) {
 	req := testRequest(t, "setup day\nTeam offsite")
-	req.PageDate = time.Date(2026, time.October, 3, 0, 0, 0, 0, time.UTC)
+	req.Today = time.Date(2026, time.October, 3, 0, 0, 0, 0, time.UTC)
 	fake := &fakeCompleter{replies: []string{itemsReply(
 		map[string]any{
 			"kind": "event", "text": "Setup day", "quote": "setup day",
