@@ -12,8 +12,8 @@
 # catches up the server's event log over its loopback MCP port from a saved
 # cursor. For each completed notebook it runs page inference, writes extracted
 # tasks to OPC, writes extracted events to a Fastmail CalDAV calendar, and
-# optionally mirrors task completion with a Fastmail VTODO list. In dry-run
-# mode it records proposals in an outbox notebook instead of writing changes.
+# optionally mirrors task completion with a Fastmail VTODO list. Items below the
+# confidence threshold are listed in an outbox notebook instead of being written.
 #
 # The webhook crosses from the OPC container to the host. The container reaches
 # the host through Podman's bridge gateway (normally 10.88.0.1), so the server
@@ -107,15 +107,6 @@ in
       description = "Notebook names the bridge tracks, joined with commas in SUPERNOTE_BRIDGE_NOTEBOOKS.";
     };
 
-    dryRun = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Log intended actions without writing to OPC or Fastmail. Leave this on
-        until the webhook and event-log catch-up have been checked.
-      '';
-    };
-
     reconcileInterval = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -193,7 +184,7 @@ in
       type = lib.types.str;
       default = "/NOTE/Supernote Bridge.note";
       description = ''
-        Absolute OPC path of the notebook that receives dry-run proposals.
+        Absolute OPC path of the notebook that receives proposals for items below minConfidence.
         The directory must already exist in OPC.
       '';
     };
@@ -330,7 +321,6 @@ in
           SUPERNOTE_BRIDGE_OPC_API_KEY_FILE = "%d/opc-api-key";
           SUPERNOTE_BRIDGE_WEBHOOK_SECRET_FILE = "%d/webhook-secret";
           SUPERNOTE_BRIDGE_NOTEBOOKS = lib.concatStringsSep "," cfg.notebooks;
-          SUPERNOTE_BRIDGE_DRY_RUN = lib.boolToString cfg.dryRun;
           SUPERNOTE_BRIDGE_CALDAV_URL = cfg.caldav.url;
           SUPERNOTE_BRIDGE_CALENDAR_NAME = cfg.calendarName;
           SUPERNOTE_BRIDGE_TASK_LIST_NAME = cfg.taskListName;

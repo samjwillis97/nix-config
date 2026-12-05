@@ -1,7 +1,6 @@
 package tasksync
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1069,106 +1068,6 @@ func TestFetchFailureChangesNothing(t *testing.T) {
 			t.Errorf("mapping count = %d, want 0", mappingCount(t, store))
 		}
 	})
-}
-
-func TestDryRunWritesNothingAndLogsDecisions(t *testing.T) {
-	source := newFakeOPC(
-		opc.Task{ID: "t1", Title: "Visible title", Detail: "secret detail", Status: "needsAction", UpdateTime: 1000},
-		opc.Task{ID: "t2", Title: "Already done", Status: "completed", UpdateTime: 1000},
-	)
-	list := newFakeList()
-	store := openStore(t)
-	var logs bytes.Buffer
-	syncer := newTestSyncerWithOptions(t, Options{
-		OPC:    source,
-		List:   list,
-		Store:  store,
-		DryRun: true,
-		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-	})
-
-	result, err := syncer.Run(context.Background())
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	requireResult(t, result, Result{CreatedRemote: 1, Skipped: 1})
-	_, puts, deletes := list.calls()
-	if puts != 0 || deletes != 0 {
-		t.Errorf("dry run wrote: puts %d, deletes %d", puts, deletes)
-	}
-	if mappingCount(t, store) != 0 || actionCount(t, store) != 0 {
-		t.Errorf("dry run touched state: mappings %d, actions %d", mappingCount(t, store), actionCount(t, store))
-	}
-	output := logs.String()
-	if !strings.Contains(output, "would create") || !strings.Contains(output, "Visible title") {
-		t.Errorf("dry-run log does not describe the planned create:\n%s", output)
-	}
-	if strings.Contains(output, "secret detail") {
-		t.Errorf("dry-run log contains task detail beyond the title:\n%s", output)
-	}
-}
-
-func TestDryRunLeavesExistingMappingAlone(t *testing.T) {
-	source := newFakeOPC(opc.Task{ID: "t1", Title: "Buy milk", Status: "needsAction", UpdateTime: 1000})
-	list := newFakeList()
-	store := openStore(t)
-	if _, err := newTestSyncer(t, source, list, store).Run(context.Background()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-	before := mustMapping(t, store, "t1")
-	uid := before.CalDAVUID
-
-	source.mutate("t1", func(task *opc.Task) {
-		task.Title = "Buy oat milk"
-	})
-	var logs bytes.Buffer
-	dry := newTestSyncerWithOptions(t, Options{
-		OPC:    source,
-		List:   list,
-		Store:  store,
-		DryRun: true,
-		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-	})
-
-	_, puts, _ := list.calls()
-	result, err := dry.Run(context.Background())
-	if err != nil {
-		t.Fatalf("dry update Run: %v", err)
-	}
-	requireResult(t, result, Result{UpdatedRemote: 1})
-	_, putsAfter, _ := list.calls()
-	if putsAfter != puts {
-		t.Errorf("dry update wrote %d PUTs", putsAfter-puts)
-	}
-	if got := list.todo(uid).Summary; got != "Buy milk" {
-		t.Errorf("dry update changed VTODO summary to %q", got)
-	}
-	after := mustMapping(t, store, "t1")
-	if after.ETag != before.ETag || after.OPCUpdateTime != before.OPCUpdateTime {
-		t.Errorf("dry update changed mapping: before %+v after %+v", before, after)
-	}
-
-	list.setStatus(uid, "COMPLETED")
-	_, updates := source.calls()
-	result, err = dry.Run(context.Background())
-	if err != nil {
-		t.Fatalf("dry completion Run: %v", err)
-	}
-	requireResult(t, result, Result{UpdatedRemote: 1, CompletedLocal: 1})
-	_, updatesAfter := source.calls()
-	if updatesAfter != updates {
-		t.Errorf("dry completion made %d OPC updates", updatesAfter-updates)
-	}
-	if got := source.task("t1").Status; got != "needsAction" {
-		t.Errorf("dry completion changed OPC status to %q", got)
-	}
-	if got := mustMapping(t, store, "t1"); got.ETag != before.ETag || got.OPCUpdateTime != before.OPCUpdateTime {
-		t.Errorf("dry completion changed mapping: %+v", got)
-	}
-	output := logs.String()
-	if !strings.Contains(output, "would update") || !strings.Contains(output, "would complete") {
-		t.Errorf("dry-run log does not describe update and completion:\n%s", output)
-	}
 }
 
 func TestDueMidnightInSydneyIsDateOnly(t *testing.T) {

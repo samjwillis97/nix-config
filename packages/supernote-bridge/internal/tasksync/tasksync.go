@@ -72,14 +72,12 @@ type Options struct {
 	OPC    OPC
 	List   TaskList
 	Store  *state.Store
-	DryRun bool
 	Loc    *time.Location
 	Now    func() time.Time
 	Logger *slog.Logger
 }
 
-// Result counts one pass's actions. In DryRun the counts describe the actions
-// that were logged as "would ..." but not performed.
+// Result counts one pass's actions.
 type Result struct {
 	CreatedRemote  int
 	UpdatedRemote  int
@@ -92,13 +90,12 @@ type Result struct {
 // Syncer runs reconciliation passes. Run is serialized with a mutex; create
 // one Syncer and call Run from the poll timer.
 type Syncer struct {
-	opc    OPC
-	list   TaskList
-	store  *state.Store
-	dryRun bool
-	loc    *time.Location
-	now    func() time.Time
-	log    *slog.Logger
+	opc   OPC
+	list  TaskList
+	store *state.Store
+	loc   *time.Location
+	now   func() time.Time
+	log   *slog.Logger
 
 	mu sync.Mutex
 }
@@ -106,13 +103,12 @@ type Syncer struct {
 // New creates a Syncer.
 func New(opts Options) *Syncer {
 	s := &Syncer{
-		opc:    opts.OPC,
-		list:   opts.List,
-		store:  opts.Store,
-		dryRun: opts.DryRun,
-		loc:    opts.Loc,
-		now:    opts.Now,
-		log:    opts.Logger,
+		opc:   opts.OPC,
+		list:  opts.List,
+		store: opts.Store,
+		loc:   opts.Loc,
+		now:   opts.Now,
+		log:   opts.Logger,
 	}
 	if s.loc == nil {
 		s.loc = time.UTC
@@ -268,34 +264,21 @@ func (s *Syncer) applyRemoteStatus(ctx context.Context, mapping state.TaskMap, t
 
 	switch {
 	case obj.todo.Status == "COMPLETED" && isOpen(task):
-		if s.dryRun {
-			s.log.Info("tasksync: would complete OPC task from Reminders",
-				"task_id", task.ID, "title", task.Title)
-		} else {
-			if err := s.updateStatus(ctx, task.ID, "completed", "completed in Reminders"); err != nil {
-				return err
-			}
+		if err := s.updateStatus(ctx, task.ID, "completed", "completed in Reminders"); err != nil {
+			return err
 		}
 		result.CompletedLocal++
 		status = "completed"
 		action = "task.complete"
 	case obj.todo.Status == "NEEDS-ACTION" && !isOpen(task):
-		if s.dryRun {
-			s.log.Info("tasksync: would reopen OPC task from Reminders",
-				"task_id", task.ID, "title", task.Title)
-		} else {
-			if err := s.updateStatus(ctx, task.ID, "needsAction", "reopened in Reminders"); err != nil {
-				return err
-			}
+		if err := s.updateStatus(ctx, task.ID, "needsAction", "reopened in Reminders"); err != nil {
+			return err
 		}
 		result.ReopenedLocal++
 		status = "needsAction"
 		action = "task.reopen"
 	}
 
-	if s.dryRun {
-		return nil
-	}
 	return s.saveMapping(ctx, s.updatedMapping(mapping, task, obj.object.ETag, status), action)
 }
 
@@ -323,15 +306,10 @@ func (s *Syncer) pushBothChanged(ctx context.Context, mapping state.TaskMap, tas
 
 	completedLocally := false
 	if remoteCompleted && isOpen(task) {
-		if s.dryRun {
-			s.log.Info("tasksync: would complete OPC task from Reminders",
-				"task_id", task.ID, "title", task.Title)
-		} else {
-			if err := s.updateStatus(ctx, task.ID, "completed", "completed in Reminders"); err != nil {
-				return err
-			}
-			completedLocally = true
+		if err := s.updateStatus(ctx, task.ID, "completed", "completed in Reminders"); err != nil {
+			return err
 		}
+		completedLocally = true
 		result.CompletedLocal++
 	}
 
@@ -365,20 +343,11 @@ func (s *Syncer) pushRemote(
 ) error {
 	want := s.buildTodo(task, status, completed)
 	if todoMatches(obj.todo, want) {
-		if s.dryRun {
-			return nil
-		}
 		kind := ""
 		if logWhenUnchanged {
 			kind = action
 		}
 		return s.saveMapping(ctx, s.updatedMapping(mapping, task, obj.object.ETag, status), kind)
-	}
-
-	if s.dryRun {
-		s.log.Info("tasksync: would update VTODO", "task_id", task.ID, "uid", mapping.CalDAVUID, "title", task.Title)
-		result.UpdatedRemote++
-		return nil
 	}
 
 	etag, err := s.list.Put(ctx, mapping.CalDAVUID, caldav.BuildTodo(want), ifMatch)
@@ -428,13 +397,6 @@ func (s *Syncer) createMissing(ctx context.Context, tasks []opc.Task, mappings [
 		}
 
 		uid := todoUID(task.ID)
-		if s.dryRun {
-			s.log.Info("tasksync: would create VTODO", "task_id", task.ID, "title", task.Title)
-			result.CreatedRemote++
-			mapped[task.ID] = struct{}{}
-			continue
-		}
-
 		want := s.buildTodo(task, "needsAction", nil)
 		etag, err := s.list.Put(ctx, uid, caldav.BuildTodo(want), "")
 		if errors.Is(err, caldav.ErrPreconditionFailed) {
@@ -472,13 +434,6 @@ func (s *Syncer) createMissing(ctx context.Context, tasks []opc.Task, mappings [
 // in OPC. The caller has already enforced maxDeletions.
 func (s *Syncer) deleteVTODOs(ctx context.Context, mappings []state.TaskMap, result *Result) error {
 	for _, mapping := range mappings {
-		if s.dryRun {
-			s.log.Info("tasksync: would delete VTODO for removed OPC task",
-				"task_id", mapping.OPCTaskID, "uid", mapping.CalDAVUID)
-			result.DeletedRemote++
-			continue
-		}
-
 		href := mapping.Href
 		if href == "" {
 			href = s.hrefFor(mapping.CalDAVUID)
@@ -517,9 +472,6 @@ func (s *Syncer) updateStatus(ctx context.Context, taskID, status, reason string
 }
 
 func (s *Syncer) saveMapping(ctx context.Context, mapping state.TaskMap, action string) error {
-	if s.dryRun {
-		return nil
-	}
 	err := s.store.Tx(ctx, func(tx *state.Tx) error {
 		if err := tx.UpsertTaskMap(ctx, mapping); err != nil {
 			return err

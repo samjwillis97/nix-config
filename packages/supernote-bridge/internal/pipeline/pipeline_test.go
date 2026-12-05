@@ -20,7 +20,7 @@ func TestUnchangedPageSkipsModelAndEditedPageReextracts(t *testing.T) {
 	f.llm.reply = func(int, string) (string, error) {
 		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, nil)), nil
 	}
-	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	p := f.pipeline(t, nil)
 	ctx := context.Background()
 
 	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
@@ -167,20 +167,20 @@ func TestCompletedOPCTaskIsNotModified(t *testing.T) {
 	}
 }
 
-func TestDryRunWritesNothingAndShowsProposalsOnce(t *testing.T) {
+func TestLowConfidenceItemsAreOnlyProposedAndShownOnce(t *testing.T) {
 	f := newFixture(t)
 	f.opc.setPages([]opc.Page{{
 		ID: "p1", Index: 0, Text: "buy milk\nteam meeting", Date: "2026-12-05",
 	}})
 	f.llm.reply = func(int, string) (string, error) {
 		return replyJSON(t,
-			taskItem("Buy milk", "buy milk", 0.95, nil),
-			eventItem("Team meeting", "team meeting", 0.9, map[string]any{
+			taskItem("Buy milk", "buy milk", 0.4, nil),
+			eventItem("Team meeting", "team meeting", 0.4, map[string]any{
 				"start": "2026-12-10", "all_day": true,
 			}),
 		), nil
 	}
-	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	p := f.pipeline(t, nil)
 	ctx := context.Background()
 
 	for run := 0; run < 2; run++ {
@@ -189,13 +189,13 @@ func TestDryRunWritesNothingAndShowsProposalsOnce(t *testing.T) {
 		}
 	}
 	if created := f.opc.createdTasks(); len(created) != 0 {
-		t.Errorf("created tasks = %d, want 0 in dry run", len(created))
+		t.Errorf("created tasks = %d, want 0 below the confidence threshold", len(created))
 	}
 	if updates := f.opc.taskUpdates(); len(updates) != 0 {
-		t.Errorf("task updates = %d, want 0 in dry run", len(updates))
+		t.Errorf("task updates = %d, want 0 below the confidence threshold", len(updates))
 	}
 	if puts := f.cal.putCount(); puts != 0 {
-		t.Errorf("calendar writes = %d, want 0 in dry run", puts)
+		t.Errorf("calendar writes = %d, want 0 below the confidence threshold", puts)
 	}
 	f.opc.mu.Lock()
 	uploads, appends := len(f.opc.uploads), len(f.opc.appends)
@@ -441,15 +441,15 @@ func TestOutboxIsCreatedOnceThenAppended(t *testing.T) {
 	f.llm.reply = func(_ int, user string) (string, error) {
 		if strings.Contains(user, "second proposal") {
 			return replyJSON(t,
-				taskItem("First proposal", "first proposal", 0.9, map[string]any{
+				taskItem("First proposal", "first proposal", 0.4, map[string]any{
 					"matches": f.itemForQuote(t, "file-1", "p1", "first proposal").ID,
 				}),
-				taskItem("Second proposal", "second proposal", 0.9, nil),
+				taskItem("Second proposal", "second proposal", 0.4, nil),
 			), nil
 		}
-		return replyJSON(t, taskItem("First proposal", "first proposal", 0.9, nil)), nil
+		return replyJSON(t, taskItem("First proposal", "first proposal", 0.4, nil)), nil
 	}
-	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	p := f.pipeline(t, nil)
 	ctx := context.Background()
 
 	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
@@ -510,7 +510,7 @@ func TestItemIDsAreStableAndDistinguishPageAndKind(t *testing.T) {
 		}
 		return replyJSON(t, taskItem("Same task", "same line", 0.9, nil)), nil
 	}
-	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	p := f.pipeline(t, nil)
 	ctx := context.Background()
 
 	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {

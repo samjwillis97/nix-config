@@ -58,9 +58,6 @@ func TestLoadDefaultsAndTrimsSecrets(t *testing.T) {
 	if !slices.Equal(cfg.Notebooks, []string{"DAILY.note"}) {
 		t.Errorf("Notebooks = %v, want [DAILY.note]", cfg.Notebooks)
 	}
-	if !cfg.DryRun {
-		t.Error("DryRun = false, want true by default")
-	}
 	if cfg.ReconcileInterval != 0 {
 		t.Errorf("ReconcileInterval = %v, want off by default", cfg.ReconcileInterval)
 	}
@@ -133,7 +130,6 @@ func TestLoadOptionalValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	env[EnvNotebooks] = " DAILY.note , Journal.note,, "
-	env[EnvDryRun] = "false"
 	env[EnvReconcileInterval] = "90s"
 	env[EnvLLMBaseURL] = "http://127.0.0.1:11434/v1"
 	env[EnvLLMModel] = "local-model"
@@ -156,9 +152,6 @@ func TestLoadOptionalValues(t *testing.T) {
 
 	if !slices.Equal(cfg.Notebooks, []string{"DAILY.note", "Journal.note"}) {
 		t.Errorf("Notebooks = %v, want [DAILY.note Journal.note]", cfg.Notebooks)
-	}
-	if cfg.DryRun {
-		t.Error("DryRun = true, want false")
 	}
 	if cfg.ReconcileInterval != 90*time.Second {
 		t.Errorf("ReconcileInterval = %v, want 90s", cfg.ReconcileInterval)
@@ -214,7 +207,7 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		value string
 	}{
 		{name: "structured output", key: EnvLLMStructuredOutput, value: "yaml"},
-		{name: "dry run", key: EnvDryRun, value: "sometimes"},
+		{name: "removed dry run setting", key: EnvDryRun, value: "false"},
 		{name: "reconcile interval", key: EnvReconcileInterval, value: "soon"},
 		{name: "zero reconcile interval", key: EnvReconcileInterval, value: "0s"},
 		{name: "notebooks with no names", key: EnvNotebooks, value: " , , "},

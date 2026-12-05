@@ -54,7 +54,6 @@ type Config struct {
 	OPC               OPCConfig
 	WebhookSecret     []byte
 	Notebooks         []string
-	DryRun            bool
 	ReconcileInterval time.Duration
 	LLM               LLMConfig
 	CalDAV            CalDAVConfig
@@ -140,13 +139,10 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
-	cfg.DryRun = true
-	if raw := strings.TrimSpace(getenv(EnvDryRun)); raw != "" {
-		value, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Config{}, fmt.Errorf("%s: %q is not a boolean: %w", EnvDryRun, raw, err)
-		}
-		cfg.DryRun = value
+	// Dry run was removed. A host that still sets it would believe nothing is
+	// written, so refuse to start instead of ignoring the variable.
+	if strings.TrimSpace(getenv(EnvDryRun)) != "" {
+		return Config{}, fmt.Errorf("%s is no longer supported: the bridge always writes; unset it", EnvDryRun)
 	}
 
 	if raw := strings.TrimSpace(getenv(EnvReconcileInterval)); raw != "" {

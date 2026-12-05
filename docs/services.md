@@ -336,10 +336,11 @@ written back to Supernote To-Do through OPC; events are written to a Fastmail
 CalDAV calendar. A periodic job mirrors completion state between OPC tasks and
 a Fastmail VTODO list in both directions.
 
-`dryRun` defaults to `true`. In that mode inference still runs and the proposed
-items are appended to an outbox notebook
-(`outbox`, default `/NOTE/Supernote Bridge.note`) instead of changing OPC or
-Fastmail. Live writes start only when a host sets `dryRun = false`. When
+Items the model is less sure of than `minConfidence` are not written. They are
+appended to an outbox notebook (`outbox`, default `/NOTE/Supernote Bridge.note`)
+so they can be reviewed on the tablet. There is no dry-run mode: everything at
+or above the threshold is written as soon as its page is processed, and a page
+is only reprocessed when its text changes. When
 `llm.baseUrl` is unset, inference is disabled and the bridge logs completed
 notebooks only. When `caldav.user` is null, CalDAV is disabled: tasks still go
 to OPC, but events and task sync are skipped.
@@ -419,7 +420,6 @@ webhook options are described in
 
   my.supernoteBridge = {
     enable = true;
-    # dryRun defaults to true; review the outbox before turning it off.
     notebooks = [ "DAILY.note" ];
     caldav.user = "you@fastmail.com";
     calendarName = "Supernote";
@@ -481,15 +481,16 @@ CalDAV `REPORT`, updates it with `If-Match`, and deletes it. The task-list check
 does the same with a `VTODO`. Every test object's title starts with
 `supernote-bridge doctor`, and cleanup runs even when a later step fails.
 
-### Dry-run to live
+### Going live
 
-Leave `dryRun = true` for the first deployment, run `init` and `doctor`, then
-let the bridge process notebooks for about a week. Review the outbox notebook
-for missed, duplicated, or wrongly interpreted items and tune
-`minConfidence`, the notebook allowlist, and the inference prompt/provider as
-needed. When the proposals look right, set `dryRun = false` and deploy again.
-From then on the bridge writes tasks and events, and the task sync mirrors
-completion state. The outbox is not written in live mode.
+The bridge writes from its first run. Run `init` and `doctor` first, with a
+high `minConfidence` if you want to be cautious, and watch the outbox notebook
+for items that were held back. Raise or lower `minConfidence`, narrow the
+notebook allowlist, or change the provider as needed. Setting the removed
+`SUPERNOTE_BRIDGE_DRY_RUN` variable makes the service refuse to start. The
+first run fast-forwards the OPC event log, so notebooks that finished
+processing before the bridge started are only handled the next time they
+change.
 
 ### Checking the bridge
 

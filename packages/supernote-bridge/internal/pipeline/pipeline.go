@@ -65,8 +65,7 @@ type Options struct {
 	Calendar      Calendar        // nil => events are only proposed, never written
 	Store         *state.Store
 	Loc           *time.Location // Australia/Sydney in production
-	DryRun        bool
-	MinConfidence float64 // items below this are proposed, not written
+	MinConfidence float64        // items below this are proposed, not written
 	Outbox        Outbox
 	Now           func() time.Time // nil => time.Now
 	Logger        *slog.Logger
@@ -79,7 +78,6 @@ type Pipeline struct {
 	calendar      Calendar
 	store         *state.Store
 	loc           *time.Location
-	dryRun        bool
 	minConfidence float64
 	outbox        Outbox
 	now           func() time.Time
@@ -109,7 +107,6 @@ func New(opts Options) *Pipeline {
 		calendar:      opts.Calendar,
 		store:         opts.Store,
 		loc:           loc,
-		dryRun:        opts.DryRun,
 		minConfidence: opts.MinConfidence,
 		outbox:        opts.Outbox,
 		now:           now,
@@ -336,8 +333,6 @@ func (p *Pipeline) handleItem(
 // written.
 func (p *Pipeline) proposalReason(item infer.Item, run *fileRun) string {
 	switch {
-	case p.dryRun:
-		return "dry run"
 	case item.Confidence < p.minConfidence:
 		return fmt.Sprintf("confidence %.2f is below the %.2f threshold", item.Confidence, p.minConfidence)
 	case item.Kind == state.ItemKindEvent && p.calendar == nil:

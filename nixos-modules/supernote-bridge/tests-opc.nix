@@ -232,7 +232,6 @@ pkgs.testers.runNixOSTest {
           SUPERNOTE_BRIDGE_OPC_API_KEY_FILE = "%d/opc-api-key";
           SUPERNOTE_BRIDGE_WEBHOOK_SECRET_FILE = "%d/webhook-secret";
           SUPERNOTE_BRIDGE_NOTEBOOKS = "DAILY.note";
-          SUPERNOTE_BRIDGE_DRY_RUN = "true";
         };
         serviceConfig = {
           ExecStart = "${bridge}/bin/supernote-bridge";
