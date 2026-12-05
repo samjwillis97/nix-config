@@ -401,6 +401,7 @@ Commands:
   serve   Run the webhook server and worker (default)
   init    Create the Fastmail calendar and task list when missing
   doctor  Run live OPC, CalDAV, calendar, task list, and LLM checks
+  baseline  Mark existing notebook pages as handled so only new edits are processed
 
 Run "supernote-bridge <command> --help" for command details.
 `)
@@ -427,6 +428,16 @@ unit; CalDAV must be configured.
 Run live checks against OPC MCP, CalDAV discovery, the event calendar, the task
 list, and the LLM. Prints one PASS or FAIL line per step and exits non-zero when
 any step fails. Reads the same environment as the systemd unit.
+`)
+	case "baseline":
+		fmt.Fprint(out, `Usage: supernote-bridge baseline [--keep-last N]
+
+Record the current text of every page in the allowlisted notebooks as already
+handled, without calling the model or writing to OPC or Fastmail, so only pages
+written or edited afterwards become tasks and events. Pages that already have a
+stored hash are left alone. The newest N non-blank pages of each notebook
+(default 1) are not marked, so they are processed on the notebook's next
+change. Reads the same environment as the systemd unit.
 `)
 	default:
 		printUsage(out)

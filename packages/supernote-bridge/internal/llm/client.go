@@ -5,6 +5,8 @@ package llm
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +57,10 @@ type Client struct {
 	mode       Mode
 	httpClient *http.Client
 	sleep      func(context.Context, time.Duration) error
+	// sessionID is sent as x-opencode-session. OpenCode Go rejects requests
+	// without a stable per-client session id with HTTP 400; other providers
+	// ignore the header.
+	sessionID string
 }
 
 // NewClient creates a client for the chat completions endpoint under baseURL.
@@ -71,6 +77,7 @@ func NewClient(baseURL, model, apiKey string, mode Mode, httpClient *http.Client
 		mode:       mode,
 		httpClient: httpClient,
 		sleep:      sleepContext,
+		sessionID:  newSessionID(),
 	}
 }
 
@@ -158,6 +165,9 @@ func (c *Client) do(ctx context.Context, body []byte, system, user string) (stri
 		return "", false, 0, false, fmt.Errorf("llm: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// A generic Go-http-client User-Agent is also unwelcome at OpenCode Go.
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("x-opencode-session", c.sessionID)
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
@@ -377,4 +387,15 @@ func truncate(text string, limit int) string {
 		return text
 	}
 	return strings.ToValidUTF8(text[:limit], "") + "..."
+}
+
+const userAgent = "supernote-bridge/1.0"
+
+// newSessionID returns a random identifier that is stable for one Client.
+func newSessionID() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "supernote-bridge"
+	}
+	return "supernote-bridge-" + hex.EncodeToString(raw[:])
 }

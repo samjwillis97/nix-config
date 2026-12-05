@@ -495,10 +495,34 @@ The bridge writes from its first run. Run `init` and `doctor` first, with a
 high `minConfidence` if you want to be cautious, and watch the outbox notebook
 for items that were held back. Raise or lower `minConfidence`, narrow the
 notebook allowlist, or change the provider as needed. Setting the removed
-`SUPERNOTE_BRIDGE_DRY_RUN` variable makes the service refuse to start. The
-first run fast-forwards the OPC event log, so notebooks that finished
-processing before the bridge started are only handled the next time they
-change.
+`SUPERNOTE_BRIDGE_DRY_RUN` variable makes the service refuse to start.
+
+The first run fast-forwards the OPC event log, but that only skips old
+_events_. The first time an allowlisted notebook is processed, every page in it
+counts as changed, because no page has a stored hash yet, so the whole notebook
+would go to the model. To avoid turning old notes into tasks and events, run
+the baseline once before the first real page is processed.
+
+`baseline` records the current text of every existing page as already handled.
+It makes no model call and writes nothing to OPC or Fastmail. Pages that
+already have a stored hash are left alone, and the newest page (`--keep-last`,
+default 1) is not marked, so the page you just wrote is still processed on the
+notebook's next change.
+
+The module ships it as a one-shot unit, `supernote-bridge-baseline.service`,
+that shares the bridge's environment, credentials, and state directory.
+Starting it stops the running bridge first, so start the bridge again when it
+finishes:
+
+```sh
+sudo systemctl start supernote-bridge-baseline.service
+journalctl -u supernote-bridge-baseline.service --no-pager -o cat -n 20
+sudo systemctl start supernote-bridge.service
+```
+
+The journal shows one line per notebook with how many pages it marked. The
+unit always uses the default `--keep-last 1`; pass `--keep-last 0` to mark every
+page only when running the binary yourself.
 
 ### Checking the bridge
 
