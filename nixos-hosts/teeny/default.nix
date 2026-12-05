@@ -224,14 +224,10 @@ in
       # events (nixos-modules/supernote-bridge, docs/services.md).
       supernoteBridge = {
         enable = true;
-        # Set to the Fastmail login to enable calendar events and task sync.
-        # While null the bridge still creates OPC tasks but skips Fastmail.
-        # caldav.user = "you@fastmail.com";
+        caldav.user = "swillis@fastmail.com";
         llm = {
-          # Confirm the live base URL in the OpenCode account before relying
-          # on it; run supernote-bridge doctor after the first deploy.
           baseUrl = "https://opencode.ai/inference/go/openai/v1";
-          model = "claude-haiku-5-5";
+          model = "glm-5.3";
           structuredOutput = "none";
         };
       };
