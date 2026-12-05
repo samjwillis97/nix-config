@@ -59,6 +59,7 @@ in
     secretModules.amp
     secretModules.buildkite
     secretModules.supernote-opc
+    secretModules.supernote-bridge
   ];
 
   config = {
@@ -211,6 +212,28 @@ in
         domain = "supernote-opc-teeny.williscloud.org";
         adminEmail = "sam@williscloud.org"; # confirm address before deploy
         secrets.adminPassword = "supernote-opc/admin-password";
+        # Signed webhooks to the bridge below. 10.88.0.1 is Podman's default
+        # gateway; the supernote-bridge-opc VM check confirms it.
+        webhooks = {
+          enable = true;
+          url = "http://10.88.0.1:18090/webhook";
+        };
+      };
+
+      # Turns handwriting synced to OPC into Supernote tasks and Fastmail
+      # events (nixos-modules/supernote-bridge, docs/services.md).
+      supernoteBridge = {
+        enable = true;
+        # Set to the Fastmail login to enable calendar events and task sync.
+        # While null the bridge still creates OPC tasks but skips Fastmail.
+        # caldav.user = "you@fastmail.com";
+        llm = {
+          # Confirm the live base URL in the OpenCode account before relying
+          # on it; run supernote-bridge doctor after the first deploy.
+          baseUrl = "https://opencode.ai/inference/go/openai/v1";
+          model = "claude-haiku-5-5";
+          structuredOutput = "none";
+        };
       };
 
       media = {
