@@ -523,6 +523,19 @@ pkgs.testers.runNixOSTest {
     wait_opc_completion(file_id)
     wait_opc_webhook_giveup("note.processing_completed")
 
+    # The baseline one-shot unit finds the notebook through real OPC and marks
+    # nothing, because the only page is the newest one and is kept for the next
+    # change. It must leave the bridge stopped and the event cursor untouched.
+    machine.succeed("systemctl start supernote-bridge-baseline.service")
+    machine.succeed(
+        "journalctl -u supernote-bridge-baseline.service --no-pager -o cat"
+        " | grep -F 'DAILY.note: marked 0 page(s) as handled, left 1 for the next run, skipped 0'"
+    )
+    machine.fail("systemctl is-active --quiet supernote-bridge.service")
+    machine.fail("systemctl is-active --quiet supernote-bridge-baseline.service")
+    assert cursor() == "", cursor()
+    print("SCENARIO 8z PASS: baseline unit ran against real OPC and kept the newest page")
+
     # The bridge has no cursor yet. It must fast-forward past the event
     # produced above without processing the notebook.
     machine.succeed("systemctl start supernote-bridge.service")

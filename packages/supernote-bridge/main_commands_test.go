@@ -15,6 +15,7 @@ import (
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/caldav"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/config"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/opc"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/pipeline"
 )
 
 func discardLogger() *slog.Logger {
@@ -320,5 +321,51 @@ func TestRunUnknownCommand(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "unknown command") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+type fakeNotebooks struct {
+	ids   map[string]string
+	calls []string
+}
+
+func (f *fakeNotebooks) FindNotebook(_ context.Context, name string) (opc.Note, error) {
+	id, ok := f.ids[name]
+	if !ok {
+		return opc.Note{}, fmt.Errorf("%w: %s", opc.ErrNotFound, name)
+	}
+	return opc.Note{FileID: id, Path: name}, nil
+}
+
+func (f *fakeNotebooks) Baseline(_ context.Context, fileID string, keepLast int) (pipeline.BaselineResult, error) {
+	f.calls = append(f.calls, fmt.Sprintf("%s/%d", fileID, keepLast))
+	return pipeline.BaselineResult{Marked: 3, Kept: keepLast}, nil
+}
+
+func TestBaselineNotebooksUsesEachNotebookAndKeepLast(t *testing.T) {
+	f := &fakeNotebooks{ids: map[string]string{"DAILY.note": "11", "WORK.note": "22"}}
+	var out bytes.Buffer
+	if err := baselineNotebooks(context.Background(), []string{"DAILY.note", "WORK.note"}, 2, f, f, &out); err != nil {
+		t.Fatalf("baselineNotebooks: %v", err)
+	}
+	if strings.Join(f.calls, ",") != "11/2,22/2" {
+		t.Errorf("calls = %v, want one per notebook with keep-last 2", f.calls)
+	}
+	if !strings.Contains(out.String(), "DAILY.note: marked 3 page(s)") {
+		t.Errorf("output = %q", out.String())
+	}
+
+	err := baselineNotebooks(context.Background(), []string{"MISSING.note"}, 1, f, f, &out)
+	if !errors.Is(err, opc.ErrNotFound) {
+		t.Errorf("missing notebook error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestBaselineRejectsNegativeKeepLast(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runBaseline(context.Background(), []string{"--keep-last", "-1"}, &stdout, &stderr,
+		func(string) string { panic("getenv must not be called") }, discardLogger())
+	if code != 2 {
+		t.Errorf("exit code = %d, want 2", code)
 	}
 }

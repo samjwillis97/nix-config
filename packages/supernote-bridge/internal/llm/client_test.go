@@ -590,3 +590,35 @@ func TestNewClientDefaultTimeout(t *testing.T) {
 		t.Errorf("default timeout = %v, want 120s", client.httpClient.Timeout)
 	}
 }
+
+func TestCompleteSendsStableSessionAndUserAgent(t *testing.T) {
+	var mu sync.Mutex
+	var sessions, agents []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sessions = append(sessions, r.Header.Get("x-opencode-session"))
+		agents = append(agents, r.Header.Get("User-Agent"))
+		mu.Unlock()
+		writeBody(t, w, 200, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer server.Close()
+
+	first := newTestClient(server.URL, ModeNone)
+	second := newTestClient(server.URL, ModeNone)
+	for _, c := range []*Client{first, first, second} {
+		if _, err := c.Complete(context.Background(), "s", "u", nil, ""); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+	}
+	if sessions[0] == "" || sessions[0] != sessions[1] {
+		t.Errorf("one client sent sessions %q and %q, want the same non-empty id", sessions[0], sessions[1])
+	}
+	if sessions[2] == sessions[0] {
+		t.Errorf("two clients share session id %q", sessions[0])
+	}
+	for _, agent := range agents {
+		if !strings.HasPrefix(agent, "supernote-bridge/") {
+			t.Errorf("User-Agent = %q, want supernote-bridge/...", agent)
+		}
+	}
+}

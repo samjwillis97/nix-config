@@ -248,60 +248,8 @@ in
   config = lib.mkIf cfg.enable (
     let
       secretPath = name: config.sops.secrets.${name}.path;
-    in
-    {
-      assertions = [
-        {
-          assertion = builtins.hasAttr cfg.secrets.opcApiKey config.sops.secrets;
-          message =
-            "my.supernoteBridge.secrets.opcApiKey must reference a declared sops.secrets entry."
-            + " The key \"${cfg.secrets.opcApiKey}\" is not declared: add it to"
-            + " secrets/supernote-bridge/secrets.yaml (nix develop -c sops"
-            + " secrets/supernote-bridge/secrets.yaml) and import"
-            + " secretModules.supernote-bridge in the host.";
-        }
-        {
-          assertion = !llmEnabled || builtins.hasAttr cfg.secrets.llmApiKey config.sops.secrets;
-          message =
-            "my.supernoteBridge.secrets.llmApiKey must reference a declared sops.secrets entry when"
-            + " my.supernoteBridge.llm.baseUrl is set. The key \"${cfg.secrets.llmApiKey}\" is not"
-            + " declared: add it to secrets/supernote-bridge/secrets.yaml (nix develop -c sops"
-            + " secrets/supernote-bridge/secrets.yaml) and import secretModules.supernote-bridge"
-            + " in the host.";
-        }
-        {
-          assertion = opcWebhookSecretDeclared || cfg.webhookSecretFile != defaultWebhookSecretFile;
-          message =
-            "my.supernoteBridge.webhookSecretFile defaults to"
-            + " config.sops.secrets.\"${opcWebhookSecretName}\".path, but that secret is not declared."
-            + " Enable my.supernoteOpc.webhooks and import the secret module that declares the OPC"
-            + " webhook secret (for teeny: secretModules.supernote-opc), or set"
-            + " my.supernoteBridge.webhookSecretFile to a different file that holds the same secret.";
-        }
-        {
-          assertion = !llmEnabled || cfg.llm.model != null;
-          message = "my.supernoteBridge.llm.model must be set when my.supernoteBridge.llm.baseUrl is set.";
-        }
-        {
-          assertion = !caldavEnabled || builtins.hasAttr cfg.secrets.caldavPassword config.sops.secrets;
-          message =
-            "my.supernoteBridge.secrets.caldavPassword must reference a declared sops.secrets entry when"
-            + " my.supernoteBridge.caldav.user is set. The key \"${cfg.secrets.caldavPassword}\" is not"
-            + " declared: add it to secrets/supernote-bridge/secrets.yaml (nix develop -c sops"
-            + " secrets/supernote-bridge/secrets.yaml) and import secretModules.supernote-bridge"
-            + " in the host.";
-        }
-        {
-          assertion = cfg.minConfidence > 0 && cfg.minConfidence <= 1;
-          message = "my.supernoteBridge.minConfidence must be in (0, 1].";
-        }
-      ];
 
-      networking.firewall.interfaces = lib.mkIf (cfg.firewallInterface != null) {
-        ${cfg.firewallInterface}.allowedTCPPorts = [ cfg.port ];
-      };
-
-      systemd.services.supernote-bridge = {
+      bridgeService = {
         description = "Supernote Open Private Cloud webhook bridge";
         wantedBy = [ "multi-user.target" ];
         wants = [
@@ -383,6 +331,75 @@ in
             "AF_UNIX"
           ];
           SystemCallFilter = [ "@system-service" ];
+        };
+      };
+    in
+    {
+      assertions = [
+        {
+          assertion = builtins.hasAttr cfg.secrets.opcApiKey config.sops.secrets;
+          message =
+            "my.supernoteBridge.secrets.opcApiKey must reference a declared sops.secrets entry."
+            + " The key \"${cfg.secrets.opcApiKey}\" is not declared: add it to"
+            + " secrets/supernote-bridge/secrets.yaml (nix develop -c sops"
+            + " secrets/supernote-bridge/secrets.yaml) and import"
+            + " secretModules.supernote-bridge in the host.";
+        }
+        {
+          assertion = !llmEnabled || builtins.hasAttr cfg.secrets.llmApiKey config.sops.secrets;
+          message =
+            "my.supernoteBridge.secrets.llmApiKey must reference a declared sops.secrets entry when"
+            + " my.supernoteBridge.llm.baseUrl is set. The key \"${cfg.secrets.llmApiKey}\" is not"
+            + " declared: add it to secrets/supernote-bridge/secrets.yaml (nix develop -c sops"
+            + " secrets/supernote-bridge/secrets.yaml) and import secretModules.supernote-bridge"
+            + " in the host.";
+        }
+        {
+          assertion = opcWebhookSecretDeclared || cfg.webhookSecretFile != defaultWebhookSecretFile;
+          message =
+            "my.supernoteBridge.webhookSecretFile defaults to"
+            + " config.sops.secrets.\"${opcWebhookSecretName}\".path, but that secret is not declared."
+            + " Enable my.supernoteOpc.webhooks and import the secret module that declares the OPC"
+            + " webhook secret (for teeny: secretModules.supernote-opc), or set"
+            + " my.supernoteBridge.webhookSecretFile to a different file that holds the same secret.";
+        }
+        {
+          assertion = !llmEnabled || cfg.llm.model != null;
+          message = "my.supernoteBridge.llm.model must be set when my.supernoteBridge.llm.baseUrl is set.";
+        }
+        {
+          assertion = !caldavEnabled || builtins.hasAttr cfg.secrets.caldavPassword config.sops.secrets;
+          message =
+            "my.supernoteBridge.secrets.caldavPassword must reference a declared sops.secrets entry when"
+            + " my.supernoteBridge.caldav.user is set. The key \"${cfg.secrets.caldavPassword}\" is not"
+            + " declared: add it to secrets/supernote-bridge/secrets.yaml (nix develop -c sops"
+            + " secrets/supernote-bridge/secrets.yaml) and import secretModules.supernote-bridge"
+            + " in the host.";
+        }
+        {
+          assertion = cfg.minConfidence > 0 && cfg.minConfidence <= 1;
+          message = "my.supernoteBridge.minConfidence must be in (0, 1].";
+        }
+      ];
+
+      networking.firewall.interfaces = lib.mkIf (cfg.firewallInterface != null) {
+        ${cfg.firewallInterface}.allowedTCPPorts = [ cfg.port ];
+      };
+
+      systemd.services.supernote-bridge = bridgeService;
+
+      # One-shot `supernote-bridge baseline`, run by hand before the first real
+      # page is processed (see docs/services.md). It shares the service's
+      # environment, credentials, and state directory, and Conflicts= stops the
+      # running bridge first so the two never hold the state database together.
+      systemd.services.supernote-bridge-baseline = bridgeService // {
+        description = "Supernote bridge: mark existing notebook pages as handled";
+        wantedBy = [ ];
+        conflicts = [ "supernote-bridge.service" ];
+        serviceConfig = bridgeService.serviceConfig // {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe cfg.package} baseline";
+          Restart = "no";
         };
       };
     }
