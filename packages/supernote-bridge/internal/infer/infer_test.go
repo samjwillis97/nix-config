@@ -559,3 +559,26 @@ func containsValue(values []any, want string) bool {
 	}
 	return false
 }
+
+func TestExtractKeepsTheModelReasonAndRawReply(t *testing.T) {
+	withReason := taskFields("Buy filter", "buy wet dry vac air filter", 0.55)
+	withReason["reason"] = "  no date given  "
+	withoutReason := taskFields("Call vet", "call vet", 0.9)
+	reply := itemsReply(withReason, withoutReason)
+	fake := &fakeCompleter{replies: []string{reply}}
+
+	result := mustExtract(t, fake, testRequest(t, "buy wet dry vac air filter\ncall vet"))
+
+	if len(result.Items) != 2 {
+		t.Fatalf("items = %+v, want 2", result.Items)
+	}
+	if got := result.Items[0].Reason; got != "no date given" {
+		t.Errorf("reason = %q, want the trimmed model reason", got)
+	}
+	if got := result.Items[1].Reason; got != "" {
+		t.Errorf("reason without one = %q, want empty", got)
+	}
+	if result.Reply != reply {
+		t.Errorf("reply = %q, want the raw model reply", result.Reply)
+	}
+}

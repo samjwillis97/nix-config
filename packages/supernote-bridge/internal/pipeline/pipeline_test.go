@@ -843,3 +843,48 @@ func TestRejectedItemIsRecordedWithoutPageText(t *testing.T) {
 		t.Errorf("log contains page text:\n%s", f.logs.String())
 	}
 }
+
+func TestEachItemOutcomeIsLoggedAndHeldBackItemsExplainWhy(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "secret errand one\nsecret errand two", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t,
+			taskItem("Errand one", "secret errand one", 0.9, nil),
+			taskItem("Errand two", "secret errand two", 0.6, map[string]any{"reason": "unclear whether this is intended"}),
+		), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+
+	logs := f.logs.String()
+	for _, want := range []string{
+		"page extracted", "items=2", "rejected=0",
+		"outcome=synced", "confidence=0.9",
+		"outcome=proposed", "confidence=0.6", "confidence 0.60 is below the 0.70 threshold",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs are missing %q:\n%s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "secret errand") {
+		t.Errorf("info logs contain page text:\n%s", logs)
+	}
+
+	outbox := f.opc.outboxText()
+	for _, want := range []string{
+		"Not written because: confidence 0.60 is below the 0.70 threshold",
+		"Model note: unclear whether this is intended",
+	} {
+		if !strings.Contains(outbox, want) {
+			t.Errorf("outbox is missing %q:\n%s", want, outbox)
+		}
+	}
+	if strings.Contains(outbox, "Errand one") {
+		t.Errorf("outbox lists the item that was written:\n%s", outbox)
+	}
+}

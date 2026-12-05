@@ -16,6 +16,7 @@ type rawItem struct {
 	Detail     *string   `json:"detail"`
 	Quote      string    `json:"quote"`
 	Confidence flexFloat `json:"confidence"`
+	Reason     *string   `json:"reason"`
 	Matches    *string   `json:"matches"`
 	Due        *string   `json:"due"`
 	Start      *string   `json:"start"`

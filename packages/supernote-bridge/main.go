@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -23,10 +24,29 @@ import (
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/tasksync"
 )
 
+// envLogLevel selects the log level: debug, info (default), warn, or error.
+// Debug also logs page text and raw model replies, so enable it only while
+// diagnosing.
+const envLogLevel = "SUPERNOTE_BRIDGE_LOG_LEVEL"
+
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	logger, err := newLogger(os.Getenv, os.Stdout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "supernote-bridge:", err)
+		os.Exit(2)
+	}
 	slog.SetDefault(logger)
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr, os.Getenv, logger))
+}
+
+func newLogger(getenv func(string) string, out io.Writer) (*slog.Logger, error) {
+	var level slog.Level
+	if raw := strings.TrimSpace(getenv(envLogLevel)); raw != "" {
+		if err := level.UnmarshalText([]byte(raw)); err != nil {
+			return nil, fmt.Errorf("%s must be debug, info, warn, or error, got %q", envLogLevel, raw)
+		}
+	}
+	return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level})), nil
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, logger *slog.Logger) int {

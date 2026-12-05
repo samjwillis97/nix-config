@@ -39,6 +39,7 @@ type Item struct {
 	Detail     string     // optional extra context
 	Quote      string     // the handwritten line(s) the item came from, verbatim
 	Confidence float64    // 0..1 as stated by the model
+	Reason     string     // the model's one-sentence explanation of its confidence; may be empty
 	Matches    string     // ID of an Existing item this is a reworded version of, or ""
 	Due        *time.Time // tasks only; date or time if the page states one
 	DueHasTime bool
@@ -57,6 +58,7 @@ type Rejected struct {
 type Result struct {
 	Items    []Item
 	Rejected []Rejected
+	Reply    string // the model reply that was parsed, for debug logging
 }
 
 // Extract asks the model for the page's tasks and events and validates its
@@ -88,7 +90,9 @@ func Extract(ctx context.Context, c Completer, req Request) (Result, error) {
 		}
 	}
 
-	return validateItems(rawItems, req), nil
+	result := validateItems(rawItems, req)
+	result.Reply = reply
+	return result, nil
 }
 
 // pageDate returns the page's calendar date at midnight in the request's

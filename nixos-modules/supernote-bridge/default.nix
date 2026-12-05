@@ -170,6 +170,22 @@ in
       description = "Lowest model confidence, in (0, 1], accepted for a task or event.";
     };
 
+    logLevel = lib.mkOption {
+      type = lib.types.enum [
+        "debug"
+        "info"
+        "warn"
+        "error"
+      ];
+      default = "info";
+      description = ''
+        Log level. Every extracted item is logged at info with its outcome and
+        confidence, never with page text. "debug" also logs the page text, the
+        model's raw reply and each item's quote and reason, so use it only while
+        diagnosing why an item was or was not written.
+      '';
+    };
+
     taskSyncInterval = lib.mkOption {
       type = lib.types.str;
       default = "2m";
@@ -276,6 +292,7 @@ in
           SUPERNOTE_BRIDGE_MIN_CONFIDENCE = builtins.toJSON cfg.minConfidence;
           SUPERNOTE_BRIDGE_TASK_SYNC_INTERVAL = cfg.taskSyncInterval;
           SUPERNOTE_BRIDGE_OUTBOX = cfg.outbox;
+          SUPERNOTE_BRIDGE_LOG_LEVEL = cfg.logLevel;
         }
         // lib.optionalAttrs (cfg.reconcileInterval != null) {
           SUPERNOTE_BRIDGE_RECONCILE_INTERVAL = cfg.reconcileInterval;

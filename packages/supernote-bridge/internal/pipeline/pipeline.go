@@ -236,6 +236,11 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		p.pageFailure(ctx, run.fileID, pageID, page.Index, "extract", err)
 		return
 	}
+	p.log.Info("page extracted",
+		"file_id", run.fileID, "page", page.Index+1, "page_date", pageDate.Format("2006-01-02"),
+		"text_chars", len(page.Text), "items", len(result.Items), "rejected", len(result.Rejected))
+	p.log.Debug("page extraction input and output",
+		"file_id", run.fileID, "page", page.Index+1, "page_text", page.Text, "model_reply", result.Reply)
 	for _, rejected := range result.Rejected {
 		p.log.Info("extracted item rejected",
 			"file_id", run.fileID, "page", page.Index+1, "reason", rejected.Reason)
@@ -289,8 +294,7 @@ func (p *Pipeline) handleItem(
 	if pr.seen[id] {
 		// Two extracted lines resolving to the same identity are one item; a
 		// second external write would duplicate it.
-		p.log.Debug("duplicate extracted item ignored",
-			"file_id", run.fileID, "page", pr.page, "item_id", id)
+		p.logItem(run, pr, item, "duplicate", "another extracted item has the same identity")
 		return nil
 	}
 	pr.seen[id] = true
@@ -304,9 +308,9 @@ func (p *Pipeline) handleItem(
 		row := p.itemRow(item, id, pr, state.ItemStatusProposed, payload, stored)
 		pr.rows = append(pr.rows, row)
 		prop := newProposal(item, id, pr.page, payloadHash)
+		prop.HeldBack = reason
 		run.proposals = append(run.proposals, prop)
-		p.log.Debug("item proposed instead of written",
-			"file_id", run.fileID, "page", pr.page, "item_id", id, "reason", reason)
+		p.logItem(run, pr, item, "proposed", reason)
 		return nil
 	case item.Kind == state.ItemKindTask:
 		row, err := p.handleTask(ctx, item, id, payload, stored, pr, run)
@@ -314,19 +318,45 @@ func (p *Pipeline) handleItem(
 			return err
 		}
 		pr.rows = append(pr.rows, row)
+		p.logItem(run, pr, item, "synced", "")
 		return nil
 	case item.Kind == state.ItemKindEvent:
 		row, skipped, err := p.handleEvent(ctx, item, id, payload, stored, pr, run)
 		if err != nil {
 			return err
 		}
-		if !skipped {
-			pr.rows = append(pr.rows, row)
+		if skipped {
+			p.logItem(run, pr, item, "skipped", "calendar event changed outside the bridge")
+			return nil
 		}
+		pr.rows = append(pr.rows, row)
+		p.logItem(run, pr, item, "synced", "")
 		return nil
 	default:
 		return fmt.Errorf("item %q has unsupported kind %q", id, item.Kind)
 	}
+}
+
+// logItem records what happened to one extracted item. It never includes page
+// text, so it is safe at info level; the model's reason and quote are logged
+// at debug level.
+func (p *Pipeline) logItem(run *fileRun, pr *pageRun, item infer.Item, outcome, why string) {
+	attrs := []any{
+		"file_id", run.fileID, "page", pr.page, "kind", item.Kind,
+		"confidence", item.Confidence, "outcome", outcome,
+	}
+	if why != "" {
+		attrs = append(attrs, "why", why)
+	}
+	switch {
+	case item.Kind == state.ItemKindEvent && !item.Start.IsZero():
+		attrs = append(attrs, "when", item.Start.In(p.loc).Format("2006-01-02 15:04 MST"), "all_day", item.AllDay)
+	case item.Due != nil:
+		attrs = append(attrs, "when", item.Due.In(p.loc).Format("2006-01-02 15:04 MST"))
+	}
+	p.log.Info("extracted item handled", attrs...)
+	p.log.Debug("extracted item detail",
+		"file_id", run.fileID, "page", pr.page, "text", item.Text, "quote", item.Quote, "model_reason", item.Reason)
 }
 
 // proposalReason reports why an item must stay local, or "" when it should be

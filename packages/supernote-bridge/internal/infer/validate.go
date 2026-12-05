@@ -102,6 +102,9 @@ func validateItem(raw json.RawMessage, loc *time.Location, page time.Time, norma
 		Quote:      parsed.Quote,
 		Confidence: confidence,
 	}
+	if parsed.Reason != nil {
+		item.Reason = strings.TrimSpace(*parsed.Reason)
+	}
 	if parsed.Detail != nil {
 		item.Detail = strings.TrimSpace(*parsed.Detail)
 	}

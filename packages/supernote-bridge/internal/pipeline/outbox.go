@@ -29,6 +29,8 @@ type proposal struct {
 	End         time.Time
 	AllDay      bool
 	PayloadHash string
+	HeldBack    string // why the bridge did not write the item
+	Note        string // the model's own explanation of its confidence
 }
 
 func newProposal(item infer.Item, id string, page int, payloadHash string) proposal {
@@ -39,6 +41,7 @@ func newProposal(item infer.Item, id string, page int, payloadHash string) propo
 		Text:        item.Text,
 		Quote:       item.Quote,
 		Confidence:  item.Confidence,
+		Note:        item.Reason,
 		Due:         item.Due,
 		DueHasTime:  item.DueHasTime,
 		Start:       item.Start,
@@ -143,23 +146,30 @@ func (p *Pipeline) recordOutboxAction(ctx context.Context, kind, ref string) {
 }
 
 func (p *Pipeline) renderOutboxPage(filePath string, proposals []proposal, capHit bool) string {
+	// The device renders single line breaks as spaces, so every line here is
+	// its own paragraph or bullet.
 	var b strings.Builder
 	b.WriteString("# Supernote Bridge proposals\n\n")
-	fmt.Fprintf(&b, "Timestamp: %s\n", p.now().In(p.loc).Format("2006-01-02 15:04 MST"))
+	fmt.Fprintf(&b, "Timestamp: %s\n\n", p.now().In(p.loc).Format("2006-01-02 15:04 MST"))
 	fmt.Fprintf(&b, "Notebook: %s\n\n", notebookName(filePath))
 
 	for _, prop := range proposals {
-		fmt.Fprintf(&b, "- Kind: %s\n", prop.Kind)
-		fmt.Fprintf(&b, "  Page: %d\n", prop.Page)
-		fmt.Fprintf(&b, "  Text: %s\n", oneLine(prop.Text))
+		fmt.Fprintf(&b, "## %s: %s\n\n", prop.Kind, oneLine(prop.Text))
+		fmt.Fprintf(&b, "- Page: %d\n", prop.Page)
 		if when := p.proposalTime(prop); when != "" {
-			fmt.Fprintf(&b, "  When: %s\n", when)
+			fmt.Fprintf(&b, "- When: %s\n", when)
 		}
-		fmt.Fprintf(&b, "  Confidence: %.2f\n", prop.Confidence)
-		fmt.Fprintf(&b, "  Quote: %s\n", oneLine(prop.Quote))
+		fmt.Fprintf(&b, "- Confidence: %.2f\n", prop.Confidence)
+		if prop.HeldBack != "" {
+			fmt.Fprintf(&b, "- Not written because: %s\n", oneLine(prop.HeldBack))
+		}
+		if prop.Note != "" {
+			fmt.Fprintf(&b, "- Model note: %s\n", oneLine(prop.Note))
+		}
+		fmt.Fprintf(&b, "- Quote: %s\n\n", oneLine(prop.Quote))
 	}
 	if capHit {
-		fmt.Fprintf(&b, "\nWrite limit: at most %d tasks and events are written for one notebook in one run. "+
+		fmt.Fprintf(&b, "Write limit: at most %d tasks and events are written for one notebook in one run. "+
 			"The items above are proposals only.\n", maxExternalWrites)
 	}
 	return b.String()

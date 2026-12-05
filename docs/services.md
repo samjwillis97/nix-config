@@ -366,7 +366,8 @@ The module passes OPC's MCP endpoint (`opcMcpUrl`, default
 `https://caldav.fastmail.com`), `caldav.user`, `calendarName` (default
 `Supernote`), `taskListName` (default `Supernote Tasks`), `timezone` (default
 `Australia/Sydney`), `minConfidence` (default `0.7`, must be in `(0, 1]`),
-`taskSyncInterval` (default `2m`; `0` disables polling), the `outbox` path, and
+`taskSyncInterval` (default `2m`; `0` disables polling), the `outbox` path,
+`logLevel` (default `info`), and
 the optional `reconcileInterval` catch-up interval.
 
 ### Fastmail setup
@@ -548,6 +549,25 @@ directory is owned by the service's dynamic user and is not backed up. Deleting
 it makes the next start catch up from the beginning of OPC's retained event log
 and loses the deduplication mappings, so tasks and events can be created again.
 Do not delete it to "reset" the bridge without expecting duplicates.
+
+### Why an item was or was not written
+
+Each page the model reads logs one `page extracted` line with the page date and
+how many items it returned or had rejected. Each item then logs one
+`extracted item handled` line with its kind, `confidence`, `outcome`
+(`synced`, `proposed`, `duplicate` or `skipped`) and the `when` it resolved
+to. A held-back item adds `why`, such as the confidence being below the
+threshold. These lines never contain page text. Successful tasks and events
+are logged as `synced`, so a page that produced nothing now says
+`items=0`.
+
+The outbox page repeats the reason (`Not written because`) and the model's
+own one-sentence `Model note` explaining its confidence.
+
+To see exactly what the model received and replied, set
+`my.supernoteBridge.logLevel = "debug"` for a while. It also logs the page text,
+the raw model reply and each item's quote, so turn it back to `"info"` after
+diagnosing.
 
 ### Known limitations
 

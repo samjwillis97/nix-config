@@ -15,6 +15,7 @@ For each item:
 - text is a short, clean title in the writer's sense, not a copy of the whole quote.
 - detail is optional extra context stated on the page.
 - confidence is between 0 and 1. Set it low when you are unsure.
+- reason is one short sentence explaining the confidence. When confidence is below 0.9, say what is unclear, such as the date, the time, or whether the writer intends it.
 - matches is the ID of an existing item from the user message when this item is a reworded or corrected version of it; otherwise use null. Never reuse an ID for a different item.
 
 Resolve relative dates ("Thursday", "next week", "tomorrow") from the page date stated in the user message. A bare weekday means the next occurrence of that weekday after the page date, not the page date itself. Give times in 24-hour local time with no timezone or offset. Omit any date, time, end or location that the page does not state; do not guess. An event with no stated time is all_day.
