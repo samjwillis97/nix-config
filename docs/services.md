@@ -1,10 +1,10 @@
 # Stateful services and access boundaries
 
 This guide covers the service paths where a rebuild is not the same thing as a
-restore: the Supernote private cloud, the local ingress and Cloudflare Tunnel
-boundary, the stateful Actual and media modules, Tailscale, and the container
-entry points used by hosts. It is deliberately selective rather than a list of
-every enabled service or listener.
+restore: the Supernote private cloud and its event bridge, the local ingress and
+Cloudflare Tunnel boundary, the stateful Actual and media modules, Tailscale,
+and the container entry points used by hosts. It is deliberately selective
+rather than a list of every enabled service or listener.
 
 For the browser-controlled coding-agent runner on `teeny`, see the
 [Amp runbook](amp.md). The runner is separately gated from the package-only Amp
@@ -35,6 +35,7 @@ contents:
 host_name="${NIXOS_HOST:?set NIXOS_HOST to a nixosConfigurations key}"
 
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernote"
+nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernoteBridge"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.ingress"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.cloudflared"
 nix eval --json ".#nixosConfigurations.${host_name}.config.virtualisation.oci-containers.backend"
@@ -271,6 +272,30 @@ The secret is declared only when `ai.gemini.enable` is true. Add the key with
 `nix develop -c sops secrets/supernote-opc/secrets.yaml` before enabling, or
 the deploy fails when sops-nix activates the secret.
 
+### Webhook notifications
+
+`my.supernoteOpc.webhooks.enable` makes the server POST a signed webhook when a
+notebook page has been processed. `url` is the receiver, `events` selects the
+events to deliver, and `secret` names the SOPS secret used to sign them
+(default `supernote-opc/webhook-secret`). The receiver is the
+[Supernote bridge](#supernote-bridge), which runs on the host rather than in the
+OPC container.
+
+The container reaches the host through Podman's bridge gateway. On the default
+Podman network that is normally `10.88.0.1`, so the expected URL is
+`http://10.88.0.1:18090/webhook`; confirm the gateway on the host
+(`podman network inspect podman`) before relying on it. A non-default network,
+a custom bridge name, or a changed bridge port makes that address wrong, and
+the URL must match the bridge's `firewallInterface`, `listenAddress`, and
+`port`. This end-to-end path is expected to be confirmed by a later integration
+test; it is not exercised by the module evaluation.
+
+OPC signs the request with the webhook secret and the bridge verifies it with
+the same value. Generate one value with `openssl rand -hex 32` and put it in
+`supernote-opc/webhook-secret`; the bridge's default `webhookSecretFile` points
+at that same SOPS secret. Do not configure a second, different value on either
+side.
+
 ### Pilot procedure
 
 Run these in order and stop at the first surprise; the vendor stack keeps
@@ -296,6 +321,124 @@ locally, so files that exist only in the vendor cloud (agent-pushed EPUBs,
 recycle-bin items) need to be uploaded to the pilot server first, and the
 device should complete a full sync on the vendor stack before being
 repointed.
+
+## Supernote bridge
+
+The bridge module is
+[`nixos-modules/supernote-bridge/default.nix`](../nixos-modules/supernote-bridge/default.nix).
+It runs the Go `supernote-bridge` service from
+[`packages/supernote-bridge`](../packages/supernote-bridge), which receives
+Open Private Cloud's webhook, catches up the server's event log from a saved
+cursor, and logs what it sees. It is a skeleton today: it writes nothing to OPC
+or Fastmail yet, and `dryRun` defaults to `true`. Treat its output as a way to
+check the event stream, not as an automation that changes notes or sends mail.
+
+The webhook crosses from the OPC Podman container to the host. The server binds
+`listenAddress`:`port` (default `0.0.0.0:18090`) and the module opens that TCP
+port only on `firewallInterface` (default `podman0`), so the container can
+reach it while the LAN and Tailscale cannot. The wildcard bind is deliberate:
+Podman's bridge interface may not exist yet when the unit starts, and binding
+its address directly would fail the first start. Do not replace the firewall
+restriction with a LAN-wide rule. If Podman's bridge has another name, set
+`firewallInterface`; `null` leaves the port closed when another rule already
+permits the traffic.
+
+The module also passes OPC's MCP endpoint (`opcMcpUrl`, default
+`http://127.0.0.1:18081/mcp`), the tracked notebooks (`notebooks`, default
+`[ "DAILY.note" ]`), and an optional `reconcileInterval` Go duration to the
+service. When `llm.baseUrl` is set it passes the provider URL, model,
+structured-output mode, and API key as well. The service keeps its cursor in
+`/var/lib/supernote-bridge`, a systemd `StateDirectory`; deleting that
+directory makes the next start catch up from the beginning of the retained
+event log.
+
+### Bridge secrets and setup
+
+The bridge needs three values, all encrypted with SOPS:
+
+- `supernote-opc/webhook-secret` in `secrets/supernote-opc/secrets.yaml`,
+  shared with OPC. Generate it once with `openssl rand -hex 32` and use the
+  same value in `my.supernoteOpc.webhooks.secret` (the default name).
+- `supernote-bridge/opc-api-key` in `secrets/supernote-bridge/secrets.yaml`.
+  Create the key in the OPC web UI under Settings, Access & API Keys; the
+  bridge uses it to read the event log over MCP.
+- `supernote-bridge/llm-api-key` in the same file, only when
+  `my.supernoteBridge.llm.baseUrl` is set. Use the key for the chosen model
+  provider.
+
+Add the values with `nix develop -c sops`; do not create or commit a plaintext
+YAML file:
+
+```sh
+nix develop -c sops secrets/supernote-opc/secrets.yaml
+nix develop -c sops secrets/supernote-bridge/secrets.yaml
+```
+
+The new group's creation rule in `.sops.yaml` encrypts to the same recipients
+as `secrets/supernote-opc` (`sam`, `sam-wsl-personal`, and `teeny`). The
+`supernote-opc/webhook-secret` declaration belongs to the OPC secret module;
+the bridge's default `webhookSecretFile` points at that generated path and the
+module asserts it is declared. The bridge's own two keys are declared by
+[`secrets/supernote-bridge/default.nix`](../secrets/supernote-bridge/default.nix).
+
+Import the bridge's secret module in the host, then enable both sides. The OPC
+webhook options are described in
+[the pilot section](#webhook-notifications). An example host block:
+
+```nix
+{ secretModules, ... }:
+{
+  imports = [ secretModules.supernote-bridge ];
+
+  my.supernoteOpc.webhooks = {
+    enable = true;
+    url = "http://10.88.0.1:18090/webhook";
+  };
+
+  my.supernoteBridge = {
+    enable = true;
+    # dryRun defaults to true; the skeleton only logs until it is turned off.
+    notebooks = [ "DAILY.note" ];
+    llm = {
+      # Example only: any OpenAI-compatible endpoint works.
+      baseUrl = "https://openrouter.ai/api/v1";
+      model = "anthropic/claude-sonnet-4";
+      structuredOutput = "json_object";
+    };
+  };
+}
+```
+
+The `llm` block is optional; `baseUrl` requires `model`, and the LLM key is
+declared only when the block is present. OpenRouter is an example, not a
+requirement: set `baseUrl`, `model`, and the provider key that matches them.
+The provider URL and model are ordinary configuration; the API key is loaded as
+a systemd credential from the SOPS runtime file and does not enter the Nix
+store.
+
+### Checking the bridge
+
+```sh
+systemctl status supernote-bridge.service
+journalctl -u supernote-bridge.service -f
+```
+
+A healthy unit starts after `supernote-opc.service`; the relationship is a soft
+`Wants`/`After`, so a failed OPC unit does not stop the bridge from starting.
+The journal shows the received webhook and the event-log catch-up. The webhook
+URL in `my.supernoteOpc.webhooks.url` must be the Podman gateway address,
+normally `10.88.0.1`, on the bridge's port; confirm the gateway on the host
+before relying on it (`podman network inspect podman`). The firewall rule opens
+the port only on `firewallInterface`. The container-to-host delivery has not
+been exercised end to end yet: confirm the gateway address and a real
+page-processed delivery with the first deployment. If no webhook arrives, check
+the OPC webhook configuration and the container-to-host route before changing
+the bridge.
+
+The bridge keeps its cursor in `/var/lib/supernote-bridge`. The directory is
+owned by the service's dynamic user and is not backed up; deleting it makes the
+bridge catch up from the start of OPC's retained event log. Nothing else in the
+service is stateful today.
 
 ## Ingress and Cloudflare Tunnel boundaries
 
@@ -670,6 +813,7 @@ VM.
 ## Source map
 
 - [Supernote module](../nixos-modules/supernote/default.nix) and [bundled SQL](../nixos-modules/supernote/supernotedb.sql)
+- [Supernote bridge module](../nixos-modules/supernote-bridge/default.nix) and [bridge secrets](../secrets/supernote-bridge/default.nix)
 - [Local ingress](../nixos-modules/ingress.nix) and [Cloudflared connector](../nixos-modules/cloudflared.nix)
 - [Actual wrapper](../nixos-modules/actual.nix)
 - [Media wrapper](../nixos-modules/media/default.nix) and [Jellyfin wrapper](../nixos-modules/media/jellyfin.nix)
