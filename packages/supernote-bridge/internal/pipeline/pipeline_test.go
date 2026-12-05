@@ -1,0 +1,845 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/opc"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/state"
+)
+
+func TestUnchangedPageSkipsModelAndEditedPageReextracts(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk\nnothing else", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, nil)), nil
+	}
+	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 1 {
+		t.Fatalf("model calls after first run = %d, want 1", got)
+	}
+	firstHash, ok := f.pageHash(t, "file-1", "p1")
+	if !ok {
+		t.Fatal("page hash was not stored after a successful page")
+	}
+	firstItem := f.itemForQuote(t, "file-1", "p1", "buy milk")
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 1 {
+		t.Errorf("model calls after unchanged re-run = %d, want 1", got)
+	}
+	if hash, _ := f.pageHash(t, "file-1", "p1"); hash != firstHash {
+		t.Errorf("page hash changed on unchanged re-run: %q, want %q", hash, firstHash)
+	}
+
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk\nsomething new", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("third HandleFile() error = %v", err)
+	}
+	if got := f.llm.callCount(); got != 2 {
+		t.Errorf("model calls after edit = %d, want 2", got)
+	}
+	items := f.items(t, "file-1", "p1")
+	if len(items) != 1 {
+		t.Fatalf("items after edit = %d, want 1", len(items))
+	}
+	if items[0].ID != firstItem.ID {
+		t.Errorf("item ID changed after edit = %q, want %q", items[0].ID, firstItem.ID)
+	}
+}
+
+func TestRewordedTaskUpdatesTheSameOPCTask(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "buy oat milk") {
+			return replyJSON(t, taskItem("Buy oat milk", "buy oat milk", 0.95, map[string]any{
+				"matches": f.itemForQuote(t, "file-1", "p1", "buy milk").ID,
+			})), nil
+		}
+		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	first := f.itemForQuote(t, "file-1", "p1", "buy milk")
+	if first.OPCTaskID == "" {
+		t.Fatal("task was not written to OPC")
+	}
+
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy oat milk", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+
+	if created := f.opc.createdTasks(); len(created) != 1 {
+		t.Errorf("created tasks = %d, want 1; a reworded line must not create a second task", len(created))
+	}
+	updates := f.opc.taskUpdates()
+	if len(updates) != 1 {
+		t.Fatalf("task updates = %d, want 1", len(updates))
+	}
+	update := updates[0]
+	if update.ID != first.OPCTaskID {
+		t.Errorf("updated task ID = %q, want %q", update.ID, first.OPCTaskID)
+	}
+	if update.Title == nil || *update.Title != "Buy oat milk" {
+		t.Errorf("updated title = %v, want Buy oat milk", update.Title)
+	}
+	if update.Status != nil {
+		t.Errorf("update touched status: %v", *update.Status)
+	}
+	items := f.items(t, "file-1", "p1")
+	if len(items) != 1 {
+		t.Fatalf("items after reword = %d, want 1", len(items))
+	}
+	if items[0].ID != first.ID {
+		t.Errorf("item ID after reword = %q, want %q", items[0].ID, first.ID)
+	}
+	if items[0].Text != "Buy oat milk" {
+		t.Errorf("item text = %q, want Buy oat milk", items[0].Text)
+	}
+}
+
+func TestCompletedOPCTaskIsNotModified(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "buy oat milk") {
+			return replyJSON(t, taskItem("Buy oat milk", "buy oat milk", 0.95, map[string]any{
+				"matches": f.itemForQuote(t, "file-1", "p1", "buy milk").ID,
+			})), nil
+		}
+		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	first := f.itemForQuote(t, "file-1", "p1", "buy milk")
+	f.opc.completeTask(first.OPCTaskID)
+
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy oat milk", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+
+	if updates := f.opc.taskUpdates(); len(updates) != 0 {
+		t.Errorf("task updates = %d, want 0 for a completed task", len(updates))
+	}
+	task, ok := f.opc.taskByID(first.OPCTaskID)
+	if !ok {
+		t.Fatalf("OPC task %q disappeared", first.OPCTaskID)
+	}
+	if task.Title != "Buy milk" {
+		t.Errorf("completed task title = %q, want the original Buy milk", task.Title)
+	}
+	if !strings.EqualFold(task.Status, "completed") {
+		t.Errorf("completed task status = %q, want completed", task.Status)
+	}
+}
+
+func TestDryRunWritesNothingAndShowsProposalsOnce(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk\nteam meeting", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t,
+			taskItem("Buy milk", "buy milk", 0.95, nil),
+			eventItem("Team meeting", "team meeting", 0.9, map[string]any{
+				"start": "2026-12-10", "all_day": true,
+			}),
+		), nil
+	}
+	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	ctx := context.Background()
+
+	for run := 0; run < 2; run++ {
+		if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+			t.Fatalf("run %d HandleFile() error = %v", run, err)
+		}
+	}
+	if created := f.opc.createdTasks(); len(created) != 0 {
+		t.Errorf("created tasks = %d, want 0 in dry run", len(created))
+	}
+	if updates := f.opc.taskUpdates(); len(updates) != 0 {
+		t.Errorf("task updates = %d, want 0 in dry run", len(updates))
+	}
+	if puts := f.cal.putCount(); puts != 0 {
+		t.Errorf("calendar writes = %d, want 0 in dry run", puts)
+	}
+	f.opc.mu.Lock()
+	uploads, appends := len(f.opc.uploads), len(f.opc.appends)
+	f.opc.mu.Unlock()
+	if uploads != 1 || appends != 0 {
+		t.Errorf("outbox writes = %d uploads and %d appends, want 1 and 0", uploads, appends)
+	}
+	text := f.opc.outboxText()
+	for _, want := range []string{"Buy milk", "buy milk", "Team meeting", "team meeting"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("outbox is missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestBelowThresholdItemIsProposed(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "maybe buy milk", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Buy milk", "maybe buy milk", 0.4, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if created := f.opc.createdTasks(); len(created) != 0 {
+		t.Errorf("created tasks = %d, want 0 below the confidence threshold", len(created))
+	}
+	item := f.itemForQuote(t, "file-1", "p1", "maybe buy milk")
+	if item.Status != state.ItemStatusProposed {
+		t.Errorf("item status = %q, want proposed", item.Status)
+	}
+	if !strings.Contains(f.opc.outboxText(), "maybe buy milk") {
+		t.Errorf("outbox does not contain the low-confidence proposal:\n%s", f.opc.outboxText())
+	}
+}
+
+func TestStaleEventETagLeavesTheEventUntouched(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "team meeting", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "team meeting moved") {
+			return replyJSON(t, eventItem("Team meeting moved", "team meeting moved", 0.9, map[string]any{
+				"start":   "2026-12-10",
+				"all_day": true,
+				"matches": f.itemForQuote(t, "file-1", "p1", "team meeting").ID,
+			})), nil
+		}
+		return replyJSON(t, eventItem("Team meeting", "team meeting", 0.9, map[string]any{
+			"start": "2026-12-10", "all_day": true,
+		})), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	item := f.itemForQuote(t, "file-1", "p1", "team meeting")
+	mapping, err := f.store.EventMapByItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("read event map: %v", err)
+	}
+	if mapping.ETag == "" {
+		t.Fatal("event map etag is empty")
+	}
+	uid := "supernote-" + item.ID + "@supernote"
+	f.cal.setETag(uid, "external-edit")
+
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "team meeting moved", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+
+	if puts := f.cal.putCount(); puts != 2 {
+		t.Fatalf("calendar writes = %d, want 2", puts)
+	}
+	if got := f.cal.lastPut().IfMatch; got != mapping.ETag {
+		t.Errorf("second PutEvent ifMatch = %q, want %q", got, mapping.ETag)
+	}
+	event, ok := f.cal.event(uid)
+	if !ok {
+		t.Fatalf("calendar event %q disappeared", uid)
+	}
+	if event.Summary != "Team meeting" {
+		t.Errorf("stored event summary = %q, want the untouched Team meeting", event.Summary)
+	}
+	unchanged, err := f.store.EventMapByItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("read event map after skip: %v", err)
+	}
+	if unchanged.ETag != mapping.ETag {
+		t.Errorf("event map etag = %q, want unchanged %q", unchanged.ETag, mapping.ETag)
+	}
+	if f.logs.errorCount() != 0 {
+		t.Errorf("stale etag produced an error log:\n%s", f.logs.String())
+	}
+}
+
+func TestFailingPageDoesNotSetHashAndLaterPagesContinue(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{
+		{ID: "p1", Index: 0, Text: "first page only", Date: "2026-12-05"},
+		{ID: "p2", Index: 1, Text: "second page only", Date: "2026-12-05"},
+	})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "first page only") {
+			return "this is not json", nil
+		}
+		return replyJSON(t, taskItem("Second item", "second page only", 0.95, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v, want nil for a per-page failure", err)
+	}
+	if calls := f.llm.callCount(); calls != 3 {
+		t.Errorf("model calls = %d, want 3 (one retry for page 1, one for page 2)", calls)
+	}
+	if _, ok := f.pageHash(t, "file-1", "p1"); ok {
+		t.Error("failed page 1 stored a hash")
+	}
+	if _, ok := f.pageHash(t, "file-1", "p2"); !ok {
+		t.Error("successful page 2 did not store a hash")
+	}
+	if created := f.opc.createdTasks(); len(created) != 1 {
+		t.Errorf("created tasks = %d, want 1 from page 2", len(created))
+	}
+	if got := f.logs.errorCount(); got != 1 {
+		t.Errorf("error log lines = %d, want 1 for the failing page:\n%s", got, f.logs.String())
+	}
+}
+
+func TestHandleFileRequiresAModel(t *testing.T) {
+	f := newFixture(t)
+	p := New(Options{
+		OPC:   f.opc,
+		Store: f.store,
+		Loc:   f.loc,
+		Now:   func() time.Time { return f.now },
+	})
+	err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note")
+	if err == nil {
+		t.Fatal("HandleFile() error = nil, want a clear missing-completer error")
+	}
+	if !strings.Contains(err.Error(), "completer") {
+		t.Errorf("error = %v, want it to name the missing completer", err)
+	}
+}
+
+func TestTranscriptFailureReturnsAnError(t *testing.T) {
+	f := newFixture(t)
+	f.opc.transcriptErr = errors.New("transcript unavailable")
+	f.llm.reply = func(int, string) (string, error) {
+		t.Error("model was called after a transcript failure")
+		return "", errors.New("unexpected model call")
+	}
+	p := f.pipeline(t, nil)
+
+	err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note")
+	if err == nil {
+		t.Fatal("HandleFile() error = nil, want a transcript error")
+	}
+	if !strings.Contains(err.Error(), "transcript unavailable") {
+		t.Errorf("error = %v, want the transcript failure", err)
+	}
+	if calls := f.llm.callCount(); calls != 0 {
+		t.Errorf("model calls = %d, want 0", calls)
+	}
+}
+
+func TestCancelledContextReturnsAnError(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk", Date: "2026-12-05",
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	f.llm.reply = cancelledReply(ctx, cancel)
+	p := f.pipeline(t, nil)
+
+	err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("HandleFile() error = %v, want context.Canceled", err)
+	}
+	if _, ok := f.pageHash(t, "file-1", "p1"); ok {
+		t.Error("cancelled page stored a hash")
+	}
+}
+
+func TestExternalWriteCap(t *testing.T) {
+	f := newFixture(t)
+	var lines []string
+	var items []map[string]any
+	for i := 1; i <= 21; i++ {
+		quote := fmt.Sprintf("item %d", i)
+		lines = append(lines, quote)
+		items = append(items, taskItem(fmt.Sprintf("Task %d", i), quote, 0.95, nil))
+	}
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: strings.Join(lines, "\n"), Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, items...), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if created := f.opc.createdTasks(); len(created) != maxExternalWrites {
+		t.Errorf("created tasks = %d, want %d", len(created), maxExternalWrites)
+	}
+	rows := f.items(t, "file-1", "p1")
+	if len(rows) != 21 {
+		t.Fatalf("item rows = %d, want 21", len(rows))
+	}
+	if capped := f.itemForQuote(t, "file-1", "p1", "item 21"); capped.Status != state.ItemStatusProposed {
+		t.Errorf("item 21 status = %q, want proposed", capped.Status)
+	}
+	if got := f.logs.errorCount(); got != 1 {
+		t.Errorf("error log lines = %d, want 1 for the write cap:\n%s", got, f.logs.String())
+	}
+	text := f.opc.outboxText()
+	for _, want := range []string{"Write limit", "Quote: item 21"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("outbox is missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestOutboxIsCreatedOnceThenAppended(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "first proposal", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "second proposal") {
+			return replyJSON(t,
+				taskItem("First proposal", "first proposal", 0.9, map[string]any{
+					"matches": f.itemForQuote(t, "file-1", "p1", "first proposal").ID,
+				}),
+				taskItem("Second proposal", "second proposal", 0.9, nil),
+			), nil
+		}
+		return replyJSON(t, taskItem("First proposal", "first proposal", 0.9, nil)), nil
+	}
+	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	f.opc.mu.Lock()
+	uploads, appends := len(f.opc.uploads), len(f.opc.appends)
+	f.opc.mu.Unlock()
+	if uploads != 1 || appends != 0 {
+		t.Fatalf("after first run: uploads = %d, appends = %d, want 1 and 0", uploads, appends)
+	}
+	first, ok := f.opc.files["/NOTE/Supernote Bridge.note"]
+	if !ok {
+		t.Fatal("outbox notebook was not created at the configured path")
+	}
+
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "first proposal\nsecond proposal", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+	f.opc.mu.Lock()
+	uploads, appends = len(f.opc.uploads), len(f.opc.appends)
+	f.opc.mu.Unlock()
+	if uploads != 1 {
+		t.Errorf("outbox uploads = %d, want the notebook created only once", uploads)
+	}
+	if appends != 1 {
+		t.Errorf("outbox appends = %d, want 1", appends)
+	}
+	if got := f.opc.appends[0].FileID; got != first.FileID {
+		t.Errorf("append file ID = %q, want %q", got, first.FileID)
+	}
+	text := f.opc.outboxText()
+	if got := strings.Count(text, "Quote: first proposal"); got != 1 {
+		t.Errorf("unchanged proposal appears %d times, want 1:\n%s", got, text)
+	}
+	if !strings.Contains(text, "Quote: second proposal") {
+		t.Errorf("outbox is missing the second proposal:\n%s", text)
+	}
+}
+
+func TestItemIDsAreStableAndDistinguishPageAndKind(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{
+		{ID: "p1", Index: 0, Text: "same line\npage one extra", Date: "2026-12-05"},
+		{ID: "p2", Index: 1, Text: "same line\npage two extra", Date: "2026-12-05"},
+	})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "page one") {
+			return replyJSON(t,
+				taskItem("Same task", "same line", 0.9, nil),
+				eventItem("Same event", "same line", 0.9, map[string]any{
+					"start": "2026-12-10", "all_day": true,
+				}),
+			), nil
+		}
+		return replyJSON(t, taskItem("Same task", "same line", 0.9, nil)), nil
+	}
+	p := f.pipeline(t, func(opts *Options) { opts.DryRun = true })
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	idForKind := func(items []state.Item, kind string) string {
+		t.Helper()
+		for _, item := range items {
+			if item.Kind == kind {
+				return item.ID
+			}
+		}
+		t.Fatalf("no %s item", kind)
+		return ""
+	}
+	pageOne := f.items(t, "file-1", "p1")
+	pageTwo := f.items(t, "file-1", "p2")
+	taskOne := idForKind(pageOne, state.ItemKindTask)
+	eventOne := idForKind(pageOne, state.ItemKindEvent)
+	taskTwo := idForKind(pageTwo, state.ItemKindTask)
+	if taskOne == eventOne {
+		t.Errorf("task and event with the same quote share ID %q", taskOne)
+	}
+	if taskOne == taskTwo {
+		t.Errorf("the same quote on two pages shares ID %q", taskOne)
+	}
+
+	f.opc.setPages([]opc.Page{
+		{ID: "p1", Index: 0, Text: "same line\npage one changed", Date: "2026-12-05"},
+		{ID: "p2", Index: 1, Text: "same line\npage two extra", Date: "2026-12-05"},
+	})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+	pageOne = f.items(t, "file-1", "p1")
+	if got := idForKind(pageOne, state.ItemKindTask); got != taskOne {
+		t.Errorf("task ID changed across runs: %q, want %q", got, taskOne)
+	}
+	if got := idForKind(pageOne, state.ItemKindEvent); got != eventOne {
+		t.Errorf("event ID changed across runs: %q, want %q", got, eventOne)
+	}
+}
+
+func TestDueTimeIsLocalEpochMilliseconds(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "call the dentist tomorrow at 3", Date: "2026-01-15",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Call the dentist", "call the dentist tomorrow at 3", 0.9, map[string]any{
+			"detail": "Call ahead",
+			"due":    "2026-01-15T15:00",
+		})), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	created := f.opc.createdTasks()
+	if len(created) != 1 {
+		t.Fatalf("created tasks = %d, want 1", len(created))
+	}
+	want := time.Date(2026, time.January, 15, 15, 0, 0, 0, f.loc).UnixMilli()
+	if created[0].DueTime != want {
+		t.Errorf("DueTime = %d, want %d (%s)", created[0].DueTime, want,
+			time.Date(2026, time.January, 15, 15, 0, 0, 0, f.loc))
+	}
+	if utc := time.Date(2026, time.January, 15, 15, 0, 0, 0, time.UTC).UnixMilli(); created[0].DueTime == utc {
+		t.Error("due time was interpreted as UTC, not Australia/Sydney")
+	}
+	if wantDetail := "Call ahead\n\ncall the dentist tomorrow at 3"; created[0].Detail != wantDetail {
+		t.Errorf("task detail = %q, want %q", created[0].Detail, wantDetail)
+	}
+	if created[0].LinkedFileID != "file-1" {
+		t.Errorf("linked file ID = %q, want file-1", created[0].LinkedFileID)
+	}
+	if created[0].LinkedPage != 1 {
+		t.Errorf("linked page = %d, want 1", created[0].LinkedPage)
+	}
+}
+
+func TestAllDayEventWithoutEndUsesTheSameDay(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "team meeting", Date: "2026-01-15",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, eventItem("Team meeting", "team meeting", 0.9, map[string]any{
+			"start": "2026-01-20", "all_day": true,
+		})), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if puts := f.cal.putCount(); puts != 1 {
+		t.Fatalf("calendar writes = %d, want 1", puts)
+	}
+	event := f.cal.lastPut().Event
+	if !event.AllDay {
+		t.Error("event is not all-day")
+	}
+	wantStart := time.Date(2026, time.January, 20, 0, 0, 0, 0, f.loc)
+	if !event.Start.Equal(wantStart) {
+		t.Errorf("event start = %s, want %s", event.Start, wantStart)
+	}
+	if !event.End.Equal(event.Start) {
+		t.Errorf("event end = %s, want the same day as start %s", event.End, event.Start)
+	}
+	item := f.itemForQuote(t, "file-1", "p1", "team meeting")
+	if item.CalDAVUID != event.UID {
+		t.Errorf("item CalDAV UID = %q, want %q", item.CalDAVUID, event.UID)
+	}
+	if !strings.HasPrefix(event.UID, "supernote-") || !strings.HasSuffix(event.UID, "@supernote") {
+		t.Errorf("event UID = %q, want a stable supernote UID", event.UID)
+	}
+}
+
+func TestDuplicateExtractionsWriteOnce(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		item := taskItem("Buy milk", "buy milk", 0.95, nil)
+		return replyJSON(t, item, item), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if created := f.opc.createdTasks(); len(created) != 1 {
+		t.Errorf("created tasks = %d, want 1 for a duplicated extraction", len(created))
+	}
+	if rows := f.items(t, "file-1", "p1"); len(rows) != 1 {
+		t.Errorf("item rows = %d, want 1", len(rows))
+	}
+}
+
+func TestRewordedEventUpdatesTheSameCalDAVObject(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "team meeting", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "team meeting moved") {
+			return replyJSON(t, eventItem("Team meeting moved", "team meeting moved", 0.9, map[string]any{
+				"start":   "2026-12-10",
+				"all_day": true,
+				"matches": f.itemForQuote(t, "file-1", "p1", "team meeting").ID,
+			})), nil
+		}
+		return replyJSON(t, eventItem("Team meeting", "team meeting", 0.9, map[string]any{
+			"start": "2026-12-10", "all_day": true,
+		})), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	item := f.itemForQuote(t, "file-1", "p1", "team meeting")
+	uid := "supernote-" + item.ID + "@supernote"
+	firstMap, err := f.store.EventMapByItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("read event map: %v", err)
+	}
+
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "team meeting moved", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+
+	if puts := f.cal.putCount(); puts != 2 {
+		t.Fatalf("calendar writes = %d, want 2", puts)
+	}
+	if got := f.cal.lastPut().IfMatch; got != firstMap.ETag {
+		t.Errorf("update ifMatch = %q, want %q", got, firstMap.ETag)
+	}
+	f.cal.mu.Lock()
+	eventCount := len(f.cal.events)
+	f.cal.mu.Unlock()
+	if eventCount != 1 {
+		t.Errorf("calendar objects = %d, want 1", eventCount)
+	}
+	event, ok := f.cal.event(uid)
+	if !ok {
+		t.Fatalf("calendar event %q disappeared", uid)
+	}
+	if event.Summary != "Team meeting moved" {
+		t.Errorf("event summary = %q, want Team meeting moved", event.Summary)
+	}
+	secondMap, err := f.store.EventMapByItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("read updated event map: %v", err)
+	}
+	if secondMap.ETag == firstMap.ETag {
+		t.Errorf("event map etag did not advance: %q", secondMap.ETag)
+	}
+}
+
+func TestUnchangedTaskIsNotRewritten(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "buy milk\nan unrelated note", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+
+	if created := f.opc.createdTasks(); len(created) != 1 {
+		t.Errorf("created tasks = %d, want 1", len(created))
+	}
+	if updates := f.opc.taskUpdates(); len(updates) != 0 {
+		t.Errorf("task updates = %d, want 0 when every field already matches", len(updates))
+	}
+}
+
+func TestOlderItemsAreLeftUntouched(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "keep this\ndrop this", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "only this") {
+			return replyJSON(t, taskItem("Only this", "only this", 0.95, nil)), nil
+		}
+		return replyJSON(t,
+			taskItem("Keep this", "keep this", 0.95, nil),
+			taskItem("Drop this", "drop this", 0.95, nil),
+		), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	if rows := f.items(t, "file-1", "p1"); len(rows) != 2 {
+		t.Fatalf("item rows after first run = %d, want 2", len(rows))
+	}
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "only this", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+
+	rows := f.items(t, "file-1", "p1")
+	if len(rows) != 3 {
+		t.Fatalf("item rows after the model omitted older items = %d, want 3", len(rows))
+	}
+	for _, quote := range []string{"keep this", "drop this"} {
+		item := f.itemForQuote(t, "file-1", "p1", quote)
+		if item.Status != state.ItemStatusWritten {
+			t.Errorf("older item %q status = %q, want written", quote, item.Status)
+		}
+	}
+}
+
+func TestEventWithoutCalendarIsProposed(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "team meeting", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, eventItem("Team meeting", "team meeting", 0.9, map[string]any{
+			"start": "2026-12-10", "all_day": true,
+		})), nil
+	}
+	p := f.pipeline(t, func(opts *Options) { opts.Calendar = nil })
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if puts := f.cal.putCount(); puts != 0 {
+		t.Errorf("calendar writes = %d, want 0 when the calendar is missing", puts)
+	}
+	item := f.itemForQuote(t, "file-1", "p1", "team meeting")
+	if item.Status != state.ItemStatusProposed {
+		t.Errorf("item status = %q, want proposed", item.Status)
+	}
+	if !strings.Contains(f.opc.outboxText(), "Team meeting") {
+		t.Errorf("outbox does not contain the event proposal:\n%s", f.opc.outboxText())
+	}
+}
+
+func TestRejectedItemIsRecordedWithoutPageText(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setPages([]opc.Page{{
+		ID: "p1", Index: 0, Text: "hello world", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Invented task", "missing line", 0.9, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "/NOTE/Book.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if rows := f.items(t, "file-1", "p1"); len(rows) != 0 {
+		t.Errorf("item rows = %d, want 0 for a rejected item", len(rows))
+	}
+	if _, ok := f.pageHash(t, "file-1", "p1"); !ok {
+		t.Error("page hash was not set after a successful page with a rejected item")
+	}
+	actions := f.actions(t, "rejected")
+	if len(actions) != 1 {
+		t.Fatalf("rejected actions = %d, want 1", len(actions))
+	}
+	if strings.Contains(f.logs.String(), "hello world") {
+		t.Errorf("log contains page text:\n%s", f.logs.String())
+	}
+}
