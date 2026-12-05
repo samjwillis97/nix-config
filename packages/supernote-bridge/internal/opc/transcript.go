@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var pageHeaderPattern = regexp.MustCompile(`(?i)^---\s*page\s+([0-9]+)\s*---$`)
@@ -115,12 +116,22 @@ func parseTranscript(text string) []Page {
 			if id, ok := pageID(trimmed); ok {
 				page.ID = id
 			}
+			if date, ok := pageDate(trimmed); ok {
+				page.Date = date
+			}
 		}
 		if bodyStart == -1 {
 			// Tolerate a page without the closing header rule: skip recognised
 			// header lines and treat the rest as body text.
 			bodyStart = current.line + 1
 			for bodyStart < end && isTranscriptHeader(strings.TrimSpace(lines[bodyStart])) {
+				trimmed := strings.TrimSpace(lines[bodyStart])
+				if id, ok := pageID(trimmed); ok {
+					page.ID = id
+				}
+				if date, ok := pageDate(trimmed); ok {
+					page.Date = date
+				}
 				bodyStart++
 			}
 		}
@@ -137,6 +148,24 @@ func pageID(line string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(line[len(prefix):]), true
+}
+
+// pageDate reads a page date header such as "Page Date (Inferred): 2026-12-04"
+// and returns the date only when it is a valid YYYY-MM-DD value.
+func pageDate(line string) (string, bool) {
+	const prefix = "page date"
+	if len(line) < len(prefix) || !strings.EqualFold(line[:len(prefix)], prefix) {
+		return "", false
+	}
+	_, value, ok := strings.Cut(line, ":")
+	if !ok {
+		return "", false
+	}
+	value = strings.TrimSpace(value)
+	if _, err := time.Parse("2006-01-02", value); err != nil {
+		return "", false
+	}
+	return value, true
 }
 
 func isTranscriptHeader(line string) bool {

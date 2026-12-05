@@ -112,6 +112,7 @@ with a blank line
 					ID:    "P20261204094722529879H4A7GUuQNai5",
 					Index: 0,
 					Text:  "First page line one\nFirst page line two",
+					Date:  "2026-12-04",
 				},
 				{
 					ID:    "P2",
@@ -168,6 +169,37 @@ Third page
 				t.Errorf("pages = %#v, want %#v", pages, test.want)
 			}
 		})
+	}
+}
+
+func TestParseTranscriptPageDate(t *testing.T) {
+	const transcript = `--- Page 1 ---
+Page ID: P1
+Page Date (Inferred): 2026-01-15
+---
+first
+--- Page 2 ---
+Page ID: P2
+---
+second
+--- Page 3 ---
+Page ID: P3
+Page Date (Inferred): not-a-date
+---
+third
+`
+	pages := parseTranscript(transcript)
+	if len(pages) != 3 {
+		t.Fatalf("pages = %d, want 3", len(pages))
+	}
+	if pages[0].Date != "2026-01-15" {
+		t.Errorf("page 1 date = %q, want 2026-01-15", pages[0].Date)
+	}
+	if pages[1].Date != "" {
+		t.Errorf("page 2 date = %q, want empty", pages[1].Date)
+	}
+	if pages[2].Date != "" {
+		t.Errorf("page 3 date = %q, want empty for an invalid date", pages[2].Date)
 	}
 }
 

@@ -42,6 +42,9 @@ type Page struct {
 	ID    string
 	Index int
 	Text  string
+	// Date is the page's inferred date as YYYY-MM-DD, or empty when the
+	// transcript has no page date header.
+	Date string
 }
 
 // Client is an MCP client for one OPC server. It is safe for concurrent use.
