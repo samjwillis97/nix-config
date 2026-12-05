@@ -258,6 +258,7 @@
               inherit pkgs;
               sopsModule = inputs.sops-nix.nixosModules.sops;
             };
+            supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix { inherit pkgs; };
           };
 
           # deploy-rs' own package is built from source against our nixpkgs pin
