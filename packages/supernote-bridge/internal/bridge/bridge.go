@@ -119,7 +119,9 @@ func (b *Bridge) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.HasPrefix(envelope.EventType, "note.") {
+	kicked := strings.HasPrefix(envelope.EventType, "note.")
+	b.log.Info("webhook accepted", "event_type", envelope.EventType, "kicked", kicked)
+	if kicked {
 		b.kickWorker()
 	}
 	w.WriteHeader(http.StatusOK)
