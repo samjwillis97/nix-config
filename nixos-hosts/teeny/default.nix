@@ -228,6 +228,10 @@ in
           ingress.enable = true;
           domain = "supernote-bridge-teeny.williscloud.org";
         };
+        # Amp orb webhook that starts agent threads for device requests. Its URL
+        # and signing secret are the SOPS secrets supernote-bridge/webhook-amp-url
+        # and supernote-bridge/webhook-amp-secret.
+        webhooks.subscribers.amp = { };
         caldav.user = "swillis@fastmail.com";
         llm = {
           baseUrl = "https://opencode.ai/inference/go/openai/v1";
