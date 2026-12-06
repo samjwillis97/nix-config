@@ -70,6 +70,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return runDoctor(ctx, stdout, getenv, logger)
 	case "baseline":
 		return runBaseline(ctx, args[1:], stdout, stderr, getenv, logger)
+	case "eval":
+		return runEval(ctx, args[1:], stdout, stderr, getenv, logger)
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return 0

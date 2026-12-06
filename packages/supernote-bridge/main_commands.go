@@ -402,6 +402,7 @@ Commands:
   init    Create the Fastmail calendar and task list when missing
   doctor  Run live OPC, CalDAV, calendar, task list, and LLM checks
   baseline  Mark existing notebook pages as handled so only new edits are processed
+  eval    Score a labelled extraction case file against a live LLM endpoint
 
 Run "supernote-bridge <command> --help" for command details.
 `)
@@ -438,6 +439,24 @@ written or edited afterwards become tasks and events. Pages that already have a
 stored hash are left alone. The newest N non-blank pages of each notebook
 (default 1) are not marked, so they are processed on the notebook's next
 change. Reads the same environment as the systemd unit.
+`)
+	case "eval":
+		fmt.Fprint(out, `Usage: supernote-bridge eval --cases FILE [options]
+
+Run the real extraction prompt over a labelled private case file and print
+per-case pass/fail, false positives, false negatives, and confidence. The case
+file supplies page text, a date, expected task/event quotes, and optional
+labelled-No patterns. This command makes network calls to the configured
+OpenAI-compatible endpoint.
+
+Options:
+  --base-url URL             OpenAI-compatible base URL (default SUPERNOTE_BRIDGE_LLM_BASE_URL)
+  --model NAME               model name (default SUPERNOTE_BRIDGE_LLM_MODEL)
+  --api-key-file FILE        API key file (default SUPERNOTE_BRIDGE_LLM_API_KEY_FILE)
+  --api-key-env NAME         API key environment variable when no file is set
+                             (default SUPERNOTE_BRIDGE_LLM_API_KEY)
+  --structured-output MODE   none, json_object, or json_schema (default none)
+  --timezone TZ              relative-date timezone (default SUPERNOTE_BRIDGE_TIMEZONE or Australia/Sydney)
 `)
 	default:
 		printUsage(out)

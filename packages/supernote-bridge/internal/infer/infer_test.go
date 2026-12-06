@@ -88,7 +88,7 @@ func mustExtract(t *testing.T, fake *fakeCompleter, req Request) Result {
 }
 
 func TestExtractPrompt(t *testing.T) {
-	pageText := "- how can we be more confident things\n  are correct?\n- buy wet dry vac air filter"
+	pageText := "- how should the team document this?\n  we could discuss later\n- buy bird seed"
 	req := testRequest(t, pageText)
 	req.Existing = []Existing{
 		{ID: "task-1", Kind: "task", Text: "buy filter"},
@@ -126,11 +126,20 @@ func TestExtractPrompt(t *testing.T) {
 		"intends to do or attend",
 		"Questions to ask someone",
 		"ideas, notes and reflections",
+		"Read the whole page before deciding",
+		"running work log",
+		"ideas, brainstorm, or next-ideas heading",
+		"question addressed to a named person",
+		"Question for <name>",
+		"The page date is not an event date",
+		"Do not lower confidence solely because an item is terse",
 		"exact source line",
 		"next occurrence",
 		"24-hour local time",
 		"Omit",
-		"low when you are unsure",
+		"genuinely uncertain",
+		"0.85 to 0.95",
+		"Low confidence does not turn a non-item into an item",
 		"group is a task group title",
 		"mixes work and personal notes",
 		"Events use null",
@@ -148,6 +157,37 @@ func TestExtractPrompt(t *testing.T) {
 	}
 	if !json.Valid(fake.schemas[0]) {
 		t.Errorf("schema is not valid JSON: %s", fake.schemas[0])
+	}
+}
+
+func TestExtractPromptCarriesSyntheticPageContext(t *testing.T) {
+	pageText := `The printer queue fix is in progress.
+- needs testing after deploy
+NEXT IDEAS
+- auto-tag notes
+- link exports
+buy bird seed
+Dentist with Alex Tuesday 4pm
+Question for Alex: why this design?`
+	req := testRequest(t, pageText)
+	req.Notebook = "DAILY.note"
+	req.Groups = []string{"Work", "Personal"}
+	fake := &fakeCompleter{replies: []string{`{"items":[]}`}}
+
+	mustExtract(t, fake, req)
+	user := fake.users[0]
+	for _, want := range []string{
+		"Notebook: DAILY.note",
+		"Available task groups: Work, Personal",
+		"needs testing after deploy",
+		"NEXT IDEAS",
+		"buy bird seed",
+		"Dentist with Alex Tuesday 4pm",
+		"Question for Alex: why this design?",
+	} {
+		if !strings.Contains(user, want) {
+			t.Errorf("user prompt does not contain %q:\n%s", want, user)
+		}
 	}
 }
 
