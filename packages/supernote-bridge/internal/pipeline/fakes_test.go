@@ -24,6 +24,7 @@ type fakeOPC struct {
 	transcriptErr error
 
 	tasks     []opc.Task
+	groups    []opc.TaskGroup
 	nextTask  int
 	created   []opc.NewTask
 	updates   []opc.TaskUpdate
@@ -82,6 +83,7 @@ func (f *fakeOPC) CreateTask(_ context.Context, task opc.NewTask) (opc.Task, err
 	f.nextTask++
 	created := opc.Task{
 		ID:           fmt.Sprintf("task-%d", f.nextTask),
+		GroupID:      task.GroupID,
 		Title:        task.Title,
 		Detail:       task.Detail,
 		Status:       "needsAction",
@@ -135,12 +137,12 @@ func (f *fakeOPC) UpdateTask(_ context.Context, update opc.TaskUpdate) error {
 	return fmt.Errorf("fake OPC: task %q not found", update.ID)
 }
 
-func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Task, error) {
+func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCalls++
 	if f.listErr != nil {
-		return nil, f.listErr
+		return nil, nil, f.listErr
 	}
 	var tasks []opc.Task
 	for _, task := range f.tasks {
@@ -148,7 +150,7 @@ func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Tas
 			tasks = append(tasks, task)
 		}
 	}
-	return tasks, nil
+	return tasks, append([]opc.TaskGroup(nil), f.groups...), nil
 }
 
 func (f *fakeOPC) FindFile(_ context.Context, filePath string) (opc.Note, error) {
@@ -198,6 +200,18 @@ func (f *fakeOPC) setPages(pages []opc.Page) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pages = append([]opc.Page(nil), pages...)
+}
+
+func (f *fakeOPC) setGroups(groups []opc.TaskGroup) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.groups = append([]opc.TaskGroup(nil), groups...)
+}
+
+func (f *fakeOPC) listCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listCalls
 }
 
 func (f *fakeOPC) completeTask(id string) {

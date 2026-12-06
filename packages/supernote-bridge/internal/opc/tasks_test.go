@@ -53,7 +53,7 @@ func TestListTasks(t *testing.T) {
 	}
 	client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
 
-	tasks, err := client.ListTasks(context.Background(), true)
+	tasks, groups, err := client.ListTasks(context.Background(), true)
 	if err != nil {
 		t.Fatalf("ListTasks() error = %v", err)
 	}
@@ -83,6 +83,10 @@ func TestListTasks(t *testing.T) {
 	if !reflect.DeepEqual(tasks, want) {
 		t.Errorf("tasks = %#v, want %#v", tasks, want)
 	}
+	wantGroups := []TaskGroup{{ID: "group-1", Title: "Work"}}
+	if !reflect.DeepEqual(groups, wantGroups) {
+		t.Errorf("groups = %#v, want %#v", groups, wantGroups)
+	}
 
 	_, calls, _, _ := fake.snapshot()
 	if len(calls) != 1 {
@@ -92,7 +96,7 @@ func TestListTasks(t *testing.T) {
 		t.Errorf("arguments = %#v, want %#v", calls[0].Arguments, wantArgs)
 	}
 
-	if _, err := client.ListTasks(context.Background(), false); err != nil {
+	if _, _, err := client.ListTasks(context.Background(), false); err != nil {
 		t.Fatalf("ListTasks(false) error = %v", err)
 	}
 	_, calls, _, _ = fake.snapshot()
@@ -135,7 +139,7 @@ func TestListTasksStructuredPreferenceAndTextFallback(t *testing.T) {
 			}
 			client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
 
-			tasks, err := client.ListTasks(context.Background(), false)
+			tasks, _, err := client.ListTasks(context.Background(), false)
 			if err != nil {
 				t.Fatalf("ListTasks() error = %v", err)
 			}
@@ -339,6 +343,9 @@ func TestUpdateTaskSendsOnlySetFields(t *testing.T) {
 			if _, ok := calls[0].Arguments["clear_link"]; ok {
 				t.Errorf("clear_link was sent: %#v", calls[0].Arguments)
 			}
+			if _, ok := calls[0].Arguments["group_id"]; ok {
+				t.Errorf("group_id was sent: %#v", calls[0].Arguments)
+			}
 		})
 	}
 }
@@ -351,7 +358,7 @@ func TestTaskToolErrors(t *testing.T) {
 		}
 		client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
 
-		_, err := client.ListTasks(context.Background(), false)
+		_, _, err := client.ListTasks(context.Background(), false)
 		if err == nil {
 			t.Fatal("ListTasks() error = nil, want error")
 		}

@@ -114,6 +114,9 @@ func validateItem(raw json.RawMessage, loc *time.Location, page time.Time, norma
 			item.Matches = matches
 		}
 	}
+	if kind == "task" && parsed.Group != nil {
+		item.Group = strings.TrimSpace(*parsed.Group)
+	}
 
 	switch kind {
 	case "task":

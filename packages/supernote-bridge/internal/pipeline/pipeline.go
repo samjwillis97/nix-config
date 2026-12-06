@@ -39,7 +39,7 @@ type OPC interface {
 	GetNotebookTranscript(ctx context.Context, fileID string) ([]opc.Page, error)
 	CreateTask(ctx context.Context, t opc.NewTask) (opc.Task, error)
 	UpdateTask(ctx context.Context, u opc.TaskUpdate) error
-	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, error)
+	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error)
 	FindFile(ctx context.Context, path string) (opc.Note, error)
 	UploadNote(ctx context.Context, dir, fileName, title, markdown, reason string) (opc.Note, error)
 	AppendPages(ctx context.Context, fileID, markdown, reason string) error
@@ -140,6 +140,15 @@ func (p *Pipeline) HandleFile(ctx context.Context, fileID, filePath string) erro
 	}
 
 	run := &fileRun{fileID: fileID, filePath: opcNotebookPath(filePath)}
+	if len(pages) > 0 {
+		if err := p.loadTaskState(ctx, run); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			p.log.Warn("could not list OPC tasks; new tasks will be ungrouped",
+				"file_id", fileID, "error", err)
+		}
+	}
 	for _, page := range pages {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -168,6 +177,7 @@ type fileRun struct {
 	filePath string // OPC notebook path, such as /NOTE/DAILY.note
 
 	tasks       []opc.Task
+	taskGroups  []opc.TaskGroup
 	tasksLoaded bool
 	tasksErr    error
 
@@ -250,6 +260,8 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		Today:    today,
 		Loc:      p.loc,
 		Existing: existingItems(summaries),
+		Notebook: notebookName(run.filePath),
+		Groups:   taskGroupTitles(run.taskGroups),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -497,6 +509,7 @@ func (p *Pipeline) handleTask(
 	created, err := p.opc.CreateTask(ctx, opc.NewTask{
 		Title:          item.Text,
 		Detail:         detail,
+		GroupID:        taskGroupID(item.Group, run.taskGroups),
 		Reason:         "supernote-bridge",
 		DueTime:        due,
 		LinkedFileID:   run.fileID,
@@ -587,13 +600,20 @@ func (p *Pipeline) handleEvent(
 	return row, false, nil
 }
 
-func (p *Pipeline) lookupTask(ctx context.Context, id string, run *fileRun) (opc.Task, bool, error) {
+// loadTaskState fetches every OPC task and task group once per notebook run.
+// It is called before extraction so the model can see the group titles, and
+// reused for task lookups so a run never calls list_tasks per item.
+func (p *Pipeline) loadTaskState(ctx context.Context, run *fileRun) error {
 	if !run.tasksLoaded {
-		run.tasks, run.tasksErr = p.opc.ListTasks(ctx, true)
+		run.tasks, run.taskGroups, run.tasksErr = p.opc.ListTasks(ctx, true)
 		run.tasksLoaded = true
 	}
-	if run.tasksErr != nil {
-		return opc.Task{}, false, fmt.Errorf("list OPC tasks: %w", run.tasksErr)
+	return run.tasksErr
+}
+
+func (p *Pipeline) lookupTask(ctx context.Context, id string, run *fileRun) (opc.Task, bool, error) {
+	if err := p.loadTaskState(ctx, run); err != nil {
+		return opc.Task{}, false, fmt.Errorf("list OPC tasks: %w", err)
 	}
 	for _, task := range run.tasks {
 		if task.ID == id {
@@ -703,6 +723,31 @@ func opcNotebookPath(filePath string) string {
 		return filePath
 	}
 	return "/" + filePath
+}
+
+func taskGroupTitles(groups []opc.TaskGroup) []string {
+	titles := make([]string, 0, len(groups))
+	for _, group := range groups {
+		if title := strings.TrimSpace(group.Title); title != "" {
+			titles = append(titles, title)
+		}
+	}
+	return titles
+}
+
+// taskGroupID maps a model-chosen group title to OPC's group ID. An unknown or
+// empty title leaves the task ungrouped.
+func taskGroupID(title string, groups []opc.TaskGroup) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ""
+	}
+	for _, group := range groups {
+		if strings.EqualFold(strings.TrimSpace(group.Title), title) {
+			return group.ID
+		}
+	}
+	return ""
 }
 
 // itemIdentity reuses the item an extraction matched, or derives a stable ID

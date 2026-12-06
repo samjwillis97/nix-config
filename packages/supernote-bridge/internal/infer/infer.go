@@ -30,6 +30,8 @@ type Request struct {
 	Today    time.Time      // the date the page is being read; only the date part is used. Relative dates resolve from it
 	Loc      *time.Location // the owner's timezone, such as Australia/Sydney
 	Existing []Existing
+	Notebook string   // notebook file name, such as DAILY.note; a hint for the task group
+	Groups   []string // available task group titles
 }
 
 // Item is one extracted task or event.
@@ -41,6 +43,7 @@ type Item struct {
 	Confidence float64    // 0..1 as stated by the model
 	Reason     string     // the model's one-sentence explanation of its confidence; may be empty
 	Matches    string     // ID of an Existing item this is a reworded version of, or ""
+	Group      string     // optional task group title chosen from the available groups; empty when ungrouped
 	Due        *time.Time // tasks only; date or time if the page states one
 	DueHasTime bool
 	Start, End time.Time // events only; End zero means a default of one hour for timed events, or the same day for all-day

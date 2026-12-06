@@ -55,13 +55,13 @@ func newFakeOPC(tasks ...opc.Task) *fakeOPC {
 	return f
 }
 
-func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Task, error) {
+func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCalls++
 	f.includeAll = includeCompleted
 	if f.listErr != nil {
-		return nil, f.listErr
+		return nil, nil, f.listErr
 	}
 	ids := make([]string, 0, len(f.tasks))
 	for id := range f.tasks {
@@ -75,7 +75,7 @@ func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Tas
 			tasks = append(tasks, task)
 		}
 	}
-	return tasks, nil
+	return tasks, nil, nil
 }
 
 func (f *fakeOPC) UpdateTask(_ context.Context, u opc.TaskUpdate) error {

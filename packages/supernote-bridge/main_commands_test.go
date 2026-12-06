@@ -36,8 +36,8 @@ type fakeOPC struct {
 	err   error
 }
 
-func (f *fakeOPC) ListTasks(context.Context, bool) ([]opc.Task, error) {
-	return f.tasks, f.err
+func (f *fakeOPC) ListTasks(context.Context, bool) ([]opc.Task, []opc.TaskGroup, error) {
+	return f.tasks, nil, f.err
 }
 
 type fakeLLM struct {

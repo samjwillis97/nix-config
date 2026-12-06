@@ -592,19 +592,83 @@ func TestDueTimeIsLocalEpochMilliseconds(t *testing.T) {
 	if created[0].LinkedFileID != "file-1" {
 		t.Errorf("linked file ID = %q, want file-1", created[0].LinkedFileID)
 	}
-	if created[0].LinkedFilePath != "/NOTE/Book.note" {
-		t.Errorf("linked file path = %q, want /NOTE/Book.note", created[0].LinkedFilePath)
-	}
-	if created[0].LinkedPageID != "p1" {
-		t.Errorf("linked page ID = %q, want p1", created[0].LinkedPageID)
-	}
 	if created[0].LinkedPage != 1 {
 		t.Errorf("linked page = %d, want 1", created[0].LinkedPage)
 	}
 }
 
-func TestTaskUpdateBackfillsMissingLink(t *testing.T) {
+func TestCreatedTaskCarriesFullPageLinkAndGroup(t *testing.T) {
 	f := newFixture(t)
+	f.opc.setGroups([]opc.TaskGroup{
+		{ID: "g-work", Title: "Work"},
+		{ID: "g-personal", Title: "Personal"},
+	})
+	const pageGUID = "P20261205211544536786Q2b4IuIxu6ms"
+	f.opc.setPages([]opc.Page{{
+		ID: pageGUID, Index: 0,
+		Text: "call plumber\nbuy milk\nrenew passport\nwater plants", Date: "2026-12-05",
+	}})
+	var prompts []string
+	f.llm.reply = func(_ int, user string) (string, error) {
+		prompts = append(prompts, user)
+		return replyJSON(t,
+			taskItem("Call plumber", "call plumber", 0.95, map[string]any{"group": "work"}),
+			taskItem("Buy milk", "buy milk", 0.95, map[string]any{"group": "Personal"}),
+			taskItem("Renew passport", "renew passport", 0.95, map[string]any{"group": "Errands"}),
+			taskItem("Water plants", "water plants", 0.95, nil),
+		), nil
+	}
+	p := f.pipeline(t, nil)
+
+	// The event path has no leading slash; OPC's list_files form does.
+	if err := p.HandleFile(context.Background(), "file-1", "NOTE/DAILY.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	if got := f.opc.listCallCount(); got != 1 {
+		t.Errorf("list_tasks calls = %d, want 1 for the whole run", got)
+	}
+	if len(prompts) != 1 {
+		t.Fatalf("model calls = %d, want 1", len(prompts))
+	}
+	for _, want := range []string{
+		"Notebook: DAILY.note",
+		"Available task groups: Work, Personal",
+	} {
+		if !strings.Contains(prompts[0], want) {
+			t.Errorf("extraction prompt does not contain %q:\n%s", want, prompts[0])
+		}
+	}
+
+	created := f.opc.createdTasks()
+	if len(created) != 4 {
+		t.Fatalf("created tasks = %d, want 4", len(created))
+	}
+	wantGroups := []string{"g-work", "g-personal", "", ""}
+	for i, task := range created {
+		if task.LinkedFileID != "file-1" {
+			t.Errorf("task %d linked file ID = %q, want file-1", i, task.LinkedFileID)
+		}
+		if task.LinkedFilePath != "/NOTE/DAILY.note" {
+			t.Errorf("task %d linked file path = %q, want /NOTE/DAILY.note", i, task.LinkedFilePath)
+		}
+		if task.LinkedPageID != pageGUID {
+			t.Errorf("task %d linked page ID = %q, want %q", i, task.LinkedPageID, pageGUID)
+		}
+		if task.LinkedPage != 1 {
+			t.Errorf("task %d linked page = %d, want 1", i, task.LinkedPage)
+		}
+		if task.GroupID != wantGroups[i] {
+			t.Errorf("task %d group ID = %q, want %q", i, task.GroupID, wantGroups[i])
+		}
+	}
+}
+
+func TestTaskUpdateBackfillsMissingLinkWithoutChangingGroup(t *testing.T) {
+	f := newFixture(t)
+	f.opc.setGroups([]opc.TaskGroup{
+		{ID: "g-work", Title: "Work"},
+		{ID: "g-personal", Title: "Personal"},
+	})
 	const pageGUID = "P20261205211544536786Q2b4IuIxu6ms"
 	f.opc.setPages([]opc.Page{{
 		ID: pageGUID, Index: 0, Text: "buy milk", Date: "2026-12-05",
@@ -613,9 +677,12 @@ func TestTaskUpdateBackfillsMissingLink(t *testing.T) {
 		if strings.Contains(user, "buy oat milk") {
 			return replyJSON(t, taskItem("Buy oat milk", "buy oat milk", 0.95, map[string]any{
 				"matches": f.itemForQuote(t, "file-1", pageGUID, "buy milk").ID,
+				"group":   "Work",
 			})), nil
 		}
-		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, nil)), nil
+		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, map[string]any{
+			"group": "Work",
+		})), nil
 	}
 	p := f.pipeline(t, nil)
 	ctx := context.Background()
@@ -628,6 +695,7 @@ func TestTaskUpdateBackfillsMissingLink(t *testing.T) {
 		t.Fatal("task was not written to OPC")
 	}
 	if !f.opc.mutateTask(first.OPCTaskID, func(task *opc.Task) {
+		task.GroupID = "g-personal" // the owner moved it by hand
 		task.LinkFileID = ""
 		task.LinkFilePath = ""
 		task.LinkPageID = ""
@@ -668,6 +736,9 @@ func TestTaskUpdateBackfillsMissingLink(t *testing.T) {
 	if task.LinkFileID != "file-1" || task.LinkFilePath != "/NOTE/DAILY.note" ||
 		task.LinkPageID != pageGUID || task.LinkPage != 1 {
 		t.Errorf("task link after backfill = %+v, want full page link", task)
+	}
+	if task.GroupID != "g-personal" {
+		t.Errorf("task group after update = %q, want the owner's g-personal", task.GroupID)
 	}
 }
 

@@ -35,7 +35,7 @@ var doctorSchema = json.RawMessage(`{
 }`)
 
 type taskLister interface {
-	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, error)
+	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error)
 }
 
 type collectionEnsurer interface {
@@ -137,7 +137,7 @@ func runDoctorChecks(ctx context.Context, cfg config.Config, deps doctorDeps, ou
 		if deps.OPC == nil {
 			return "", errors.New("OPC client is not configured")
 		}
-		tasks, err := deps.OPC.ListTasks(ctx, false)
+		tasks, _, err := deps.OPC.ListTasks(ctx, false)
 		if err != nil {
 			return "", err
 		}

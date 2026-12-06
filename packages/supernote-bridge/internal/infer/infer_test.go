@@ -94,6 +94,8 @@ func TestExtractPrompt(t *testing.T) {
 		{ID: "task-1", Kind: "task", Text: "buy filter"},
 		{ID: "event-2", Kind: "event", Text: "call vet"},
 	}
+	req.Notebook = "DAILY.note"
+	req.Groups = []string{"Work", "Server", "Personal"}
 	fake := &fakeCompleter{replies: []string{`{"items":[]}`}}
 
 	result := mustExtract(t, fake, req)
@@ -105,7 +107,15 @@ func TestExtractPrompt(t *testing.T) {
 	}
 
 	user := fake.users[0]
-	for _, want := range []string{"Sunday 2026-12-06", "Australia/Sydney", "task-1", "event-2", pageText} {
+	for _, want := range []string{
+		"Sunday 2026-12-06",
+		"Australia/Sydney",
+		"Notebook: DAILY.note",
+		"Available task groups: Work, Server, Personal",
+		"task-1",
+		"event-2",
+		pageText,
+	} {
 		if !strings.Contains(user, want) {
 			t.Errorf("user prompt does not contain %q:\n%s", want, user)
 		}
@@ -121,6 +131,9 @@ func TestExtractPrompt(t *testing.T) {
 		"24-hour local time",
 		"Omit",
 		"low when you are unsure",
+		"group is a task group title",
+		"mixes work and personal notes",
+		"Events use null",
 		`{"items": []}`,
 		"Never invent items",
 		"only JSON matching",
@@ -135,6 +148,46 @@ func TestExtractPrompt(t *testing.T) {
 	}
 	if !json.Valid(fake.schemas[0]) {
 		t.Errorf("schema is not valid JSON: %s", fake.schemas[0])
+	}
+}
+
+func TestSchemaRequiresNullableGroup(t *testing.T) {
+	var schema struct {
+		Properties struct {
+			Items struct {
+				Items struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+					Required   []string                   `json:"required"`
+				} `json:"items"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(Schema(), &schema); err != nil {
+		t.Fatalf("unmarshal schema: %v", err)
+	}
+	raw, ok := schema.Properties.Items.Items.Properties["group"]
+	if !ok {
+		t.Fatal("schema has no group property")
+	}
+	var property struct {
+		Type []string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &property); err != nil {
+		t.Fatalf("unmarshal group property: %v", err)
+	}
+	types := strings.Join(property.Type, ",")
+	if !strings.Contains(types, "string") || !strings.Contains(types, "null") {
+		t.Errorf("group type = %v, want nullable string", property.Type)
+	}
+	required := false
+	for _, name := range schema.Properties.Items.Items.Required {
+		if name == "group" {
+			required = true
+			break
+		}
+	}
+	if !required {
+		t.Error("group is not a required schema property")
 	}
 }
 

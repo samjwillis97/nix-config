@@ -17,6 +17,7 @@ For each item:
 - confidence is between 0 and 1. Set it low when you are unsure.
 - reason is one short sentence explaining the confidence. When confidence is below 0.9, say what is unclear, such as the date, the time, or whether the writer intends it.
 - matches is the ID of an existing item from the user message when this item is a reworded or corrected version of it; otherwise use null. Never reuse an ID for a different item.
+- group is a task group title from the available groups in the user message, or null. The notebook name is a hint: a notebook named WORK.note strongly suggests Work, and PERSONAL.note strongly suggests Personal, but a notebook like DAILY.note mixes work and personal notes. Choose from the item's content, and use null when unsure. Events use null.
 
 Resolve relative dates ("Thursday", "next week", "tomorrow") from today's date stated in the user message. A page is written over several days, so assume a line was written today unless the page states its own date. A bare weekday means the next occurrence of that weekday after today, not today itself. Give times in 24-hour local time with no timezone or offset. Omit any date, time, end or location that the page does not state; do not guess. An event with no stated time is all_day.
 
@@ -32,7 +33,17 @@ func buildUserPrompt(req Request) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Today: %s\n", referenceDate(req).Format("Monday 2006-01-02"))
 	fmt.Fprintf(&b, "Timezone: %s\n", req.Loc.String())
-	b.WriteString("All dates and times are local to this timezone.\n\n")
+	b.WriteString("All dates and times are local to this timezone.\n")
+	notebook := strings.TrimSpace(req.Notebook)
+	if notebook == "" {
+		notebook = "(unknown)"
+	}
+	fmt.Fprintf(&b, "Notebook: %s\n", notebook)
+	groups := "(none)"
+	if len(req.Groups) > 0 {
+		groups = strings.Join(req.Groups, ", ")
+	}
+	fmt.Fprintf(&b, "Available task groups: %s\n\n", groups)
 
 	b.WriteString("Existing items already extracted from this page:\n")
 	if len(req.Existing) == 0 {

@@ -23,6 +23,12 @@ type Task struct {
 	LinkPage      int // 1-based page number, 0 when no link
 }
 
+// TaskGroup is one Supernote To-Do task group.
+type TaskGroup struct {
+	ID    string
+	Title string
+}
+
 // NewTask describes a Supernote To-Do task to create.
 type NewTask struct {
 	Title          string
@@ -38,6 +44,8 @@ type NewTask struct {
 }
 
 // TaskUpdate describes a partial task update. Only non-nil fields are sent.
+// GroupID is deliberately absent: the bridge must never change the group of an
+// existing task, because the owner may have moved it by hand.
 type TaskUpdate struct {
 	ID               string
 	Reason           string
@@ -61,6 +69,11 @@ type taskPayload struct {
 	CompletedTime int64            `json:"completed_time"`
 	UpdateTime    int64            `json:"update_time"`
 	Link          *taskLinkPayload `json:"link"`
+}
+
+type taskGroupPayload struct {
+	GroupID flexString `json:"group_id"`
+	Title   string     `json:"title"`
 }
 
 type taskLinkPayload struct {
@@ -90,35 +103,40 @@ func (p taskPayload) task() Task {
 	return task
 }
 
-// ListTasks returns the user's Supernote To-Do tasks. Completed tasks are
-// included only when includeCompleted is true.
-func (c *Client) ListTasks(ctx context.Context, includeCompleted bool) ([]Task, error) {
+// ListTasks returns the user's Supernote To-Do tasks and task groups. Completed
+// tasks are included only when includeCompleted is true.
+func (c *Client) ListTasks(ctx context.Context, includeCompleted bool) ([]Task, []TaskGroup, error) {
 	result, err := c.callTool(ctx, "list_tasks", map[string]any{
 		"include_completed": includeCompleted,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := c.toolError("list_tasks", result); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	raw, err := toolResultPayload("list_tasks", result)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var payload struct {
-		Tasks []taskPayload `json:"tasks"`
+		Groups []taskGroupPayload `json:"groups"`
+		Tasks  []taskPayload      `json:"tasks"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("opc: list_tasks: invalid result: %w", err)
+		return nil, nil, fmt.Errorf("opc: list_tasks: invalid result: %w", err)
 	}
 
 	var tasks []Task
 	for _, task := range payload.Tasks {
 		tasks = append(tasks, task.task())
 	}
-	return tasks, nil
+	var groups []TaskGroup
+	for _, group := range payload.Groups {
+		groups = append(groups, TaskGroup{ID: string(group.GroupID), Title: group.Title})
+	}
+	return tasks, groups, nil
 }
 
 // CreateTask creates a Supernote To-Do task and returns it as the server
