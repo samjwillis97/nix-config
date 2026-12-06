@@ -61,10 +61,17 @@ The status is `pending`, `approved`, `changes_requested`, or `superseded`. Check
 ### 3. Revise on changes_requested
 
 1. Read `decision_note` from the review.
-2. Read the document's digests with `list_digests` `{"file_id": "<file_id>"}`. Read each digest's `content`, `comment`, `sourcePath`, and `handwriting.transcript`; the handwriting transcript is the user's written annotation.
-3. Revise the document.
-4. Upload a new file, for example `book v2.epub`, to `/INBOX/Agent/` (new file, `overwrite: false`).
-5. Register a new review with `"version": 2` and `"supersedes": "<old review id>"`. The old review becomes `superseded` and the new one starts `pending`.
+2. List the EPUB's digests with `list_digests`, paging with `limit` and `offset` (`limit: 200`, then increase `offset` by `limit` until `offset >= total`). Do not pass `file_id`: EPUB digests carry no `fileId`.
+3. Match each digest's `sourcePath` against the review's `file_path` with the leading slash removed. For example, review file `/INBOX/Agent/book v1.epub` matches digest `sourcePath: "INBOX/Agent/book v1.epub"`. Skip digests for other documents.
+4. For each matching digest read `content` (the highlighted passage), `comment` (the user's typed comment, which may be empty), and `handwriting.transcript` (the user's handwritten note on the highlight). EPUB digests have no page number; use the passage and path to locate them. Notebook digests do carry `fileId`; EPUB digests do not.
+
+   ```text
+   list_digests {"limit": 200, "offset": 0}
+   ```
+
+5. Revise the document. Margin writing outside a highlight is not available to agents: OPC stores it in a `.mark` sidecar file and does not transcribe it. If the user wants a margin note read, they must highlight a passage and write on that highlight.
+6. Upload a new file name, for example `book v2.epub`, to `/INBOX/Agent/` (new file, `overwrite: false`). Do not overwrite `book v1.epub` or reuse its name: v1's digests stay attached to v1's `sourcePath`.
+7. Register a new review with `"version": 2` and `"supersedes": "<old review id>"`. The old review becomes `superseded` and the new one starts `pending`.
 
 The bridge rejects a supersede unless the old review is `pending` or `changes_requested` and the new version is greater.
 
