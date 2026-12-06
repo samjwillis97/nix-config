@@ -218,6 +218,26 @@
               })
             ];
           };
+          # The Supernote plugin's native Android module needs platform 35,
+          # build-tools 35.0.0 and React Native 0.79's NDK. Use a composed SDK
+          # instead of the all-in-one androidsdk package, which pulls every
+          # platform and system image.
+          supernoteAndroidPkgs = import inputs.nixpkgs {
+            system = pkgs.stdenv.hostPlatform.system;
+            config = {
+              allowUnfree = true;
+              android_sdk.accept_license = true;
+            };
+          };
+          supernoteAndroid = supernoteAndroidPkgs.androidenv.composeAndroidPackages {
+            platformVersions = [ "35" ];
+            buildToolsVersions = [ "35.0.0" ];
+            includeNDK = true;
+            ndkVersion = "27.1.12297006";
+            includeEmulator = false;
+            includeSystemImages = false;
+            includeCmake = false;
+          };
         in
         {
           packages = {
@@ -240,6 +260,12 @@
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             decypharr = pkgs.callPackage ./packages/decypharr { };
+            supernote-plugin = pkgs.callPackage ./packages/supernote-plugin {
+              nodejs = supernoteAndroidPkgs.nodejs_22;
+              jdk = supernoteAndroidPkgs.jdk21;
+              gradle = supernoteAndroidPkgs.gradle_8;
+              androidSdk = supernoteAndroid.androidsdk;
+            };
           };
 
           checks = {
@@ -334,36 +360,72 @@
             };
           };
 
-          devShells.default = pkgs.mkShell {
-            shellHook = ''
-              ${config.pre-commit.shellHook}
-              export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
-              echo 1>&2 "Welcome to the development shell!"
-            '';
+          devShells = {
+            default = pkgs.mkShell {
+              shellHook = ''
+                ${config.pre-commit.shellHook}
+                export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
+                echo 1>&2 "Welcome to the development shell!"
+              '';
 
-            packages =
-              config.pre-commit.settings.enabledPackages
-              ++ (with pkgs; [
-                # Secrets
-                age
-                ssh-to-age
-                sops
+              packages =
+                config.pre-commit.settings.enabledPackages
+                ++ (with pkgs; [
+                  # Secrets
+                  age
+                  ssh-to-age
+                  sops
 
-                # diff nix ouputs
-                dix
+                  # diff nix ouputs
+                  dix
 
-                nixfmt-tree
+                  nixfmt-tree
 
-                # github action checks
-                zizmor
+                  # github action checks
+                  zizmor
 
-                # Remote deployment
-                deploy-rs
+                  # Remote deployment
+                  deploy-rs
 
-                # HttpCraft development
-                nodejs_22
-                python3
-              ]);
+                  # HttpCraft development
+                  nodejs_22
+                  python3
+                ]);
+            };
+          }
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            supernote-plugin = pkgs.mkShell {
+              shellHook = ''
+                export ANDROID_HOME="${supernoteAndroid.androidsdk}/libexec/android-sdk"
+                export ANDROID_SDK_ROOT="$ANDROID_HOME"
+                export JAVA_HOME="${supernoteAndroidPkgs.jdk21.home}"
+                export SSL_CERT_FILE="${supernoteAndroidPkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+                export NODE_EXTRA_CA_CERTS="$SSL_CERT_FILE"
+                export PATH="$ANDROID_HOME/platform-tools:$PATH"
+                echo 1>&2 "Supernote plugin shell: run ./buildPlugin.sh from packages/supernote-plugin."
+                echo 1>&2 "Output: packages/supernote-plugin/build/outputs/supernote-plugin.snplg"
+              '';
+
+              packages = [
+                supernoteAndroid.androidsdk
+                supernoteAndroidPkgs.jdk21
+                supernoteAndroidPkgs.nodejs_22
+                supernoteAndroidPkgs.gradle_8
+                supernoteAndroidPkgs.jq
+                supernoteAndroidPkgs.zip
+                supernoteAndroidPkgs.python3
+                supernoteAndroidPkgs.cacert
+                supernoteAndroidPkgs.git
+                supernoteAndroidPkgs.coreutils
+                supernoteAndroidPkgs.findutils
+                supernoteAndroidPkgs.gnused
+                supernoteAndroidPkgs.gnugrep
+                supernoteAndroidPkgs.gawk
+                supernoteAndroidPkgs.gnutar
+                supernoteAndroidPkgs.gzip
+                supernoteAndroidPkgs.which
+              ];
+            };
           };
         };
     };

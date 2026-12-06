@@ -429,6 +429,13 @@ Endpoints:
 - `POST /api/v1/requests` (device), body `device_path`, `scope`, `page`, optional `instruction`
 - `POST /api/v1/requests/{id}/claim`, `/done`, `/failed` (agent)
 
+The device front end is [`packages/supernote-plugin`](../packages/supernote-plugin/README.md),
+a Supernote NOTE/DOC plugin built with the official React Native SDK. It uses
+the device token only and stores that token and the API URL in its private
+plugin directory. Build it with `nix run .#supernote-plugin -- ./dist`; the
+output is `./dist/supernote-plugin.snplg`. The plugin's README has the
+on-device test checklist.
+
 ### Outbound webhooks
 
 The bridge writes one durable outbox event in the same SQLite transaction as
