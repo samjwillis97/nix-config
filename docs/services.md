@@ -471,6 +471,11 @@ under `my.supernoteBridge.webhooks.subscribers`; each entry names two SOPS
 secrets (`urlSecret` and `secretSecret`) rather than putting the URL or secret
 in the Nix store. The list may be empty.
 
+The Amp receiver for these events is the project plugin at
+[`.amp/plugins/supernote-bridge.ts`](../.amp/plugins/supernote-bridge.ts). It
+must run in an unarchived orb thread: archiving that thread makes its webhook
+URL unavailable and pauses queued deliveries until the thread is restored.
+
 ### Fastmail setup
 
 CalDAV requires a Fastmail plan that includes calendars. In Fastmail, create an
