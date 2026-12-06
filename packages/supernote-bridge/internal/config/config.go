@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,6 +36,11 @@ const (
 	EnvTimezone            = "SUPERNOTE_BRIDGE_TIMEZONE"
 	EnvMinConfidence       = "SUPERNOTE_BRIDGE_MIN_CONFIDENCE"
 	EnvTaskSyncInterval    = "SUPERNOTE_BRIDGE_TASK_SYNC_INTERVAL"
+	EnvAPIListen           = "SUPERNOTE_BRIDGE_API_LISTEN"
+	EnvAPIDeviceTokenFile  = "SUPERNOTE_BRIDGE_API_DEVICE_TOKEN_FILE"
+	EnvAPIAgentTokenFile   = "SUPERNOTE_BRIDGE_API_AGENT_TOKEN_FILE"
+	EnvAPIDomain           = "SUPERNOTE_BRIDGE_API_DOMAIN"
+	EnvWebhookSubscribers  = "SUPERNOTE_BRIDGE_WEBHOOK_SUBSCRIBERS"
 
 	defaultWatchPrefix      = "/NOTE"
 	proposalsFileName       = "proposals.jsonl"
@@ -67,6 +73,36 @@ type Config struct {
 	Loc               *time.Location
 	MinConfidence     float64
 	TaskSyncInterval  time.Duration
+	API               APIConfig
+	Webhooks          WebhookConfig
+}
+
+// WebhookConfig lists outbound event subscribers. A subscriber's URL and
+// secret are read from files so neither value enters the Nix store.
+type WebhookConfig struct {
+	Subscribers []WebhookSubscriber
+}
+
+// WebhookSubscriber is one configured receiver. URL is secret because a
+// webhook URL such as Amp's acts as a password.
+type WebhookSubscriber struct {
+	Name   string
+	URL    string
+	Secret []byte
+}
+
+// APIConfig is the authenticated device/agent API. An empty Listen disables
+// the listener.
+type APIConfig struct {
+	Listen      string
+	Domain      string
+	DeviceToken []byte
+	AgentToken  []byte
+}
+
+// Enabled reports whether the API listener is configured.
+func (c APIConfig) Enabled() bool {
+	return c.Listen != ""
 }
 
 // OPCConfig identifies the Open Private Cloud MCP endpoint.
@@ -135,6 +171,38 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.WebhookSecret = []byte(webhookSecret)
+
+	cfg.API.Listen = strings.TrimSpace(getenv(EnvAPIListen))
+	cfg.API.Domain = strings.TrimSpace(getenv(EnvAPIDomain))
+	if cfg.API.Enabled() {
+		deviceTokenFile := strings.TrimSpace(getenv(EnvAPIDeviceTokenFile))
+		agentTokenFile := strings.TrimSpace(getenv(EnvAPIAgentTokenFile))
+		if deviceTokenFile == "" {
+			return Config{}, fmt.Errorf("%s is required when %s is set", EnvAPIDeviceTokenFile, EnvAPIListen)
+		}
+		if agentTokenFile == "" {
+			return Config{}, fmt.Errorf("%s is required when %s is set", EnvAPIAgentTokenFile, EnvAPIListen)
+		}
+		deviceToken, err := readSecretFile(EnvAPIDeviceTokenFile, deviceTokenFile)
+		if err != nil {
+			return Config{}, err
+		}
+		agentToken, err := readSecretFile(EnvAPIAgentTokenFile, agentTokenFile)
+		if err != nil {
+			return Config{}, err
+		}
+		if deviceToken == agentToken {
+			return Config{}, fmt.Errorf("%s and %s must contain different tokens",
+				EnvAPIDeviceTokenFile, EnvAPIAgentTokenFile)
+		}
+		cfg.API.DeviceToken = []byte(deviceToken)
+		cfg.API.AgentToken = []byte(agentToken)
+	}
+
+	cfg.Webhooks.Subscribers, err = loadWebhookSubscribers(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg.ProposalsPath = filepath.Join(cfg.StateDir, proposalsFileName)
 
@@ -253,6 +321,85 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func loadWebhookSubscribers(getenv func(string) string) ([]WebhookSubscriber, error) {
+	raw := strings.TrimSpace(getenv(EnvWebhookSubscribers))
+	if raw == "" {
+		return nil, nil
+	}
+	var subscribers []WebhookSubscriber
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		if !validWebhookSubscriberName(name) {
+			return nil, fmt.Errorf("%s: subscriber name %q must contain only letters, digits, _ and -",
+				EnvWebhookSubscribers, name)
+		}
+		envName := webhookEnvName(name)
+		if seen[envName] {
+			return nil, fmt.Errorf("%s: subscriber names collide after environment normalization at %q",
+				EnvWebhookSubscribers, name)
+		}
+		seen[envName] = true
+
+		urlEnv := webhookSubscriberEnv(name, "URL_FILE")
+		secretEnv := webhookSubscriberEnv(name, "SECRET_FILE")
+		urlFile := strings.TrimSpace(getenv(urlEnv))
+		if urlFile == "" {
+			return nil, fmt.Errorf("%s is required for webhook subscriber %q", urlEnv, name)
+		}
+		secretFile := strings.TrimSpace(getenv(secretEnv))
+		if secretFile == "" {
+			return nil, fmt.Errorf("%s is required for webhook subscriber %q", secretEnv, name)
+		}
+		urlValue, err := readSecretFile(urlEnv, urlFile)
+		if err != nil {
+			return nil, err
+		}
+		parsed, err := url.Parse(urlValue)
+		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+			return nil, fmt.Errorf("%s must contain an http or https URL", urlEnv)
+		}
+		secret, err := readSecretFile(secretEnv, secretFile)
+		if err != nil {
+			return nil, err
+		}
+		subscribers = append(subscribers, WebhookSubscriber{
+			Name:   name,
+			URL:    urlValue,
+			Secret: []byte(secret),
+		})
+	}
+	return subscribers, nil
+}
+
+func validWebhookSubscriberName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '_' || r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func webhookEnvName(name string) string {
+	return strings.ReplaceAll(strings.ToUpper(name), "-", "_")
+}
+
+func webhookSubscriberEnv(name, suffix string) string {
+	return "SUPERNOTE_BRIDGE_WEBHOOK_" + webhookEnvName(name) + "_" + suffix
 }
 
 func readSecretFile(name, path string) (string, error) {

@@ -399,6 +399,38 @@ func TestFindFile(t *testing.T) {
 	}
 }
 
+func TestFindAnyFileFindsDocument(t *testing.T) {
+	fake, server := newFakeServer(t, "json")
+	fake.onTool = func(name string, args map[string]any) toolReply {
+		if name != "list_files" {
+			t.Errorf("tool name = %q, want list_files", name)
+		}
+		if args["path"] != "/DOCUMENT/Document" {
+			t.Errorf("path = %v, want /DOCUMENT/Document", args["path"])
+		}
+		return toolReply{Structured: map[string]any{
+			"success": true,
+			"path":    "/DOCUMENT/Document",
+			"items": []any{
+				map[string]any{
+					"file_id":   "77",
+					"path":      "/DOCUMENT/Document/Book.pdf",
+					"is_folder": false,
+				},
+			},
+		}}
+	}
+	client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
+
+	file, err := client.FindAnyFile(context.Background(), "/DOCUMENT/Document/Book.pdf")
+	if err != nil {
+		t.Fatalf("FindAnyFile() error = %v", err)
+	}
+	if file != (Note{FileID: "77", Path: "/DOCUMENT/Document/Book.pdf"}) {
+		t.Fatalf("FindAnyFile() = %#v", file)
+	}
+}
+
 func TestListFilesRecursiveReturnsOnlyNotes(t *testing.T) {
 	fake, server := newFakeServer(t, "json")
 	fake.onTool = func(name string, args map[string]any) toolReply {

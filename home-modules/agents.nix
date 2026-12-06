@@ -257,6 +257,7 @@ in
 
     skills = [
       ./skills/agent-browser
+      ./skills/supernote-agent
     ];
   };
 }

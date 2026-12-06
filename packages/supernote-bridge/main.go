@@ -14,6 +14,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	agentapi "github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/api"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/bridge"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/caldav"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/config"
@@ -22,6 +23,7 @@ import (
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/pipeline"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/state"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/tasksync"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/webhook"
 )
 
 // envLogLevel selects the log level: debug, info (default), warn, or error.
@@ -111,6 +113,9 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		"timezone", cfg.Timezone,
 		"min_confidence", cfg.MinConfidence,
 		"proposals_path", cfg.ProposalsPath,
+		"api_listen", cfg.API.Listen,
+		"api_domain", cfg.API.Domain,
+		"webhook_subscribers", len(cfg.Webhooks.Subscribers),
 	)
 
 	store, err := state.Open(cfg.StateDir)
@@ -122,6 +127,31 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 			logger.Error("close state database", "error", err)
 		}
 	}()
+
+	subscriberNames := make([]string, 0, len(cfg.Webhooks.Subscribers))
+	webhookSubscribers := make([]webhook.Subscriber, 0, len(cfg.Webhooks.Subscribers))
+	for _, subscriber := range cfg.Webhooks.Subscribers {
+		subscriberNames = append(subscriberNames, subscriber.Name)
+		webhookSubscribers = append(webhookSubscribers, webhook.Subscriber{
+			Name:   subscriber.Name,
+			URL:    subscriber.URL,
+			Secret: subscriber.Secret,
+		})
+	}
+	store.SetWebhookSubscribers(subscriberNames)
+
+	var dispatcher *webhook.Dispatcher
+	if len(webhookSubscribers) > 0 {
+		dispatcher, err = webhook.New(webhook.Options{
+			Store:       store,
+			Subscribers: webhookSubscribers,
+			Logger:      logger,
+			Now:         time.Now,
+		})
+		if err != nil {
+			return err
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -216,6 +246,25 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	var apiSrv *http.Server
+	if cfg.API.Enabled() {
+		handler, err := agentapi.New(agentapi.Options{
+			Store:       store,
+			DeviceToken: cfg.API.DeviceToken,
+			AgentToken:  cfg.API.AgentToken,
+			Resolver:    source,
+			Logger:      logger,
+		})
+		if err != nil {
+			return err
+		}
+		apiSrv = &http.Server{
+			Addr:              cfg.API.Listen,
+			Handler:           handler.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+	}
+
 	workerCtx, stopWorker := context.WithCancel(context.Background())
 	defer stopWorker()
 	workerDone := make(chan struct{})
@@ -223,22 +272,33 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		defer close(workerDone)
 		b.Run(workerCtx)
 	}()
+	var webhookDone chan struct{}
+	if dispatcher != nil {
+		webhookDone = make(chan struct{})
+		go func() {
+			defer close(webhookDone)
+			dispatcher.Run(workerCtx)
+		}()
+	}
 
-	serveErr := make(chan error, 1)
+	serveErr := make(chan error, 2)
 	go func() {
 		serveErr <- srv.ListenAndServe()
 	}()
+	if apiSrv != nil {
+		go func() {
+			serveErr <- apiSrv.ListenAndServe()
+		}()
+	}
 
+	var runErr error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
 	case err := <-serveErr:
-		stopWorker()
-		<-workerDone
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+		if !errors.Is(err, http.ErrServerClosed) {
+			runErr = fmt.Errorf("HTTP server: %w", err)
 		}
-		return fmt.Errorf("HTTP server: %w", err)
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -246,7 +306,15 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("HTTP server shutdown failed", "error", err)
 	}
+	if apiSrv != nil {
+		if err := apiSrv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("agent API shutdown failed", "error", err)
+		}
+	}
 	stopWorker()
 	<-workerDone
-	return nil
+	if webhookDone != nil {
+		<-webhookDone
+	}
+	return runErr
 }

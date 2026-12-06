@@ -96,6 +96,40 @@ func (c *Client) AppendPages(ctx context.Context, fileID, markdown, reason strin
 // ListFiles returns the .note files in an OPC folder. When recursive is true
 // it includes files in every nested folder. Folders are omitted.
 func (c *Client) ListFiles(ctx context.Context, path string, recursive bool) ([]Note, error) {
+	return c.listFiles(ctx, path, recursive, true)
+}
+
+// FindFile returns the .note file with exactly this path, or ErrNotFound.
+func (c *Client) FindFile(ctx context.Context, path string) (Note, error) {
+	notes, err := c.ListFiles(ctx, pathpkg.Dir(path), false)
+	if err != nil {
+		return Note{}, err
+	}
+	for _, note := range notes {
+		if note.Path == path {
+			return note, nil
+		}
+	}
+	return Note{}, fmt.Errorf("%w: %s", ErrNotFound, path)
+}
+
+// FindAnyFile returns the file with exactly this path regardless of extension,
+// or ErrNotFound. It is used to resolve device requests for documents that are
+// not Supernote notebooks.
+func (c *Client) FindAnyFile(ctx context.Context, path string) (Note, error) {
+	files, err := c.listFiles(ctx, pathpkg.Dir(path), false, false)
+	if err != nil {
+		return Note{}, err
+	}
+	for _, file := range files {
+		if file.Path == path {
+			return file, nil
+		}
+	}
+	return Note{}, fmt.Errorf("%w: %s", ErrNotFound, path)
+}
+
+func (c *Client) listFiles(ctx context.Context, path string, recursive, notesOnly bool) ([]Note, error) {
 	result, err := c.callTool(ctx, "list_files", map[string]any{
 		"path":      path,
 		"recursive": recursive,
@@ -122,26 +156,15 @@ func (c *Client) ListFiles(ctx context.Context, path string, recursive bool) ([]
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("opc: list_files: invalid result: %w", err)
 	}
-	notes := make([]Note, 0, len(payload.Items))
+	files := make([]Note, 0, len(payload.Items))
 	for _, item := range payload.Items {
-		if item.IsFolder || !strings.EqualFold(pathpkg.Ext(item.Path), ".note") {
+		if item.IsFolder {
 			continue
 		}
-		notes = append(notes, Note{FileID: string(item.FileID), Path: item.Path})
-	}
-	return notes, nil
-}
-
-// FindFile returns the file with exactly this path, or ErrNotFound.
-func (c *Client) FindFile(ctx context.Context, path string) (Note, error) {
-	notes, err := c.ListFiles(ctx, pathpkg.Dir(path), false)
-	if err != nil {
-		return Note{}, err
-	}
-	for _, note := range notes {
-		if note.Path == path {
-			return note, nil
+		if notesOnly && !strings.EqualFold(pathpkg.Ext(item.Path), ".note") {
+			continue
 		}
+		files = append(files, Note{FileID: string(item.FileID), Path: item.Path})
 	}
-	return Note{}, fmt.Errorf("%w: %s", ErrNotFound, path)
+	return files, nil
 }

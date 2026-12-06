@@ -98,6 +98,156 @@ func TestLoadDefaultsAndTrimsSecrets(t *testing.T) {
 	if cfg.TaskSyncInterval != 2*time.Minute {
 		t.Errorf("TaskSyncInterval = %v, want 2m", cfg.TaskSyncInterval)
 	}
+	if len(cfg.Webhooks.Subscribers) != 0 {
+		t.Errorf("Webhooks.Subscribers = %v, want none", cfg.Webhooks.Subscribers)
+	}
+	if cfg.API.Enabled() {
+		t.Error("API.Enabled = true, want false by default")
+	}
+}
+
+func TestLoadWebhookSubscribers(t *testing.T) {
+	env := validEnv(t)
+	dir := t.TempDir()
+	urlPath := filepath.Join(dir, "amp-url")
+	secretPath := filepath.Join(dir, "amp-secret")
+	if err := os.WriteFile(urlPath, []byte(" https://amp.example.invalid/webhook/token \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretPath, []byte(" webhook-signing-secret \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env[EnvWebhookSubscribers] = "amp,backup-1"
+	env[webhookSubscriberEnv("amp", "URL_FILE")] = urlPath
+	env[webhookSubscriberEnv("amp", "SECRET_FILE")] = secretPath
+	env[webhookSubscriberEnv("backup-1", "URL_FILE")] = urlPath
+	env[webhookSubscriberEnv("backup-1", "SECRET_FILE")] = secretPath
+
+	cfg, err := loadEnv(env)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Webhooks.Subscribers) != 2 {
+		t.Fatalf("subscribers = %v, want two", cfg.Webhooks.Subscribers)
+	}
+	if cfg.Webhooks.Subscribers[0].Name != "amp" ||
+		cfg.Webhooks.Subscribers[0].URL != "https://amp.example.invalid/webhook/token" ||
+		string(cfg.Webhooks.Subscribers[0].Secret) != "webhook-signing-secret" {
+		t.Fatalf("amp subscriber = %+v", cfg.Webhooks.Subscribers[0])
+	}
+	if cfg.Webhooks.Subscribers[1].Name != "backup-1" {
+		t.Fatalf("second subscriber = %+v", cfg.Webhooks.Subscribers[1])
+	}
+}
+
+func TestLoadRejectsInvalidWebhookSubscribers(t *testing.T) {
+	tests := []struct {
+		name  string
+		names string
+		url   string
+	}{
+		{name: "invalid name", names: "amp.one"},
+		{name: "normalized collision", names: "a-b,a_b"},
+		{name: "missing URL", names: "amp"},
+		{name: "non-http URL", names: "amp", url: "file:///tmp/webhook"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := validEnv(t)
+			urlPath := filepath.Join(t.TempDir(), "url")
+			urlValue := tt.url
+			if urlValue == "" {
+				urlValue = "https://amp.example.invalid/webhook"
+			}
+			if err := os.WriteFile(urlPath, []byte(urlValue), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env[EnvWebhookSubscribers] = tt.names
+			if tt.name != "missing URL" && tt.name != "invalid name" && tt.name != "normalized collision" {
+				env[webhookSubscriberEnv("amp", "URL_FILE")] = urlPath
+				secretPath := filepath.Join(t.TempDir(), "secret")
+				if err := os.WriteFile(secretPath, []byte("secret"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				env[webhookSubscriberEnv("amp", "SECRET_FILE")] = secretPath
+			}
+			_, err := loadEnv(env)
+			if err == nil {
+				t.Fatalf("Load accepted webhook subscribers %q", tt.names)
+			}
+		})
+	}
+}
+
+func TestLoadAPIConfig(t *testing.T) {
+	env := validEnv(t)
+	dir := t.TempDir()
+	devicePath := filepath.Join(dir, "device-token")
+	agentPath := filepath.Join(dir, "agent-token")
+	if err := os.WriteFile(devicePath, []byte(" device-token \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentPath, []byte(" agent-token \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env[EnvAPIListen] = "127.0.0.1:18091"
+	env[EnvAPIDomain] = "supernote-bridge.example.invalid"
+	env[EnvAPIDeviceTokenFile] = devicePath
+	env[EnvAPIAgentTokenFile] = agentPath
+
+	cfg, err := loadEnv(env)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.API.Enabled() || cfg.API.Listen != "127.0.0.1:18091" {
+		t.Fatalf("API = %+v, want enabled on loopback", cfg.API)
+	}
+	if string(cfg.API.DeviceToken) != "device-token" || string(cfg.API.AgentToken) != "agent-token" {
+		t.Fatalf("API tokens = %q/%q, want trimmed distinct tokens", cfg.API.DeviceToken, cfg.API.AgentToken)
+	}
+	if cfg.API.Domain != "supernote-bridge.example.invalid" {
+		t.Fatalf("API.Domain = %q", cfg.API.Domain)
+	}
+}
+
+func TestLoadRejectsAPITokenProblems(t *testing.T) {
+	tests := []struct {
+		name        string
+		device      string
+		agent       string
+		wantMissing string
+	}{
+		{name: "missing device file", agent: "agent-token", wantMissing: EnvAPIDeviceTokenFile},
+		{name: "missing agent file", device: "device-token", wantMissing: EnvAPIAgentTokenFile},
+		{name: "same token", device: "same-token", agent: "same-token"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := validEnv(t)
+			dir := t.TempDir()
+			env[EnvAPIListen] = "127.0.0.1:18091"
+			writeToken := func(name, value string) string {
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			if tt.device != "" {
+				env[EnvAPIDeviceTokenFile] = writeToken("device", tt.device)
+			}
+			if tt.agent != "" {
+				env[EnvAPIAgentTokenFile] = writeToken("agent", tt.agent)
+			}
+			_, err := loadEnv(env)
+			if err == nil {
+				t.Fatal("Load accepted invalid API token configuration")
+			}
+			if tt.wantMissing != "" && !strings.Contains(err.Error(), tt.wantMissing) {
+				t.Fatalf("error = %v, want one naming %s", err, tt.wantMissing)
+			}
+		})
+	}
 }
 
 func TestLoadRequiresEachVariable(t *testing.T) {

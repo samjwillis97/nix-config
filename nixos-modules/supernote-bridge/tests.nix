@@ -13,6 +13,10 @@
 let
   webhookSecret = "test-webhook-secret";
   opcApiKey = "test-opc-api-key";
+  deviceToken = "test-device-token";
+  agentToken = "test-agent-token";
+  webhookSigningSecret = "test-webhook-signing-secret";
+  webhookReceiverURL = "http://127.0.0.1:18092/webhook";
 
   # The module only reads config.sops.secrets.<name>.path, so a stand-in
   # option with plain files replaces sops-nix. The real sops module needs an
@@ -178,7 +182,33 @@ let
 
         def handle_tool(self, request):
             params = request.get("params") or {}
-            if params.get("name") != "list_events":
+            name = params.get("name")
+            if name == "list_files":
+                args = params.get("arguments") or {}
+                path = args.get("path", "")
+                record({"method": "list_files", "path": path})
+                items = []
+                if path.rstrip("/") == "/NOTE/Note":
+                    items = [
+                        {
+                            "file_id": "42",
+                            "path": "/NOTE/Note/DAILY.note",
+                            "is_folder": False,
+                        }
+                    ]
+                self.send_json(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request.get("id"),
+                        "result": {
+                            "content": [{"type": "text", "text": "file page"}],
+                            "structuredContent": {"success": True, "items": items},
+                        },
+                    },
+                )
+                return
+            if name != "list_events":
                 self.send_json(
                     200,
                     {
@@ -299,6 +329,77 @@ let
 
     main()
   '';
+
+  # Verifies the bridge's outbound signature and idempotency key, fails the
+  # first delivery with 503 + Retry-After, and records accepted raw bodies.
+  webhookReceiver = pkgs.writeText "supernote-webhook-receiver.py" ''
+    import hashlib
+    import hmac
+    import json
+    import os
+    import sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    SECRET = b"${webhookSigningSecret}"
+    STATE = "/var/lib/webhook-receiver"
+    ATTEMPTS = os.path.join(STATE, "attempts")
+    ACCEPTED = os.path.join(STATE, "accepted.jsonl")
+    INVALID = os.path.join(STATE, "invalid.log")
+
+
+    def attempts():
+        try:
+            with open(ATTEMPTS, encoding="utf-8") as handle:
+                return int(handle.read().strip() or "0")
+        except (FileNotFoundError, ValueError):
+            return 0
+
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            sys.stderr.write("webhook-receiver: " + (fmt % args) + "\n")
+
+        def reply(self, status, retry_after=None):
+            self.send_response(status)
+            if retry_after is not None:
+                self.send_header("Retry-After", str(retry_after))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            timestamp = self.headers.get("X-Supernote-Bridge-Timestamp", "")
+            signature = self.headers.get("X-Supernote-Bridge-Signature", "")
+            event_id = self.headers.get("Idempotency-Key", "")
+            signed = (timestamp + ".").encode() + raw
+            expected = "sha256=" + hmac.new(SECRET, signed, hashlib.sha256).hexdigest()
+            try:
+                event = json.loads(raw)
+            except json.JSONDecodeError:
+                event = {}
+            if not timestamp or signature != expected or event.get("id") != event_id:
+                with open(INVALID, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"timestamp": timestamp, "signature": signature,
+                                             "event_id": event_id}) + "\n")
+                self.reply(400)
+                return
+
+            count = attempts() + 1
+            with open(ATTEMPTS, "w", encoding="utf-8") as handle:
+                handle.write(str(count) + "\n")
+            if count == 1:
+                self.reply(503, retry_after=1)
+                return
+            with open(ACCEPTED, "a", encoding="utf-8") as handle:
+                handle.write(raw.decode("utf-8") + "\n")
+            self.reply(204)
+
+
+    HTTPServer(("127.0.0.1", 18092), Handler).serve_forever()
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "supernote-bridge-webhook";
@@ -308,13 +409,20 @@ pkgs.testers.runNixOSTest {
     {
       imports = [
         ./default.nix
+        ../ingress.nix
         fakeSops
       ];
 
       networking.hostName = "machine";
 
-      sops.secrets."supernote-opc/webhook-secret" = { };
-      sops.secrets."supernote-bridge/opc-api-key" = { };
+      sops.secrets = {
+        "supernote-opc/webhook-secret" = { };
+        "supernote-bridge/opc-api-key" = { };
+        "supernote-bridge/api-device-token" = { };
+        "supernote-bridge/api-agent-token" = { };
+        "supernote-bridge/webhook-receiver-url" = { };
+        "supernote-bridge/webhook-receiver-secret" = { };
+      };
 
       my.supernoteBridge = {
         enable = true;
@@ -322,6 +430,10 @@ pkgs.testers.runNixOSTest {
         firewallInterface = null;
         opcMcpUrl = "http://127.0.0.1:18081/mcp";
         excludePaths = [ "/NOTE/Note/Archive" ];
+        webhooks.subscribers.receiver = {
+          urlSecret = "supernote-bridge/webhook-receiver-url";
+          secretSecret = "supernote-bridge/webhook-receiver-secret";
+        };
       };
 
       systemd = {
@@ -336,6 +448,22 @@ pkgs.testers.runNixOSTest {
           "/run/secrets/supernote-bridge/opc-api-key".f = {
             mode = "0400";
             argument = opcApiKey;
+          };
+          "/run/secrets/supernote-bridge/api-device-token".f = {
+            mode = "0400";
+            argument = deviceToken;
+          };
+          "/run/secrets/supernote-bridge/api-agent-token".f = {
+            mode = "0400";
+            argument = agentToken;
+          };
+          "/run/secrets/supernote-bridge/webhook-receiver-url".f = {
+            mode = "0400";
+            argument = webhookReceiverURL;
+          };
+          "/run/secrets/supernote-bridge/webhook-receiver-secret".f = {
+            mode = "0400";
+            argument = webhookSigningSecret;
           };
         };
 
@@ -356,6 +484,16 @@ pkgs.testers.runNixOSTest {
             };
           };
 
+          webhook-receiver = {
+            wantedBy = [ "multi-user.target" ];
+            before = [ "supernote-bridge.service" ];
+            serviceConfig = {
+              Type = "simple";
+              StateDirectory = "webhook-receiver";
+              ExecStart = "${pkgs.python3}/bin/python3 ${webhookReceiver}";
+            };
+          };
+
           supernote-bridge = {
             wants = [ "stub-opc.service" ];
             after = [ "stub-opc.service" ];
@@ -366,7 +504,33 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import json
+    import shlex
     import time
+
+    API = "http://127.0.0.1:18091"
+    DEVICE_TOKEN = "${deviceToken}"
+    AGENT_TOKEN = "${agentToken}"
+
+    def api(method, path, token=None, body=None):
+        command = [
+            "${pkgs.curl}/bin/curl",
+            "-sS",
+            "-o",
+            "/tmp/api-body",
+            "-w",
+            "%{http_code}",
+            "-X",
+            method,
+        ]
+        if token:
+            command += ["-H", "Authorization: Bearer " + token]
+        if body is not None:
+            command += ["-H", "Content-Type: application/json"]
+            command += ["--data-binary", json.dumps(body)]
+        command += [API + path]
+        status = int(machine.succeed(" ".join(shlex.quote(part) for part in command)).strip())
+        raw = machine.succeed("cat /tmp/api-body")
+        return status, json.loads(raw) if raw.strip() else None
 
     def journal():
         return machine.succeed(
@@ -443,6 +607,196 @@ pkgs.testers.runNixOSTest {
         "curl -fsS http://127.0.0.1:18090/healthz", timeout=30
     )
     machine.succeed("test \"$(curl -fsS http://127.0.0.1:18090/healthz)\" = ok")
+
+    # API: loopback listener, bearer scopes, review lifecycle with a
+    # supersede, request claim/complete, and a webhook that is 503 once.
+    machine.wait_for_open_port(18091)
+    machine.wait_for_open_port(18092)
+    machine.succeed("test \"$(curl -fsS http://127.0.0.1:18091/healthz)\" = ok")
+    assert api("GET", "/api/v1/reviews")[0] == 401
+    assert api("GET", "/api/v1/reviews", "not-a-token")[0] == 401
+    assert api("POST", "/api/v1/reviews", DEVICE_TOKEN, {})[0] == 403
+    assert api("POST", "/api/v1/requests", AGENT_TOKEN, {})[0] == 403
+
+    status, body = api(
+        "POST",
+        "/api/v1/reviews",
+        AGENT_TOKEN,
+        {
+            "title": "VM review",
+            "file_path": "/INBOX/Agent/VM v1.epub",
+            "file_id": "77",
+            "version": 1,
+            "origin": "thread:vm-test",
+            "notes": "PRIVATE REVIEW NOTE",
+        },
+    )
+    assert status == 201, (status, body)
+    review = body["review"]
+    review_id = review["id"]
+    assert review["status"] == "pending", review
+
+    # The receiver validates the signature and idempotency key. Its first
+    # response is 503 with Retry-After: 1, so a second attempt proves the
+    # durable retry path rather than an immediate success.
+    machine.wait_until_succeeds(
+        "test -s /var/lib/webhook-receiver/accepted.jsonl", timeout=30
+    )
+    accepted_lines = [
+        json.loads(line)
+        for line in machine.succeed("cat /var/lib/webhook-receiver/accepted.jsonl").splitlines()
+        if line.strip()
+    ]
+    assert accepted_lines, accepted_lines
+    first_event = accepted_lines[0]
+    assert first_event["type"] == "review.created", first_event
+    assert first_event["item"] == {
+        "id": review_id,
+        "kind": "review",
+        "status": "pending",
+    }, first_event
+    assert set(first_event) == {"id", "type", "time", "item"}, first_event
+    attempts = int(machine.succeed("cat /var/lib/webhook-receiver/attempts").strip())
+    assert attempts >= 2, attempts
+    machine.succeed("test ! -s /var/lib/webhook-receiver/invalid.log")
+
+    assert api("GET", "/api/v1/reviews?status=pending", DEVICE_TOKEN)[0] == 200
+    status, body = api(
+        "POST",
+        "/api/v1/reviews/" + review_id + "/decision",
+        DEVICE_TOKEN,
+        {"decision": "approved", "note": "PRIVATE APPROVAL NOTE"},
+    )
+    assert status == 200 and body["review"]["status"] == "approved", (status, body)
+
+    # changes_requested -> a new version supersedes the old review.
+    status, body = api(
+        "POST",
+        "/api/v1/reviews",
+        AGENT_TOKEN,
+        {
+            "title": "VM review two",
+            "file_path": "/INBOX/Agent/VM two v1.epub",
+            "file_id": "78",
+            "version": 1,
+            "origin": "thread:vm-test",
+        },
+    )
+    assert status == 201, (status, body)
+    old_review_id = body["review"]["id"]
+    status, body = api(
+        "POST",
+        "/api/v1/reviews/" + old_review_id + "/decision",
+        DEVICE_TOKEN,
+        {"decision": "changes_requested", "note": "PRIVATE CHANGE NOTE"},
+    )
+    assert status == 200, (status, body)
+    status, body = api(
+        "POST",
+        "/api/v1/reviews",
+        AGENT_TOKEN,
+        {
+            "title": "VM review two",
+            "file_path": "/INBOX/Agent/VM two v2.epub",
+            "file_id": "79",
+            "version": 2,
+            "origin": "thread:vm-test",
+            "supersedes": old_review_id,
+        },
+    )
+    assert status == 201 and body["review"]["supersedes"] == old_review_id, (status, body)
+    new_review_id = body["review"]["id"]
+    status, body = api("GET", "/api/v1/reviews?status=superseded", AGENT_TOKEN)
+    assert status == 200, (status, body)
+    superseded = [item for item in body["reviews"] if item["id"] == old_review_id]
+    assert superseded and superseded[0]["superseded_by"] == new_review_id, body
+
+    # A page request resolves the device path and OPC file ID.
+    status, body = api(
+        "POST",
+        "/api/v1/requests",
+        DEVICE_TOKEN,
+        {
+            "device_path": "/storage/emulated/0/Note/DAILY.note",
+            "scope": "page",
+            "page": 2,
+            "instruction": "PRIVATE INSTRUCTION",
+        },
+    )
+    assert status == 201, (status, body)
+    request = body["request"]
+    request_id = request["id"]
+    assert request["opc_path"] == "/NOTE/Note/DAILY.note", request
+    assert request["file_id"] == "42", request
+
+    status, body = api("GET", "/api/v1/requests?status=open", AGENT_TOKEN)
+    assert status == 200 and len(body["requests"]) == 1, (status, body)
+    status, body = api(
+        "POST", "/api/v1/requests/" + request_id + "/claim", AGENT_TOKEN,
+        {"agent": "thread:agent-a"},
+    )
+    assert status == 200 and body["request"]["status"] == "claimed", (status, body)
+    assert api(
+        "POST", "/api/v1/requests/" + request_id + "/claim", AGENT_TOKEN,
+        {"agent": "thread:agent-b"},
+    )[0] == 409
+    assert api(
+        "POST", "/api/v1/requests/" + request_id + "/claim", DEVICE_TOKEN,
+        {"agent": "thread:agent-a"},
+    )[0] == 403
+    status, body = api(
+        "POST", "/api/v1/requests/" + request_id + "/done", AGENT_TOKEN,
+        {"agent": "thread:agent-b", "result": "/INBOX/Agent/wrong.epub"},
+    )
+    assert status == 409, (status, body)
+    status, body = api(
+        "POST", "/api/v1/requests/" + request_id + "/done", AGENT_TOKEN,
+        {"agent": "thread:agent-a", "result": "/INBOX/Agent/Result.epub"},
+    )
+    assert status == 200 and body["request"]["status"] == "done", (status, body)
+
+    # A notebook request that OPC cannot resolve still records the request,
+    # and a claimed request can fail with a reason.
+    status, body = api(
+        "POST",
+        "/api/v1/requests",
+        DEVICE_TOKEN,
+        {
+            "device_path": "/storage/emulated/0/Document/Book.pdf",
+            "scope": "notebook",
+        },
+    )
+    assert status == 201, (status, body)
+    book_id = body["request"]["id"]
+    assert body["request"]["opc_path"] == "/DOCUMENT/Document/Book.pdf", body
+    assert body["request"]["file_id"] == "", body
+    assert api(
+        "POST", "/api/v1/requests/" + book_id + "/claim", AGENT_TOKEN,
+        {"agent": "thread:agent-c"},
+    )[0] == 200
+    status, body = api(
+        "POST", "/api/v1/requests/" + book_id + "/failed", AGENT_TOKEN,
+        {"agent": "thread:agent-c", "reason": "page is unreadable"},
+    )
+    assert status == 200 and body["request"]["status"] == "failed", (status, body)
+
+    logs = journal()
+    for private_text in [
+        "PRIVATE REVIEW NOTE",
+        "PRIVATE APPROVAL NOTE",
+        "PRIVATE CHANGE NOTE",
+        "PRIVATE INSTRUCTION",
+        "page is unreadable",
+    ]:
+        assert private_text not in logs, private_text
+    failures = [line for line in logs.splitlines() if "webhook delivery failed" in line]
+    assert failures, logs
+    for line in failures:
+        assert "subscriber=receiver" in line and "event_id=evt_" in line, line
+        assert "18092" not in line, line
+    assert "PRIVATE REVIEW NOTE" not in machine.succeed(
+        "cat /var/lib/webhook-receiver/accepted.jsonl"
+    )
 
     # 3. First start has no cursor, so it fast-forwards past the three
     # preloaded events and processes none of them.
