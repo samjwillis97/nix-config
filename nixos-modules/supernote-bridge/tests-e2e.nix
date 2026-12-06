@@ -610,6 +610,8 @@ pkgs.testers.runNixOSTest {
     link = happy_tasks[0]["link"]
     assert link is not None, happy_tasks
     assert str(link["fileId"]) == str(file_id), link
+    assert link["filePath"] == "/NOTE/DAILY.note", link
+    assert link["pageId"] == page_id, link
     assert link["page"] == 1, link
     opc_task_id = happy_tasks[0]["task_id"]
     events = caldav("events", calendar_href)

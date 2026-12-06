@@ -111,6 +111,10 @@ func TestRewordedTaskUpdatesTheSameOPCTask(t *testing.T) {
 	if update.Status != nil {
 		t.Errorf("update touched status: %v", *update.Status)
 	}
+	if update.LinkedFileID != nil || update.LinkedFilePath != nil ||
+		update.LinkedPageID != nil || update.LinkedPageNumber != nil {
+		t.Errorf("update touched an intact link: %+v", update)
+	}
 	items := f.items(t, "file-1", "p1")
 	if len(items) != 1 {
 		t.Fatalf("items after reword = %d, want 1", len(items))
@@ -588,8 +592,82 @@ func TestDueTimeIsLocalEpochMilliseconds(t *testing.T) {
 	if created[0].LinkedFileID != "file-1" {
 		t.Errorf("linked file ID = %q, want file-1", created[0].LinkedFileID)
 	}
+	if created[0].LinkedFilePath != "/NOTE/Book.note" {
+		t.Errorf("linked file path = %q, want /NOTE/Book.note", created[0].LinkedFilePath)
+	}
+	if created[0].LinkedPageID != "p1" {
+		t.Errorf("linked page ID = %q, want p1", created[0].LinkedPageID)
+	}
 	if created[0].LinkedPage != 1 {
 		t.Errorf("linked page = %d, want 1", created[0].LinkedPage)
+	}
+}
+
+func TestTaskUpdateBackfillsMissingLink(t *testing.T) {
+	f := newFixture(t)
+	const pageGUID = "P20261205211544536786Q2b4IuIxu6ms"
+	f.opc.setPages([]opc.Page{{
+		ID: pageGUID, Index: 0, Text: "buy milk", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.Contains(user, "buy oat milk") {
+			return replyJSON(t, taskItem("Buy oat milk", "buy oat milk", 0.95, map[string]any{
+				"matches": f.itemForQuote(t, "file-1", pageGUID, "buy milk").ID,
+			})), nil
+		}
+		return replyJSON(t, taskItem("Buy milk", "buy milk", 0.95, nil)), nil
+	}
+	p := f.pipeline(t, nil)
+	ctx := context.Background()
+
+	if err := p.HandleFile(ctx, "file-1", "NOTE/DAILY.note"); err != nil {
+		t.Fatalf("first HandleFile() error = %v", err)
+	}
+	first := f.itemForQuote(t, "file-1", pageGUID, "buy milk")
+	if first.OPCTaskID == "" {
+		t.Fatal("task was not written to OPC")
+	}
+	if !f.opc.mutateTask(first.OPCTaskID, func(task *opc.Task) {
+		task.LinkFileID = ""
+		task.LinkFilePath = ""
+		task.LinkPageID = ""
+		task.LinkPage = 0
+	}) {
+		t.Fatalf("OPC task %q disappeared", first.OPCTaskID)
+	}
+
+	f.opc.setPages([]opc.Page{{
+		ID: pageGUID, Index: 0, Text: "buy oat milk", Date: "2026-12-05",
+	}})
+	if err := p.HandleFile(ctx, "file-1", "NOTE/DAILY.note"); err != nil {
+		t.Fatalf("second HandleFile() error = %v", err)
+	}
+
+	updates := f.opc.taskUpdates()
+	if len(updates) != 1 {
+		t.Fatalf("task updates = %d, want 1", len(updates))
+	}
+	update := updates[0]
+	if update.LinkedFileID == nil || *update.LinkedFileID != "file-1" {
+		t.Errorf("linked file ID update = %v, want file-1", update.LinkedFileID)
+	}
+	if update.LinkedFilePath == nil || *update.LinkedFilePath != "/NOTE/DAILY.note" {
+		t.Errorf("linked file path update = %v, want /NOTE/DAILY.note", update.LinkedFilePath)
+	}
+	if update.LinkedPageID == nil || *update.LinkedPageID != pageGUID {
+		t.Errorf("linked page ID update = %v, want %q", update.LinkedPageID, pageGUID)
+	}
+	if update.LinkedPageNumber == nil || *update.LinkedPageNumber != 1 {
+		t.Errorf("linked page number update = %v, want 1", update.LinkedPageNumber)
+	}
+
+	task, ok := f.opc.taskByID(first.OPCTaskID)
+	if !ok {
+		t.Fatalf("OPC task %q disappeared", first.OPCTaskID)
+	}
+	if task.LinkFileID != "file-1" || task.LinkFilePath != "/NOTE/DAILY.note" ||
+		task.LinkPageID != pageGUID || task.LinkPage != 1 {
+		t.Errorf("task link after backfill = %+v, want full page link", task)
 	}
 }
 

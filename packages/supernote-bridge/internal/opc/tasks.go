@@ -18,30 +18,37 @@ type Task struct {
 	CompletedTime int64  // epoch milliseconds, 0 when absent
 	UpdateTime    int64  // epoch milliseconds, 0 when absent
 	LinkFileID    string
+	LinkFilePath  string
 	LinkPageID    string
 	LinkPage      int // 1-based page number, 0 when no link
 }
 
 // NewTask describes a Supernote To-Do task to create.
 type NewTask struct {
-	Title        string
-	Detail       string
-	GroupID      string
-	Importance   string // "high" or "normal"
-	Reason       string
-	DueTime      int64 // epoch milliseconds, 0 for none
-	LinkedFileID string
-	LinkedPage   int // 1-based page number
+	Title          string
+	Detail         string
+	GroupID        string
+	Importance     string // "high" or "normal"
+	Reason         string
+	DueTime        int64 // epoch milliseconds, 0 for none
+	LinkedFileID   string
+	LinkedFilePath string
+	LinkedPageID   string
+	LinkedPage     int // 1-based page number
 }
 
 // TaskUpdate describes a partial task update. Only non-nil fields are sent.
 type TaskUpdate struct {
-	ID      string
-	Reason  string
-	Title   *string
-	Detail  *string
-	Status  *string
-	DueTime *int64
+	ID               string
+	Reason           string
+	Title            *string
+	Detail           *string
+	Status           *string
+	DueTime          *int64
+	LinkedFileID     *string
+	LinkedFilePath   *string
+	LinkedPageID     *string
+	LinkedPageNumber *int
 }
 
 type taskPayload struct {
@@ -57,9 +64,10 @@ type taskPayload struct {
 }
 
 type taskLinkPayload struct {
-	FileID flexString `json:"fileId"`
-	PageID flexString `json:"pageId"`
-	Page   int        `json:"page"`
+	FileID   flexString `json:"fileId"`
+	FilePath string     `json:"filePath"`
+	PageID   flexString `json:"pageId"`
+	Page     int        `json:"page"`
 }
 
 func (p taskPayload) task() Task {
@@ -75,6 +83,7 @@ func (p taskPayload) task() Task {
 	}
 	if p.Link != nil {
 		task.LinkFileID = string(p.Link.FileID)
+		task.LinkFilePath = p.Link.FilePath
 		task.LinkPageID = string(p.Link.PageID)
 		task.LinkPage = p.Link.Page
 	}
@@ -130,6 +139,12 @@ func (c *Client) CreateTask(ctx context.Context, t NewTask) (Task, error) {
 	}
 	if t.LinkedFileID != "" {
 		args["linked_file_id"] = t.LinkedFileID
+		if t.LinkedFilePath != "" {
+			args["linked_file_path"] = t.LinkedFilePath
+		}
+		if t.LinkedPageID != "" {
+			args["linked_page_id"] = t.LinkedPageID
+		}
 		if t.LinkedPage > 0 {
 			args["linked_page_number"] = t.LinkedPage
 		}
@@ -177,6 +192,18 @@ func (c *Client) UpdateTask(ctx context.Context, u TaskUpdate) error {
 	}
 	if u.DueTime != nil {
 		args["due_time"] = *u.DueTime
+	}
+	if u.LinkedFileID != nil {
+		args["linked_file_id"] = *u.LinkedFileID
+	}
+	if u.LinkedFilePath != nil {
+		args["linked_file_path"] = *u.LinkedFilePath
+	}
+	if u.LinkedPageID != nil {
+		args["linked_page_id"] = *u.LinkedPageID
+	}
+	if u.LinkedPageNumber != nil {
+		args["linked_page_number"] = *u.LinkedPageNumber
 	}
 	if u.Reason != "" {
 		args["reason"] = u.Reason

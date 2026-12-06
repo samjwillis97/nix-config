@@ -139,7 +139,7 @@ func (p *Pipeline) HandleFile(ctx context.Context, fileID, filePath string) erro
 		return fmt.Errorf("pipeline: fetch transcript for %q: %w", fileID, err)
 	}
 
-	run := &fileRun{fileID: fileID}
+	run := &fileRun{fileID: fileID, filePath: opcNotebookPath(filePath)}
 	for _, page := range pages {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -164,7 +164,8 @@ func (p *Pipeline) HandleFile(ctx context.Context, fileID, filePath string) erro
 
 // fileRun carries state shared by every page of one HandleFile call.
 type fileRun struct {
-	fileID string
+	fileID   string
+	filePath string // OPC notebook path, such as /NOTE/DAILY.note
 
 	tasks       []opc.Task
 	tasksLoaded bool
@@ -177,15 +178,16 @@ type fileRun struct {
 
 // pageRun collects the rows and writes produced while processing one page.
 type pageRun struct {
-	fileID  string
-	pageID  string
-	page    int
-	rows    []state.Item
-	maps    []state.EventMap
-	actions []action
-	seen    map[string]bool
-	success bool
-	text    string // the page text the model read, stored with the page hash
+	fileID   string
+	pageID   string
+	pageGUID string // transcript Page ID, empty when the transcript has none
+	page     int
+	rows     []state.Item
+	maps     []state.EventMap
+	actions  []action
+	seen     map[string]bool
+	success  bool
+	text     string // the page text the model read, stored with the page hash
 }
 
 type action struct {
@@ -270,11 +272,12 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 	}
 
 	pr := &pageRun{
-		fileID: run.fileID,
-		pageID: pageID,
-		page:   page.Index + 1,
-		text:   page.Text,
-		seen:   map[string]bool{},
+		fileID:   run.fileID,
+		pageID:   pageID,
+		pageGUID: strings.TrimSpace(page.ID),
+		page:     page.Index + 1,
+		text:     page.Text,
+		seen:     map[string]bool{},
 	}
 	failed := false
 	for _, item := range result.Items {
@@ -455,6 +458,29 @@ func (p *Pipeline) handleTask(
 			update.DueTime = &value
 			changed = true
 		}
+		// Backfill link fields an older bridge task is missing. OPC merges
+		// linked_* updates into the existing link, so fields that are already
+		// present are left untouched.
+		if task.LinkFileID == "" && run.fileID != "" {
+			value := run.fileID
+			update.LinkedFileID = &value
+			changed = true
+		}
+		if task.LinkFilePath == "" && run.filePath != "" {
+			value := run.filePath
+			update.LinkedFilePath = &value
+			changed = true
+		}
+		if task.LinkPageID == "" && pr.pageGUID != "" {
+			value := pr.pageGUID
+			update.LinkedPageID = &value
+			changed = true
+		}
+		if task.LinkPage == 0 && pr.page > 0 {
+			value := pr.page
+			update.LinkedPageNumber = &value
+			changed = true
+		}
 		if !changed {
 			return row, nil
 		}
@@ -469,12 +495,14 @@ func (p *Pipeline) handleTask(
 	}
 
 	created, err := p.opc.CreateTask(ctx, opc.NewTask{
-		Title:        item.Text,
-		Detail:       detail,
-		Reason:       "supernote-bridge",
-		DueTime:      due,
-		LinkedFileID: run.fileID,
-		LinkedPage:   pr.page,
+		Title:          item.Text,
+		Detail:         detail,
+		Reason:         "supernote-bridge",
+		DueTime:        due,
+		LinkedFileID:   run.fileID,
+		LinkedFilePath: run.filePath,
+		LinkedPageID:   pr.pageGUID,
+		LinkedPage:     pr.page,
 	})
 	if err != nil {
 		return state.Item{}, fmt.Errorf("create OPC task for item %q: %w", id, err)
@@ -663,6 +691,18 @@ func existingItems(summaries []state.ItemSummary) []infer.Existing {
 		})
 	}
 	return existing
+}
+
+// opcNotebookPath returns the notebook path in the form OPC's list_files
+// reports it: relative to OPC storage, with one leading slash. OPC stores a
+// linked_file_path verbatim; the device's own /storage/emulated/0 prefix is not
+// OPC's path namespace.
+func opcNotebookPath(filePath string) string {
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" || strings.HasPrefix(filePath, "/") {
+		return filePath
+	}
+	return "/" + filePath
 }
 
 // itemIdentity reuses the item an extraction matched, or derives a stable ID

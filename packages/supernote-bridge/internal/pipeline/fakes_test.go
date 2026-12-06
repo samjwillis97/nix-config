@@ -81,13 +81,15 @@ func (f *fakeOPC) CreateTask(_ context.Context, task opc.NewTask) (opc.Task, err
 	f.created = append(f.created, task)
 	f.nextTask++
 	created := opc.Task{
-		ID:         fmt.Sprintf("task-%d", f.nextTask),
-		Title:      task.Title,
-		Detail:     task.Detail,
-		Status:     "needsAction",
-		DueTime:    task.DueTime,
-		LinkFileID: task.LinkedFileID,
-		LinkPage:   task.LinkedPage,
+		ID:           fmt.Sprintf("task-%d", f.nextTask),
+		Title:        task.Title,
+		Detail:       task.Detail,
+		Status:       "needsAction",
+		DueTime:      task.DueTime,
+		LinkFileID:   task.LinkedFileID,
+		LinkFilePath: task.LinkedFilePath,
+		LinkPageID:   task.LinkedPageID,
+		LinkPage:     task.LinkedPage,
 	}
 	f.tasks = append(f.tasks, created)
 	return created, nil
@@ -115,6 +117,18 @@ func (f *fakeOPC) UpdateTask(_ context.Context, update opc.TaskUpdate) error {
 		}
 		if update.DueTime != nil {
 			f.tasks[i].DueTime = *update.DueTime
+		}
+		if update.LinkedFileID != nil {
+			f.tasks[i].LinkFileID = *update.LinkedFileID
+		}
+		if update.LinkedFilePath != nil {
+			f.tasks[i].LinkFilePath = *update.LinkedFilePath
+		}
+		if update.LinkedPageID != nil {
+			f.tasks[i].LinkPageID = *update.LinkedPageID
+		}
+		if update.LinkedPageNumber != nil {
+			f.tasks[i].LinkPage = *update.LinkedPageNumber
 		}
 		return nil
 	}
@@ -194,6 +208,18 @@ func (f *fakeOPC) completeTask(id string) {
 			f.tasks[i].Status = "completed"
 		}
 	}
+}
+
+func (f *fakeOPC) mutateTask(id string, mutate func(*opc.Task)) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.tasks {
+		if f.tasks[i].ID == id {
+			mutate(&f.tasks[i])
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeOPC) taskByID(id string) (opc.Task, bool) {
