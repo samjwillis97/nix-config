@@ -1,0 +1,15 @@
+{
+  "name": "Supernote Agent",
+  "pluginKey": "supernote-plugin",
+  "pluginID": "y5smx4qj5zzbozuh",
+  "iconPath": "assets/plugin-icon.png",
+  "desc": "Review agent documents and send pages or notebooks to agents through the Supernote bridge.",
+  "versionCode": "1",
+  "versionName": "0.1.0",
+  "jsMainPath": "index",
+  "author": "Sam Willis",
+  "uses-permissions": [
+    "plugin.permission.INTERNET",
+    "plugin.permission.FILE:READ"
+  ]
+}
