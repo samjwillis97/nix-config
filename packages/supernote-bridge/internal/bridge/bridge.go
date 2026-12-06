@@ -12,11 +12,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path"
 	"strings"
 	"time"
 
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/opc"
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/watch"
 )
 
 const (
@@ -59,7 +59,8 @@ type Options struct {
 	Source            EventSource
 	Store             CursorStore
 	WebhookSecret     []byte
-	Notebooks         []string
+	WatchPrefixes     []string
+	ExcludePaths      []string
 	ReconcileInterval time.Duration
 	Handler           FileHandler
 	Jobs              []Job
@@ -71,7 +72,7 @@ type Bridge struct {
 	source    EventSource
 	store     CursorStore
 	secret    []byte
-	allowed   map[string]struct{}
+	filter    watch.Filter
 	reconcile time.Duration
 	handler   FileHandler
 	jobs      []Job
@@ -84,10 +85,6 @@ type Bridge struct {
 
 // New creates a Bridge.
 func New(opts Options) *Bridge {
-	allowed := make(map[string]struct{}, len(opts.Notebooks))
-	for _, name := range opts.Notebooks {
-		allowed[name] = struct{}{}
-	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -96,7 +93,7 @@ func New(opts Options) *Bridge {
 		source:    opts.Source,
 		store:     opts.Store,
 		secret:    opts.WebhookSecret,
-		allowed:   allowed,
+		filter:    watch.NewFilter(opts.WatchPrefixes, opts.ExcludePaths),
 		reconcile: opts.ReconcileInterval,
 		handler:   opts.Handler,
 		jobs:      append([]Job(nil), opts.Jobs...),
@@ -374,13 +371,13 @@ func (b *Bridge) fastForward(ctx context.Context) error {
 	}
 }
 
-// Process handles one new event. A completed page-processing event for an
-// allowlisted notebook is handed to the configured FileHandler; everything
-// else is logged only.
+// Process handles one new event. A completed page-processing event for a
+// notebook under a watched folder is handed to the configured FileHandler;
+// everything else is logged only.
 func (b *Bridge) Process(ctx context.Context, event opc.Event) error {
 	filePath := payloadFilePath(event.Payload)
-	if filePath != "" && !b.notebookAllowed(filePath) {
-		b.log.Debug("skipping event for notebook outside allowlist",
+	if filePath != "" && !b.filter.Matches(filePath) {
+		b.log.Debug("skipping event for notebook outside watched folders",
 			"event_type", event.EventType, "seq", event.Seq, "file_path", filePath)
 		return nil
 	}
@@ -408,11 +405,6 @@ func (b *Bridge) Process(ctx context.Context, event opc.Event) error {
 		return fmt.Errorf("handle file %s: %w", fileID, err)
 	}
 	return nil
-}
-
-func (b *Bridge) notebookAllowed(filePath string) bool {
-	_, ok := b.allowed[path.Base(filePath)]
-	return ok
 }
 
 func payloadFilePath(payload json.RawMessage) string {

@@ -47,7 +47,7 @@ let
     relatedFileId = toString seq;
     payload = {
       file_id = toString seq;
-      file_path = "/NOTE/DAILY.note";
+      file_path = "NOTE/Note/DAILY.note";
     };
   };
 
@@ -321,6 +321,7 @@ pkgs.testers.runNixOSTest {
         port = 18090;
         firewallInterface = null;
         opcMcpUrl = "http://127.0.0.1:18081/mcp";
+        excludePaths = [ "/NOTE/Note/Archive" ];
       };
 
       systemd = {
@@ -407,7 +408,7 @@ pkgs.testers.runNixOSTest {
             + "mv /var/lib/stub-opc/events.json.tmp /var/lib/stub-opc/events.json"
         )
 
-    def note_event(seq):
+    def note_event(seq, path="NOTE/Note/DAILY.note"):
         return {
             "seq": str(seq),
             "timestamp": 1754321400000 + seq,
@@ -416,7 +417,7 @@ pkgs.testers.runNixOSTest {
             "entityType": "file",
             "entityId": str(seq),
             "relatedFileId": str(seq),
-            "payload": {"file_id": str(seq), "file_path": "/NOTE/DAILY.note"},
+            "payload": {"file_id": str(seq), "file_path": path},
         }
 
     def webhook(event_type, mode="valid"):
@@ -590,6 +591,44 @@ pkgs.testers.runNixOSTest {
         " /var/lib/supernote-bridge/state.db"
         " \"select value from meta where key = 'opc_sync_token'\")\" = v1:11"
     )
+
+    # 9. Folder filters: a nested notebook under /NOTE is processed, while the
+    # old outbox copy, an excluded folder, a non-notebook, and a file outside
+    # /NOTE are skipped. Paths use the form OPC puts in event payloads, without
+    # a leading slash.
+    set_events(
+        [
+            note_event(1),
+            note_event(2),
+            note_event(3),
+            note_event(4),
+            note_event(5),
+            note_event(6),
+            note_event(7),
+            note_event(8),
+            note_event(9),
+            note_event(10),
+            note_event(11),
+            note_event(12, "NOTE/Note/Projects/WORK.note"),
+            note_event(13, "NOTE/Note/Supernote Bridge.note"),
+            note_event(14, "NOTE/Note/Archive/OLD.note"),
+            note_event(15, "NOTE/Note/DAILY.pdf"),
+            note_event(16, "OTHER/Note/OUTSIDE.note"),
+        ],
+        "v1:16",
+    )
+    assert webhook("note.processing_completed") == "200"
+    wait_for_processed(7)
+    assert processed_seqs() == ["4", "5", "6", "7", "10", "11", "12"], processed_seqs()
+    machine.succeed(
+        "journalctl -u supernote-bridge.service --no-pager -o cat"
+        " | grep -F 'processing notebook event'"
+        " | grep -F 'file_path=NOTE/Note/Projects/WORK.note'"
+    )
+    assert processed_seqs().count("13") == 0, processed_seqs()
+    assert processed_seqs().count("14") == 0, processed_seqs()
+    assert processed_seqs().count("15") == 0, processed_seqs()
+    assert processed_seqs().count("16") == 0, processed_seqs()
 
     # 8. The unit really is hardened, and the dynamic user can still write the
     # SQLite cursor in its state directory.

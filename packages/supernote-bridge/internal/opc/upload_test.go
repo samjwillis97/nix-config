@@ -307,27 +307,27 @@ func TestFindFile(t *testing.T) {
 			path:     "/Note/Outbox.note",
 			reply:    toolReply{Structured: map[string]any{"success": true, "path": "/Note", "items": items}},
 			want:     Note{FileID: "2", Path: "/Note/Outbox.note"},
-			wantArgs: map[string]any{"path": "/Note"},
+			wantArgs: map[string]any{"path": "/Note", "recursive": false},
 		},
 		{
 			name:     "root path",
 			path:     "/Outbox.note",
 			reply:    toolReply{Structured: map[string]any{"success": true, "path": "/", "items": []any{map[string]any{"file_id": "9", "name": "Outbox.note", "path": "/Outbox.note", "is_folder": false}}}},
 			want:     Note{FileID: "9", Path: "/Outbox.note"},
-			wantArgs: map[string]any{"path": "/"},
+			wantArgs: map[string]any{"path": "/", "recursive": false},
 		},
 		{
 			name:       "missing file",
 			path:       "/Note/Missing.note",
 			reply:      toolReply{Structured: map[string]any{"success": true, "path": "/Note", "items": items}},
-			wantArgs:   map[string]any{"path": "/Note"},
+			wantArgs:   map[string]any{"path": "/Note", "recursive": false},
 			wantNotFnd: true,
 		},
 		{
 			name:       "folder is not a file",
 			path:       "/Note/OnlyFolder",
 			reply:      toolReply{Structured: map[string]any{"success": true, "path": "/Note", "items": []any{map[string]any{"file_id": "3", "name": "OnlyFolder", "path": "/Note/OnlyFolder", "is_folder": true}}}},
-			wantArgs:   map[string]any{"path": "/Note"},
+			wantArgs:   map[string]any{"path": "/Note", "recursive": false},
 			wantNotFnd: true,
 		},
 		{
@@ -338,7 +338,7 @@ func TestFindFile(t *testing.T) {
 				"errorCode": "404",
 				"errorMsg":  "The path does not exist!",
 			}},
-			wantArgs:   map[string]any{"path": "/Missing"},
+			wantArgs:   map[string]any{"path": "/Missing", "recursive": false},
 			wantNotFnd: true,
 		},
 		{
@@ -349,7 +349,7 @@ func TestFindFile(t *testing.T) {
 				"errorCode": "500",
 				"errorMsg":  "database unavailable",
 			}},
-			wantArgs: map[string]any{"path": "/Note"},
+			wantArgs: map[string]any{"path": "/Note", "recursive": false},
 		},
 	}
 
@@ -396,5 +396,45 @@ func TestFindFile(t *testing.T) {
 				t.Errorf("arguments = %#v, want %#v", calls[0].Arguments, test.wantArgs)
 			}
 		})
+	}
+}
+
+func TestListFilesRecursiveReturnsOnlyNotes(t *testing.T) {
+	fake, server := newFakeServer(t, "json")
+	fake.onTool = func(name string, args map[string]any) toolReply {
+		if name != "list_files" {
+			t.Errorf("tool name = %q, want list_files", name)
+		}
+		return toolReply{Structured: map[string]any{
+			"success": true,
+			"path":    "/NOTE",
+			"items": []any{
+				map[string]any{"file_id": "1", "path": "/NOTE/Note/DAILY.note", "is_folder": false},
+				map[string]any{"file_id": "2", "path": "/NOTE/Note/Projects/WORK.note", "is_folder": false},
+				map[string]any{"file_id": "3", "path": "/NOTE/Note/Archive", "is_folder": true},
+				map[string]any{"file_id": "4", "path": "/NOTE/Note/README.pdf", "is_folder": false},
+			},
+		}}
+	}
+	client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
+
+	notes, err := client.ListFiles(context.Background(), "/NOTE", true)
+	if err != nil {
+		t.Fatalf("ListFiles() error = %v", err)
+	}
+	want := []Note{
+		{FileID: "1", Path: "/NOTE/Note/DAILY.note"},
+		{FileID: "2", Path: "/NOTE/Note/Projects/WORK.note"},
+	}
+	if !reflect.DeepEqual(notes, want) {
+		t.Errorf("notes = %#v, want %#v", notes, want)
+	}
+	_, calls, _, _ := fake.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %d, want 1", len(calls))
+	}
+	wantArgs := map[string]any{"path": "/NOTE", "recursive": true}
+	if !reflect.DeepEqual(calls[0].Arguments, wantArgs) {
+		t.Errorf("arguments = %#v, want %#v", calls[0].Arguments, wantArgs)
 	}
 }

@@ -333,9 +333,9 @@ The bridge module is
 It runs the Go `supernote-bridge` service from
 [`packages/supernote-bridge`](../packages/supernote-bridge), which receives
 Open Private Cloud's signed webhook and catches up the server's event log from
-a saved cursor. For each `note.processing_completed` event in an allowlisted
-notebook it reads the page transcript through OPC's MCP tools and asks the
-configured LLM to extract tasks and events one page at a time. Tasks are
+a saved cursor. For each `note.processing_completed` event in a notebook under
+a watched folder it reads the page transcript through OPC's MCP tools and asks
+the configured LLM to extract tasks and events one page at a time. Tasks are
 written back to Supernote To-Do through OPC; events are written to a Fastmail
 CalDAV calendar. A periodic job mirrors completion state between OPC tasks and
 a Fastmail VTODO list in both directions. A task or event carries only the
@@ -344,8 +344,12 @@ the line `From Supernote: NOTEBOOK, page N` (without the notebook name when OPC
 cannot list it).
 
 Items the model is less sure of than `minConfidence` are not written. They are
-appended to an outbox notebook (`outbox`, default `/NOTE/Supernote Bridge.note`)
-so they can be reviewed on the tablet. There is no dry-run mode: everything at
+appended as one JSON object per line to `proposals.jsonl` in the state
+directory (`/var/lib/supernote-bridge/proposals.jsonl`), so they can be
+reviewed without writing to the device. The file is created with mode `0600`.
+Each record carries the notebook path, page number and page ID, item kind,
+text, quote, timing fields, chosen task group, confidence, why it was held
+back, and the model's reason. There is no dry-run mode: everything at
 or above the threshold is written as soon as its page is processed, and a page
 is only reprocessed when its text changes. OPC re-reads the handwriting of a
 notebook each time the device syncs it, and the new reading often differs
@@ -370,14 +374,18 @@ permits the traffic. The `supernote-bridge-opc` VM check exercises the real
 container-to-host webhook path.
 
 The module passes OPC's MCP endpoint (`opcMcpUrl`, default
-`http://127.0.0.1:18081/mcp`) and the tracked notebooks (`notebooks`, default
-`[ "DAILY.note" ]`). Other options are `caldav.url` (default
-`https://caldav.fastmail.com`), `caldav.user`, `calendarName` (default
-`Supernote`), `taskListName` (default `Supernote Tasks`), `timezone` (default
-`Australia/Sydney`), `minConfidence` (default `0.7`, must be in `(0, 1]`),
-`taskSyncInterval` (default `2m`; `0` disables polling), the `outbox` path,
-`logLevel` (default `info`), and
-the optional `reconcileInterval` catch-up interval.
+`http://127.0.0.1:18081/mcp`) and the watched OPC folders (`watchPrefixes`,
+default `[ "/NOTE" ]`). Every `.note` file at any depth under a watched prefix
+is processed, so timestamp-named quick notes need no configuration. Leading
+slashes are optional. The old `/NOTE/Supernote Bridge.note` outbox is always
+skipped, wherever a copy remains. `excludePaths` (default empty) omits exact
+notebook paths or whole folders beneath a watched prefix. Other options are
+`caldav.url` (default `https://caldav.fastmail.com`), `caldav.user`,
+`calendarName` (default `Supernote`), `taskListName` (default
+`Supernote Tasks`), `timezone` (default `Australia/Sydney`), `minConfidence`
+(default `0.7`, must be in `(0, 1]`), `taskSyncInterval` (default `2m`; `0`
+disables polling), `logLevel` (default `info`), and the optional
+`reconcileInterval` catch-up interval.
 
 ### Fastmail setup
 
@@ -438,14 +446,14 @@ webhook options are described in
 
   my.supernoteBridge = {
     enable = true;
-    notebooks = [ "DAILY.note" ];
+    watchPrefixes = [ "/NOTE" ];
+    # excludePaths = [ "/NOTE/Archive" ];
     caldav.user = "you@fastmail.com";
     calendarName = "Supernote";
     taskListName = "Supernote Tasks";
     timezone = "Australia/Sydney";
     minConfidence = 0.7;
     taskSyncInterval = "2m";
-    outbox = "/NOTE/Supernote Bridge.note";
     llm = {
       # Example only: any OpenAI-compatible endpoint works.
       baseUrl = "https://openrouter.ai/api/v1";
@@ -502,22 +510,24 @@ does the same with a `VTODO`. Every test object's title starts with
 ### Going live
 
 The bridge writes from its first run. Run `init` and `doctor` first, with a
-high `minConfidence` if you want to be cautious, and watch the outbox notebook
-for items that were held back. Raise or lower `minConfidence`, narrow the
-notebook allowlist, or change the provider as needed. Setting the removed
-`SUPERNOTE_BRIDGE_DRY_RUN` variable makes the service refuse to start.
+high `minConfidence` if you want to be cautious, and watch
+`/var/lib/supernote-bridge/proposals.jsonl` for items that were held back.
+Raise or lower `minConfidence`, narrow `watchPrefixes`, add `excludePaths`, or
+change the provider as needed. Setting the removed `SUPERNOTE_BRIDGE_DRY_RUN`
+variable makes the service refuse to start.
 
 The first run fast-forwards the OPC event log, but that only skips old
-_events_. The first time an allowlisted notebook is processed, every page in it
+_events_. The first time a watched notebook is processed, every page in it
 counts as changed, because no page has a stored hash yet, so the whole notebook
 would go to the model. To avoid turning old notes into tasks and events, run
-the baseline once before the first real page is processed.
+the baseline after deploying and before editing any notebook.
 
-`baseline` records the current text of every existing page as already handled.
-It makes no model call and writes nothing to OPC or Fastmail. Pages that
-already have a stored hash are left alone, and the newest page (`--keep-last`,
-default 1) is not marked, so the page you just wrote is still processed on the
-notebook's next change.
+`baseline` enumerates every `.note` notebook at any depth under the watched
+folders (minus `excludePaths` and the old outbox) and records the current text
+of every existing page as already handled. It makes no model call and writes
+nothing to OPC or Fastmail. Pages that already have a stored hash are left
+alone. The module runs it with `--keep-last 0`, so every pre-existing page is
+marked; a later edit to any page is processed normally.
 
 The module ships it as a one-shot unit, `supernote-bridge-baseline.service`,
 that shares the bridge's environment, credentials, and state directory.
@@ -530,9 +540,11 @@ journalctl -u supernote-bridge-baseline.service --no-pager -o cat -n 20
 sudo systemctl start supernote-bridge.service
 ```
 
-The journal shows one line per notebook with how many pages it marked. The
-unit always uses the default `--keep-last 1`; pass `--keep-last 0` to mark every
-page only when running the binary yourself.
+The journal shows one line per notebook with its full OPC path and how many
+pages it marked. Run this after deploying the bridge, and again after adding a
+notebook folder if its existing pages should not be processed. Running the
+binary yourself accepts the same `--keep-last N`; `0` marks every page and the
+default `1` leaves the newest page for the next change.
 
 ### Checking the bridge
 
@@ -552,9 +564,10 @@ firewall rule opens the port only on `firewallInterface`. If no webhook
 arrives, check the OPC webhook configuration and the container-to-host route
 before changing the bridge.
 
-The service keeps its cursor, page hashes, extracted items, and OPC/CalDAV
-mappings in `/var/lib/supernote-bridge`, a systemd `StateDirectory`. The
-directory is owned by the service's dynamic user and is not backed up. Deleting
+The service keeps its cursor, page hashes, extracted items, OPC/CalDAV mappings,
+and `proposals.jsonl` in `/var/lib/supernote-bridge`, a systemd
+`StateDirectory`. The directory is mode `0700`, owned by the service's dynamic
+user, and is not backed up. Deleting
 it makes the next start catch up from the beginning of OPC's retained event log
 and loses the deduplication mappings, so tasks and events can be created again.
 Do not delete it to "reset" the bridge without expecting duplicates.
@@ -570,8 +583,10 @@ threshold. These lines never contain page text. Successful tasks and events
 are logged as `synced`, so a page that produced nothing now says
 `items=0`.
 
-The outbox page repeats the reason (`Not written because`) and the model's
-own one-sentence `Model note` explaining its confidence.
+The `held_back` field in `proposals.jsonl` repeats why the item was not
+written, and `model_reason` carries the model's own one-sentence explanation.
+The proposal is appended once for the same item and content, so reprocessing a
+page does not duplicate it.
 
 Relative dates such as "tomorrow" or "Thursday" resolve from the day the
 bridge reads the page, not from the date OPC infers for the page. That inferred

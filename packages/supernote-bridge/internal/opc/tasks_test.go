@@ -53,7 +53,7 @@ func TestListTasks(t *testing.T) {
 	}
 	client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
 
-	tasks, err := client.ListTasks(context.Background(), true)
+	tasks, groups, err := client.ListTasks(context.Background(), true)
 	if err != nil {
 		t.Fatalf("ListTasks() error = %v", err)
 	}
@@ -68,6 +68,7 @@ func TestListTasks(t *testing.T) {
 			CompletedTime: 0,
 			UpdateTime:    1796273970999,
 			LinkFileID:    "F20260917085247515782PrWpbyI9duHM",
+			LinkFilePath:  "/storage/emulated/0/Note/DAILY.note",
 			LinkPageID:    "P20260917144428357350pPogNpETG67r",
 			LinkPage:      4,
 		},
@@ -82,6 +83,10 @@ func TestListTasks(t *testing.T) {
 	if !reflect.DeepEqual(tasks, want) {
 		t.Errorf("tasks = %#v, want %#v", tasks, want)
 	}
+	wantGroups := []TaskGroup{{ID: "group-1", Title: "Work"}}
+	if !reflect.DeepEqual(groups, wantGroups) {
+		t.Errorf("groups = %#v, want %#v", groups, wantGroups)
+	}
 
 	_, calls, _, _ := fake.snapshot()
 	if len(calls) != 1 {
@@ -91,7 +96,7 @@ func TestListTasks(t *testing.T) {
 		t.Errorf("arguments = %#v, want %#v", calls[0].Arguments, wantArgs)
 	}
 
-	if _, err := client.ListTasks(context.Background(), false); err != nil {
+	if _, _, err := client.ListTasks(context.Background(), false); err != nil {
 		t.Fatalf("ListTasks(false) error = %v", err)
 	}
 	_, calls, _, _ = fake.snapshot()
@@ -134,7 +139,7 @@ func TestListTasksStructuredPreferenceAndTextFallback(t *testing.T) {
 			}
 			client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
 
-			tasks, err := client.ListTasks(context.Background(), false)
+			tasks, _, err := client.ListTasks(context.Background(), false)
 			if err != nil {
 				t.Fatalf("ListTasks() error = %v", err)
 			}
@@ -154,14 +159,16 @@ func TestCreateTask(t *testing.T) {
 		{
 			name: "all fields",
 			task: NewTask{
-				Title:        "Fix sink",
-				Detail:       "Call the plumber",
-				GroupID:      "group-1",
-				Importance:   "high",
-				Reason:       "from the daily note",
-				DueTime:      1796273970428,
-				LinkedFileID: "F20260917085247515782PrWpbyI9duHM",
-				LinkedPage:   4,
+				Title:          "Fix sink",
+				Detail:         "Call the plumber",
+				GroupID:        "group-1",
+				Importance:     "high",
+				Reason:         "from the daily note",
+				DueTime:        1796273970428,
+				LinkedFileID:   "F20260917085247515782PrWpbyI9duHM",
+				LinkedFilePath: "/NOTE/DAILY.note",
+				LinkedPageID:   "P20261205211544536786Q2b4IuIxu6ms",
+				LinkedPage:     4,
 			},
 			wantArgs: map[string]any{
 				"title":              "Fix sink",
@@ -171,6 +178,8 @@ func TestCreateTask(t *testing.T) {
 				"reason":             "from the daily note",
 				"due_time":           float64(1796273970428),
 				"linked_file_id":     "F20260917085247515782PrWpbyI9duHM",
+				"linked_file_path":   "/NOTE/DAILY.note",
+				"linked_page_id":     "P20261205211544536786Q2b4IuIxu6ms",
 				"linked_page_number": float64(4),
 			},
 		},
@@ -180,12 +189,17 @@ func TestCreateTask(t *testing.T) {
 			wantArgs: map[string]any{"title": "Only a title"},
 		},
 		{
-			name:     "page without file is not a link",
-			task:     NewTask{Title: "No file", LinkedPage: 2},
+			name: "page and path without file are not a link",
+			task: NewTask{
+				Title:          "No file",
+				LinkedFilePath: "/NOTE/DAILY.note",
+				LinkedPageID:   "P20261205211544536786Q2b4IuIxu6ms",
+				LinkedPage:     2,
+			},
 			wantArgs: map[string]any{"title": "No file"},
 		},
 		{
-			name:     "file without page omits page number",
+			name:     "file without page omits page fields",
 			task:     NewTask{Title: "File only", LinkedFileID: "F1"},
 			wantArgs: map[string]any{"title": "File only", "linked_file_id": "F1"},
 		},
@@ -248,6 +262,10 @@ func TestUpdateTaskSendsOnlySetFields(t *testing.T) {
 	status := "completed"
 	zero := int64(0)
 	due := int64(1796273970428)
+	fileID := "F20260917085247515782PrWpbyI9duHM"
+	filePath := "/NOTE/DAILY.note"
+	pageID := "P20261205211544536786Q2b4IuIxu6ms"
+	pageNumber := 4
 
 	tests := []struct {
 		name     string
@@ -271,6 +289,23 @@ func TestUpdateTaskSendsOnlySetFields(t *testing.T) {
 				"detail":   "New detail",
 				"status":   "completed",
 				"due_time": float64(0),
+			},
+		},
+		{
+			name: "backfills missing link fields",
+			update: TaskUpdate{
+				ID:               "task-1",
+				LinkedFileID:     &fileID,
+				LinkedFilePath:   &filePath,
+				LinkedPageID:     &pageID,
+				LinkedPageNumber: &pageNumber,
+			},
+			wantArgs: map[string]any{
+				"task_id":            "task-1",
+				"linked_file_id":     "F20260917085247515782PrWpbyI9duHM",
+				"linked_file_path":   "/NOTE/DAILY.note",
+				"linked_page_id":     "P20261205211544536786Q2b4IuIxu6ms",
+				"linked_page_number": float64(4),
 			},
 		},
 		{
@@ -308,6 +343,9 @@ func TestUpdateTaskSendsOnlySetFields(t *testing.T) {
 			if _, ok := calls[0].Arguments["clear_link"]; ok {
 				t.Errorf("clear_link was sent: %#v", calls[0].Arguments)
 			}
+			if _, ok := calls[0].Arguments["group_id"]; ok {
+				t.Errorf("group_id was sent: %#v", calls[0].Arguments)
+			}
 		})
 	}
 }
@@ -320,7 +358,7 @@ func TestTaskToolErrors(t *testing.T) {
 		}
 		client := NewClient(server.URL+"/mcp", testAPIKey, server.Client())
 
-		_, err := client.ListTasks(context.Background(), false)
+		_, _, err := client.ListTasks(context.Background(), false)
 		if err == nil {
 			t.Fatal("ListTasks() error = nil, want error")
 		}

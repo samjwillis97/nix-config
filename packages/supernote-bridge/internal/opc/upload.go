@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	pathpkg "path"
+	"strings"
 )
 
 var (
@@ -92,36 +93,54 @@ func (c *Client) AppendPages(ctx context.Context, fileID, markdown, reason strin
 	return c.toolError("append_notebook_pages", result)
 }
 
-// FindFile returns the file with exactly this path, or ErrNotFound.
-func (c *Client) FindFile(ctx context.Context, path string) (Note, error) {
+// ListFiles returns the .note files in an OPC folder. When recursive is true
+// it includes files in every nested folder. Folders are omitted.
+func (c *Client) ListFiles(ctx context.Context, path string, recursive bool) ([]Note, error) {
 	result, err := c.callTool(ctx, "list_files", map[string]any{
-		"path": pathpkg.Dir(path),
+		"path":      path,
+		"recursive": recursive,
 	})
 	if err != nil {
-		return Note{}, err
+		return nil, err
 	}
 	if err, details := c.toolFailure("list_files", result); err != nil {
 		if details.code == "404" ||
 			errorTextContains(details.message, "not found", "does not exist") ||
 			errorTextContains(err.Error(), "not found", "does not exist") {
-			return Note{}, fmt.Errorf("%w: %s", ErrNotFound, path)
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
 		}
-		return Note{}, err
+		return nil, err
 	}
 
 	raw, err := toolResultPayload("list_files", result)
 	if err != nil {
-		return Note{}, err
+		return nil, err
 	}
 	var payload struct {
 		Items []filePayload `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return Note{}, fmt.Errorf("opc: list_files: invalid result: %w", err)
+		return nil, fmt.Errorf("opc: list_files: invalid result: %w", err)
 	}
+	notes := make([]Note, 0, len(payload.Items))
 	for _, item := range payload.Items {
-		if !item.IsFolder && item.Path == path {
-			return Note{FileID: string(item.FileID), Path: item.Path}, nil
+		if item.IsFolder || !strings.EqualFold(pathpkg.Ext(item.Path), ".note") {
+			continue
+		}
+		notes = append(notes, Note{FileID: string(item.FileID), Path: item.Path})
+	}
+	return notes, nil
+}
+
+// FindFile returns the file with exactly this path, or ErrNotFound.
+func (c *Client) FindFile(ctx context.Context, path string) (Note, error) {
+	notes, err := c.ListFiles(ctx, pathpkg.Dir(path), false)
+	if err != nil {
+		return Note{}, err
+	}
+	for _, note := range notes {
+		if note.Path == path {
+			return note, nil
 		}
 	}
 	return Note{}, fmt.Errorf("%w: %s", ErrNotFound, path)

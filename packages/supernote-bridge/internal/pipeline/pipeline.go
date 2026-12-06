@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"strings"
 	"time"
 
@@ -25,8 +26,9 @@ const (
 	// one run. Remaining items are proposed instead.
 	maxExternalWrites = 20
 
-	// proposalActionKind records that a proposal was shown in the outbox. The
-	// action ref is the item ID and the detail is the proposal's content hash.
+	// proposalActionKind records that a proposal was appended to the proposals
+	// file. The action ref is the item ID and the detail is the proposal's
+	// content hash.
 	proposalActionKind = "proposal_shown"
 
 	// actionScanLimit bounds the action log read used to avoid showing the
@@ -39,10 +41,7 @@ type OPC interface {
 	GetNotebookTranscript(ctx context.Context, fileID string) ([]opc.Page, error)
 	CreateTask(ctx context.Context, t opc.NewTask) (opc.Task, error)
 	UpdateTask(ctx context.Context, u opc.TaskUpdate) error
-	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, error)
-	FindFile(ctx context.Context, path string) (opc.Note, error)
-	UploadNote(ctx context.Context, dir, fileName, title, markdown, reason string) (opc.Note, error)
-	AppendPages(ctx context.Context, fileID, markdown, reason string) error
+	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error)
 }
 
 // Calendar writes events to the Fastmail calendar. The adapter below implements
@@ -53,20 +52,15 @@ type Calendar interface {
 	PutEvent(ctx context.Context, e caldav.Event, ifMatch string) (href, etag string, err error)
 }
 
-// Outbox names the notebook that shows proposals to the tablet's owner.
-type Outbox struct {
-	Dir, FileName string
-}
-
 // Options configures a Pipeline.
 type Options struct {
 	OPC           OPC
 	LLM           infer.Completer // nil => HandleFile returns a clear error
 	Calendar      Calendar        // nil => events are only proposed, never written
 	Store         *state.Store
-	Loc           *time.Location // Australia/Sydney in production
-	MinConfidence float64        // items below this are proposed, not written
-	Outbox        Outbox
+	Loc           *time.Location   // Australia/Sydney in production
+	MinConfidence float64          // items below this are proposed, not written
+	ProposalsPath string           // append-only JSONL file for proposed items
 	Now           func() time.Time // nil => time.Now
 	Logger        *slog.Logger
 }
@@ -79,7 +73,7 @@ type Pipeline struct {
 	store         *state.Store
 	loc           *time.Location
 	minConfidence float64
-	outbox        Outbox
+	proposalsPath string
 	now           func() time.Time
 	log           *slog.Logger
 }
@@ -108,7 +102,7 @@ func New(opts Options) *Pipeline {
 		store:         opts.Store,
 		loc:           loc,
 		minConfidence: opts.MinConfidence,
-		outbox:        opts.Outbox,
+		proposalsPath: opts.ProposalsPath,
 		now:           now,
 		log:           logger,
 	}
@@ -139,7 +133,16 @@ func (p *Pipeline) HandleFile(ctx context.Context, fileID, filePath string) erro
 		return fmt.Errorf("pipeline: fetch transcript for %q: %w", fileID, err)
 	}
 
-	run := &fileRun{fileID: fileID}
+	run := &fileRun{fileID: fileID, filePath: opcNotebookPath(filePath)}
+	if len(pages) > 0 {
+		if err := p.loadTaskState(ctx, run); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			p.log.Warn("could not list OPC tasks; new tasks will be ungrouped",
+				"file_id", fileID, "error", err)
+		}
+	}
 	for _, page := range pages {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -150,11 +153,11 @@ func (p *Pipeline) HandleFile(ctx context.Context, fileID, filePath string) erro
 		return err
 	}
 
-	if err := p.flushOutbox(ctx, fileID, filePath, run); err != nil {
+	if err := p.flushProposals(ctx, fileID, run); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		p.log.Warn("outbox update failed", "file_id", fileID, "error", err)
+		p.log.Warn("proposal file append failed", "file_id", fileID, "error", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -164,28 +167,31 @@ func (p *Pipeline) HandleFile(ctx context.Context, fileID, filePath string) erro
 
 // fileRun carries state shared by every page of one HandleFile call.
 type fileRun struct {
-	fileID string
+	fileID   string
+	filePath string // OPC notebook path, such as /NOTE/DAILY.note
 
 	tasks       []opc.Task
+	taskGroups  []opc.TaskGroup
 	tasksLoaded bool
 	tasksErr    error
 
 	external  int
-	capHit    bool
+	capLogged bool
 	proposals []proposal
 }
 
 // pageRun collects the rows and writes produced while processing one page.
 type pageRun struct {
-	fileID  string
-	pageID  string
-	page    int
-	rows    []state.Item
-	maps    []state.EventMap
-	actions []action
-	seen    map[string]bool
-	success bool
-	text    string // the page text the model read, stored with the page hash
+	fileID   string
+	pageID   string
+	pageGUID string // transcript Page ID, empty when the transcript has none
+	page     int
+	rows     []state.Item
+	maps     []state.EventMap
+	actions  []action
+	seen     map[string]bool
+	success  bool
+	text     string // the page text the model read, stored with the page hash
 }
 
 type action struct {
@@ -248,6 +254,8 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 		Today:    today,
 		Loc:      p.loc,
 		Existing: existingItems(summaries),
+		Notebook: notebookName(run.filePath),
+		Groups:   taskGroupTitles(run.taskGroups),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -270,11 +278,12 @@ func (p *Pipeline) handlePage(ctx context.Context, page opc.Page, run *fileRun) 
 	}
 
 	pr := &pageRun{
-		fileID: run.fileID,
-		pageID: pageID,
-		page:   page.Index + 1,
-		text:   page.Text,
-		seen:   map[string]bool{},
+		fileID:   run.fileID,
+		pageID:   pageID,
+		pageGUID: strings.TrimSpace(page.ID),
+		page:     page.Index + 1,
+		text:     page.Text,
+		seen:     map[string]bool{},
 	}
 	failed := false
 	for _, item := range result.Items {
@@ -335,7 +344,7 @@ func (p *Pipeline) handleItem(
 	case reason != "":
 		row := p.itemRow(item, id, pr, state.ItemStatusProposed, payload, stored)
 		pr.rows = append(pr.rows, row)
-		prop := newProposal(item, id, pr.page, payloadHash)
+		prop := newProposal(item, id, pr.page, pr.pageGUID, payloadHash)
 		prop.HeldBack = reason
 		run.proposals = append(run.proposals, prop)
 		p.logItem(run, pr, item, "proposed", reason)
@@ -396,8 +405,8 @@ func (p *Pipeline) proposalReason(item infer.Item, run *fileRun) string {
 	case item.Kind == state.ItemKindEvent && p.calendar == nil:
 		return "calendar is not configured"
 	case run.external >= maxExternalWrites:
-		if !run.capHit {
-			run.capHit = true
+		if !run.capLogged {
+			run.capLogged = true
 			p.log.Error("external write limit reached; remaining items are proposed",
 				"file_id", run.fileID, "limit", maxExternalWrites)
 		}
@@ -455,6 +464,29 @@ func (p *Pipeline) handleTask(
 			update.DueTime = &value
 			changed = true
 		}
+		// Backfill link fields an older bridge task is missing. OPC merges
+		// linked_* updates into the existing link, so fields that are already
+		// present are left untouched.
+		if task.LinkFileID == "" && run.fileID != "" {
+			value := run.fileID
+			update.LinkedFileID = &value
+			changed = true
+		}
+		if task.LinkFilePath == "" && run.filePath != "" {
+			value := run.filePath
+			update.LinkedFilePath = &value
+			changed = true
+		}
+		if task.LinkPageID == "" && pr.pageGUID != "" {
+			value := pr.pageGUID
+			update.LinkedPageID = &value
+			changed = true
+		}
+		if task.LinkPage == 0 && pr.page > 0 {
+			value := pr.page
+			update.LinkedPageNumber = &value
+			changed = true
+		}
 		if !changed {
 			return row, nil
 		}
@@ -469,12 +501,15 @@ func (p *Pipeline) handleTask(
 	}
 
 	created, err := p.opc.CreateTask(ctx, opc.NewTask{
-		Title:        item.Text,
-		Detail:       detail,
-		Reason:       "supernote-bridge",
-		DueTime:      due,
-		LinkedFileID: run.fileID,
-		LinkedPage:   pr.page,
+		Title:          item.Text,
+		Detail:         detail,
+		GroupID:        taskGroupID(item.Group, run.taskGroups),
+		Reason:         "supernote-bridge",
+		DueTime:        due,
+		LinkedFileID:   run.fileID,
+		LinkedFilePath: run.filePath,
+		LinkedPageID:   pr.pageGUID,
+		LinkedPage:     pr.page,
 	})
 	if err != nil {
 		return state.Item{}, fmt.Errorf("create OPC task for item %q: %w", id, err)
@@ -559,13 +594,20 @@ func (p *Pipeline) handleEvent(
 	return row, false, nil
 }
 
-func (p *Pipeline) lookupTask(ctx context.Context, id string, run *fileRun) (opc.Task, bool, error) {
+// loadTaskState fetches every OPC task and task group once per notebook run.
+// It is called before extraction so the model can see the group titles, and
+// reused for task lookups so a run never calls list_tasks per item.
+func (p *Pipeline) loadTaskState(ctx context.Context, run *fileRun) error {
 	if !run.tasksLoaded {
-		run.tasks, run.tasksErr = p.opc.ListTasks(ctx, true)
+		run.tasks, run.taskGroups, run.tasksErr = p.opc.ListTasks(ctx, true)
 		run.tasksLoaded = true
 	}
-	if run.tasksErr != nil {
-		return opc.Task{}, false, fmt.Errorf("list OPC tasks: %w", run.tasksErr)
+	return run.tasksErr
+}
+
+func (p *Pipeline) lookupTask(ctx context.Context, id string, run *fileRun) (opc.Task, bool, error) {
+	if err := p.loadTaskState(ctx, run); err != nil {
+		return opc.Task{}, false, fmt.Errorf("list OPC tasks: %w", err)
 	}
 	for _, task := range run.tasks {
 		if task.ID == id {
@@ -665,6 +707,51 @@ func existingItems(summaries []state.ItemSummary) []infer.Existing {
 	return existing
 }
 
+// opcNotebookPath returns the notebook path in the form OPC's list_files
+// reports it: relative to OPC storage, with one leading slash. OPC stores a
+// linked_file_path verbatim; the device's own /storage/emulated/0 prefix is not
+// OPC's path namespace.
+func opcNotebookPath(filePath string) string {
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" || strings.HasPrefix(filePath, "/") {
+		return filePath
+	}
+	return "/" + filePath
+}
+
+func notebookName(filePath string) string {
+	name := path.Base(strings.TrimSpace(filePath))
+	if name == "" || name == "." || name == "/" {
+		return "unknown notebook"
+	}
+	return name
+}
+
+func taskGroupTitles(groups []opc.TaskGroup) []string {
+	titles := make([]string, 0, len(groups))
+	for _, group := range groups {
+		if title := strings.TrimSpace(group.Title); title != "" {
+			titles = append(titles, title)
+		}
+	}
+	return titles
+}
+
+// taskGroupID maps a model-chosen group title to OPC's group ID. An unknown or
+// empty title leaves the task ungrouped.
+func taskGroupID(title string, groups []opc.TaskGroup) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ""
+	}
+	for _, group := range groups {
+		if strings.EqualFold(strings.TrimSpace(group.Title), title) {
+			return group.ID
+		}
+	}
+	return ""
+}
+
 // itemIdentity reuses the item an extraction matched, or derives a stable ID
 // from the page and normalised quote. A model that does not set Matches still
 // upserts the same row for an unchanged quote.
@@ -729,7 +816,7 @@ func itemDetail(item infer.Item) string {
 }
 
 // payloadItem is the JSON stored in state.Item.Payload. It is also the basis
-// of the outbox's unchanged-content check.
+// of the proposal file's unchanged-content check.
 type payloadItem struct {
 	Kind       string     `json:"kind"`
 	Text       string     `json:"text"`
@@ -767,7 +854,7 @@ func itemPayload(item infer.Item, today time.Time) (payload, hash string, err er
 		return "", "", err
 	}
 
-	// The outbox fingerprint describes the proposal a person sees, not the
+	// The proposal fingerprint describes the proposal a person sees, not the
 	// model's identity hint or the date it was read, so a re-extraction that now
 	// matches the stored item does not show the same proposal again.
 	fingerprint := stored

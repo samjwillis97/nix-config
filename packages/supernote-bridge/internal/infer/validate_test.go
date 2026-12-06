@@ -369,6 +369,45 @@ func TestExtractValidation(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "task group title is trimmed",
+			reply: itemsReply(map[string]any{
+				"kind": "task", "text": "Renew passport", "quote": "Renew passport",
+				"confidence": 0.9, "group": " Work ",
+			}),
+			wantItems: 1,
+			check: func(t *testing.T, result Result) {
+				if got := result.Items[0].Group; got != "Work" {
+					t.Errorf("group = %q, want Work", got)
+				}
+			},
+		},
+		{
+			name: "null task group is ungrouped",
+			reply: itemsReply(map[string]any{
+				"kind": "task", "text": "Renew passport", "quote": "Renew passport",
+				"confidence": 0.9, "group": nil,
+			}),
+			wantItems: 1,
+			check: func(t *testing.T, result Result) {
+				if got := result.Items[0].Group; got != "" {
+					t.Errorf("group = %q, want empty", got)
+				}
+			},
+		},
+		{
+			name: "event group is ignored",
+			reply: itemsReply(map[string]any{
+				"kind": "event", "text": "Call vet", "quote": "Call vet about Charlie Thursday 2pm",
+				"confidence": 0.9, "start": "2026-12-10T14:00", "group": "Work",
+			}),
+			wantItems: 1,
+			check: func(t *testing.T, result Result) {
+				if got := result.Items[0].Group; got != "" {
+					t.Errorf("group = %q, want empty for an event", got)
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

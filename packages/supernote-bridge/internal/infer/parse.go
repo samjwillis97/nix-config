@@ -18,6 +18,7 @@ type rawItem struct {
 	Confidence flexFloat `json:"confidence"`
 	Reason     *string   `json:"reason"`
 	Matches    *string   `json:"matches"`
+	Group      *string   `json:"group"`
 	Due        *string   `json:"due"`
 	Start      *string   `json:"start"`
 	End        *string   `json:"end"`

@@ -6,7 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"path"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ type fakeOPC struct {
 	transcriptErr error
 
 	tasks     []opc.Task
+	groups    []opc.TaskGroup
 	nextTask  int
 	created   []opc.NewTask
 	updates   []opc.TaskUpdate
@@ -31,33 +33,10 @@ type fakeOPC struct {
 	createErr error
 	updateErr error
 	listErr   error
-
-	files     map[string]opc.Note
-	nextFile  int
-	findCalls int
-	uploads   []fakeUpload
-	appends   []fakeAppend
-	uploadErr error
-	appendErr error
-	findErr   error
-}
-
-type fakeUpload struct {
-	Dir      string
-	FileName string
-	Title    string
-	Markdown string
-	Reason   string
-}
-
-type fakeAppend struct {
-	FileID   string
-	Markdown string
-	Reason   string
 }
 
 func newFakeOPC() *fakeOPC {
-	return &fakeOPC{files: map[string]opc.Note{}}
+	return &fakeOPC{}
 }
 
 func (f *fakeOPC) GetNotebookTranscript(ctx context.Context, fileID string) ([]opc.Page, error) {
@@ -81,13 +60,16 @@ func (f *fakeOPC) CreateTask(_ context.Context, task opc.NewTask) (opc.Task, err
 	f.created = append(f.created, task)
 	f.nextTask++
 	created := opc.Task{
-		ID:         fmt.Sprintf("task-%d", f.nextTask),
-		Title:      task.Title,
-		Detail:     task.Detail,
-		Status:     "needsAction",
-		DueTime:    task.DueTime,
-		LinkFileID: task.LinkedFileID,
-		LinkPage:   task.LinkedPage,
+		ID:           fmt.Sprintf("task-%d", f.nextTask),
+		GroupID:      task.GroupID,
+		Title:        task.Title,
+		Detail:       task.Detail,
+		Status:       "needsAction",
+		DueTime:      task.DueTime,
+		LinkFileID:   task.LinkedFileID,
+		LinkFilePath: task.LinkedFilePath,
+		LinkPageID:   task.LinkedPageID,
+		LinkPage:     task.LinkedPage,
 	}
 	f.tasks = append(f.tasks, created)
 	return created, nil
@@ -116,17 +98,29 @@ func (f *fakeOPC) UpdateTask(_ context.Context, update opc.TaskUpdate) error {
 		if update.DueTime != nil {
 			f.tasks[i].DueTime = *update.DueTime
 		}
+		if update.LinkedFileID != nil {
+			f.tasks[i].LinkFileID = *update.LinkedFileID
+		}
+		if update.LinkedFilePath != nil {
+			f.tasks[i].LinkFilePath = *update.LinkedFilePath
+		}
+		if update.LinkedPageID != nil {
+			f.tasks[i].LinkPageID = *update.LinkedPageID
+		}
+		if update.LinkedPageNumber != nil {
+			f.tasks[i].LinkPage = *update.LinkedPageNumber
+		}
 		return nil
 	}
 	return fmt.Errorf("fake OPC: task %q not found", update.ID)
 }
 
-func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Task, error) {
+func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCalls++
 	if f.listErr != nil {
-		return nil, f.listErr
+		return nil, nil, f.listErr
 	}
 	var tasks []opc.Task
 	for _, task := range f.tasks {
@@ -134,56 +128,25 @@ func (f *fakeOPC) ListTasks(_ context.Context, includeCompleted bool) ([]opc.Tas
 			tasks = append(tasks, task)
 		}
 	}
-	return tasks, nil
-}
-
-func (f *fakeOPC) FindFile(_ context.Context, filePath string) (opc.Note, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.findCalls++
-	if f.findErr != nil {
-		return opc.Note{}, f.findErr
-	}
-	note, ok := f.files[filePath]
-	if !ok {
-		return opc.Note{}, fmt.Errorf("%w: %s", opc.ErrNotFound, filePath)
-	}
-	return note, nil
-}
-
-func (f *fakeOPC) UploadNote(_ context.Context, dir, fileName, title, markdown, reason string) (opc.Note, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.uploadErr != nil {
-		return opc.Note{}, f.uploadErr
-	}
-	f.uploads = append(f.uploads, fakeUpload{
-		Dir: dir, FileName: fileName, Title: title, Markdown: markdown, Reason: reason,
-	})
-	fullPath := path.Join(dir, fileName)
-	if _, ok := f.files[fullPath]; ok {
-		return opc.Note{}, fmt.Errorf("%w: %s", opc.ErrAlreadyExists, fullPath)
-	}
-	f.nextFile++
-	note := opc.Note{FileID: fmt.Sprintf("file-%d", f.nextFile), Path: fullPath}
-	f.files[fullPath] = note
-	return note, nil
-}
-
-func (f *fakeOPC) AppendPages(_ context.Context, fileID, markdown, reason string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.appendErr != nil {
-		return f.appendErr
-	}
-	f.appends = append(f.appends, fakeAppend{FileID: fileID, Markdown: markdown, Reason: reason})
-	return nil
+	return tasks, append([]opc.TaskGroup(nil), f.groups...), nil
 }
 
 func (f *fakeOPC) setPages(pages []opc.Page) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pages = append([]opc.Page(nil), pages...)
+}
+
+func (f *fakeOPC) setGroups(groups []opc.TaskGroup) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.groups = append([]opc.TaskGroup(nil), groups...)
+}
+
+func (f *fakeOPC) listCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listCalls
 }
 
 func (f *fakeOPC) completeTask(id string) {
@@ -194,6 +157,18 @@ func (f *fakeOPC) completeTask(id string) {
 			f.tasks[i].Status = "completed"
 		}
 	}
+}
+
+func (f *fakeOPC) mutateTask(id string, mutate func(*opc.Task)) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.tasks {
+		if f.tasks[i].ID == id {
+			mutate(&f.tasks[i])
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeOPC) taskByID(id string) (opc.Task, bool) {
@@ -217,19 +192,6 @@ func (f *fakeOPC) taskUpdates() []opc.TaskUpdate {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]opc.TaskUpdate(nil), f.updates...)
-}
-
-func (f *fakeOPC) outboxText() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var b strings.Builder
-	for _, upload := range f.uploads {
-		b.WriteString(upload.Markdown)
-	}
-	for _, append := range f.appends {
-		b.WriteString(append.Markdown)
-	}
-	return b.String()
 }
 
 type fakeCompleter struct {
@@ -339,13 +301,14 @@ func (b *safeBuffer) errorCount() int {
 }
 
 type fixture struct {
-	opc   *fakeOPC
-	cal   *fakeCalendar
-	llm   *fakeCompleter
-	store *state.Store
-	logs  *safeBuffer
-	loc   *time.Location
-	now   time.Time
+	opc           *fakeOPC
+	cal           *fakeCalendar
+	llm           *fakeCompleter
+	store         *state.Store
+	logs          *safeBuffer
+	loc           *time.Location
+	now           time.Time
+	proposalsPath string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -360,13 +323,14 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("load Sydney location: %v", err)
 	}
 	return &fixture{
-		opc:   newFakeOPC(),
-		cal:   newFakeCalendar(),
-		llm:   &fakeCompleter{},
-		store: store,
-		logs:  &safeBuffer{},
-		loc:   loc,
-		now:   time.Date(2026, time.December, 5, 10, 0, 0, 0, loc),
+		opc:           newFakeOPC(),
+		cal:           newFakeCalendar(),
+		llm:           &fakeCompleter{},
+		store:         store,
+		logs:          &safeBuffer{},
+		loc:           loc,
+		now:           time.Date(2026, time.December, 5, 10, 0, 0, 0, loc),
+		proposalsPath: filepath.Join(t.TempDir(), "proposals.jsonl"),
 	}
 }
 
@@ -382,7 +346,7 @@ func (f *fixture) pipeline(t *testing.T, mutate func(*Options)) *Pipeline {
 		Store:         f.store,
 		Loc:           f.loc,
 		MinConfidence: 0.7,
-		Outbox:        Outbox{Dir: "/NOTE", FileName: "Supernote Bridge.note"},
+		ProposalsPath: f.proposalsPath,
 		Now:           func() time.Time { return f.now },
 		Logger:        slog.New(slog.NewTextHandler(f.logs, nil)),
 	}
@@ -434,6 +398,29 @@ func (f *fixture) actions(t *testing.T, kind string) []state.Action {
 		}
 	}
 	return matching
+}
+
+func (f *fixture) proposals(t *testing.T) []proposalRecord {
+	t.Helper()
+	data, err := os.ReadFile(f.proposalsPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read proposals file: %v", err)
+	}
+	var records []proposalRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var record proposalRecord
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode proposal line %q: %v", line, err)
+		}
+		records = append(records, record)
+	}
+	return records
 }
 
 func taskItem(text, quote string, confidence float64, extra map[string]any) map[string]any {

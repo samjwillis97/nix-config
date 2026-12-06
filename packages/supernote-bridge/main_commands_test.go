@@ -36,8 +36,8 @@ type fakeOPC struct {
 	err   error
 }
 
-func (f *fakeOPC) ListTasks(context.Context, bool) ([]opc.Task, error) {
-	return f.tasks, f.err
+func (f *fakeOPC) ListTasks(context.Context, bool) ([]opc.Task, []opc.TaskGroup, error) {
+	return f.tasks, nil, f.err
 }
 
 type fakeLLM struct {
@@ -325,16 +325,18 @@ func TestRunUnknownCommand(t *testing.T) {
 }
 
 type fakeNotebooks struct {
-	ids   map[string]string
-	calls []string
+	files     map[string][]opc.Note
+	listCalls []string
+	calls     []string
 }
 
-func (f *fakeNotebooks) FindNotebook(_ context.Context, name string) (opc.Note, error) {
-	id, ok := f.ids[name]
+func (f *fakeNotebooks) ListFiles(_ context.Context, path string, recursive bool) ([]opc.Note, error) {
+	f.listCalls = append(f.listCalls, fmt.Sprintf("%s/%t", path, recursive))
+	notes, ok := f.files[path]
 	if !ok {
-		return opc.Note{}, fmt.Errorf("%w: %s", opc.ErrNotFound, name)
+		return nil, fmt.Errorf("%w: %s", opc.ErrNotFound, path)
 	}
-	return opc.Note{FileID: id, Path: name}, nil
+	return notes, nil
 }
 
 func (f *fakeNotebooks) Baseline(_ context.Context, fileID string, keepLast int) (pipeline.BaselineResult, error) {
@@ -342,22 +344,61 @@ func (f *fakeNotebooks) Baseline(_ context.Context, fileID string, keepLast int)
 	return pipeline.BaselineResult{Marked: 3, Kept: keepLast}, nil
 }
 
-func TestBaselineNotebooksUsesEachNotebookAndKeepLast(t *testing.T) {
-	f := &fakeNotebooks{ids: map[string]string{"DAILY.note": "11", "WORK.note": "22"}}
+func TestBaselineNotebooksEnumeratesWatchedFoldersAndFilters(t *testing.T) {
+	f := &fakeNotebooks{files: map[string][]opc.Note{
+		"/NOTE": {
+			{FileID: "11", Path: "/NOTE/Note/DAILY.note"},
+			{FileID: "22", Path: "/NOTE/Note/Projects/WORK.note"},
+			{FileID: "33", Path: "/NOTE/Note/Archive/OLD.note"},
+			{FileID: "44", Path: "/NOTE/Note/README.pdf"},
+			{FileID: "55", Path: "/NOTE/Supernote Bridge.note"},
+			{FileID: "11", Path: "/NOTE/Note/DAILY.note"},
+		},
+		"/NOTE/Note/Projects": {
+			{FileID: "22", Path: "/NOTE/Note/Projects/WORK.note"},
+		},
+	}}
 	var out bytes.Buffer
-	if err := baselineNotebooks(context.Background(), []string{"DAILY.note", "WORK.note"}, 2, f, f, &out); err != nil {
+	err := baselineNotebooks(
+		context.Background(),
+		[]string{"/NOTE", "/NOTE/Note/Projects"},
+		[]string{"/NOTE/Note/Archive"},
+		0,
+		f, f, &out,
+	)
+	if err != nil {
 		t.Fatalf("baselineNotebooks: %v", err)
 	}
-	if strings.Join(f.calls, ",") != "11/2,22/2" {
-		t.Errorf("calls = %v, want one per notebook with keep-last 2", f.calls)
+	if got := strings.Join(f.listCalls, ","); got != "/NOTE/true,/NOTE/Note/Projects/true" {
+		t.Errorf("ListFiles calls = %v, want every prefix recursively", f.listCalls)
 	}
-	if !strings.Contains(out.String(), "DAILY.note: marked 3 page(s)") {
-		t.Errorf("output = %q", out.String())
+	if got := strings.Join(f.calls, ","); got != "11/0,22/0" {
+		t.Errorf("baseline calls = %v, want each filtered notebook once with keep-last 0", f.calls)
 	}
+	text := out.String()
+	for _, want := range []string{
+		"/NOTE/Note/DAILY.note: marked 3 page(s)",
+		"/NOTE/Note/Projects/WORK.note: marked 3 page(s)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output is missing %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"Archive", "README", "Supernote Bridge"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("output includes filtered notebook %q:\n%s", unwanted, text)
+		}
+	}
+}
 
-	err := baselineNotebooks(context.Background(), []string{"MISSING.note"}, 1, f, f, &out)
+func TestBaselineNotebooksMissingFolderIsAnError(t *testing.T) {
+	f := &fakeNotebooks{}
+	err := baselineNotebooks(context.Background(), []string{"/MISSING"}, nil, 1, f, f, io.Discard)
 	if !errors.Is(err, opc.ErrNotFound) {
-		t.Errorf("missing notebook error = %v, want ErrNotFound", err)
+		t.Errorf("missing folder error = %v, want ErrNotFound", err)
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("baseline calls = %v, want none", f.calls)
 	}
 }
 

@@ -46,7 +46,7 @@ const (
 
 // OPC is the part of the OPC client the sync uses.
 type OPC interface {
-	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, error)
+	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error)
 	UpdateTask(ctx context.Context, u opc.TaskUpdate) error
 	// NotebookNames maps notebook file IDs to file names, for the page line in a
 	// reminder.
@@ -147,7 +147,7 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 		return result, errors.New("tasksync: state store is nil")
 	}
 
-	tasks, err := s.opc.ListTasks(ctx, true)
+	tasks, _, err := s.opc.ListTasks(ctx, true)
 	if err != nil {
 		return result, fmt.Errorf("tasksync: list OPC tasks: %w", err)
 	}

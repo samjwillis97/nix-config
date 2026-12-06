@@ -35,7 +35,7 @@ var doctorSchema = json.RawMessage(`{
 }`)
 
 type taskLister interface {
-	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, error)
+	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error)
 }
 
 type collectionEnsurer interface {
@@ -137,7 +137,7 @@ func runDoctorChecks(ctx context.Context, cfg config.Config, deps doctorDeps, ou
 		if deps.OPC == nil {
 			return "", errors.New("OPC client is not configured")
 		}
-		tasks, err := deps.OPC.ListTasks(ctx, false)
+		tasks, _, err := deps.OPC.ListTasks(ctx, false)
 		if err != nil {
 			return "", err
 		}
@@ -401,7 +401,8 @@ Commands:
   serve   Run the webhook server and worker (default)
   init    Create the Fastmail calendar and task list when missing
   doctor  Run live OPC, CalDAV, calendar, task list, and LLM checks
-  baseline  Mark existing notebook pages as handled so only new edits are processed
+  baseline  Mark existing pages in watched folders as handled so only new edits are processed
+  eval    Score a labelled extraction case file against a live LLM endpoint
 
 Run "supernote-bridge <command> --help" for command details.
 `)
@@ -432,12 +433,32 @@ any step fails. Reads the same environment as the systemd unit.
 	case "baseline":
 		fmt.Fprint(out, `Usage: supernote-bridge baseline [--keep-last N]
 
-Record the current text of every page in the allowlisted notebooks as already
-handled, without calling the model or writing to OPC or Fastmail, so only pages
-written or edited afterwards become tasks and events. Pages that already have a
-stored hash are left alone. The newest N non-blank pages of each notebook
-(default 1) are not marked, so they are processed on the notebook's next
-change. Reads the same environment as the systemd unit.
+Record the current text of every page in every .note notebook under the watched
+folders as already handled, without calling the model or writing to OPC or
+Fastmail, so only pages written or edited afterwards become tasks and events.
+The old outbox notebook is always skipped, as are folders and files excluded by
+SUPERNOTE_BRIDGE_EXCLUDE_PATHS. Pages that already have a stored hash are left
+alone. The newest N non-blank pages of each notebook (default 1) are not marked,
+so they are processed on the notebook's next change; --keep-last 0 marks every
+page. Reads the same environment as the systemd unit.
+`)
+	case "eval":
+		fmt.Fprint(out, `Usage: supernote-bridge eval --cases FILE [options]
+
+Run the real extraction prompt over a labelled private case file and print
+per-case pass/fail, false positives, false negatives, and confidence. The case
+file supplies page text, a date, expected task/event quotes, and optional
+labelled-No patterns. This command makes network calls to the configured
+OpenAI-compatible endpoint.
+
+Options:
+  --base-url URL             OpenAI-compatible base URL (default SUPERNOTE_BRIDGE_LLM_BASE_URL)
+  --model NAME               model name (default SUPERNOTE_BRIDGE_LLM_MODEL)
+  --api-key-file FILE        API key file (default SUPERNOTE_BRIDGE_LLM_API_KEY_FILE)
+  --api-key-env NAME         API key environment variable when no file is set
+                             (default SUPERNOTE_BRIDGE_LLM_API_KEY)
+  --structured-output MODE   none, json_object, or json_schema (default none)
+  --timezone TZ              relative-date timezone (default SUPERNOTE_BRIDGE_TIMEZONE or Australia/Sydney)
 `)
 	default:
 		printUsage(out)

@@ -88,12 +88,14 @@ func mustExtract(t *testing.T, fake *fakeCompleter, req Request) Result {
 }
 
 func TestExtractPrompt(t *testing.T) {
-	pageText := "- how can we be more confident things\n  are correct?\n- buy wet dry vac air filter"
+	pageText := "- how should the team document this?\n  we could discuss later\n- buy bird seed"
 	req := testRequest(t, pageText)
 	req.Existing = []Existing{
 		{ID: "task-1", Kind: "task", Text: "buy filter"},
 		{ID: "event-2", Kind: "event", Text: "call vet"},
 	}
+	req.Notebook = "DAILY.note"
+	req.Groups = []string{"Work", "Server", "Personal"}
 	fake := &fakeCompleter{replies: []string{`{"items":[]}`}}
 
 	result := mustExtract(t, fake, req)
@@ -105,7 +107,15 @@ func TestExtractPrompt(t *testing.T) {
 	}
 
 	user := fake.users[0]
-	for _, want := range []string{"Sunday 2026-12-06", "Australia/Sydney", "task-1", "event-2", pageText} {
+	for _, want := range []string{
+		"Sunday 2026-12-06",
+		"Australia/Sydney",
+		"Notebook: DAILY.note",
+		"Available task groups: Work, Server, Personal",
+		"task-1",
+		"event-2",
+		pageText,
+	} {
 		if !strings.Contains(user, want) {
 			t.Errorf("user prompt does not contain %q:\n%s", want, user)
 		}
@@ -116,11 +126,23 @@ func TestExtractPrompt(t *testing.T) {
 		"intends to do or attend",
 		"Questions to ask someone",
 		"ideas, notes and reflections",
+		"Read the whole page before deciding",
+		"running work log",
+		"ideas, brainstorm, or next-ideas heading",
+		"question addressed to a named person",
+		"Question for <name>",
+		"The page date is not an event date",
+		"Do not lower confidence solely because an item is terse",
 		"exact source line",
 		"next occurrence",
 		"24-hour local time",
 		"Omit",
-		"low when you are unsure",
+		"genuinely uncertain",
+		"0.85 to 0.95",
+		"Low confidence does not turn a non-item into an item",
+		"group is a task group title",
+		"mixes work and personal notes",
+		"Events use null",
 		`{"items": []}`,
 		"Never invent items",
 		"only JSON matching",
@@ -135,6 +157,77 @@ func TestExtractPrompt(t *testing.T) {
 	}
 	if !json.Valid(fake.schemas[0]) {
 		t.Errorf("schema is not valid JSON: %s", fake.schemas[0])
+	}
+}
+
+func TestExtractPromptCarriesSyntheticPageContext(t *testing.T) {
+	pageText := `The printer queue fix is in progress.
+- needs testing after deploy
+NEXT IDEAS
+- auto-tag notes
+- link exports
+buy bird seed
+Dentist with Alex Tuesday 4pm
+Question for Alex: why this design?`
+	req := testRequest(t, pageText)
+	req.Notebook = "DAILY.note"
+	req.Groups = []string{"Work", "Personal"}
+	fake := &fakeCompleter{replies: []string{`{"items":[]}`}}
+
+	mustExtract(t, fake, req)
+	user := fake.users[0]
+	for _, want := range []string{
+		"Notebook: DAILY.note",
+		"Available task groups: Work, Personal",
+		"needs testing after deploy",
+		"NEXT IDEAS",
+		"buy bird seed",
+		"Dentist with Alex Tuesday 4pm",
+		"Question for Alex: why this design?",
+	} {
+		if !strings.Contains(user, want) {
+			t.Errorf("user prompt does not contain %q:\n%s", want, user)
+		}
+	}
+}
+
+func TestSchemaRequiresNullableGroup(t *testing.T) {
+	var schema struct {
+		Properties struct {
+			Items struct {
+				Items struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+					Required   []string                   `json:"required"`
+				} `json:"items"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(Schema(), &schema); err != nil {
+		t.Fatalf("unmarshal schema: %v", err)
+	}
+	raw, ok := schema.Properties.Items.Items.Properties["group"]
+	if !ok {
+		t.Fatal("schema has no group property")
+	}
+	var property struct {
+		Type []string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &property); err != nil {
+		t.Fatalf("unmarshal group property: %v", err)
+	}
+	types := strings.Join(property.Type, ",")
+	if !strings.Contains(types, "string") || !strings.Contains(types, "null") {
+		t.Errorf("group type = %v, want nullable string", property.Type)
+	}
+	required := false
+	for _, name := range schema.Properties.Items.Items.Required {
+		if name == "group" {
+			required = true
+			break
+		}
+	}
+	if !required {
+		t.Error("group is not a required schema property")
 	}
 }
 

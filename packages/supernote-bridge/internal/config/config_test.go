@@ -55,8 +55,15 @@ func TestLoadDefaultsAndTrimsSecrets(t *testing.T) {
 	if string(cfg.WebhookSecret) != "webhook-secret" {
 		t.Errorf("WebhookSecret = %q, want trimmed webhook-secret", cfg.WebhookSecret)
 	}
-	if !slices.Equal(cfg.Notebooks, []string{"DAILY.note"}) {
-		t.Errorf("Notebooks = %v, want [DAILY.note]", cfg.Notebooks)
+	if !slices.Equal(cfg.WatchPrefixes, []string{"/NOTE"}) {
+		t.Errorf("WatchPrefixes = %v, want [/NOTE]", cfg.WatchPrefixes)
+	}
+	if len(cfg.ExcludePaths) != 0 {
+		t.Errorf("ExcludePaths = %v, want none", cfg.ExcludePaths)
+	}
+	wantProposalsPath := filepath.Join(cfg.StateDir, "proposals.jsonl")
+	if cfg.ProposalsPath != wantProposalsPath {
+		t.Errorf("ProposalsPath = %q, want %q", cfg.ProposalsPath, wantProposalsPath)
 	}
 	if cfg.ReconcileInterval != 0 {
 		t.Errorf("ReconcileInterval = %v, want off by default", cfg.ReconcileInterval)
@@ -90,9 +97,6 @@ func TestLoadDefaultsAndTrimsSecrets(t *testing.T) {
 	}
 	if cfg.TaskSyncInterval != 2*time.Minute {
 		t.Errorf("TaskSyncInterval = %v, want 2m", cfg.TaskSyncInterval)
-	}
-	if cfg.OutboxDir != "/NOTE" || cfg.OutboxFileName != "Supernote Bridge.note" {
-		t.Errorf("Outbox = %q/%q, want /NOTE/Supernote Bridge.note", cfg.OutboxDir, cfg.OutboxFileName)
 	}
 }
 
@@ -129,7 +133,8 @@ func TestLoadOptionalValues(t *testing.T) {
 	if err := os.WriteFile(caldavPasswordPath, []byte("\tcaldav-password \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env[EnvNotebooks] = " DAILY.note , Journal.note,, "
+	env[EnvWatchPrefixes] = " /NOTE/Note/ , /WORK ,, "
+	env[EnvExcludePaths] = " /NOTE/Note/Archive/ , /NOTE/Note/OLD.note "
 	env[EnvReconcileInterval] = "90s"
 	env[EnvLLMBaseURL] = "http://127.0.0.1:11434/v1"
 	env[EnvLLMModel] = "local-model"
@@ -143,15 +148,17 @@ func TestLoadOptionalValues(t *testing.T) {
 	env[EnvTimezone] = "Europe/London"
 	env[EnvMinConfidence] = "0.9"
 	env[EnvTaskSyncInterval] = "15m"
-	env[EnvOutbox] = "/Notes/Outbox.note"
 
 	cfg, err := loadEnv(env)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 
-	if !slices.Equal(cfg.Notebooks, []string{"DAILY.note", "Journal.note"}) {
-		t.Errorf("Notebooks = %v, want [DAILY.note Journal.note]", cfg.Notebooks)
+	if !slices.Equal(cfg.WatchPrefixes, []string{"/NOTE/Note", "/WORK"}) {
+		t.Errorf("WatchPrefixes = %v, want [/NOTE/Note /WORK]", cfg.WatchPrefixes)
+	}
+	if !slices.Equal(cfg.ExcludePaths, []string{"/NOTE/Note/Archive", "/NOTE/Note/OLD.note"}) {
+		t.Errorf("ExcludePaths = %v, want normalized paths", cfg.ExcludePaths)
 	}
 	if cfg.ReconcileInterval != 90*time.Second {
 		t.Errorf("ReconcileInterval = %v, want 90s", cfg.ReconcileInterval)
@@ -195,9 +202,6 @@ func TestLoadOptionalValues(t *testing.T) {
 	if cfg.TaskSyncInterval != 15*time.Minute {
 		t.Errorf("TaskSyncInterval = %v, want 15m", cfg.TaskSyncInterval)
 	}
-	if cfg.OutboxDir != "/Notes" || cfg.OutboxFileName != "Outbox.note" {
-		t.Errorf("Outbox = %q/%q, want /Notes/Outbox.note", cfg.OutboxDir, cfg.OutboxFileName)
-	}
 }
 
 func TestLoadRejectsInvalidValues(t *testing.T) {
@@ -210,7 +214,7 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{name: "removed dry run setting", key: EnvDryRun, value: "false"},
 		{name: "reconcile interval", key: EnvReconcileInterval, value: "soon"},
 		{name: "zero reconcile interval", key: EnvReconcileInterval, value: "0s"},
-		{name: "notebooks with no names", key: EnvNotebooks, value: " , , "},
+		{name: "watched folders with no paths", key: EnvWatchPrefixes, value: " , , "},
 		{name: "timezone", key: EnvTimezone, value: "Mars/Olympus_Mons"},
 		{name: "min confidence not a number", key: EnvMinConfidence, value: "high"},
 		{name: "min confidence zero", key: EnvMinConfidence, value: "0"},
@@ -218,8 +222,6 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{name: "min confidence NaN", key: EnvMinConfidence, value: "NaN"},
 		{name: "task sync interval", key: EnvTaskSyncInterval, value: "later"},
 		{name: "negative task sync interval", key: EnvTaskSyncInterval, value: "-2m"},
-		{name: "relative outbox", key: EnvOutbox, value: "NOTE/outbox.note"},
-		{name: "outbox without file", key: EnvOutbox, value: "/NOTE/"},
 	}
 
 	for _, tt := range tests {

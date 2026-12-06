@@ -50,6 +50,10 @@ const pageItemsSchema = `{
             "type": ["string", "null"],
             "description": "ID of an existing item this is a reworded or corrected version of, or null."
           },
+          "group": {
+            "type": ["string", "null"],
+            "description": "Task group title from the available groups in the user message, or null when unsure, for an event, or when ungrouped."
+          },
           "due": {
             "type": ["string", "null"],
             "description": "Task due date as YYYY-MM-DD, or YYYY-MM-DDTHH:MM when a time is stated; null when not stated."
@@ -71,7 +75,7 @@ const pageItemsSchema = `{
             "description": "Event location when stated on the page, otherwise null."
           }
         },
-        "required": ["kind", "text", "detail", "quote", "confidence", "reason", "matches", "due", "start", "end", "all_day", "location"],
+        "required": ["kind", "text", "detail", "quote", "confidence", "reason", "matches", "group", "due", "start", "end", "all_day", "location"],
         "additionalProperties": false
       }
     }
