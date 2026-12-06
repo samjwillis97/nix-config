@@ -231,7 +231,6 @@ pkgs.testers.runNixOSTest {
           SUPERNOTE_BRIDGE_OPC_MCP_URL = "http://127.0.0.1:18081/mcp";
           SUPERNOTE_BRIDGE_OPC_API_KEY_FILE = "%d/opc-api-key";
           SUPERNOTE_BRIDGE_WEBHOOK_SECRET_FILE = "%d/webhook-secret";
-          SUPERNOTE_BRIDGE_NOTEBOOKS = "DAILY.note";
         };
         serviceConfig = {
           ExecStart = "${bridge}/bin/supernote-bridge";

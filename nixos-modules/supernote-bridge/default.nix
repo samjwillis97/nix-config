@@ -13,7 +13,8 @@
 # cursor. For each completed notebook it runs page inference, writes extracted
 # tasks to OPC, writes extracted events to a Fastmail CalDAV calendar, and
 # optionally mirrors task completion with a Fastmail VTODO list. Items below the
-# confidence threshold are listed in an outbox notebook instead of being written.
+# confidence threshold are appended to proposals.jsonl in the state directory
+# instead of being written.
 #
 # The webhook crosses from the OPC container to the host. The container reaches
 # the host through Podman's bridge gateway (normally 10.88.0.1), so the server
@@ -53,8 +54,10 @@ in
     enable = lib.mkEnableOption ''
       the Supernote Open Private Cloud event bridge. It receives OPC's signed
       webhook, catches up the event log over OPC's MCP port from a saved
-      cursor, runs page inference, writes tasks to OPC and events to Fastmail,
-      and optionally syncs task completion with a Fastmail VTODO list
+      cursor, runs page inference over notebooks in the watched folders, writes
+      tasks to OPC and events to Fastmail, records proposals in
+      proposals.jsonl, and optionally syncs task completion with a Fastmail
+      VTODO list
     '';
 
     package = lib.mkOption {
@@ -101,10 +104,24 @@ in
       '';
     };
 
-    notebooks = lib.mkOption {
+    watchPrefixes = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ "DAILY.note" ];
-      description = "Notebook names the bridge tracks, joined with commas in SUPERNOTE_BRIDGE_NOTEBOOKS.";
+      default = [ "/NOTE" ];
+      description = ''
+        OPC folder prefixes whose .note notebooks the bridge processes at any
+        depth. Leading and trailing slashes are optional. The default watches
+        every notebook under /NOTE. The old Supernote Bridge.note outbox is
+        always skipped, wherever it is found.
+      '';
+    };
+
+    excludePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Exact notebook paths or folders under watched prefixes that the bridge
+        must not process. A folder excludes every notebook beneath it.
+      '';
     };
 
     reconcileInterval = lib.mkOption {
@@ -196,15 +213,6 @@ in
       '';
     };
 
-    outbox = lib.mkOption {
-      type = lib.types.str;
-      default = "/NOTE/Supernote Bridge.note";
-      description = ''
-        Absolute OPC path of the notebook that receives proposals for items below minConfidence.
-        The directory must already exist in OPC.
-      '';
-    };
-
     secrets = {
       opcApiKey = lib.mkOption {
         type = lib.types.str;
@@ -284,14 +292,14 @@ in
           SUPERNOTE_BRIDGE_OPC_MCP_URL = cfg.opcMcpUrl;
           SUPERNOTE_BRIDGE_OPC_API_KEY_FILE = "%d/opc-api-key";
           SUPERNOTE_BRIDGE_WEBHOOK_SECRET_FILE = "%d/webhook-secret";
-          SUPERNOTE_BRIDGE_NOTEBOOKS = lib.concatStringsSep "," cfg.notebooks;
+          SUPERNOTE_BRIDGE_WATCH_PREFIXES = lib.concatStringsSep "," cfg.watchPrefixes;
+          SUPERNOTE_BRIDGE_EXCLUDE_PATHS = lib.concatStringsSep "," cfg.excludePaths;
           SUPERNOTE_BRIDGE_CALDAV_URL = cfg.caldav.url;
           SUPERNOTE_BRIDGE_CALENDAR_NAME = cfg.calendarName;
           SUPERNOTE_BRIDGE_TASK_LIST_NAME = cfg.taskListName;
           SUPERNOTE_BRIDGE_TIMEZONE = cfg.timezone;
           SUPERNOTE_BRIDGE_MIN_CONFIDENCE = builtins.toJSON cfg.minConfidence;
           SUPERNOTE_BRIDGE_TASK_SYNC_INTERVAL = cfg.taskSyncInterval;
-          SUPERNOTE_BRIDGE_OUTBOX = cfg.outbox;
           SUPERNOTE_BRIDGE_LOG_LEVEL = cfg.logLevel;
         }
         // lib.optionalAttrs (cfg.reconcileInterval != null) {
@@ -397,6 +405,10 @@ in
           assertion = cfg.minConfidence > 0 && cfg.minConfidence <= 1;
           message = "my.supernoteBridge.minConfidence must be in (0, 1].";
         }
+        {
+          assertion = cfg.watchPrefixes != [ ];
+          message = "my.supernoteBridge.watchPrefixes must contain at least one OPC folder prefix.";
+        }
       ];
 
       networking.firewall.interfaces = lib.mkIf (cfg.firewallInterface != null) {
@@ -405,17 +417,19 @@ in
 
       systemd.services.supernote-bridge = bridgeService;
 
-      # One-shot `supernote-bridge baseline`, run by hand before the first real
-      # page is processed (see docs/services.md). It shares the service's
+      # One-shot `supernote-bridge baseline --keep-last 0`, run by hand after
+      # deployment and before the first edit (see docs/services.md). It marks
+      # every existing page in every watched notebook as handled, so pre-existing
+      # writing is not turned into tasks and events. It shares the service's
       # environment, credentials, and state directory, and Conflicts= stops the
       # running bridge first so the two never hold the state database together.
       systemd.services.supernote-bridge-baseline = bridgeService // {
-        description = "Supernote bridge: mark existing notebook pages as handled";
+        description = "Supernote bridge: mark every existing watched notebook page as handled";
         wantedBy = [ ];
         conflicts = [ "supernote-bridge.service" ];
         serviceConfig = bridgeService.serviceConfig // {
           Type = "oneshot";
-          ExecStart = "${lib.getExe cfg.package} baseline";
+          ExecStart = "${lib.getExe cfg.package} baseline --keep-last 0";
           Restart = "no";
         };
       };

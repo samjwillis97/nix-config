@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/watch"
 )
 
 const (
@@ -17,7 +19,8 @@ const (
 	EnvOPCMCPURL           = "SUPERNOTE_BRIDGE_OPC_MCP_URL"
 	EnvOPCAPIKeyFile       = "SUPERNOTE_BRIDGE_OPC_API_KEY_FILE"
 	EnvWebhookSecretFile   = "SUPERNOTE_BRIDGE_WEBHOOK_SECRET_FILE"
-	EnvNotebooks           = "SUPERNOTE_BRIDGE_NOTEBOOKS"
+	EnvWatchPrefixes       = "SUPERNOTE_BRIDGE_WATCH_PREFIXES"
+	EnvExcludePaths        = "SUPERNOTE_BRIDGE_EXCLUDE_PATHS"
 	EnvDryRun              = "SUPERNOTE_BRIDGE_DRY_RUN"
 	EnvReconcileInterval   = "SUPERNOTE_BRIDGE_RECONCILE_INTERVAL"
 	EnvLLMBaseURL          = "SUPERNOTE_BRIDGE_LLM_BASE_URL"
@@ -32,9 +35,9 @@ const (
 	EnvTimezone            = "SUPERNOTE_BRIDGE_TIMEZONE"
 	EnvMinConfidence       = "SUPERNOTE_BRIDGE_MIN_CONFIDENCE"
 	EnvTaskSyncInterval    = "SUPERNOTE_BRIDGE_TASK_SYNC_INTERVAL"
-	EnvOutbox              = "SUPERNOTE_BRIDGE_OUTBOX"
 
-	defaultNotebook         = "DAILY.note"
+	defaultWatchPrefix      = "/NOTE"
+	proposalsFileName       = "proposals.jsonl"
 	structuredOutputNone    = "none"
 	structuredOutputJSON    = "json_object"
 	structuredOutputSchema  = "json_schema"
@@ -44,16 +47,17 @@ const (
 	defaultTimezone         = "Australia/Sydney"
 	defaultMinConfidence    = 0.7
 	defaultTaskSyncInterval = 2 * time.Minute
-	defaultOutbox           = "/NOTE/Supernote Bridge.note"
 )
 
 // Config is the bridge's runtime configuration.
 type Config struct {
 	Listen            string
 	StateDir          string
+	ProposalsPath     string
 	OPC               OPCConfig
 	WebhookSecret     []byte
-	Notebooks         []string
+	WatchPrefixes     []string
+	ExcludePaths      []string
 	ReconcileInterval time.Duration
 	LLM               LLMConfig
 	CalDAV            CalDAVConfig
@@ -63,8 +67,6 @@ type Config struct {
 	Loc               *time.Location
 	MinConfidence     float64
 	TaskSyncInterval  time.Duration
-	OutboxDir         string
-	OutboxFileName    string
 }
 
 // OPCConfig identifies the Open Private Cloud MCP endpoint.
@@ -134,7 +136,13 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg.WebhookSecret = []byte(webhookSecret)
 
-	cfg.Notebooks, err = parseNotebooks(getenv(EnvNotebooks))
+	cfg.ProposalsPath = filepath.Join(cfg.StateDir, proposalsFileName)
+
+	cfg.WatchPrefixes, err = parseWatchPrefixes(getenv(EnvWatchPrefixes))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.ExcludePaths, err = parseExcludePaths(getenv(EnvExcludePaths))
 	if err != nil {
 		return Config{}, err
 	}
@@ -216,11 +224,6 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.TaskSyncInterval = interval
 	}
 
-	cfg.OutboxDir, cfg.OutboxFileName, err = parseOutbox(getenv(EnvOutbox))
-	if err != nil {
-		return Config{}, err
-	}
-
 	cfg.LLM = LLMConfig{
 		BaseURL:          strings.TrimSpace(getenv(EnvLLMBaseURL)),
 		Model:            strings.TrimSpace(getenv(EnvLLMModel)),
@@ -264,37 +267,34 @@ func readSecretFile(name, path string) (string, error) {
 	return value, nil
 }
 
-// parseOutbox splits the outbox notebook path into the directory and file name
-// the OPC upload tool expects.
-func parseOutbox(raw string) (string, string, error) {
+func parseWatchPrefixes(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		raw = defaultOutbox
+		return []string{defaultWatchPrefix}, nil
 	}
-	if !strings.HasPrefix(raw, "/") {
-		return "", "", fmt.Errorf("%s must be an absolute path, got %q", EnvOutbox, raw)
+	prefixes := parsePathList(raw)
+	if len(prefixes) == 0 {
+		return nil, fmt.Errorf("%s must contain at least one folder prefix", EnvWatchPrefixes)
 	}
-	dir, fileName := path.Split(raw)
-	dir = strings.TrimSuffix(dir, "/")
-	if dir == "" || fileName == "" || fileName == "." || fileName == ".." {
-		return "", "", fmt.Errorf("%s must name a file below a directory, got %q", EnvOutbox, raw)
-	}
-	return dir, fileName, nil
+	return prefixes, nil
 }
 
-func parseNotebooks(raw string) ([]string, error) {
+func parseExcludePaths(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return []string{defaultNotebook}, nil
+		return nil, nil
 	}
-	var notebooks []string
+	return parsePathList(raw), nil
+}
+
+func parsePathList(raw string) []string {
+	var paths []string
 	for _, part := range strings.Split(raw, ",") {
-		if name := strings.TrimSpace(part); name != "" {
-			notebooks = append(notebooks, name)
+		normalized := watch.Normalize(part)
+		if normalized == "" {
+			continue
 		}
+		paths = append(paths, normalized)
 	}
-	if len(notebooks) == 0 {
-		return nil, fmt.Errorf("%s must contain at least one notebook file name", EnvNotebooks)
-	}
-	return notebooks, nil
+	return paths
 }

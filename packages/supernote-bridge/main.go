@@ -100,7 +100,8 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		"listen", cfg.Listen,
 		"state_dir", cfg.StateDir,
 		"reconcile_interval", cfg.ReconcileInterval,
-		"notebooks", cfg.Notebooks,
+		"watch_prefixes", cfg.WatchPrefixes,
+		"exclude_paths", cfg.ExcludePaths,
 		"inference", cfg.LLM.Enabled(),
 		"caldav", cfg.CalDAV.Enabled(),
 		"task_sync", cfg.CalDAV.Enabled() && cfg.TaskSyncInterval > 0,
@@ -109,7 +110,7 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		"task_list", cfg.TaskListName,
 		"timezone", cfg.Timezone,
 		"min_confidence", cfg.MinConfidence,
-		"outbox", cfg.OutboxDir+"/"+cfg.OutboxFileName,
+		"proposals_path", cfg.ProposalsPath,
 	)
 
 	store, err := state.Open(cfg.StateDir)
@@ -159,7 +160,7 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 			Store:         store,
 			Loc:           cfg.Loc,
 			MinConfidence: cfg.MinConfidence,
-			Outbox:        pipeline.Outbox{Dir: cfg.OutboxDir, FileName: cfg.OutboxFileName},
+			ProposalsPath: cfg.ProposalsPath,
 			Now:           time.Now,
 			Logger:        logger,
 		})
@@ -201,7 +202,8 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		Source:            source,
 		Store:             store,
 		WebhookSecret:     cfg.WebhookSecret,
-		Notebooks:         cfg.Notebooks,
+		WatchPrefixes:     cfg.WatchPrefixes,
+		ExcludePaths:      cfg.ExcludePaths,
 		ReconcileInterval: cfg.ReconcileInterval,
 		Handler:           fileHandler,
 		Jobs:              jobs,

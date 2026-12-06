@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"strings"
 	"time"
 
@@ -25,8 +26,9 @@ const (
 	// one run. Remaining items are proposed instead.
 	maxExternalWrites = 20
 
-	// proposalActionKind records that a proposal was shown in the outbox. The
-	// action ref is the item ID and the detail is the proposal's content hash.
+	// proposalActionKind records that a proposal was appended to the proposals
+	// file. The action ref is the item ID and the detail is the proposal's
+	// content hash.
 	proposalActionKind = "proposal_shown"
 
 	// actionScanLimit bounds the action log read used to avoid showing the
@@ -40,9 +42,6 @@ type OPC interface {
 	CreateTask(ctx context.Context, t opc.NewTask) (opc.Task, error)
 	UpdateTask(ctx context.Context, u opc.TaskUpdate) error
 	ListTasks(ctx context.Context, includeCompleted bool) ([]opc.Task, []opc.TaskGroup, error)
-	FindFile(ctx context.Context, path string) (opc.Note, error)
-	UploadNote(ctx context.Context, dir, fileName, title, markdown, reason string) (opc.Note, error)
-	AppendPages(ctx context.Context, fileID, markdown, reason string) error
 }
 
 // Calendar writes events to the Fastmail calendar. The adapter below implements
@@ -53,20 +52,15 @@ type Calendar interface {
 	PutEvent(ctx context.Context, e caldav.Event, ifMatch string) (href, etag string, err error)
 }
 
-// Outbox names the notebook that shows proposals to the tablet's owner.
-type Outbox struct {
-	Dir, FileName string
-}
-
 // Options configures a Pipeline.
 type Options struct {
 	OPC           OPC
 	LLM           infer.Completer // nil => HandleFile returns a clear error
 	Calendar      Calendar        // nil => events are only proposed, never written
 	Store         *state.Store
-	Loc           *time.Location // Australia/Sydney in production
-	MinConfidence float64        // items below this are proposed, not written
-	Outbox        Outbox
+	Loc           *time.Location   // Australia/Sydney in production
+	MinConfidence float64          // items below this are proposed, not written
+	ProposalsPath string           // append-only JSONL file for proposed items
 	Now           func() time.Time // nil => time.Now
 	Logger        *slog.Logger
 }
@@ -79,7 +73,7 @@ type Pipeline struct {
 	store         *state.Store
 	loc           *time.Location
 	minConfidence float64
-	outbox        Outbox
+	proposalsPath string
 	now           func() time.Time
 	log           *slog.Logger
 }
@@ -108,7 +102,7 @@ func New(opts Options) *Pipeline {
 		store:         opts.Store,
 		loc:           loc,
 		minConfidence: opts.MinConfidence,
-		outbox:        opts.Outbox,
+		proposalsPath: opts.ProposalsPath,
 		now:           now,
 		log:           logger,
 	}
@@ -159,11 +153,11 @@ func (p *Pipeline) HandleFile(ctx context.Context, fileID, filePath string) erro
 		return err
 	}
 
-	if err := p.flushOutbox(ctx, fileID, filePath, run); err != nil {
+	if err := p.flushProposals(ctx, fileID, run); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		p.log.Warn("outbox update failed", "file_id", fileID, "error", err)
+		p.log.Warn("proposal file append failed", "file_id", fileID, "error", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -182,7 +176,7 @@ type fileRun struct {
 	tasksErr    error
 
 	external  int
-	capHit    bool
+	capLogged bool
 	proposals []proposal
 }
 
@@ -350,7 +344,7 @@ func (p *Pipeline) handleItem(
 	case reason != "":
 		row := p.itemRow(item, id, pr, state.ItemStatusProposed, payload, stored)
 		pr.rows = append(pr.rows, row)
-		prop := newProposal(item, id, pr.page, payloadHash)
+		prop := newProposal(item, id, pr.page, pr.pageGUID, payloadHash)
 		prop.HeldBack = reason
 		run.proposals = append(run.proposals, prop)
 		p.logItem(run, pr, item, "proposed", reason)
@@ -411,8 +405,8 @@ func (p *Pipeline) proposalReason(item infer.Item, run *fileRun) string {
 	case item.Kind == state.ItemKindEvent && p.calendar == nil:
 		return "calendar is not configured"
 	case run.external >= maxExternalWrites:
-		if !run.capHit {
-			run.capHit = true
+		if !run.capLogged {
+			run.capLogged = true
 			p.log.Error("external write limit reached; remaining items are proposed",
 				"file_id", run.fileID, "limit", maxExternalWrites)
 		}
@@ -725,6 +719,14 @@ func opcNotebookPath(filePath string) string {
 	return "/" + filePath
 }
 
+func notebookName(filePath string) string {
+	name := path.Base(strings.TrimSpace(filePath))
+	if name == "" || name == "." || name == "/" {
+		return "unknown notebook"
+	}
+	return name
+}
+
 func taskGroupTitles(groups []opc.TaskGroup) []string {
 	titles := make([]string, 0, len(groups))
 	for _, group := range groups {
@@ -814,7 +816,7 @@ func itemDetail(item infer.Item) string {
 }
 
 // payloadItem is the JSON stored in state.Item.Payload. It is also the basis
-// of the outbox's unchanged-content check.
+// of the proposal file's unchanged-content check.
 type payloadItem struct {
 	Kind       string     `json:"kind"`
 	Text       string     `json:"text"`
@@ -852,7 +854,7 @@ func itemPayload(item infer.Item, today time.Time) (payload, hash string, err er
 		return "", "", err
 	}
 
-	// The outbox fingerprint describes the proposal a person sees, not the
+	// The proposal fingerprint describes the proposal a person sees, not the
 	// model's identity hint or the date it was read, so a re-extraction that now
 	// matches the stored item does not show the same proposal again.
 	fingerprint := stored

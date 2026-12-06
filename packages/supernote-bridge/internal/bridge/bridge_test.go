@@ -149,42 +149,55 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-func TestProcessUsesNotebookFileNameAllowlist(t *testing.T) {
+func TestProcessOnlyHandlesNotebooksUnderWatchedFolders(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	b := New(Options{Notebooks: []string{"DAILY.note"}, Logger: logger})
+	b := New(Options{
+		WatchPrefixes: []string{"/NOTE"},
+		ExcludePaths:  []string{"/NOTE/Note/Archive"},
+		Logger:        logger,
+	})
 
-	allowed := opc.Event{
-		Seq:       "1",
-		EventType: "note.processing_completed",
-		Payload:   json.RawMessage(`{"file_path":"Note/DAILY.note"}`),
+	tests := []struct {
+		name     string
+		filePath string
+		want     bool
+	}{
+		{name: "top-level notebook", filePath: "NOTE/Note/DAILY.note", want: true},
+		{name: "nested notebook", filePath: "NOTE/Note/Projects/WORK.note", want: true},
+		{name: "old outbox copy", filePath: "NOTE/Note/Supernote Bridge.note"},
+		{name: "excluded folder", filePath: "NOTE/Note/Archive/OLD.note"},
+		{name: "similar folder name", filePath: "NOTES/Note/DAILY.note"},
+		{name: "not a notebook", filePath: "NOTE/Note/DAILY.pdf"},
 	}
-	if err := b.Process(context.Background(), allowed); err != nil {
-		t.Fatalf("Process allowed event: %v", err)
-	}
-	out := buf.String()
-	if !strings.Contains(out, "processing notebook event") {
-		t.Fatalf("allowed event was not processed:\n%s", out)
-	}
-	if !strings.Contains(out, "Note/DAILY.note") {
-		t.Fatalf("allowed event log does not include the file path:\n%s", out)
-	}
-
-	buf.Reset()
-	skipped := opc.Event{
-		Seq:       "2",
-		EventType: "note.processing_completed",
-		Payload:   json.RawMessage(`{"file_path":"Note/OTHER.note"}`),
-	}
-	if err := b.Process(context.Background(), skipped); err != nil {
-		t.Fatalf("Process skipped event: %v", err)
-	}
-	out = buf.String()
-	if !strings.Contains(out, "skipping event for notebook outside allowlist") {
-		t.Fatalf("disallowed notebook was not skipped:\n%s", out)
-	}
-	if strings.Contains(out, "processing notebook event") {
-		t.Fatalf("disallowed notebook was also processed:\n%s", out)
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf.Reset()
+			event := opc.Event{
+				Seq:       fmt.Sprint(i),
+				EventType: "note.processing_completed",
+				Payload:   json.RawMessage(fmt.Sprintf(`{"file_path":%q}`, tt.filePath)),
+			}
+			if err := b.Process(context.Background(), event); err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			out := buf.String()
+			if tt.want {
+				if !strings.Contains(out, "processing notebook event") {
+					t.Fatalf("watched event was not processed:\n%s", out)
+				}
+				if !strings.Contains(out, tt.filePath) {
+					t.Fatalf("processed event log does not include the file path:\n%s", out)
+				}
+				return
+			}
+			if !strings.Contains(out, "skipping event for notebook outside watched folders") {
+				t.Fatalf("unwatched notebook was not skipped:\n%s", out)
+			}
+			if strings.Contains(out, "processing notebook event") {
+				t.Fatalf("unwatched notebook was also processed:\n%s", out)
+			}
+		})
 	}
 }
 
@@ -434,56 +447,69 @@ func TestProcessCallsFileHandlerForCompletedAllowlistedNotebook(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		eventType string
-		payload   json.RawMessage
-		notebooks []string
-		wantCalls int
+		name          string
+		eventType     string
+		payload       json.RawMessage
+		watchPrefixes []string
+		excludePaths  []string
+		wantCalls     int
 	}{
 		{
-			name:      "completed allowlisted notebook",
-			eventType: "note.processing_completed",
-			payload:   payload("file-1", "/NOTE/DAILY.note"),
-			notebooks: []string{"DAILY.note"},
-			wantCalls: 1,
+			name:          "completed watched notebook",
+			eventType:     "note.processing_completed",
+			payload:       payload("file-1", "/NOTE/DAILY.note"),
+			watchPrefixes: []string{"/NOTE"},
+			wantCalls:     1,
 		},
 		{
-			name:      "camel case file id",
-			eventType: "note.processing_completed",
-			payload:   json.RawMessage(`{"fileId":"file-2","filePath":"/NOTE/DAILY.note"}`),
-			notebooks: []string{"DAILY.note"},
-			wantCalls: 1,
+			name:          "camel case file id",
+			eventType:     "note.processing_completed",
+			payload:       json.RawMessage(`{"fileId":"file-2","filePath":"/NOTE/DAILY.note"}`),
+			watchPrefixes: []string{"NOTE"},
+			wantCalls:     1,
 		},
 		{
-			name:      "other event type",
-			eventType: "note.transcription_completed",
-			payload:   payload("file-3", "/NOTE/DAILY.note"),
-			notebooks: []string{"DAILY.note"},
+			name:          "excluded notebook",
+			eventType:     "note.processing_completed",
+			payload:       payload("file-3", "NOTE/Archive/OLD.note"),
+			watchPrefixes: []string{"/NOTE"},
+			excludePaths:  []string{"NOTE/Archive"},
 		},
 		{
-			name:      "notebook outside allowlist",
-			eventType: "note.processing_completed",
-			payload:   payload("file-4", "/NOTE/OTHER.note"),
-			notebooks: []string{"DAILY.note"},
+			name:          "other event type",
+			eventType:     "note.transcription_completed",
+			payload:       payload("file-4", "/NOTE/DAILY.note"),
+			watchPrefixes: []string{"/NOTE"},
 		},
 		{
-			name:      "missing file id",
-			eventType: "note.processing_completed",
-			payload:   json.RawMessage(`{"file_path":"/NOTE/DAILY.note"}`),
-			notebooks: []string{"DAILY.note"},
+			name:          "notebook outside watched folders",
+			eventType:     "note.processing_completed",
+			payload:       payload("file-5", "/DOCUMENT/OTHER.note"),
+			watchPrefixes: []string{"/NOTE"},
 		},
 		{
-			name:      "missing file path",
-			eventType: "note.processing_completed",
-			payload:   json.RawMessage(`{"file_id":"file-5"}`),
-			notebooks: []string{"DAILY.note"},
+			name:          "missing file id",
+			eventType:     "note.processing_completed",
+			payload:       json.RawMessage(`{"file_path":"/NOTE/DAILY.note"}`),
+			watchPrefixes: []string{"/NOTE"},
+		},
+		{
+			name:          "missing file path",
+			eventType:     "note.processing_completed",
+			payload:       json.RawMessage(`{"file_id":"file-6"}`),
+			watchPrefixes: []string{"/NOTE"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := &fakeHandler{}
-			b := New(Options{Notebooks: tt.notebooks, Handler: handler, Logger: testLogger()})
+			b := New(Options{
+				WatchPrefixes: tt.watchPrefixes,
+				ExcludePaths:  tt.excludePaths,
+				Handler:       handler,
+				Logger:        testLogger(),
+			})
 			event := opc.Event{Seq: "1", EventType: tt.eventType, Payload: tt.payload}
 			if err := b.Process(context.Background(), event); err != nil {
 				t.Fatalf("Process: %v", err)
@@ -507,9 +533,9 @@ func TestProcessCallsFileHandlerForCompletedAllowlistedNotebook(t *testing.T) {
 func TestProcessReturnsFileHandlerError(t *testing.T) {
 	handler := &fakeHandler{err: errors.New("pipeline exploded")}
 	b := New(Options{
-		Notebooks: []string{"DAILY.note"},
-		Handler:   handler,
-		Logger:    testLogger(),
+		WatchPrefixes: []string{"/NOTE"},
+		Handler:       handler,
+		Logger:        testLogger(),
 	})
 	event := opc.Event{
 		Seq:       "7",
@@ -536,11 +562,11 @@ func TestCatchUpHandlerErrorLeavesCursorUnchanged(t *testing.T) {
 	store := &fakeStore{cursor: "start"}
 	handler := &fakeHandler{err: errors.New("handler failed")}
 	b := New(Options{
-		Source:    source,
-		Store:     store,
-		Notebooks: []string{"DAILY.note"},
-		Handler:   handler,
-		Logger:    testLogger(),
+		Source:        source,
+		Store:         store,
+		WatchPrefixes: []string{"/NOTE"},
+		Handler:       handler,
+		Logger:        testLogger(),
 	})
 
 	if err := b.catchUp(context.Background()); err == nil {

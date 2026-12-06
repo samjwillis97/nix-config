@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,14 @@ import (
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/opc"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/state"
 )
+
+func proposalText(records []proposalRecord) string {
+	var b strings.Builder
+	for _, record := range records {
+		fmt.Fprintf(&b, "%s %s %s %s\n", record.Kind, record.Text, record.Quote, record.HeldBack)
+	}
+	return b.String()
+}
 
 func TestUnchangedPageSkipsModelAndEditedPageReextracts(t *testing.T) {
 	f := newFixture(t)
@@ -201,16 +210,14 @@ func TestLowConfidenceItemsAreOnlyProposedAndShownOnce(t *testing.T) {
 	if puts := f.cal.putCount(); puts != 0 {
 		t.Errorf("calendar writes = %d, want 0 below the confidence threshold", puts)
 	}
-	f.opc.mu.Lock()
-	uploads, appends := len(f.opc.uploads), len(f.opc.appends)
-	f.opc.mu.Unlock()
-	if uploads != 1 || appends != 0 {
-		t.Errorf("outbox writes = %d uploads and %d appends, want 1 and 0", uploads, appends)
+	proposals := f.proposals(t)
+	if len(proposals) != 2 {
+		t.Fatalf("proposal records = %d, want 2 after two identical runs", len(proposals))
 	}
-	text := f.opc.outboxText()
+	text := proposalText(proposals)
 	for _, want := range []string{"Buy milk", "buy milk", "Team meeting", "team meeting"} {
 		if !strings.Contains(text, want) {
-			t.Errorf("outbox is missing %q:\n%s", want, text)
+			t.Errorf("proposals file is missing %q:\n%s", want, text)
 		}
 	}
 }
@@ -235,8 +242,12 @@ func TestBelowThresholdItemIsProposed(t *testing.T) {
 	if item.Status != state.ItemStatusProposed {
 		t.Errorf("item status = %q, want proposed", item.Status)
 	}
-	if !strings.Contains(f.opc.outboxText(), "maybe buy milk") {
-		t.Errorf("outbox does not contain the low-confidence proposal:\n%s", f.opc.outboxText())
+	proposals := f.proposals(t)
+	if len(proposals) != 1 {
+		t.Fatalf("proposal records = %d, want 1", len(proposals))
+	}
+	if proposals[0].Quote != "maybe buy milk" {
+		t.Errorf("proposal quote = %q, want maybe buy milk", proposals[0].Quote)
 	}
 }
 
@@ -429,15 +440,16 @@ func TestExternalWriteCap(t *testing.T) {
 	if got := f.logs.errorCount(); got != 1 {
 		t.Errorf("error log lines = %d, want 1 for the write cap:\n%s", got, f.logs.String())
 	}
-	text := f.opc.outboxText()
-	for _, want := range []string{"Write limit", "Quote: item 21"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("outbox is missing %q:\n%s", want, text)
-		}
+	proposals := f.proposals(t)
+	if len(proposals) != 1 {
+		t.Fatalf("proposal records = %d, want 1 for the capped item", len(proposals))
+	}
+	if proposals[0].Quote != "item 21" || proposals[0].HeldBack != "external write limit reached" {
+		t.Errorf("capped proposal = %+v, want item 21 held back by the write limit", proposals[0])
 	}
 }
 
-func TestOutboxIsCreatedOnceThenAppended(t *testing.T) {
+func TestProposalsAreAppendedOnceWithoutDuplicates(t *testing.T) {
 	f := newFixture(t)
 	f.opc.setPages([]opc.Page{{
 		ID: "p1", Index: 0, Text: "first proposal", Date: "2026-12-05",
@@ -459,15 +471,8 @@ func TestOutboxIsCreatedOnceThenAppended(t *testing.T) {
 	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
 		t.Fatalf("first HandleFile() error = %v", err)
 	}
-	f.opc.mu.Lock()
-	uploads, appends := len(f.opc.uploads), len(f.opc.appends)
-	f.opc.mu.Unlock()
-	if uploads != 1 || appends != 0 {
-		t.Fatalf("after first run: uploads = %d, appends = %d, want 1 and 0", uploads, appends)
-	}
-	first, ok := f.opc.files["/NOTE/Supernote Bridge.note"]
-	if !ok {
-		t.Fatal("outbox notebook was not created at the configured path")
+	if get := len(f.proposals(t)); get != 1 {
+		t.Fatalf("proposal records after first run = %d, want 1", get)
 	}
 
 	f.opc.setPages([]opc.Page{{
@@ -476,24 +481,76 @@ func TestOutboxIsCreatedOnceThenAppended(t *testing.T) {
 	if err := p.HandleFile(ctx, "file-1", "/NOTE/Book.note"); err != nil {
 		t.Fatalf("second HandleFile() error = %v", err)
 	}
-	f.opc.mu.Lock()
-	uploads, appends = len(f.opc.uploads), len(f.opc.appends)
-	f.opc.mu.Unlock()
-	if uploads != 1 {
-		t.Errorf("outbox uploads = %d, want the notebook created only once", uploads)
+	proposals := f.proposals(t)
+	if len(proposals) != 2 {
+		t.Fatalf("proposal records after second run = %d, want 2", len(proposals))
 	}
-	if appends != 1 {
-		t.Errorf("outbox appends = %d, want 1", appends)
-	}
-	if got := f.opc.appends[0].FileID; got != first.FileID {
-		t.Errorf("append file ID = %q, want %q", got, first.FileID)
-	}
-	text := f.opc.outboxText()
-	if got := strings.Count(text, "Quote: first proposal"); got != 1 {
+	text := proposalText(proposals)
+	if got := strings.Count(text, "first proposal"); got != 1 {
 		t.Errorf("unchanged proposal appears %d times, want 1:\n%s", got, text)
 	}
-	if !strings.Contains(text, "Quote: second proposal") {
-		t.Errorf("outbox is missing the second proposal:\n%s", text)
+	if !strings.Contains(text, "second proposal") {
+		t.Errorf("proposals file is missing the second proposal:\n%s", text)
+	}
+	if actions := f.actions(t, "proposal_shown"); len(actions) != 2 {
+		t.Errorf("proposal_shown actions = %d, want 2", len(actions))
+	}
+}
+
+func TestProposalRecordCarriesPageGroupAndRestrictedMode(t *testing.T) {
+	f := newFixture(t)
+	const pageGUID = "P20261205211544536786Q2b4IuIxu6ms"
+	f.opc.setPages([]opc.Page{{
+		ID: pageGUID, Index: 0, Text: "maybe buy milk", Date: "2026-12-05",
+	}})
+	f.llm.reply = func(int, string) (string, error) {
+		return replyJSON(t, taskItem("Buy milk", "maybe buy milk", 0.4, map[string]any{
+			"group":  "Work",
+			"reason": "the line is ambiguous",
+			"due":    "2026-12-06",
+		})), nil
+	}
+	p := f.pipeline(t, nil)
+
+	if err := p.HandleFile(context.Background(), "file-1", "NOTE/DAILY.note"); err != nil {
+		t.Fatalf("HandleFile() error = %v", err)
+	}
+	proposals := f.proposals(t)
+	if len(proposals) != 1 {
+		t.Fatalf("proposal records = %d, want 1", len(proposals))
+	}
+	record := proposals[0]
+	if record.Timestamp != "2026-12-05T10:00:00+11:00" {
+		t.Errorf("timestamp = %q, want the injected local time", record.Timestamp)
+	}
+	if record.NotebookPath != "/NOTE/DAILY.note" {
+		t.Errorf("notebook path = %q, want /NOTE/DAILY.note", record.NotebookPath)
+	}
+	if record.Page != 1 || record.PageID != pageGUID {
+		t.Errorf("page/page ID = %d/%q, want 1/%q", record.Page, record.PageID, pageGUID)
+	}
+	if record.Kind != "task" || record.Text != "Buy milk" || record.Quote != "maybe buy milk" {
+		t.Errorf("proposal content = %+v", record)
+	}
+	if record.Group != "Work" || record.Confidence != 0.4 {
+		t.Errorf("group/confidence = %q/%v, want Work/0.4", record.Group, record.Confidence)
+	}
+	if record.Due == nil {
+		t.Error("due time is missing")
+	}
+	if record.HeldBack != "confidence 0.40 is below the 0.70 threshold" {
+		t.Errorf("held back = %q, want the confidence reason", record.HeldBack)
+	}
+	if record.ModelReason != "the line is ambiguous" {
+		t.Errorf("model reason = %q, want the extraction reason", record.ModelReason)
+	}
+
+	info, err := os.Stat(f.proposalsPath)
+	if err != nil {
+		t.Fatalf("stat proposals file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("proposals file mode = %o, want 600", info.Mode().Perm())
 	}
 }
 
@@ -960,8 +1017,9 @@ func TestEventWithoutCalendarIsProposed(t *testing.T) {
 	if item.Status != state.ItemStatusProposed {
 		t.Errorf("item status = %q, want proposed", item.Status)
 	}
-	if !strings.Contains(f.opc.outboxText(), "Team meeting") {
-		t.Errorf("outbox does not contain the event proposal:\n%s", f.opc.outboxText())
+	proposals := f.proposals(t)
+	if len(proposals) != 1 || proposals[0].Text != "Team meeting" {
+		t.Errorf("proposals = %+v, want one Team meeting record", proposals)
 	}
 }
 
@@ -1024,17 +1082,18 @@ func TestEachItemOutcomeIsLoggedAndHeldBackItemsExplainWhy(t *testing.T) {
 		t.Errorf("info logs contain page text:\n%s", logs)
 	}
 
-	outbox := f.opc.outboxText()
-	for _, want := range []string{
-		"Not written because: confidence 0.60 is below the 0.70 threshold",
-		"Model note: unclear whether this is intended",
-	} {
-		if !strings.Contains(outbox, want) {
-			t.Errorf("outbox is missing %q:\n%s", want, outbox)
-		}
+	proposals := f.proposals(t)
+	if len(proposals) != 1 {
+		t.Fatalf("proposal records = %d, want only the held-back item", len(proposals))
 	}
-	if strings.Contains(outbox, "Errand one") {
-		t.Errorf("outbox lists the item that was written:\n%s", outbox)
+	if proposals[0].HeldBack != "confidence 0.60 is below the 0.70 threshold" {
+		t.Errorf("held back = %q, want the confidence reason", proposals[0].HeldBack)
+	}
+	if proposals[0].ModelReason != "unclear whether this is intended" {
+		t.Errorf("model reason = %q, want the extraction reason", proposals[0].ModelReason)
+	}
+	if proposals[0].Text == "Errand one" {
+		t.Error("proposals file contains the item that was written")
 	}
 }
 

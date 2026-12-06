@@ -161,7 +161,6 @@ pkgs.testers.runNixOSTest {
         port = 18090;
         firewallInterface = "podman0";
         opcMcpUrl = "http://127.0.0.1:18081/mcp";
-        notebooks = [ "DAILY.note" ];
         caldav.url = "http://127.0.0.1:5232";
         caldav.user = caldavUser;
         calendarName = "Supernote";
@@ -169,7 +168,6 @@ pkgs.testers.runNixOSTest {
         timezone = "Australia/Sydney";
         minConfidence = 0.7;
         taskSyncInterval = "3s";
-        outbox = "/NOTE/Supernote Bridge.note";
         llm = {
           baseUrl = "http://127.0.0.1:18080/v1";
           model = "stub-model";
@@ -523,18 +521,18 @@ pkgs.testers.runNixOSTest {
     wait_opc_completion(file_id)
     wait_opc_webhook_giveup("note.processing_completed")
 
-    # The baseline one-shot unit finds the notebook through real OPC and marks
-    # nothing, because the only page is the newest one and is kept for the next
-    # change. It must leave the bridge stopped and the event cursor untouched.
+    # The baseline one-shot unit enumerates every notebook under /NOTE through
+    # real OPC and marks all of the only notebook's existing pages as handled.
+    # It must leave the bridge stopped and the event cursor untouched.
     machine.succeed("systemctl start supernote-bridge-baseline.service")
     machine.succeed(
         "journalctl -u supernote-bridge-baseline.service --no-pager -o cat"
-        " | grep -F 'DAILY.note: marked 0 page(s) as handled, left 1 for the next run, skipped 0'"
+        " | grep -F 'DAILY.note: marked 1 page(s) as handled, left 0 for the next run, skipped 0'"
     )
     machine.fail("systemctl is-active --quiet supernote-bridge.service")
     machine.fail("systemctl is-active --quiet supernote-bridge-baseline.service")
     assert cursor() == "", cursor()
-    print("SCENARIO 8z PASS: baseline unit ran against real OPC and kept the newest page")
+    print("SCENARIO 8z PASS: baseline unit enumerated /NOTE and marked every existing page")
 
     # The bridge has no cursor yet. It must fast-forward past the event
     # produced above without processing the notebook.
@@ -796,7 +794,7 @@ pkgs.testers.runNixOSTest {
     assert tasks()[0]["task_id"] == opc_task_id, tasks()
     print("SCENARIO 1b PASS: DST event starts", expected_dst, "no duplicate task")
 
-    # --- Scenario 5: low confidence goes to the outbox ----------------------
+    # --- Scenario 5: low confidence goes to proposals.jsonl -----------------
     low_text = "Maybe call the plumber Friday"
     low_items = [
         {
@@ -820,19 +818,12 @@ pkgs.testers.runNixOSTest {
     wait_completion(completion_before + 1)
     wait_settled(completion_before + 1)
     assert stub_count("bridge") == bridge_before + 1, stub_tail()
-    machine.wait_until_succeeds(
-        OPC + "python3 /etc/e2e/opc-api.py list-files /NOTE | jq -e --arg n "
-        + shlex.quote("Supernote Bridge.note")
-        + " " + shlex.quote("map(select(.name == $n)) | length == 1"),
-        timeout=120,
-    )
-    outbox_files = opc_json("list-files", "/NOTE")
-    outbox = next(item for item in outbox_files if item["name"] == "Supernote Bridge.note")
-    assert outbox["path"] == "/NOTE/Supernote Bridge.note", outbox
     proposed_rows = state_rows("select status || '|' || text from items where status = 'proposed'")
     assert "proposed|Call plumber" in proposed_rows.splitlines(), proposed_rows
+    proposal_actions = state_rows("select kind from actions where kind = 'proposal_shown'")
+    assert "proposal_shown" in proposal_actions.splitlines(), proposal_actions
     outbox_actions = state_rows("select kind from actions where kind like 'outbox_%'")
-    assert "outbox_created" in outbox_actions.splitlines(), outbox_actions
+    assert outbox_actions == "", outbox_actions
     assert len(tasks()) == 1, tasks()
     assert all(task["title"] != "Call plumber" for task in tasks()), tasks()
     assert len(caldav("todos", task_list_href)) == 1
@@ -841,15 +832,40 @@ pkgs.testers.runNixOSTest {
         ics_value(event["data"], "SUMMARY") != "Call plumber"
         for event in caldav("events", calendar_href)
     )
+    proposals_path = "/var/lib/supernote-bridge/proposals.jsonl"
+    machine.wait_until_succeeds("test -s " + proposals_path, timeout=30)
+    proposal_records = [
+        json.loads(line)
+        for line in machine.succeed("cat " + proposals_path).splitlines()
+        if line.strip()
+    ]
+    assert len(proposal_records) == 1, proposal_records
+    proposal = proposal_records[0]
+    assert proposal["notebook_path"] == "/NOTE/DAILY.note", proposal
+    assert proposal["page"] == 1, proposal
+    assert proposal["page_id"] == page_id, proposal
+    assert proposal["kind"] == "task", proposal
+    assert proposal["text"] == "Call plumber", proposal
+    assert proposal["quote"] == low_text, proposal
+    assert proposal["due"] is None and proposal["start"] is None, proposal
+    assert proposal["end"] is None and proposal["all_day"] is False, proposal
+    assert proposal["group"] == "", proposal
+    assert proposal["confidence"] == 0.3, proposal
+    assert (
+        proposal["held_back"]
+        == "confidence 0.30 is below the 0.70 threshold"
+    ), proposal
+    assert proposal["model_reason"] == "", proposal
+    assert "timestamp" in proposal, proposal
+    assert all(
+        item["name"] != "Supernote Bridge.note"
+        for item in opc_json("list-files", "/NOTE")
+    ), opc_json("list-files", "/NOTE")
     assert journal_count("outcome=proposed") == 1, bridge_journal()
     assert journal_count("confidence 0.30 is below the 0.70 threshold") == 1, bridge_journal()
-    # Outbox pages are Markdown rendered onto BGLAYER by append_notebook_pages,
-    # so OPC's blank-page guard never OCRs them. Record the real behavior.
-    outbox_transcript = transcript(outbox["file_id"])
-    assert outbox_transcript is None, outbox_transcript
     print(
-        "SCENARIO 5 PASS: outbox exists, state proposed row recorded, no OPC task/event; "
-        "outbox transcript is", outbox_transcript,
+        "SCENARIO 5 PASS: proposals.jsonl has the full proposal, state proposed row recorded, "
+        "no OPC task/event and no outbox notebook",
     )
 
     # --- Scenario 6: hallucinated quote is rejected -------------------------
@@ -978,13 +994,14 @@ pkgs.testers.runNixOSTest {
     assert "ProtectSystem=strict" in hardening, hardening
     assert "NoNewPrivileges=yes" in hardening, hardening
     machine.succeed("test \"$(stat -c %a /var/lib/supernote-bridge/state.db)\" = 600")
+    machine.succeed("test \"$(stat -c %a /var/lib/supernote-bridge/proposals.jsonl)\" = 600")
     machine.succeed("test \"$(stat -Lc %a /var/lib/supernote-bridge)\" = 700")
     assert len(tasks()) == 2
     assert len(caldav("events", calendar_href)) == 2
     assert len(caldav("todos", task_list_href)) == 2
     print(
         "SCENARIO 10 PASS: unit active and hardened, schema 3, no bridge ERROR lines; "
-        "outbox", outbox["path"],
+        "proposals at /var/lib/supernote-bridge/proposals.jsonl",
     )
     print("ALL SCENARIOS PASS")
 
