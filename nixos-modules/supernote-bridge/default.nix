@@ -83,6 +83,37 @@ in
       description = "TCP port the bridge listens on for OPC webhooks.";
     };
 
+    api = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Serve the authenticated device/agent HTTP API on a loopback listener
+          separate from the webhook listener. It stores reviews and requests in
+          the bridge's SQLite state.
+        '';
+      };
+
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 18091;
+        description = "TCP port for the loopback device/agent API.";
+      };
+
+      domain = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "supernote-bridge-teeny.williscloud.org";
+        description = ''
+          Public hostname of the API ingress route. When set, its first label
+          becomes the route subdomain (the Cloudflare zone is appended by the
+          ingress/Terranix layer). Requires api.ingress.enable.
+        '';
+      };
+
+      ingress.enable = lib.mkEnableOption "the device/agent API ingress route";
+    };
+
     firewallInterface = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = "podman0";
@@ -213,6 +244,38 @@ in
       '';
     };
 
+    webhooks = {
+      subscribers = lib.mkOption {
+        default = { };
+        description = ''
+          Outbound event subscribers. The attribute name is the reviewer-facing
+          subscriber name. Each subscriber's URL and signing secret are SOPS
+          values, never Nix store paths or strings: a webhook URL such as Amp's
+          acts as a password.
+        '';
+        type = lib.types.attrsOf (
+          lib.types.submodule (
+            { name, ... }:
+            {
+              options = {
+                urlSecret = lib.mkOption {
+                  type = lib.types.str;
+                  default = "supernote-bridge/webhook-${name}-url";
+                  description = "SOPS secret name containing the subscriber URL.";
+                };
+
+                secretSecret = lib.mkOption {
+                  type = lib.types.str;
+                  default = "supernote-bridge/webhook-${name}-secret";
+                  description = "SOPS secret name containing the HMAC signing secret.";
+                };
+              };
+            }
+          )
+        );
+      };
+    };
+
     secrets = {
       opcApiKey = lib.mkOption {
         type = lib.types.str;
@@ -240,6 +303,26 @@ in
           Name of the SOPS secret containing the Fastmail app password. Create
           an app password limited to Mail, Contacts & Calendars. It is loaded
           only when caldav.user is set.
+        '';
+      };
+
+      apiDeviceToken = lib.mkOption {
+        type = lib.types.str;
+        default = "supernote-bridge/api-device-token";
+        description = ''
+          Name of the SOPS secret containing the bearer token stored on the
+          Supernote device. It can list and decide reviews, create and list
+          requests, and nothing else.
+        '';
+      };
+
+      apiAgentToken = lib.mkOption {
+        type = lib.types.str;
+        default = "supernote-bridge/api-agent-token";
+        description = ''
+          Name of the SOPS secret containing the agent bearer token. It can
+          register and supersede reviews, read decisions, and claim or close
+          requests. It is given to agents and webhook consumers, not the device.
         '';
       };
     };
@@ -272,6 +355,35 @@ in
   config = lib.mkIf cfg.enable (
     let
       secretPath = name: config.sops.secrets.${name}.path;
+
+      webhookSubscriberNames = lib.attrNames cfg.webhooks.subscribers;
+      webhookEnvName = name: lib.replaceStrings [ "-" ] [ "_" ] (lib.toUpper name);
+      webhookEnvironment =
+        lib.optionalAttrs (webhookSubscriberNames != [ ]) {
+          SUPERNOTE_BRIDGE_WEBHOOK_SUBSCRIBERS = lib.concatStringsSep "," webhookSubscriberNames;
+        }
+        // lib.concatMapAttrs (
+          name: _:
+          let
+            envName = webhookEnvName name;
+          in
+          {
+            "SUPERNOTE_BRIDGE_WEBHOOK_${envName}_URL_FILE" = "%d/webhook-${envName}-url";
+            "SUPERNOTE_BRIDGE_WEBHOOK_${envName}_SECRET_FILE" = "%d/webhook-${envName}-secret";
+          }
+        ) cfg.webhooks.subscribers;
+      webhookCredentials = lib.concatLists (
+        lib.mapAttrsToList (
+          name: subscriber:
+          let
+            envName = webhookEnvName name;
+          in
+          [
+            "webhook-${envName}-url:${secretPath subscriber.urlSecret}"
+            "webhook-${envName}-secret:${secretPath subscriber.secretSecret}"
+          ]
+        ) cfg.webhooks.subscribers
+      );
 
       bridgeService = {
         description = "Supernote Open Private Cloud webhook bridge";
@@ -314,7 +426,16 @@ in
           SUPERNOTE_BRIDGE_LLM_MODEL = cfg.llm.model;
           SUPERNOTE_BRIDGE_LLM_API_KEY_FILE = "%d/llm-api-key";
           SUPERNOTE_BRIDGE_LLM_STRUCTURED_OUTPUT = cfg.llm.structuredOutput;
-        };
+        }
+        // lib.optionalAttrs cfg.api.enable {
+          SUPERNOTE_BRIDGE_API_LISTEN = "127.0.0.1:${toString cfg.api.port}";
+          SUPERNOTE_BRIDGE_API_DEVICE_TOKEN_FILE = "%d/api-device-token";
+          SUPERNOTE_BRIDGE_API_AGENT_TOKEN_FILE = "%d/api-agent-token";
+        }
+        // lib.optionalAttrs (cfg.api.enable && cfg.api.domain != null) {
+          SUPERNOTE_BRIDGE_API_DOMAIN = cfg.api.domain;
+        }
+        // webhookEnvironment;
 
         serviceConfig = {
           ExecStart = lib.getExe cfg.package;
@@ -334,7 +455,12 @@ in
           ]
           ++ lib.optionals caldavEnabled [
             "caldav-password:${secretPath cfg.secrets.caldavPassword}"
-          ];
+          ]
+          ++ lib.optionals cfg.api.enable [
+            "api-device-token:${secretPath cfg.secrets.apiDeviceToken}"
+            "api-agent-token:${secretPath cfg.secrets.apiAgentToken}"
+          ]
+          ++ webhookCredentials;
 
           NoNewPrivileges = true;
           PrivateTmp = true;
@@ -361,6 +487,54 @@ in
     in
     {
       assertions = [
+        {
+          assertion = !cfg.api.enable || builtins.hasAttr cfg.secrets.apiDeviceToken config.sops.secrets;
+          message =
+            "my.supernoteBridge.secrets.apiDeviceToken must reference a declared sops.secrets entry when"
+            + " my.supernoteBridge.api.enable is true. The key \"${cfg.secrets.apiDeviceToken}\" is not"
+            + " declared: add it to secrets/supernote-bridge/secrets.yaml and import"
+            + " secretModules.supernote-bridge in the host.";
+        }
+        {
+          assertion = !cfg.api.enable || builtins.hasAttr cfg.secrets.apiAgentToken config.sops.secrets;
+          message =
+            "my.supernoteBridge.secrets.apiAgentToken must reference a declared sops.secrets entry when"
+            + " my.supernoteBridge.api.enable is true. The key \"${cfg.secrets.apiAgentToken}\" is not"
+            + " declared: add it to secrets/supernote-bridge/secrets.yaml and import"
+            + " secretModules.supernote-bridge in the host.";
+        }
+        {
+          assertion = cfg.api.port != cfg.port;
+          message = "my.supernoteBridge.api.port must differ from my.supernoteBridge.port.";
+        }
+        {
+          assertion = !cfg.api.ingress.enable || cfg.api.enable;
+          message = "my.supernoteBridge.api.ingress.enable requires my.supernoteBridge.api.enable.";
+        }
+        {
+          assertion = cfg.api.domain == null || (cfg.api.enable && cfg.api.ingress.enable);
+          message = "my.supernoteBridge.api.domain requires my.supernoteBridge.api.enable and api.ingress.enable.";
+        }
+        {
+          assertion = lib.all (name: builtins.match "[A-Za-z0-9_-]+" name != null) webhookSubscriberNames;
+          message = "my.supernoteBridge.webhooks.subscribers names must contain only letters, digits, _ and -.";
+        }
+        {
+          assertion =
+            builtins.length (lib.unique (map webhookEnvName webhookSubscriberNames))
+            == builtins.length webhookSubscriberNames;
+          message = "my.supernoteBridge.webhooks.subscribers names must not collide after environment normalization.";
+        }
+        {
+          assertion = lib.all (
+            subscriber:
+            builtins.hasAttr subscriber.urlSecret config.sops.secrets
+            && builtins.hasAttr subscriber.secretSecret config.sops.secrets
+          ) (lib.attrValues cfg.webhooks.subscribers);
+          message =
+            "Each my.supernoteBridge.webhooks.subscribers entry needs declared sops.secrets for its"
+            + " urlSecret and secretSecret. Add both values to secrets/supernote-bridge/secrets.yaml.";
+        }
         {
           assertion = builtins.hasAttr cfg.secrets.opcApiKey config.sops.secrets;
           message =
@@ -413,6 +587,18 @@ in
 
       networking.firewall.interfaces = lib.mkIf (cfg.firewallInterface != null) {
         ${cfg.firewallInterface}.allowedTCPPorts = [ cfg.port ];
+      };
+
+      my.ingress.routes.supernote-bridge = lib.mkIf (cfg.api.enable && cfg.api.ingress.enable) {
+        upstream = "http://127.0.0.1:${toString cfg.api.port}";
+        # The route contract is a subdomain label within the Cloudflare zone.
+        # api.domain is the full public hostname, so its first label is the
+        # subdomain for this repository's single-level routes.
+        subdomain =
+          if cfg.api.domain == null then
+            "supernote-bridge-${config.networking.hostName}"
+          else
+            lib.head (lib.splitString "." cfg.api.domain);
       };
 
       systemd.services.supernote-bridge = bridgeService;

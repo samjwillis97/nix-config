@@ -387,6 +387,83 @@ notebook paths or whole folders beneath a watched prefix. Other options are
 disables polling), `logLevel` (default `info`), and the optional
 `reconcileInterval` catch-up interval.
 
+### Device and agent API
+
+`my.supernoteBridge.api.enable` (default) serves an authenticated JSON API on a
+loopback listener (`127.0.0.1:api.port`, default `18091`). It is separate from
+the webhook listener on `port`/`18090`, which stays open only on Podman's
+bridge. `api.ingress.enable` adds the
+`supernote-bridge` ingress route; `api.domain` supplies its public hostname
+(for teeny, `supernote-bridge-teeny.williscloud.org`). The ingress route is off
+by default and enabled in `nixos-hosts/teeny/default.nix`.
+
+The device token can list and decide reviews and create or list requests. The
+agent token can register and supersede reviews, read decisions, and claim or
+close requests. Both tokens are read from SOPS at runtime and compared in
+constant time.
+
+Reviews move `pending` to `approved` or `changes_requested` on a device
+decision. Approval is final even when the document has annotations. An agent
+supersedes a pending or `changes_requested` review with a higher version: the
+old review becomes `superseded`, and the new one starts `pending`.
+
+Requests start `open`, become `claimed` by one agent, and close `done` or
+`failed`. A second claim gets HTTP 409. Only the agent string used at claim time
+can close the request. Page requests carry a 1-based page; notebook requests
+carry no page.
+
+The bridge maps device paths to OPC paths: `/storage/emulated/0/Note/...` to
+`/NOTE/Note/...`, `/storage/emulated/0/Document/...` to
+`/DOCUMENT/Document/...`, `/storage/emulated/0/MyStyle/...` to
+`/NOTE/MyStyle/...`, and `/storage/emulated/0/INBOX/...`, `EXPORT`, and
+`SCREENSHOT` to their same-named OPC root folders. Other device root folders
+keep their path below `/`. File IDs are resolved with OPC `list_files` when
+available; an unresolved request is still recorded with an empty `file_id`.
+
+Endpoints:
+
+- `GET /api/v1/reviews` and `GET /api/v1/reviews/{id}` (device and agent)
+- `POST /api/v1/reviews` (agent), with optional `supersedes`
+- `POST /api/v1/reviews/{id}/decision` (device), body `decision` and optional `note`
+- `GET /api/v1/requests` and `GET /api/v1/requests/{id}` (device and agent)
+- `POST /api/v1/requests` (device), body `device_path`, `scope`, `page`, optional `instruction`
+- `POST /api/v1/requests/{id}/claim`, `/done`, `/failed` (agent)
+
+### Outbound webhooks
+
+The bridge writes one durable outbox event in the same SQLite transaction as
+each review or request change, then a dispatcher delivers it to every configured
+subscriber. Event types are `request.created`, `review.created`,
+`review.decided`, `request.claimed`, `request.completed`, and `request.failed`.
+`review.decided` carries `approved` or `changes_requested` in `item.status`.
+
+The body is small and contains no instruction, note, or document text:
+
+```json
+{
+  "id": "evt_...",
+  "type": "review.created",
+  "time": "2026-12-06T12:00:00Z",
+  "item": { "id": "rev_...", "kind": "review", "status": "pending" }
+}
+```
+
+Each POST carries `X-Supernote-Bridge-Signature: sha256=<hex>`,
+`X-Supernote-Bridge-Timestamp: <unix-seconds>`, and
+`Idempotency-Key: <event id>`. The signature is HMAC-SHA256 over
+`<timestamp>.<raw body>` with the subscriber secret. Delivery is at least once;
+subscribers deduplicate by event ID and fetch details from
+`GET /api/v1/reviews/{id}` or `GET /api/v1/requests/{id}` with the agent token.
+
+Delivery retries with exponential backoff for about an hour, honours
+`Retry-After` on 429 and 5xx, and delivers to subscribers concurrently. Failures
+are logged with the subscriber name and event ID only. This fits Amp's
+`amp.createWebhook` limit of 1 MB per POST, 10 burst and 10 per minute: the
+event is tiny and a 429 is retried rather than dropped. Configure subscribers
+under `my.supernoteBridge.webhooks.subscribers`; each entry names two SOPS
+secrets (`urlSecret` and `secretSecret`) rather than putting the URL or secret
+in the Nix store. The list may be empty.
+
 ### Fastmail setup
 
 CalDAV requires a Fastmail plan that includes calendars. In Fastmail, create an
@@ -398,7 +475,7 @@ account), Thunderbird, or another CalDAV client. The bridge creates the
 
 ### Bridge secrets and setup
 
-The bridge uses four SOPS values. All of them must exist in their secrets file
+The bridge uses six SOPS values. All of them must exist in their secrets file
 before a host that imports the secret module deploys, whether or not the
 matching feature is on (use a placeholder for one you are not using yet). Add
 them with `nix develop -c sops`; do not
@@ -416,6 +493,18 @@ create or commit a plaintext YAML file:
 - `supernote-bridge/llm-api-key` in the same file. Use the key for the chosen
   model provider. The bridge loads it only when `my.supernoteBridge.llm.baseUrl`
   is set.
+- `supernote-bridge/api-device-token` in the same file. A bearer token stored
+  only on the Supernote device; it can list and decide reviews and create/list
+  requests.
+- `supernote-bridge/api-agent-token` in the same file. A bearer token given to
+  agents and webhook consumers; it can do the agent side of both loops.
+
+Webhook subscribers add two more SOPS values per subscriber, named by their
+`urlSecret` and `secretSecret` options. For a subscriber named `amp`, the
+defaults are `supernote-bridge/webhook-amp-url` and
+`supernote-bridge/webhook-amp-secret`; the URL is secret because it acts as a
+password. The secret module declares these names for every configured
+subscriber, so only the encrypted values need adding.
 
 ```sh
 nix develop -c sops secrets/supernote-opc/secrets.yaml
@@ -428,7 +517,7 @@ as `secrets/supernote-opc` (`sam`, `sam-wsl-personal`, and `teeny`). The
 the bridge's default `webhookSecretFile` points at that generated path and the
 module asserts it is declared. The bridge's own keys are declared by
 [`secrets/supernote-bridge/default.nix`](../secrets/supernote-bridge/default.nix),
-which declares all three unconditionally.
+which declares all five unconditionally.
 
 Import the bridge's secret module in the host, then enable both sides. The OPC
 webhook options are described in
@@ -448,6 +537,15 @@ webhook options are described in
     enable = true;
     watchPrefixes = [ "/NOTE" ];
     # excludePaths = [ "/NOTE/Archive" ];
+    api = {
+      ingress.enable = true;
+      domain = "supernote-bridge-teeny.williscloud.org";
+    };
+    webhooks.subscribers.amp = {
+      # SOPS values, not Nix strings:
+      urlSecret = "supernote-bridge/webhook-amp-url";
+      secretSecret = "supernote-bridge/webhook-amp-secret";
+    };
     caldav.user = "you@fastmail.com";
     calendarName = "Supernote";
     taskListName = "Supernote Tasks";

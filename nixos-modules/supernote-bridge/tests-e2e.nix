@@ -86,6 +86,7 @@ pkgs.testers.runNixOSTest {
     {
       imports = [
         ./default.nix
+        ../ingress.nix
         fakeSops
       ];
 
@@ -154,6 +155,8 @@ pkgs.testers.runNixOSTest {
         "supernote-bridge/opc-api-key" = { };
         "supernote-bridge/llm-api-key" = { };
         "supernote-bridge/caldav-password" = { };
+        "supernote-bridge/api-device-token" = { };
+        "supernote-bridge/api-agent-token" = { };
       };
 
       my.supernoteBridge = {
@@ -205,6 +208,14 @@ pkgs.testers.runNixOSTest {
             "/run/secrets/supernote-bridge/caldav-password".f = {
               mode = "0400";
               argument = caldavPassword;
+            };
+            "/run/secrets/supernote-bridge/api-device-token".f = {
+              mode = "0400";
+              argument = "e2e-device-token";
+            };
+            "/run/secrets/supernote-bridge/api-agent-token".f = {
+              mode = "0400";
+              argument = "e2e-agent-token";
             };
           };
         };
@@ -983,7 +994,7 @@ pkgs.testers.runNixOSTest {
         if "level=ERROR" in line
     ]
     assert errors == [], errors
-    assert state_rows("select version from schema_version") == "3", state_rows(
+    assert state_rows("select version from schema_version") == "5", state_rows(
         "select version from schema_version"
     )
     hardening = machine.succeed(

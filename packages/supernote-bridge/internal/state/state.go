@@ -15,12 +15,16 @@ import (
 )
 
 const (
-	schemaVersion = 3
+	schemaVersion = 5
 	cursorKey     = "opc_sync_token"
 )
 
 // ErrNotFound reports that a requested state record does not exist.
 var ErrNotFound = errors.New("state: not found")
+
+// ErrConflict reports that a state transition is not allowed from the
+// record's current status.
+var ErrConflict = errors.New("state: conflict")
 
 // Store is the bridge's SQLite-backed state.
 type Store struct {
@@ -43,8 +47,15 @@ type queryer interface {
 
 // data holds the methods shared by Store and Tx.
 type data struct {
-	q   queryer
-	now func() time.Time
+	q           queryer
+	now         func() time.Time
+	subscribers []string
+}
+
+// SetWebhookSubscribers sets the subscriber names that receive events. It must
+// be called before the store serves writes; the bridge sets it once at start.
+func (s *Store) SetWebhookSubscribers(names []string) {
+	s.data.subscribers = append([]string(nil), names...)
 }
 
 // Open creates the state directory when needed and opens state.db.
@@ -190,6 +201,76 @@ var migrations = []migration{
 			`ALTER TABLE pages ADD COLUMN text TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		version: 4,
+		statements: []string{
+			// The device plugin's agent loop: reviews awaiting a user decision
+			// and page/notebook requests awaiting an agent. Kept in the bridge's
+			// existing database so the webhook worker and API share one store.
+			`CREATE TABLE reviews (
+				id TEXT PRIMARY KEY,
+				title TEXT NOT NULL,
+				file_path TEXT NOT NULL,
+				file_id TEXT NOT NULL,
+				version INTEGER NOT NULL CHECK (version >= 1),
+				origin TEXT NOT NULL,
+				notes TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'changes_requested', 'superseded')),
+				decision_note TEXT NOT NULL DEFAULT '',
+				supersedes_id TEXT NOT NULL DEFAULT '',
+				superseded_by TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				decided_at TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX reviews_status_idx ON reviews (status)`,
+			`CREATE TABLE requests (
+				id TEXT PRIMARY KEY,
+				device_path TEXT NOT NULL,
+				opc_path TEXT NOT NULL,
+				file_id TEXT NOT NULL DEFAULT '',
+				scope TEXT NOT NULL CHECK (scope IN ('page', 'notebook')),
+				page INTEGER NOT NULL DEFAULT 0,
+				instruction TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL CHECK (status IN ('open', 'claimed', 'done', 'failed')),
+				claimed_by TEXT NOT NULL DEFAULT '',
+				claimed_at TEXT NOT NULL DEFAULT '',
+				result TEXT NOT NULL DEFAULT '',
+				failure_reason TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				closed_at TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX requests_status_idx ON requests (status)`,
+		},
+	},
+	{
+		version: 5,
+		statements: []string{
+			// Webhook events are written with the review/request change, and
+			// deliveries are drained at least once by a separate worker.
+			`CREATE TABLE webhook_events (
+				id TEXT PRIMARY KEY,
+				event_type TEXT NOT NULL,
+				item_id TEXT NOT NULL,
+				item_kind TEXT NOT NULL CHECK (item_kind IN ('review', 'request')),
+				item_status TEXT NOT NULL,
+				created_at TEXT NOT NULL
+			)`,
+			`CREATE TABLE webhook_deliveries (
+				event_id TEXT NOT NULL REFERENCES webhook_events(id) ON DELETE CASCADE,
+				subscriber TEXT NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'failed')),
+				attempts INTEGER NOT NULL DEFAULT 0,
+				next_attempt_at TEXT NOT NULL,
+				delivered_at TEXT NOT NULL DEFAULT '',
+				last_error TEXT NOT NULL DEFAULT '',
+				PRIMARY KEY (event_id, subscriber)
+			)`,
+			`CREATE INDEX webhook_deliveries_due_idx
+			 ON webhook_deliveries (status, next_attempt_at)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context, from int) error {
@@ -246,7 +327,11 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := fn(&Tx{data: &data{q: tx, now: s.now}}); err != nil {
+	if err := fn(&Tx{data: &data{
+		q:           tx,
+		now:         s.now,
+		subscribers: append([]string(nil), s.data.subscribers...),
+	}}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

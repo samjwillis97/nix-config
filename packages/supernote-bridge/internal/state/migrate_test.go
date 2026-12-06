@@ -61,7 +61,10 @@ func TestMigrationFromOldSchema(t *testing.T) {
 	if version != schemaVersion {
 		t.Fatalf("schema version = %d, want %d", version, schemaVersion)
 	}
-	for _, table := range []string{"pages", "items", "task_map", "event_map", "actions"} {
+	for _, table := range []string{
+		"pages", "items", "task_map", "event_map", "actions",
+		"reviews", "requests", "webhook_events", "webhook_deliveries",
+	} {
 		if !tableExists(t, store.db, table) {
 			t.Fatalf("migrated database is missing table %q", table)
 		}

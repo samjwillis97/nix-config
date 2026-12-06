@@ -224,6 +224,10 @@ in
       # events (nixos-modules/supernote-bridge, docs/services.md).
       supernoteBridge = {
         enable = true;
+        api = {
+          ingress.enable = true;
+          domain = "supernote-bridge-teeny.williscloud.org";
+        };
         caldav.user = "swillis@fastmail.com";
         llm = {
           baseUrl = "https://opencode.ai/inference/go/openai/v1";
