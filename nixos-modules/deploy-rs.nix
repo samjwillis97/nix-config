@@ -14,7 +14,30 @@
       description = "List of authorized SSH public keys for the deploy user.";
     };
 
-    githubActions.enable = lib.mkEnableOption "deployment of this host through GitHub Actions.";
+    # Desktop-class closures take far too long to compile on hosted runners,
+    # so those hosts build their own closure and the runner only copies
+    # derivations to them.
+    remoteBuild = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Build the deployment closure on the target host instead of the CI runner.";
+    };
+
+    githubActions = {
+      enable = lib.mkEnableOption "deployment of this host through GitHub Actions.";
+
+      # A host someone may be using interactively should not restart because a
+      # pull request was merged, so its deploys are opt-in per merge.
+      auto = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Deploy this host on every push to main. When false, deploy it only
+          for a merged pull request labelled `deploy:<host>`, or from a manual
+          workflow dispatch.
+        '';
+      };
+    };
   };
 
   config = lib.mkMerge [

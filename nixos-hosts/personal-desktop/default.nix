@@ -62,8 +62,14 @@
 
       deploy-rs = {
         enable = true;
-        # CI deploys only teeny; keep this host as a manual deploy target.
-        githubActions.enable = false;
+        # This host is in use interactively, so it deploys only when a merged
+        # pull request asks for it, and it builds its own closure because the
+        # desktop closure is far too slow to compile on a hosted runner.
+        githubActions = {
+          enable = true;
+          auto = false;
+        };
+        remoteBuild = true;
         authorizedKeys = [
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA2FeFN6YQEUr22lJCeuQHcDawLuAPnoizlZLJOwhch4 sam@williscloud.org"
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJYyMM/qTTLsXdPvvfkhdufg9gLYOI2y8d1oDpAgI0ft samjwillis97@gmail.com"

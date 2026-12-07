@@ -154,13 +154,13 @@ nix eval --json .#githubActions.dix.matrix
 nix eval --json .#githubActions.deploy.matrix
 ```
 
-| Workflow                                                   | Actual responsibility                                                                                                                                                                                                                                                               |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Evaluation](../.github/workflows/nix-eval.yml)            | On pull requests, evaluates standard outputs without building; additionally forces Darwin toplevel derivation paths and custom infrastructure/deploy/CI outputs.                                                                                                                    |
-| [Checks](../.github/workflows/nix-github-actions.yml)      | On pull requests, builds the generated `githubActions.matrix` check attributes. The matrix currently selects a subset of package systems in `flake-module.nix`, not every supported system.                                                                                         |
-| [Closure differences](../.github/workflows/dix.yml)        | On pull requests, compares base/head closures selected by `my.dix.enable`, saves artifacts, and attempts a sticky PR comment. It supports NixOS, Darwin and any separately provided standalone Home Manager outputs; this repository does not generate standalone homes from users. |
-| [Deployment](../.github/workflows/deploy.yml)              | On the configured deployment branch and permitted manual runs, builds the selected activation closures, joins the private network, and deploys through SSH in the workflow's protected environment. This is a separate workflow, not an explicit dependency on the PR check jobs.   |
-| [Lock updates](../.github/workflows/update-flake-lock.yml) | Proposes input lock updates; it does not automatically demonstrate runtime compatibility.                                                                                                                                                                                           |
+| Workflow                                                   | Actual responsibility                                                                                                                                                                                                                                                                                                                       |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Evaluation](../.github/workflows/nix-eval.yml)            | On pull requests, evaluates standard outputs without building; additionally forces Darwin toplevel derivation paths and custom infrastructure/deploy/CI outputs.                                                                                                                                                                            |
+| [Checks](../.github/workflows/nix-github-actions.yml)      | On pull requests, builds the generated `githubActions.matrix` check attributes. The matrix currently selects a subset of package systems in `flake-module.nix`, not every supported system.                                                                                                                                                 |
+| [Closure differences](../.github/workflows/dix.yml)        | On pull requests, compares base/head closures selected by `my.dix.enable`, saves artifacts, and attempts a sticky PR comment. It supports NixOS, Darwin and any separately provided standalone Home Manager outputs; this repository does not generate standalone homes from users.                                                         |
+| [Deployment](../.github/workflows/deploy.yml)              | On pushes to main, on merges of pull requests labelled `deploy:<host>`, and on permitted manual runs, builds or remotely builds the selected activation closures, joins the private network, and deploys through SSH in the workflow's protected environment. This is a separate workflow, not an explicit dependency on the PR check jobs. |
+| [Lock updates](../.github/workflows/update-flake-lock.yml) | Proposes input lock updates; it does not automatically demonstrate runtime compatibility.                                                                                                                                                                                                                                                   |
 
 Read workflow triggers and protections in the linked files instead of assuming
 all checks run on every event. The closure-diff matrix comes from the PR head:
@@ -169,7 +169,12 @@ a complete removal report. Comment permissions may be restricted for forks;
 the build logs and artifacts remain the diagnostic starting point.
 
 Deployment requires both `my.deploy-rs.enable` and
-`my.deploy-rs.githubActions.enable` on the selected NixOS host. CI additionally
+`my.deploy-rs.githubActions.enable` on the selected NixOS host. Hosts deploy on
+every push to main unless `my.deploy-rs.githubActions.auto` is false; such a host
+deploys only for a merged pull request labelled `deploy:<host>`, or from a manual
+run naming it in the `hosts` input. `my.deploy-rs.remoteBuild` skips the runner's
+closure build and lets the target build it, which is the option for a host whose
+closure is too large for a hosted runner. CI additionally
 requires the workflow's `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` secrets, a trusted
 host key in [`.github/ssh_known_hosts`](../.github/ssh_known_hosts), and appropriate
 repository/environment permissions. Those secret names are the workflow API,
