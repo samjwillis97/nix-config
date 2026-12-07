@@ -9,13 +9,17 @@
     secretModules.tailscale
     secretModules.amp
     secretModules.buildkite
+    secretModules.opencode
   ];
 
   config = {
     networking.networkmanager.enable = true;
 
     my = {
-      users = [ "sam" ];
+      users = [
+        "sam"
+        "opencode"
+      ];
       dix.enable = true;
       home-manager.enable = true;
 
@@ -86,6 +90,13 @@
           queue = "linux-selfhosted";
           host = "personal-desktop";
         };
+      };
+
+      opencode = {
+        enable = true;
+        passwordFile = config.sops.secrets."opencode-server-password".path;
+        githubTokenFile = config.sops.secrets."opencode-github-token".path;
+        environmentFile = config.sops.secrets."opencode-env".path;
       };
 
     };

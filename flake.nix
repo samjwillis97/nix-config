@@ -288,6 +288,7 @@
             supernote-bridge-e2e = import ./nixos-modules/supernote-bridge/tests-e2e.nix {
               inherit pkgs;
             };
+            opencode-server = import ./nixos-modules/opencode/tests.nix { inherit pkgs; };
           };
 
           # deploy-rs' own package is built from source against our nixpkgs pin
