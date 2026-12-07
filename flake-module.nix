@@ -269,6 +269,8 @@ in
           sshUser = "deploy";
           user = "root";
 
+          remoteBuild = host.config.my.deploy-rs.remoteBuild;
+
           path = deployRsPkgs.deploy-rs.lib.activate.nixos host;
         };
       }
@@ -292,6 +294,27 @@ in
             };
           }
         ) { } (builtins.attrNames deployConfigurations);
+
+        # mkGithubMatrix picks the runner label for each system, so keep its
+        # entries and add the per-host flags the workflow selects on.
+        deployMatrix =
+          let
+            base = inputs.nix-github-actions.lib.mkGithubMatrix {
+              checks = deployChecks;
+              attrPrefix = "githubActions.deploy.checks";
+            };
+          in
+          base
+          // {
+            matrix.include = map (
+              entry:
+              entry
+              // {
+                auto = deployConfigurations.${entry.name}.config.my.deploy-rs.githubActions.auto;
+                remoteBuild = deployConfigurations.${entry.name}.config.my.deploy-rs.remoteBuild;
+              }
+            ) base.matrix.include;
+          };
         homeConfigurations = self.homeConfigurations or { };
         dixChecks =
           let
@@ -335,10 +358,7 @@ in
         ] self.checks;
       })
       // {
-        deploy = inputs.nix-github-actions.lib.mkGithubMatrix {
-          checks = deployChecks;
-          attrPrefix = "githubActions.deploy.checks";
-        };
+        deploy = deployMatrix;
         dix = inputs.nix-github-actions.lib.mkGithubMatrix {
           checks = dixChecks;
           attrPrefix = "githubActions.dix.checks";

@@ -305,8 +305,13 @@ builds PR base/head profiles; see [CI](development.md#continuous-integration).
 The NixOS `my.deploy-rs` module establishes SSH deployment access.
 `my.deploy-rs.enable` requires a nonempty `my.deploy-rs.authorizedKeys` list and
 exports a node. `my.deploy-rs.githubActions.enable` additionally selects it for
-CI. Discover actual targets and connection identities rather than assuming
-an inventory or username:
+CI. `my.deploy-rs.githubActions.auto` defaults to true and deploys the host on
+every push to main; set it false for a host used interactively, which then
+deploys only when the merged pull request carries a `deploy:<host>` label or from
+a manual `workflow_dispatch` naming the host. `my.deploy-rs.remoteBuild` builds
+the activation closure on the target instead of the runner; use it where the
+closure is too slow to build on a hosted runner. Discover actual targets and
+connection identities rather than assuming an inventory or username:
 
 ```sh
 nix eval --json .#deploy.nodes --apply builtins.attrNames
