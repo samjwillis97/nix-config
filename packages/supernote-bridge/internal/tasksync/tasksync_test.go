@@ -952,9 +952,109 @@ func TestDeletedOPCRemovesVTODOAndMapping(t *testing.T) {
 	}
 }
 
-func TestDeletionCapRefusesWholeBatch(t *testing.T) {
+func TestDeletionCapSkipsOnlyDeletionsAndStillSyncs(t *testing.T) {
 	var tasks []opc.Task
-	for i := 1; i <= maxDeletions+1; i++ {
+	var deleted []string
+	for i := 1; i <= MaxDeletions+1; i++ {
+		id := fmt.Sprintf("deleted-%d", i)
+		deleted = append(deleted, id)
+		tasks = append(tasks, opc.Task{
+			ID:         id,
+			Title:      fmt.Sprintf("Task %d", i),
+			Status:     "needsAction",
+			UpdateTime: 1000,
+		})
+	}
+	tasks = append(tasks,
+		opc.Task{ID: "keep-complete", Title: "Complete me", Status: "needsAction", UpdateTime: 1000},
+		opc.Task{ID: "keep-retitle", Title: "Old title", Status: "needsAction", UpdateTime: 1000},
+	)
+	source := newFakeOPC(tasks...)
+	list := newFakeList()
+	store := openStore(t)
+	var logs strings.Builder
+	syncer := newTestSyncerWithOptions(t, Options{
+		OPC:    source,
+		List:   list,
+		Store:  store,
+		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+
+	if _, err := syncer.Run(context.Background()); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	before := make(map[string]state.TaskMap, len(deleted))
+	for _, id := range deleted {
+		before[id] = mustMapping(t, store, id)
+	}
+	putsBefore := len(list.putUIDs)
+	deletesBefore := list.deleteCalls
+
+	for _, id := range deleted {
+		source.remove(id)
+	}
+	source.mutate("keep-retitle", func(task *opc.Task) {
+		task.Title = "New title"
+	})
+	list.setStatus(todoUID("keep-complete"), "COMPLETED")
+	source.mutate("new-task", func(task *opc.Task) {
+		task.ID = "new-task"
+		task.Title = "New task"
+		task.Status = "needsAction"
+	})
+
+	result, err := syncer.Run(context.Background())
+	if err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	requireResult(t, result, Result{
+		CreatedRemote:    1,
+		UpdatedRemote:    1,
+		CompletedLocal:   1,
+		SkippedDeletions: len(deleted),
+	})
+
+	if list.deleteCalls != deletesBefore {
+		t.Errorf("delete calls = %d after skipped pass, want %d", list.deleteCalls, deletesBefore)
+	}
+	if got := list.todo(todoUID("keep-retitle")).Summary; got != "New title" {
+		t.Errorf("retitled VTODO summary = %q, want OPC title", got)
+	}
+	if got := source.task("keep-complete").Status; got != "completed" {
+		t.Errorf("remote completion did not complete OPC task: status = %q", got)
+	}
+	if !list.has(todoUID("new-task")) {
+		t.Error("new OPC task was not created as a VTODO")
+	}
+
+	for _, id := range deleted {
+		if !list.has(todoUID(id)) {
+			t.Errorf("VTODO for missing OPC task %q was deleted despite the cap", id)
+		}
+		after := mustMapping(t, store, id)
+		if after.ETag != before[id].ETag || after.LastStatus != before[id].LastStatus ||
+			after.OPCUpdateTime != before[id].OPCUpdateTime || after.Href != before[id].Href {
+			t.Errorf("mapping for missing OPC task %q changed: before %+v after %+v", id, before[id], after)
+		}
+		uid := todoUID(id)
+		for _, putUID := range list.putUIDs[putsBefore:] {
+			if putUID == uid {
+				t.Errorf("missing mapped task %q was recreated or rewritten", id)
+			}
+		}
+	}
+
+	logged := logs.String()
+	if !strings.Contains(logged, "level=ERROR") ||
+		!strings.Contains(logged, "deletions="+strconv.Itoa(len(deleted))) ||
+		!strings.Contains(logged, "limit="+strconv.Itoa(MaxDeletions)) {
+		t.Errorf("log does not report the skipped deletions and limit:\n%s", logged)
+	}
+}
+
+func TestDeletionsAtLimitStillRun(t *testing.T) {
+	var tasks []opc.Task
+	for i := 1; i <= MaxDeletions; i++ {
 		tasks = append(tasks, opc.Task{
 			ID:         fmt.Sprintf("t%d", i),
 			Title:      fmt.Sprintf("Task %d", i),
@@ -973,25 +1073,187 @@ func TestDeletionCapRefusesWholeBatch(t *testing.T) {
 	for _, task := range tasks {
 		source.remove(task.ID)
 	}
-	_, _, deletes := list.calls()
 
 	result, err := syncer.Run(context.Background())
+	if err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	requireResult(t, result, Result{DeletedRemote: MaxDeletions})
+	if list.count() != 0 {
+		t.Errorf("VTODO count = %d, want 0", list.count())
+	}
+	if mappingCount(t, store) != 0 {
+		t.Errorf("mapping count = %d, want 0", mappingCount(t, store))
+	}
+}
+
+func TestPendingDeletionsIsReadOnlyAndOrdered(t *testing.T) {
+	source := newFakeOPC(
+		opc.Task{ID: "t1", Title: "One", Status: "needsAction", UpdateTime: 1000},
+		opc.Task{ID: "t2", Title: "Two", Status: "needsAction", UpdateTime: 1000},
+		opc.Task{ID: "t3", Title: "Three", Status: "needsAction", UpdateTime: 1000},
+		opc.Task{ID: "t4", Title: "Four", Status: "needsAction", UpdateTime: 1000},
+	)
+	list := newFakeList()
+	store := openStore(t)
+	syncer := newTestSyncer(t, source, list, store)
+
+	if _, err := syncer.Run(context.Background()); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	source.remove("t3")
+	source.remove("t1")
+	listCalls, _, deletesBefore := list.calls()
+	before := mustMapping(t, store, "t1")
+
+	pending, err := syncer.PendingDeletions(context.Background())
+	if err != nil {
+		t.Fatalf("PendingDeletions: %v", err)
+	}
+	if len(pending) != 2 || pending[0].OPCTaskID != "t1" || pending[1].OPCTaskID != "t3" {
+		t.Fatalf("PendingDeletions = %+v, want t1 then t3", pending)
+	}
+	if listCallsAfter, _, _ := list.calls(); listCallsAfter != listCalls {
+		t.Errorf("PendingDeletions listed VTODOs %d times, want none", listCallsAfter-listCalls)
+	}
+	if _, _, deletesAfter := list.calls(); deletesAfter != deletesBefore {
+		t.Errorf("PendingDeletions made %d delete calls", deletesAfter-deletesBefore)
+	}
+	if !list.has(todoUID("t1")) || !list.has(todoUID("t3")) {
+		t.Error("PendingDeletions deleted a VTODO")
+	}
+	if after := mustMapping(t, store, "t1"); after.ETag != before.ETag || after.OPCUpdateTime != before.OPCUpdateTime {
+		t.Errorf("PendingDeletions changed a mapping: before %+v after %+v", before, after)
+	}
+}
+
+func TestRunWithDeletionLimitApprovesPendingBatch(t *testing.T) {
+	var tasks []opc.Task
+	var deleted []string
+	for i := 1; i <= MaxDeletions+1; i++ {
+		id := fmt.Sprintf("t%d", i)
+		deleted = append(deleted, id)
+		tasks = append(tasks, opc.Task{
+			ID:         id,
+			Title:      fmt.Sprintf("Task %d", i),
+			Status:     "needsAction",
+			UpdateTime: 1000,
+		})
+	}
+	tasks = append(tasks, opc.Task{ID: "keep", Title: "Keep", Status: "needsAction", UpdateTime: 1000})
+	source := newFakeOPC(tasks...)
+	list := newFakeList()
+	store := openStore(t)
+	syncer := newTestSyncer(t, source, list, store)
+
+	if _, err := syncer.Run(context.Background()); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	for _, id := range deleted {
+		source.remove(id)
+	}
+
+	result, err := syncer.RunWithDeletionLimit(context.Background(), len(deleted))
+	if err != nil {
+		t.Fatalf("RunWithDeletionLimit: %v", err)
+	}
+	requireResult(t, result, Result{DeletedRemote: len(deleted)})
+	for _, id := range deleted {
+		if list.has(todoUID(id)) {
+			t.Errorf("VTODO for approved deletion %q still exists", id)
+		}
+		if _, err := store.TaskMapByOPC(context.Background(), id); !errors.Is(err, state.ErrNotFound) {
+			t.Errorf("mapping for approved deletion %q: %v, want state.ErrNotFound", id, err)
+		}
+	}
+	if !list.has(todoUID("keep")) {
+		t.Error("unrelated VTODO was deleted")
+	}
+	pending, err := syncer.PendingDeletions(context.Background())
+	if err != nil {
+		t.Fatalf("PendingDeletions after approval: %v", err)
+	}
+	if len(pending) != 0 {
+		t.Errorf("pending deletions after approval = %+v, want none", pending)
+	}
+}
+
+func TestRunWithDeletionLimitRefusesUnapprovedBatch(t *testing.T) {
+	var tasks []opc.Task
+	var deleted []string
+	for i := 1; i <= MaxDeletions+1; i++ {
+		id := fmt.Sprintf("t%d", i)
+		deleted = append(deleted, id)
+		tasks = append(tasks, opc.Task{
+			ID:         id,
+			Title:      fmt.Sprintf("Task %d", i),
+			Status:     "needsAction",
+			UpdateTime: 1000,
+		})
+	}
+	tasks = append(tasks,
+		opc.Task{ID: "keep", Title: "Old title", Status: "needsAction", UpdateTime: 1000},
+	)
+	source := newFakeOPC(tasks...)
+	list := newFakeList()
+	store := openStore(t)
+	syncer := newTestSyncer(t, source, list, store)
+
+	if _, err := syncer.Run(context.Background()); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	for _, id := range deleted {
+		source.remove(id)
+	}
+	source.mutate("keep", func(task *opc.Task) {
+		task.Title = "New title"
+	})
+	source.mutate("new-task", func(task *opc.Task) {
+		task.ID = "new-task"
+		task.Title = "New task"
+		task.Status = "needsAction"
+	})
+	putsBefore := len(list.putUIDs)
+	deletesBefore := list.deleteCalls
+	mappingsBefore := mappingCount(t, store)
+
+	result, err := syncer.RunWithDeletionLimit(context.Background(), MaxDeletions)
 	if err == nil {
-		t.Fatal("Run succeeded despite exceeding the deletion cap")
+		t.Fatal("RunWithDeletionLimit succeeded with fewer approvals than pending deletions")
 	}
-	if !strings.Contains(err.Error(), "limit 5") {
-		t.Errorf("error = %v, want a clear deletion-limit error", err)
+	if !strings.Contains(err.Error(), "6 VTODOs are pending deletion") ||
+		!strings.Contains(err.Error(), "only 5 were approved") {
+		t.Errorf("error = %v, want pending and approved counts", err)
 	}
-	requireResult(t, result, Result{})
-	_, _, deletesAfter := list.calls()
-	if deletesAfter != deletes {
-		t.Errorf("delete calls = %d, want no deletes (%d)", deletesAfter, deletes)
+	if result.SkippedDeletions != len(deleted) {
+		t.Errorf("result.SkippedDeletions = %d, want %d", result.SkippedDeletions, len(deleted))
 	}
-	if mappingCount(t, store) != len(tasks) {
-		t.Errorf("mapping count = %d, want %d", mappingCount(t, store), len(tasks))
+	if len(list.putUIDs) != putsBefore {
+		t.Errorf("refused pass made %d VTODO writes", len(list.putUIDs)-putsBefore)
 	}
-	if list.count() != len(tasks) {
-		t.Errorf("VTODO count = %d, want %d", list.count(), len(tasks))
+	if list.deleteCalls != deletesBefore {
+		t.Errorf("refused pass made %d deletes", list.deleteCalls-deletesBefore)
+	}
+	if mappingCount(t, store) != mappingsBefore {
+		t.Errorf("refused pass changed mapping count from %d to %d", mappingsBefore, mappingCount(t, store))
+	}
+	if got := list.todo(todoUID("keep")).Summary; got != "Old title" {
+		t.Errorf("refused pass updated unrelated VTODO: summary = %q", got)
+	}
+	if list.has(todoUID("new-task")) {
+		t.Error("refused pass created a VTODO")
+	}
+
+	result, err = syncer.RunWithDeletionLimit(context.Background(), len(deleted))
+	if err != nil {
+		t.Fatalf("approved RunWithDeletionLimit: %v", err)
+	}
+	requireResult(t, result, Result{DeletedRemote: len(deleted), UpdatedRemote: 1, CreatedRemote: 1})
+	if got := list.todo(todoUID("keep")).Summary; got != "New title" {
+		t.Errorf("approved pass did not update the VTODO title: %q", got)
+	}
+	if !list.has(todoUID("new-task")) {
+		t.Error("approved pass did not create the new VTODO")
 	}
 }
 
