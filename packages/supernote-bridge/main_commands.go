@@ -402,6 +402,7 @@ Commands:
   init    Create the Fastmail calendar and task list when missing
   doctor  Run live OPC, CalDAV, calendar, task list, and LLM checks
   baseline  Mark existing pages in watched folders as handled so only new edits are processed
+  tasksync  Inspect or approve pending VTODO deletions, then run one task-sync pass
   eval    Score a labelled extraction case file against a live LLM endpoint
 
 Run "supernote-bridge <command> --help" for command details.
@@ -441,6 +442,17 @@ SUPERNOTE_BRIDGE_EXCLUDE_PATHS. Pages that already have a stored hash are left
 alone. The newest N non-blank pages of each notebook (default 1) are not marked,
 so they are processed on the notebook's next change; --keep-last 0 marks every
 page. Reads the same environment as the systemd unit.
+`)
+	case "tasksync":
+		fmt.Fprint(out, `Usage: supernote-bridge tasksync (--dry-run | --confirm-deletions N)
+
+Run one task-sync pass, or inspect the VTODO deletions waiting for approval.
+--dry-run prints the number of mapped OPC tasks that no longer exist, their OPC
+task IDs, and the automatic deletion limit, without changing anything.
+--confirm-deletions N runs one pass with the deletion limit raised to exactly
+N. It refuses before writing anything when more than N deletions are pending,
+so N must be the count reported by --dry-run. Reads the same environment as the
+systemd unit; CalDAV is required to apply a pass.
 `)
 	case "eval":
 		fmt.Fprint(out, `Usage: supernote-bridge eval --cases FILE [options]

@@ -72,6 +72,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return runDoctor(ctx, stdout, getenv, logger)
 	case "baseline":
 		return runBaseline(ctx, args[1:], stdout, stderr, getenv, logger)
+	case "tasksync":
+		return runTaskSync(ctx, args[1:], stdout, stderr, getenv, logger)
 	case "eval":
 		return runEval(ctx, args[1:], stdout, stderr, getenv, logger)
 	case "help", "-h", "--help":
@@ -222,7 +224,8 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 					"deleted_remote", result.DeletedRemote,
 					"completed_local", result.CompletedLocal,
 					"reopened_local", result.ReopenedLocal,
-					"skipped", result.Skipped)
+					"skipped", result.Skipped,
+					"skipped_deletions", result.SkippedDeletions)
 				return nil
 			},
 		})

@@ -601,22 +601,55 @@ in
             lib.head (lib.splitString "." cfg.api.domain);
       };
 
-      systemd.services.supernote-bridge = bridgeService;
+      systemd.services = {
+        supernote-bridge = bridgeService;
 
-      # One-shot `supernote-bridge baseline --keep-last 0`, run by hand after
-      # deployment and before the first edit (see docs/services.md). It marks
-      # every existing page in every watched notebook as handled, so pre-existing
-      # writing is not turned into tasks and events. It shares the service's
-      # environment, credentials, and state directory, and Conflicts= stops the
-      # running bridge first so the two never hold the state database together.
-      systemd.services.supernote-bridge-baseline = bridgeService // {
-        description = "Supernote bridge: mark every existing watched notebook page as handled";
-        wantedBy = [ ];
-        conflicts = [ "supernote-bridge.service" ];
-        serviceConfig = bridgeService.serviceConfig // {
-          Type = "oneshot";
-          ExecStart = "${lib.getExe cfg.package} baseline --keep-last 0";
-          Restart = "no";
+        # One-shot `supernote-bridge baseline --keep-last 0`, run by hand after
+        # deployment and before the first edit (see docs/services.md). It marks
+        # every existing page in every watched notebook as handled, so
+        # pre-existing writing is not turned into tasks and events. It shares
+        # the service's environment, credentials, and state directory, and
+        # Conflicts= stops the running bridge first so the two never hold the
+        # state database together.
+        supernote-bridge-baseline = bridgeService // {
+          description = "Supernote bridge: mark every existing watched notebook page as handled";
+          wantedBy = [ ];
+          conflicts = [ "supernote-bridge.service" ];
+          serviceConfig = bridgeService.serviceConfig // {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe cfg.package} baseline --keep-last 0";
+            Restart = "no";
+          };
+        };
+
+        # One-shot `supernote-bridge tasksync --dry-run`, run by hand before
+        # approving a deletion batch. It prints the pending count and OPC task
+        # IDs. It shares the service's environment, credentials, and state
+        # directory, and Conflicts= stops the running bridge first.
+        supernote-bridge-tasksync-dry-run = bridgeService // {
+          description = "Supernote bridge: list VTODO deletions waiting for approval";
+          wantedBy = [ ];
+          conflicts = [ "supernote-bridge.service" ];
+          serviceConfig = bridgeService.serviceConfig // {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe cfg.package} tasksync --dry-run";
+            Restart = "no";
+          };
+        };
+
+        # One-shot `supernote-bridge tasksync --confirm-deletions N`, where N
+        # is the instance name, for example:
+        #   systemctl start supernote-bridge-tasksync@12.service
+        # It refuses before writing when more than N deletions are pending.
+        "supernote-bridge-tasksync@" = bridgeService // {
+          description = "Supernote bridge: sync tasks with an approved VTODO deletion batch";
+          wantedBy = [ ];
+          conflicts = [ "supernote-bridge.service" ];
+          serviceConfig = bridgeService.serviceConfig // {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe cfg.package} tasksync --confirm-deletions %i";
+            Restart = "no";
+          };
         };
       };
     }
