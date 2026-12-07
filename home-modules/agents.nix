@@ -258,6 +258,7 @@ in
     skills = [
       ./skills/agent-browser
       ./skills/supernote-agent
+      ./skills/wiki-steward
     ];
   };
 }

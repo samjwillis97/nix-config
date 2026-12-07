@@ -74,6 +74,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		return runBaseline(ctx, args[1:], stdout, stderr, getenv, logger)
 	case "tasksync":
 		return runTaskSync(ctx, args[1:], stdout, stderr, getenv, logger)
+	case "wiki":
+		return runWiki(ctx, args[1:], stdout, stderr, getenv, logger)
 	case "eval":
 		return runEval(ctx, args[1:], stdout, stderr, getenv, logger)
 	case "help", "-h", "--help":
