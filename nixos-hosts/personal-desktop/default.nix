@@ -94,6 +94,11 @@
 
       opencode = {
         enable = true;
+        # Bind all interfaces and let the firewall control reachability:
+        # tailscale0 is trusted, while the LAN stays blocked because
+        # openFirewall is off. Do not bind a Tailscale address here; it can
+        # change, and a wildcard bind has no boot-order dependency on it.
+        hostname = "0.0.0.0";
         passwordFile = config.sops.secrets."opencode-server-password".path;
         githubTokenFile = config.sops.secrets."opencode-github-token".path;
         environmentFile = config.sops.secrets."opencode-env".path;
