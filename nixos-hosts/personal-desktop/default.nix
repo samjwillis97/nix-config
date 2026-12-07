@@ -27,13 +27,15 @@
         enable = true;
         monitors = {
           DP-3 = {
-            mode = "2560x1440@180.002";
+            mode = "2560x1440@239.970";
             width = 2560;
             height = 1440;
-            refreshRate = 180;
+            refreshRate = 240;
             scale = 1;
             x = 2560;
             y = 0;
+            # FreeSync range is 48-240 Hz over DisplayPort.
+            vrr = "on";
           };
           HDMI-A-1 = {
             mode = "2560x1440@144.000";

@@ -41,6 +41,20 @@
               type = lib.types.int;
               description = "Monitor Y position in the global layout.";
             };
+
+            vrr = lib.mkOption {
+              type = lib.types.enum [
+                "off"
+                "on"
+              ];
+              default = "off";
+              description = ''
+                Variable refresh rate for the monitor. Niri only accepts a bare
+                always-on flag in the output block, so on-demand VRR (which also
+                needs `niri msg output <name> vrr on-demand` at runtime) is not
+                expressible here.
+              '';
+            };
           };
         }
       );
