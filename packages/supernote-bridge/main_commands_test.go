@@ -411,6 +411,32 @@ func TestBaselineRejectsNegativeKeepLast(t *testing.T) {
 	}
 }
 
+func TestTaskSyncRejectsAmbiguousOrInvalidFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "neither mode", want: "exactly one of --dry-run or --confirm-deletions"},
+		{name: "both modes", args: []string{"--dry-run", "--confirm-deletions", "5"}, want: "exactly one of --dry-run or --confirm-deletions"},
+		{name: "negative confirmation", args: []string{"--confirm-deletions", "-1"}, want: "must not be negative"},
+		{name: "extra argument", args: []string{"--dry-run", "extra"}, want: "unexpected argument"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := runTaskSync(context.Background(), tc.args, &stdout, &stderr,
+				func(string) string { panic("getenv must not be called for invalid flags") }, discardLogger())
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2; stderr: %s", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.want)
+			}
+		})
+	}
+}
+
 func TestNewLoggerLevel(t *testing.T) {
 	cases := []struct {
 		level     string

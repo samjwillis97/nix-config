@@ -35,10 +35,11 @@ import (
 )
 
 const (
-	// maxDeletions bounds one pass's VTODO deletions. A larger batch looks
-	// like a bad OPC listing rather than a user clearing many tasks, so the
-	// pass refuses to delete anything and reports the condition.
-	maxDeletions = 5
+	// MaxDeletions bounds one unattended pass's VTODO deletions. A larger
+	// batch looks like a bad OPC listing rather than a user clearing many
+	// tasks, so Run skips the deletions and reports them in Result. An
+	// operator can approve a larger batch with RunWithDeletionLimit.
+	MaxDeletions = 5
 
 	uidPrefix = "supernote-task-"
 	uidSuffix = "@supernote"
@@ -88,6 +89,9 @@ type Result struct {
 	CompletedLocal int
 	ReopenedLocal  int
 	Skipped        int
+	// SkippedDeletions counts pending VTODO deletions left for a later pass
+	// because they exceeded the pass's deletion limit.
+	SkippedDeletions int
 }
 
 // Syncer runs reconciliation passes. Run is serialized with a mutex; create
@@ -130,21 +134,62 @@ func New(opts Options) *Syncer {
 	return s
 }
 
-// Run performs one full reconciliation pass. A fetch failure returns before
-// any write. External failures are logged at error level and returned; a stale
-// ETag conflict is not an error and is retried on the next pass.
+// Run performs one full reconciliation pass with MaxDeletions. When more
+// mapped VTODOs are pending deletion than that, it logs an error, reports the
+// count in Result.SkippedDeletions, and skips only the deletions so the rest of
+// the pass still runs. A fetch failure returns before any write. External
+// failures are logged at error level and returned; a stale ETag conflict is not
+// an error and is retried on the next pass.
 func (s *Syncer) Run(ctx context.Context) (Result, error) {
+	return s.run(ctx, MaxDeletions, false)
+}
+
+// RunWithDeletionLimit performs one pass with an explicit deletion limit, for
+// an operator-approved batch. If more deletions are pending than limit, it
+// returns an error before any write. Use PendingDeletions to see the count
+// before calling it.
+func (s *Syncer) RunWithDeletionLimit(ctx context.Context, limit int) (Result, error) {
+	if limit < 0 {
+		return Result{}, fmt.Errorf("tasksync: deletion limit must not be negative, got %d", limit)
+	}
+	return s.run(ctx, limit, true)
+}
+
+// PendingDeletions returns the mappings whose OPC task no longer exists, in
+// OPC task ID order, without changing anything. It is the dry-run view used
+// before approving a deletion batch.
+func (s *Syncer) PendingDeletions(ctx context.Context) ([]state.TaskMap, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.validateSource(); err != nil {
+		return nil, err
+	}
+	tasks, _, err := s.opc.ListTasks(ctx, true)
+	if err != nil {
+		return nil, fmt.Errorf("tasksync: list OPC tasks: %w", err)
+	}
+	mappings, err := s.store.ListTaskMaps(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("tasksync: list task mappings: %w", err)
+	}
+	local := make(map[string]opc.Task, len(tasks))
+	for _, task := range tasks {
+		local[task.ID] = task
+	}
+	return pendingDeletions(local, mappings), nil
+}
+
+func (s *Syncer) run(ctx context.Context, limit int, approved bool) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var result Result
-	switch {
-	case s.opc == nil:
-		return result, errors.New("tasksync: OPC source is nil")
-	case s.list == nil:
+	if err := s.validateSource(); err != nil {
+		return result, err
+	}
+	if s.list == nil {
 		return result, errors.New("tasksync: task list is nil")
-	case s.store == nil:
-		return result, errors.New("tasksync: state store is nil")
 	}
 
 	tasks, _, err := s.opc.ListTasks(ctx, true)
@@ -167,25 +212,24 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 	}
 	remote := s.remoteObjects(objects)
 
-	var deletions []state.TaskMap
-	for _, mapping := range mappings {
-		if _, ok := local[mapping.OPCTaskID]; !ok {
-			deletions = append(deletions, mapping)
+	deletions := pendingDeletions(local, mappings)
+	if len(deletions) > limit {
+		result.SkippedDeletions = len(deletions)
+		if approved {
+			return result, fmt.Errorf(
+				"tasksync: %d VTODOs are pending deletion but only %d were approved; rerun with --confirm-deletions %d after checking the pending list",
+				len(deletions), limit, len(deletions))
 		}
-	}
-	if len(deletions) > maxDeletions {
-		return result, fmt.Errorf(
-			"tasksync: refusing to delete %d VTODOs in one pass (limit %d); check that the OPC task list is complete",
-			len(deletions), maxDeletions)
-	}
-	if err := s.deleteVTODOs(ctx, deletions, &result); err != nil {
+		s.log.Error("tasksync: pending VTODO deletions exceed the limit; skipping deletions for this pass",
+			"deletions", len(deletions), "limit", limit)
+	} else if err := s.deleteVTODOs(ctx, deletions, &result); err != nil {
 		return result, err
 	}
 
 	for _, mapping := range mappings {
 		task, ok := local[mapping.OPCTaskID]
 		if !ok {
-			continue // handled as a deletion above
+			continue // handled as a deletion, or deliberately skipped, above
 		}
 		if err := s.syncMapped(ctx, mapping, task, remote, &result); err != nil {
 			return result, err
@@ -196,6 +240,28 @@ func (s *Syncer) Run(ctx context.Context) (Result, error) {
 		return result, err
 	}
 	return result, nil
+}
+
+func (s *Syncer) validateSource() error {
+	switch {
+	case s.opc == nil:
+		return errors.New("tasksync: OPC source is nil")
+	case s.store == nil:
+		return errors.New("tasksync: state store is nil")
+	}
+	return nil
+}
+
+// pendingDeletions returns mappings with no matching OPC task. ListTaskMaps
+// orders mappings by OPC task ID, so the result is deterministic.
+func pendingDeletions(local map[string]opc.Task, mappings []state.TaskMap) []state.TaskMap {
+	var deletions []state.TaskMap
+	for _, mapping := range mappings {
+		if _, ok := local[mapping.OPCTaskID]; !ok {
+			deletions = append(deletions, mapping)
+		}
+	}
+	return deletions
 }
 
 // remoteObject is one listed VTODO with its parsed form.

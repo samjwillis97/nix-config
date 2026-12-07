@@ -651,6 +651,48 @@ notebook folder if its existing pages should not be processed. Running the
 binary yourself accepts the same `--keep-last N`; `0` marks every page and the
 default `1` leaves the newest page for the next change.
 
+### Approving a large deletion batch
+
+A poll pass deletes at most five VTODOs. The limit guards against an incomplete
+OPC listing looking like the owner deleted many tasks. When more than five
+mapped VTODOs are pending deletion, the pass logs an error naming the count and
+the limit, reports `skipped_deletions` in its result, and skips only those
+deletions: completions, title and due updates, and new VTODOs still sync. The
+skipped mappings stay in the state database, so their missing OPC tasks are not
+recreated or otherwise touched. The condition repeats each pass until an
+operator approves the batch or the OPC tasks reappear, and normal deletion
+resumes once the pending count is at most five.
+
+Inspect the pending batch with the one-shot unit, which shares the bridge's
+environment, credentials, and state directory. It conflicts with the bridge
+service, so starting it stops the bridge while it runs:
+
+```sh
+sudo systemctl start supernote-bridge-tasksync-dry-run.service
+journalctl -u supernote-bridge-tasksync-dry-run.service --no-pager -o cat -n 30
+```
+
+The output is `pending VTODO deletions: N (automatic limit 5)` followed by the
+OPC task IDs. It prints no page text and writes nothing. If N is zero, start
+the bridge again. Otherwise approve exactly that many deletions with the
+templated unit, replacing `12` with the count from the dry run:
+
+```sh
+sudo systemctl start supernote-bridge-tasksync@12.service
+journalctl -u supernote-bridge-tasksync@12.service --no-pager -o cat -n 30
+sudo systemctl start supernote-bridge.service
+```
+
+The command runs one pass with the deletion limit raised to exactly the
+instance number and deletes the pending VTODOs. If more than that number are
+pending when it runs, it refuses before writing anything, so rerun the dry-run
+unit and approve the current count. The unit stops the bridge for the pass and
+does not restart it. Running the binary yourself accepts the same flags:
+`supernote-bridge tasksync --dry-run` and
+`supernote-bridge tasksync --confirm-deletions N`, with the same environment
+and credentials as the service. Stop the bridge first if the state database
+must not be open by two processes.
+
 ### Checking the bridge
 
 ```sh
