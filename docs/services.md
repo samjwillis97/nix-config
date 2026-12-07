@@ -1116,6 +1116,22 @@ plumbing, not a blanket publication rule:
   scope and lifetime supported by the Tailscale control plane, and do not put it
   in the flake or a shell command line.
 
+### OpenCode headless server
+
+The OpenCode server on `personal-desktop` binds `0.0.0.0:4096`, so it is
+reachable from the tailnet at the host's Tailscale address (or MagicDNS name)
+on port 4096. Reachability comes from the firewall, not from the listener:
+`my.tailscale` trusts `tailscale0`, so the tailnet can reach the port, while
+`my.opencode.openFirewall` stays off and no other interface's allowed ports
+include 4096, so the LAN cannot reach it. Adding a rule that opens 4096 on
+another interface would expose the server there too.
+
+The server still requires HTTP basic auth: user `opencode`, password from the
+`opencode-server-password` SOPS secret. The password is not optional for a
+wildcard bind; `my.opencode` rejects a non-loopback `hostname` without
+`passwordFile`. The server has no TLS of its own, so keep it on the tailnet
+rather than publishing it through the ingress or Cloudflare Tunnel.
+
 `my.tailscale.exitNode.enable` currently adds IPv6 forwarding sysctl state only.
 It does not advertise an exit node, configure IPv4 forwarding/NAT, approve a
 route in the control plane, or change ACLs. Completing those control-plane and
