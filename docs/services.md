@@ -410,7 +410,8 @@ old review becomes `superseded`, and the new one starts `pending`.
 Requests start `open`, become `claimed` by one agent, and close `done` or
 `failed`. A second claim gets HTTP 409. Only the agent string used at claim time
 can close the request. Page requests carry a 1-based page; notebook requests
-carry no page.
+carry no page. Wiki requests are created by the bridge for the weekly steward
+and carry no device path, file, or page.
 
 The bridge maps device paths to OPC paths: `/storage/emulated/0/Note/...` to
 `/NOTE/Note/...`, `/storage/emulated/0/Document/...` to
@@ -426,7 +427,7 @@ Endpoints:
 - `POST /api/v1/reviews` (agent), with optional `supersedes`
 - `POST /api/v1/reviews/{id}/decision` (device), body `decision` and optional `note`
 - `GET /api/v1/requests` and `GET /api/v1/requests/{id}` (device and agent)
-- `POST /api/v1/requests` (device), body `device_path`, `scope`, `page`, optional `instruction`
+- `POST /api/v1/requests` (device), body `device_path`, `scope`, `page`, optional `instruction`; `scope` is `page`, `notebook`, or `wiki`, and a wiki request omits the device path and page
 - `POST /api/v1/requests/{id}/claim`, `/done`, `/failed` (agent)
 
 The device front end is [`packages/supernote-plugin`](../packages/supernote-plugin/README.md),
@@ -475,6 +476,44 @@ The Amp receiver for these events is the project plugin at
 [`.amp/plugins/supernote-bridge.ts`](../.amp/plugins/supernote-bridge.ts). It
 must run in an unarchived orb thread: archiving that thread makes its webhook
 URL unavailable and pauses queued deliveries until the thread is restored.
+
+### Weekly wiki steward
+
+`my.supernoteBridge.wikiSteward.enable` (default) installs
+`supernote-bridge-wiki.timer`, which runs every Sunday at 19:00 in
+`my.supernoteBridge.timezone` (default `Australia/Sydney`). The timer has
+`Persistent=true`, so a run missed while the host was off happens after the next
+boot. Its oneshot service runs `supernote-bridge wiki`:
+
+```sh
+sudo systemctl status supernote-bridge-wiki.timer
+sudo systemctl start supernote-bridge-wiki.service   # run one pass now
+```
+
+The command creates one request with `scope: "wiki"` in the same state database
+and leaves it for the normal webhook dispatcher, so every subscriber receives
+the same signed `request.created` event as for a device request. If a wiki
+request is already `open` or `claimed`, it creates nothing and prints the
+existing request, so a stuck agent run does not accumulate requests. The timer
+is only installed when at least one webhook subscriber exists; a request with no
+subscriber would have no agent to deliver it.
+
+The service reuses the bridge's environment, credentials, and state directory.
+Like the task-sync one-shot units it stops the running bridge while it owns the
+state database and dynamic user, then `OnSuccess=`/`OnFailure=` start the bridge
+again so queued deliveries are sent. The admin command `supernote-bridge wiki`
+accepts no flags and needs the same environment and at least one subscriber.
+
+The Amp prompt for a wiki request tells the agent to follow
+[`home-modules/skills/wiki-steward/SKILL.md`](../home-modules/skills/wiki-steward/SKILL.md).
+The skill fixes the wiki in place through OPC's MCP wiki tools: it verifies that
+each cited note supports the page citing it, creates missing topic or project
+pages when the `DAILY` notebook was misfiled, and clears lint issues. It never
+edits `locked` or `protected_prose` pages, never invents a claim without a
+cited note, never deletes or merges pages, and never creates Supernote tasks
+because the compiler reads tasks as wiki sources. A routine pass reports only a
+short result on the closed request; a review EPUB is uploaded to `/INBOX/Agent`
+only when the user must decide something.
 
 ### Fastmail setup
 

@@ -196,6 +196,65 @@ func TestOpenTwiceIsNoOp(t *testing.T) {
 	}
 }
 
+func TestMigrationFromVersionFiveKeepsRequestsAndAddsWikiScope(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	createRawDatabase(t, filepath.Join(dir, "state.db"),
+		oldSchemaStatements(
+			`INSERT INTO schema_version (version) VALUES (5)`,
+			`CREATE TABLE requests (
+				id TEXT PRIMARY KEY,
+				device_path TEXT NOT NULL,
+				opc_path TEXT NOT NULL,
+				file_id TEXT NOT NULL DEFAULT '',
+				scope TEXT NOT NULL CHECK (scope IN ('page', 'notebook')),
+				page INTEGER NOT NULL DEFAULT 0,
+				instruction TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL CHECK (status IN ('open', 'claimed', 'done', 'failed')),
+				claimed_by TEXT NOT NULL DEFAULT '',
+				claimed_at TEXT NOT NULL DEFAULT '',
+				result TEXT NOT NULL DEFAULT '',
+				failure_reason TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				closed_at TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX requests_status_idx ON requests (status)`,
+			`INSERT INTO requests (
+				id, device_path, opc_path, file_id, scope, page, instruction, status,
+				claimed_by, claimed_at, result, failure_reason, created_at, updated_at, closed_at
+			) VALUES (
+				'req_old', '/storage/emulated/0/Note/DAILY.note', '/NOTE/Note/DAILY.note',
+				'42', 'page', 2, 'old instruction', 'open', '', '', '', '',
+				'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', ''
+			)`,
+		)...,
+	)
+
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open version 5 database: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	old, err := store.Request(ctx, "req_old")
+	if err != nil {
+		t.Fatalf("read preserved request: %v", err)
+	}
+	if old.Scope != RequestScopePage || old.Page != 2 || old.FileID != "42" ||
+		old.Instruction != "old instruction" || old.Status != RequestStatusOpen {
+		t.Fatalf("preserved request = %+v", old)
+	}
+
+	wiki, created, err := store.CreateWikiRequest(ctx, "clean the wiki")
+	if err != nil {
+		t.Fatalf("create wiki request after migration: %v", err)
+	}
+	if !created || wiki.Scope != RequestScopeWiki {
+		t.Fatalf("wiki request = %+v, created %v", wiki, created)
+	}
+}
+
 func TestMigrationFromVersionTwoKeepsPagesAndAddsEmptyText(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

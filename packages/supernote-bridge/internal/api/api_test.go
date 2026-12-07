@@ -520,6 +520,55 @@ func TestRequestLifecycle(t *testing.T) {
 	}
 }
 
+// TestWikiRequestScope creates a wiki request with no device path or page,
+// rejects the device fields, and leaves OPC file resolution untouched.
+func TestWikiRequestScope(t *testing.T) {
+	handler, _, resolver := newTestAPI(t)
+
+	status, response := call(t, handler, http.MethodPost, "/api/v1/requests", testDeviceToken, map[string]any{
+		"scope":       state.RequestScopeWiki,
+		"instruction": "clean the wiki",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create wiki request = %d %v, want 201", status, response)
+	}
+	request := nestedMap(t, response["request"], "request")
+	if request["scope"] != state.RequestScopeWiki ||
+		request["status"] != state.RequestStatusOpen ||
+		request["device_path"] != "" ||
+		request["opc_path"] != "" ||
+		request["file_id"] != "" ||
+		request["page"].(float64) != 0 ||
+		request["instruction"] != "clean the wiki" {
+		t.Fatalf("wiki request = %v", request)
+	}
+	resolver.mu.Lock()
+	resolvedPaths := append([]string(nil), resolver.calls...)
+	resolver.mu.Unlock()
+	if len(resolvedPaths) != 0 {
+		t.Fatalf("resolver calls = %v, want none for a wiki request", resolvedPaths)
+	}
+
+	for _, tt := range []struct {
+		name string
+		body map[string]any
+	}{
+		{name: "wiki with device path", body: map[string]any{
+			"scope": state.RequestScopeWiki, "device_path": "/storage/emulated/0/Note/DAILY.note",
+		}},
+		{name: "wiki with page", body: map[string]any{
+			"scope": state.RequestScopeWiki, "page": 1,
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			status, _ := call(t, handler, http.MethodPost, "/api/v1/requests", testDeviceToken, tt.body)
+			if status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", status)
+			}
+		})
+	}
+}
+
 // TestRequestClaimRace sends concurrent claims and requires exactly one
 // winner. A lost race is a 409, never a second successful claim.
 func TestRequestClaimRace(t *testing.T) {

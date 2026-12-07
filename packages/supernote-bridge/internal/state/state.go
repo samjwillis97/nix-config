@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	schemaVersion = 5
+	schemaVersion = 6
 	cursorKey     = "opc_sync_token"
 )
 
@@ -269,6 +269,41 @@ var migrations = []migration{
 			)`,
 			`CREATE INDEX webhook_deliveries_due_idx
 			 ON webhook_deliveries (status, next_attempt_at)`,
+		},
+	},
+	{
+		version: 6,
+		statements: []string{
+			// The weekly wiki steward adds a third request scope. SQLite
+			// cannot widen an existing CHECK constraint, so rebuild the
+			// table and copy every page and notebook request across.
+			`CREATE TABLE requests_v6 (
+				id TEXT PRIMARY KEY,
+				device_path TEXT NOT NULL,
+				opc_path TEXT NOT NULL,
+				file_id TEXT NOT NULL DEFAULT '',
+				scope TEXT NOT NULL CHECK (scope IN ('page', 'notebook', 'wiki')),
+				page INTEGER NOT NULL DEFAULT 0,
+				instruction TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL CHECK (status IN ('open', 'claimed', 'done', 'failed')),
+				claimed_by TEXT NOT NULL DEFAULT '',
+				claimed_at TEXT NOT NULL DEFAULT '',
+				result TEXT NOT NULL DEFAULT '',
+				failure_reason TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				closed_at TEXT NOT NULL DEFAULT ''
+			)`,
+			`INSERT INTO requests_v6 (
+				id, device_path, opc_path, file_id, scope, page, instruction, status,
+				claimed_by, claimed_at, result, failure_reason, created_at, updated_at, closed_at
+			)
+			SELECT id, device_path, opc_path, file_id, scope, page, instruction, status,
+				claimed_by, claimed_at, result, failure_reason, created_at, updated_at, closed_at
+			FROM requests`,
+			`DROP TABLE requests`,
+			`ALTER TABLE requests_v6 RENAME TO requests`,
+			`CREATE INDEX requests_status_idx ON requests (status)`,
 		},
 	},
 }

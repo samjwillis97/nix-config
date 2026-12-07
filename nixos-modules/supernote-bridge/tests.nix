@@ -1004,5 +1004,41 @@ pkgs.testers.runNixOSTest {
     ).strip()
     assert state_dir_mode == "700", state_dir_mode
     machine.succeed("systemctl is-active --quiet supernote-bridge.service")
+
+    # The weekly wiki unit creates a wiki request through the same outbox, so
+    # the configured subscriber receives request.created. Starting the unit
+    # again while the request is open is a no-op.
+    machine.succeed("systemctl cat supernote-bridge-wiki.timer | grep -F 'OnCalendar=Sun *-*-* 19:00:00 Australia/Sydney'")
+    machine.succeed("systemctl cat supernote-bridge-wiki.timer | grep -F 'Persistent=true'")
+    machine.succeed("systemctl start supernote-bridge-wiki.service")
+    machine.wait_until_succeeds(
+        "curl -fsS http://127.0.0.1:18090/healthz", timeout=60
+    )
+    machine.wait_for_open_port(18091)
+    status, body = api("GET", "/api/v1/requests?status=open", AGENT_TOKEN)
+    assert status == 200, (status, body)
+    wiki_requests = [item for item in body["requests"] if item["scope"] == "wiki"]
+    assert len(wiki_requests) == 1, body
+    wiki = wiki_requests[0]
+    assert wiki["status"] == "open", wiki
+    assert (wiki["device_path"], wiki["opc_path"], wiki["file_id"], wiki["page"]) == ("", "", "", 0), wiki
+    machine.wait_until_succeeds(
+        "grep -F '\"type\":\"request.created\"' /var/lib/webhook-receiver/accepted.jsonl"
+        " | grep -F " + shlex.quote(wiki["id"]),
+        timeout=30,
+    )
+
+    machine.succeed("systemctl start supernote-bridge-wiki.service")
+    machine.wait_until_succeeds(
+        "curl -fsS http://127.0.0.1:18090/healthz", timeout=60
+    )
+    machine.wait_for_open_port(18091)
+    status, body = api("GET", "/api/v1/requests?status=open", AGENT_TOKEN)
+    assert status == 200, (status, body)
+    open_wiki = [item for item in body["requests"] if item["scope"] == "wiki"]
+    assert [item["id"] for item in open_wiki] == [wiki["id"]], body
+    assert "nothing created" in machine.succeed(
+        "journalctl -u supernote-bridge-wiki.service --no-pager -o cat"
+    )
   '';
 }

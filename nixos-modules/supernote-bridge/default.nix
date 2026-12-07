@@ -244,6 +244,18 @@ in
       '';
     };
 
+    wikiSteward.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Create a wiki request every Sunday at 19:00 in my.supernoteBridge.timezone
+        and deliver it to the configured webhook subscribers, which start an
+        agent that fixes the OPC wiki in place. The timer is only installed when
+        at least one subscriber exists. A request is skipped while an earlier
+        wiki request is still open or claimed, so a stuck run does not pile up.
+      '';
+    };
+
     webhooks = {
       subscribers = lib.mkOption {
         default = { };
@@ -651,7 +663,39 @@ in
             Restart = "no";
           };
         };
+
+        # One-shot `supernote-bridge wiki`, started by the weekly timer. It
+        # stops the bridge so only one process owns the state database and the
+        # dynamic user, then starts it again so the queued request.created
+        # event is delivered and normal webhook handling resumes.
+        supernote-bridge-wiki = lib.mkIf (cfg.wikiSteward.enable && webhookSubscriberNames != [ ]) (
+          bridgeService
+          // {
+            description = "Supernote bridge: create the weekly wiki-steward request";
+            wantedBy = [ ];
+            conflicts = [ "supernote-bridge.service" ];
+            onSuccess = [ "supernote-bridge.service" ];
+            onFailure = [ "supernote-bridge.service" ];
+            serviceConfig = bridgeService.serviceConfig // {
+              Type = "oneshot";
+              ExecStart = "${lib.getExe cfg.package} wiki";
+              Restart = "no";
+            };
+          }
+        );
       };
+
+      systemd.timers.supernote-bridge-wiki =
+        lib.mkIf (cfg.wikiSteward.enable && webhookSubscriberNames != [ ])
+          {
+            description = "Weekly Supernote wiki stewardship";
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              OnCalendar = "Sun *-*-* 19:00:00 ${cfg.timezone}";
+              Persistent = true;
+              Unit = "supernote-bridge-wiki.service";
+            };
+          };
     }
   );
 }

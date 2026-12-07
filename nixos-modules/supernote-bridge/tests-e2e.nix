@@ -994,7 +994,7 @@ pkgs.testers.runNixOSTest {
         if "level=ERROR" in line
     ]
     assert errors == [], errors
-    assert state_rows("select version from schema_version") == "5", state_rows(
+    assert state_rows("select version from schema_version") == "6", state_rows(
         "select version from schema_version"
     )
     hardening = machine.succeed(

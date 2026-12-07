@@ -403,6 +403,7 @@ Commands:
   doctor  Run live OPC, CalDAV, calendar, task list, and LLM checks
   baseline  Mark existing pages in watched folders as handled so only new edits are processed
   tasksync  Inspect or approve pending VTODO deletions, then run one task-sync pass
+  wiki    Create the weekly wiki-steward request for the webhook subscribers
   eval    Score a labelled extraction case file against a live LLM endpoint
 
 Run "supernote-bridge <command> --help" for command details.
@@ -453,6 +454,15 @@ task IDs, and the automatic deletion limit, without changing anything.
 N. It refuses before writing anything when more than N deletions are pending,
 so N must be the count reported by --dry-run. Reads the same environment as the
 systemd unit; CalDAV is required to apply a pass.
+`)
+	case "wiki":
+		fmt.Fprint(out, `Usage: supernote-bridge wiki
+
+Create one wiki request for the weekly wiki steward. The bridge's webhook worker
+delivers it to every configured subscriber, which starts an agent thread. If a
+wiki request is already open or claimed, print it and create nothing, so a stuck
+run does not pile up. Reads the same environment as the systemd unit and needs at
+least one webhook subscriber.
 `)
 	case "eval":
 		fmt.Fprint(out, `Usage: supernote-bridge eval --cases FILE [options]

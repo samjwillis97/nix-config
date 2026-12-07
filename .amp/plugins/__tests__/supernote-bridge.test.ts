@@ -288,11 +288,27 @@ describe("thread origin parsing and prompts", () => {
 
   test("request prompts contain the verified id and no bridge token", () => {
     const prompt = buildRequestPrompt(
-      "req_1",
+      { id: "req_1", scope: "page" },
       "https://ampcode.com/threads/T-x",
     );
     expect(prompt).toContain("req_1");
     expect(prompt).toContain("home-modules/skills/supernote-agent/SKILL.md");
+    expect(prompt).toContain("Read the page or notebook");
+    expect(prompt).not.toContain("SUPERNOTE_BRIDGE_AGENT_TOKEN=");
+  });
+
+  test("wiki prompts use the wiki skill and do not read a device page", () => {
+    const prompt = buildRequestPrompt(
+      { id: "req_wiki", scope: "wiki" },
+      "https://ampcode.com/threads/T-x",
+    );
+    expect(prompt).toContain("req_wiki");
+    expect(prompt).toContain("home-modules/skills/wiki-steward/SKILL.md");
+    expect(prompt).toContain("/claim");
+    expect(prompt).toContain("/done");
+    expect(prompt).toContain("no device file or page");
+    expect(prompt).not.toContain("Read the page or notebook");
+    expect(prompt).not.toContain("Upload the result as an EPUB");
     expect(prompt).not.toContain("SUPERNOTE_BRIDGE_AGENT_TOKEN=");
   });
 });

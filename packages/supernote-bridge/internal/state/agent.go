@@ -29,10 +29,12 @@ const (
 	RequestStatusFailed  = "failed"
 )
 
-// Request scopes.
+// Request scopes. Wiki requests are created by the bridge itself on a timer;
+// they name no device file or page.
 const (
 	RequestScopePage     = "page"
 	RequestScopeNotebook = "notebook"
+	RequestScopeWiki     = "wiki"
 )
 
 // Review is one document version awaiting, or closed by, a user decision.
@@ -99,7 +101,7 @@ func validRequestStatus(status string) bool {
 }
 
 func validRequestScope(scope string) bool {
-	return scope == RequestScopePage || scope == RequestScopeNotebook
+	return scope == RequestScopePage || scope == RequestScopeNotebook || scope == RequestScopeWiki
 }
 
 func validateReview(review Review) error {
@@ -131,14 +133,23 @@ func validateRequest(request Request) error {
 	if request.ID == "" {
 		return errors.New("request id is empty")
 	}
-	if strings.TrimSpace(request.DevicePath) == "" {
-		return errors.New("request device path is empty")
-	}
-	if !strings.HasPrefix(request.OPCPath, "/") {
-		return fmt.Errorf("request %q OPC path must be absolute", request.ID)
-	}
 	if !validRequestScope(request.Scope) {
 		return fmt.Errorf("request %q has invalid scope %q", request.ID, request.Scope)
+	}
+	if request.Scope == RequestScopeWiki {
+		if strings.TrimSpace(request.DevicePath) != "" || request.OPCPath != "" || request.FileID != "" {
+			return fmt.Errorf("request %q wiki scope must not name a device file", request.ID)
+		}
+		if request.Page != 0 {
+			return fmt.Errorf("request %q wiki scope must not set a page", request.ID)
+		}
+	} else {
+		if strings.TrimSpace(request.DevicePath) == "" {
+			return errors.New("request device path is empty")
+		}
+		if !strings.HasPrefix(request.OPCPath, "/") {
+			return fmt.Errorf("request %q OPC path must be absolute", request.ID)
+		}
 	}
 	if request.Scope == RequestScopePage && request.Page < 1 {
 		return fmt.Errorf("request %q page scope requires a page of at least 1", request.ID)
@@ -351,25 +362,91 @@ func (s *Store) CreateRequest(ctx context.Context, request Request) (Request, er
 	request.ClosedAt = time.Time{}
 
 	err := s.Tx(ctx, func(tx *Tx) error {
-		now := tx.now()
-		request.CreatedAt = now
-		request.UpdatedAt = now
-		if _, err := tx.q.ExecContext(ctx,
-			`INSERT INTO requests (
-				id, device_path, opc_path, file_id, scope, page, instruction, status,
-				claimed_by, claimed_at, result, failure_reason, created_at, updated_at, closed_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?, ?, '')`,
-			request.ID, request.DevicePath, request.OPCPath, request.FileID,
-			request.Scope, request.Page, request.Instruction, request.Status,
-			formatTime(request.CreatedAt), formatTime(request.UpdatedAt)); err != nil {
-			return fmt.Errorf("insert request %q: %w", request.ID, err)
-		}
-		return tx.enqueueWebhook(ctx, WebhookRequestCreated, "request", request.ID, request.Status)
+		return tx.insertRequest(ctx, &request)
 	})
 	if err != nil {
 		return Request{}, err
 	}
 	return request, nil
+}
+
+// CreateWikiRequest inserts an open wiki request unless one is already open or
+// claimed. The returned request is the existing active request when created is
+// false. The check and insert share one transaction so a concurrent run cannot
+// create a second active request.
+func (s *Store) CreateWikiRequest(ctx context.Context, instruction string) (Request, bool, error) {
+	request := Request{
+		Scope:       RequestScopeWiki,
+		Instruction: strings.TrimSpace(instruction),
+		Status:      RequestStatusOpen,
+	}
+	created := false
+	err := s.Tx(ctx, func(tx *Tx) error {
+		active, ok, err := tx.activeRequestByScope(ctx, RequestScopeWiki)
+		if err != nil {
+			return err
+		}
+		if ok {
+			request = active
+			return nil
+		}
+		id, err := newAgentID("req_")
+		if err != nil {
+			return err
+		}
+		request.ID = id
+		request.ClaimedBy = ""
+		request.ClaimedAt = time.Time{}
+		request.Result = ""
+		request.FailureReason = ""
+		request.ClosedAt = time.Time{}
+		if err := validateRequest(request); err != nil {
+			return err
+		}
+		if err := tx.insertRequest(ctx, &request); err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	if err != nil {
+		return Request{}, false, err
+	}
+	return request, created, nil
+}
+
+func (d *data) insertRequest(ctx context.Context, request *Request) error {
+	now := d.now()
+	request.CreatedAt = now
+	request.UpdatedAt = now
+	if _, err := d.q.ExecContext(ctx,
+		`INSERT INTO requests (
+			id, device_path, opc_path, file_id, scope, page, instruction, status,
+			claimed_by, claimed_at, result, failure_reason, created_at, updated_at, closed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?, ?, '')`,
+		request.ID, request.DevicePath, request.OPCPath, request.FileID,
+		request.Scope, request.Page, request.Instruction, request.Status,
+		formatTime(request.CreatedAt), formatTime(request.UpdatedAt)); err != nil {
+		return fmt.Errorf("insert request %q: %w", request.ID, err)
+	}
+	return d.enqueueWebhook(ctx, WebhookRequestCreated, "request", request.ID, request.Status)
+}
+
+// activeRequestByScope returns an open or claimed request for scope, oldest
+// first. The boolean is false when no such request exists.
+func (d *data) activeRequestByScope(ctx context.Context, scope string) (Request, bool, error) {
+	request, err := scanRequest(d.q.QueryRowContext(ctx,
+		`SELECT id, device_path, opc_path, file_id, scope, page, instruction, status,
+			claimed_by, claimed_at, result, failure_reason, created_at, updated_at, closed_at
+		 FROM requests WHERE scope = ? AND status IN (?, ?)
+		 ORDER BY created_at, id LIMIT 1`, scope, RequestStatusOpen, RequestStatusClaimed))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Request{}, false, nil
+	}
+	if err != nil {
+		return Request{}, false, fmt.Errorf("read active %s request: %w", scope, err)
+	}
+	return request, true, nil
 }
 
 // Request returns one request by ID. A missing request wraps ErrNotFound.

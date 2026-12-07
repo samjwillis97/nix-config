@@ -68,12 +68,23 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 	input.DevicePath = trimmed(input.DevicePath)
 	input.Scope = trimmed(input.Scope)
 	input.Instruction = trimmed(input.Instruction)
-	if input.DevicePath == "" {
-		writeError(w, http.StatusBadRequest, "device_path is required")
-		return
-	}
-	if input.Scope != state.RequestScopePage && input.Scope != state.RequestScopeNotebook {
-		writeError(w, http.StatusBadRequest, `scope must be "page" or "notebook"`)
+	switch input.Scope {
+	case state.RequestScopePage, state.RequestScopeNotebook:
+		if input.DevicePath == "" {
+			writeError(w, http.StatusBadRequest, "device_path is required")
+			return
+		}
+	case state.RequestScopeWiki:
+		if input.DevicePath != "" {
+			writeError(w, http.StatusBadRequest, "device_path must be omitted for wiki scope")
+			return
+		}
+		if input.Page != 0 {
+			writeError(w, http.StatusBadRequest, "page must be omitted for wiki scope")
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, `scope must be "page", "notebook", or "wiki"`)
 		return
 	}
 	if input.Scope == state.RequestScopePage && input.Page < 1 {
@@ -89,20 +100,23 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opcPath, err := DeviceToOPC(input.DevicePath)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	request, err := s.store.CreateRequest(r.Context(), state.Request{
+	request := state.Request{
 		DevicePath:  input.DevicePath,
-		OPCPath:     opcPath,
-		FileID:      s.resolveFile(r.Context(), opcPath),
 		Scope:       input.Scope,
 		Page:        input.Page,
 		Instruction: input.Instruction,
 		Status:      state.RequestStatusOpen,
-	})
+	}
+	if input.Scope != state.RequestScopeWiki {
+		opcPath, err := DeviceToOPC(input.DevicePath)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		request.OPCPath = opcPath
+		request.FileID = s.resolveFile(r.Context(), opcPath)
+	}
+	request, err := s.store.CreateRequest(r.Context(), request)
 	if err != nil {
 		s.storeFailure(w, err, "request not found", "request conflict")
 		return
