@@ -84,6 +84,7 @@ in
             ".direnv/"
             ".envrc"
             ".opencode/"
+            ".worktrees/"
             "plans/"
             ".lavish/"
             ".pi/"

@@ -9,11 +9,16 @@ let
   jsonFormat = pkgs.formats.json { };
 
   # OpenCode's only worktree setting is the parent directory. Relative paths
-  # resolve against the project's canonical checkout, which f keeps at
-  # <repo>/<branch>, so ".." puts new worktrees beside the existing branches.
+  # resolve against the project's canonical checkout. f keeps that checkout at
+  # <repo>/<branch>, so worktrees belong beside the existing branches. Without
+  # f the checkout is the repository root itself, and a sibling directory would
+  # land outside the repository, so worktrees stay inside it instead.
+  # home-modules/git.nix ignores .worktrees/ for accounts that enable my.git.
+  defaultWorktreeDirectory = if config.my.f.enable then ".." else ".worktrees";
+
   defaultSettings = {
     "$schema" = "https://opencode.ai/config.json";
-    worktree.directory = "..";
+    worktree.directory = defaultWorktreeDirectory;
 
     # The strategy plugin shells out to f and git, so bake in the store paths
     # instead of relying on the PATH that the desktop app's server process

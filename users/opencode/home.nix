@@ -17,6 +17,13 @@ _: {
       - Use the tools already on PATH and the shared skills. Do not install software imperatively.
     '';
 
+    # The OpenCode server shells out to the Claude CLI for delegated work, but
+    # the desktop app is unusable on a headless host.
+    claude = {
+      enable = true;
+      desktop.enable = false;
+    };
+
     opencode = {
       enable = true;
       desktop.enable = false;
