@@ -21,7 +21,8 @@ func parseWikiArgs(args []string, stderr io.Writer) error {
 
 Create one wiki request for the weekly wiki steward and leave it for the
 configured webhook subscribers to pick up. Exits without creating a second
-request while a wiki request is open or claimed.
+request while a wiki request is open or claimed and less than six days old; an
+older request is marked failed and replaced.
 `)
 	}
 	if err := fs.Parse(args); err != nil {

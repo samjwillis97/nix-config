@@ -37,6 +37,13 @@ const (
 	RequestScopeWiki     = "wiki"
 )
 
+const (
+	// A wiki request that stays open or claimed for this long is treated as
+	// an abandoned agent run, so it cannot block every later weekly run.
+	wikiRequestAbandonAfter     = 6 * 24 * time.Hour
+	wikiRequestSupersededReason = "superseded by the next weekly wiki run"
+)
+
 // Review is one document version awaiting, or closed by, a user decision.
 type Review struct {
 	ID           string
@@ -371,9 +378,10 @@ func (s *Store) CreateRequest(ctx context.Context, request Request) (Request, er
 }
 
 // CreateWikiRequest inserts an open wiki request unless one is already open or
-// claimed. The returned request is the existing active request when created is
-// false. The check and insert share one transaction so a concurrent run cannot
-// create a second active request.
+// claimed and less than six days old. The returned request is the existing
+// active request when created is false. An older active request is marked
+// failed and replaced, so an agent thread that died mid-run cannot block every
+// later weekly run. The check, abandonment, and insert share one transaction.
 func (s *Store) CreateWikiRequest(ctx context.Context, instruction string) (Request, bool, error) {
 	request := Request{
 		Scope:       RequestScopeWiki,
@@ -387,8 +395,13 @@ func (s *Store) CreateWikiRequest(ctx context.Context, instruction string) (Requ
 			return err
 		}
 		if ok {
-			request = active
-			return nil
+			if tx.now().Sub(active.CreatedAt) <= wikiRequestAbandonAfter {
+				request = active
+				return nil
+			}
+			if err := tx.abandonWikiRequest(ctx, active, wikiRequestSupersededReason); err != nil {
+				return err
+			}
 		}
 		id, err := newAgentID("req_")
 		if err != nil {
@@ -413,6 +426,30 @@ func (s *Store) CreateWikiRequest(ctx context.Context, instruction string) (Requ
 		return Request{}, false, err
 	}
 	return request, created, nil
+}
+
+// abandonWikiRequest closes an open or claimed wiki request as failed without
+// requiring the original claimer, which may be gone. Its request.failed event
+// commits with the status change.
+func (d *data) abandonWikiRequest(ctx context.Context, request Request, reason string) error {
+	now := d.now()
+	result, err := d.q.ExecContext(ctx,
+		`UPDATE requests
+		 SET status = ?, failure_reason = ?, closed_at = ?, updated_at = ?
+		 WHERE id = ? AND status IN (?, ?)`,
+		RequestStatusFailed, reason, formatTime(now), formatTime(now),
+		request.ID, RequestStatusOpen, RequestStatusClaimed)
+	if err != nil {
+		return fmt.Errorf("abandon wiki request %q: %w", request.ID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("abandon wiki request %q: %w", request.ID, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: wiki request %q is no longer active", ErrConflict, request.ID)
+	}
+	return d.enqueueWebhook(ctx, WebhookRequestFailed, "request", request.ID, RequestStatusFailed)
 }
 
 func (d *data) insertRequest(ctx context.Context, request *Request) error {

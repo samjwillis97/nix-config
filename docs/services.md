@@ -493,10 +493,12 @@ sudo systemctl start supernote-bridge-wiki.service   # run one pass now
 The command creates one request with `scope: "wiki"` in the same state database
 and leaves it for the normal webhook dispatcher, so every subscriber receives
 the same signed `request.created` event as for a device request. If a wiki
-request is already `open` or `claimed`, it creates nothing and prints the
-existing request, so a stuck agent run does not accumulate requests. The timer
-is only installed when at least one webhook subscriber exists; a request with no
-subscriber would have no agent to deliver it.
+request is already `open` or `claimed` and less than six days old, it creates
+nothing and prints the existing request. A request older than six days is marked
+`failed` with `superseded by the next weekly wiki run` and replaced, so an agent
+thread that died mid-run cannot block later weeks. The timer is only installed
+when at least one webhook subscriber exists; a request with no subscriber would
+have no agent to deliver it.
 
 The service reuses the bridge's environment, credentials, and state directory.
 Like the task-sync one-shot units it stops the running bridge while it owns the

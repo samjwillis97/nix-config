@@ -460,9 +460,10 @@ systemd unit; CalDAV is required to apply a pass.
 
 Create one wiki request for the weekly wiki steward. The bridge's webhook worker
 delivers it to every configured subscriber, which starts an agent thread. If a
-wiki request is already open or claimed, print it and create nothing, so a stuck
-run does not pile up. Reads the same environment as the systemd unit and needs at
-least one webhook subscriber.
+wiki request is already open or claimed and less than six days old, print it and
+create nothing. An older request is marked failed and replaced, so a dead agent
+run cannot block later weeks. Reads the same environment as the systemd unit and
+needs at least one webhook subscriber.
 `)
 	case "eval":
 		fmt.Fprint(out, `Usage: supernote-bridge eval --cases FILE [options]

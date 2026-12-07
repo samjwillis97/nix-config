@@ -251,8 +251,9 @@ in
         Create a wiki request every Sunday at 19:00 in my.supernoteBridge.timezone
         and deliver it to the configured webhook subscribers, which start an
         agent that fixes the OPC wiki in place. The timer is only installed when
-        at least one subscriber exists. A request is skipped while an earlier
-        wiki request is still open or claimed, so a stuck run does not pile up.
+        at least one subscriber exists. A fresh open or claimed request skips
+        the run; a request older than six days is marked failed and replaced, so
+        a dead agent thread cannot block later weeks.
       '';
     };
 
