@@ -174,7 +174,11 @@ every push to main unless `my.deploy-rs.githubActions.auto` is false; such a hos
 deploys only for a merged pull request labelled `deploy:<host>`, or from a manual
 run naming it in the `hosts` input. `my.deploy-rs.remoteBuild` skips the runner's
 closure build and lets the target build it, which is the option for a host whose
-closure is too large for a hosted runner. CI additionally
+closure is too large for a hosted runner. `my.media.jellyfin.holdDeploysWhileStreaming`
+makes the job probe the target's Jellyfin immediately before activation and skip
+the host while a session is playing, so a merge does not restart the media stack
+under someone; a manual dispatch with the `force` input bypasses the probe. CI
+additionally
 requires the workflow's `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` secrets, a trusted
 host key in [`.github/ssh_known_hosts`](../.github/ssh_known_hosts), and appropriate
 repository/environment permissions. Those secret names are the workflow API,

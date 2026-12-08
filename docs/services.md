@@ -886,6 +886,13 @@ passed as secret files. A user entry follows the host's configured
 `jellyfin/users/<user>/password` naming convention; the literal user name is a
 host choice, not a documentation constant.
 
+`my.media.jellyfin.holdDeploysWhileStreaming` opts the host into the CI playback
+guard: the GitHub Actions deploy job asks the running Jellyfin for active
+sessions and skips the host while one is playing, because a switch restarts
+Jellyfin and a nixpkgs bump restarts the whole media stack. The probe runs over
+SSH through the deploy account with curl from the system profile; dispatching
+the workflow with `force` overrides it. The guard covers CI only.
+
 ### Request stack
 
 [`media/arr.nix`](../nixos-modules/media/arr.nix) enables Radarr, Sonarr,

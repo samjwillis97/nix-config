@@ -4,6 +4,11 @@ name: Deploy NixOS hosts
 # Hosts with it disabled, such as personal-desktop, deploy only when the merged
 # pull request carries a `deploy:<host>` label, or from a manual dispatch. That
 # keeps a host someone is using from restarting because a pull request merged.
+#
+# A host can also carry a playback guard (`my.media.jellyfin.holdDeploysWhileStreaming`).
+# The job then asks the target whether a Jellyfin session is playing and skips
+# the deploy while one is, because a switch restarts the media stack. Dispatch
+# the workflow with `force` to deploy anyway.
 on:
   push:
     branches:
@@ -17,6 +22,11 @@ on:
         description: "Hosts to deploy, space separated, or 'all'"
         required: true
         default: "all"
+      force:
+        description: "Deploy even while a Jellyfin guard reports active playback"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -151,8 +161,62 @@ jobs:
             UserKnownHostsFile ~/.ssh/known_hosts
           EOF
           chmod 0600 "$HOME/.ssh/config"
+      # This runs last, immediately before the deploy, because playback that
+      # starts during the closure build must still hold the switch. The matrix
+      # carries no guard for most hosts; a guarded host names the Jellyfin port
+      # and root-only API key file that the probe needs on the target.
+      #
+      # One step per gate kind. A second gate should move the probes behind one
+      # dispatcher (a `kind` switch in a single script, one ssh call) instead of
+      # copying this step, and it must join the Deploy host condition below.
+      - id: playback
+        name: Check for Jellyfin playback
+        if: steps.tailscale.outcome == 'success' && matrix.guard.jellyfin != null
+        env:
+          DEPLOY_HOST: ${{ matrix.name }}
+          FORCE: ${{ inputs.force }}
+          JELLYFIN: ${{ toJSON(matrix.guard.jellyfin) }}
+        run: |
+          set -euo pipefail
+
+          if [ "$FORCE" = "true" ]; then
+            echo "Forced deployment; not checking Jellyfin playback."
+            exit 0
+          fi
+
+          port="$(jq --raw-output '.port' <<<"$JELLYFIN")"
+          api_key_file="$(jq --raw-output '.apiKeyFile' <<<"$JELLYFIN")"
+
+          # A probe failure means Jellyfin is not answering, so nothing can be
+          # playing through it and the deploy may continue. Warn either way so a
+          # broken probe does not silently disable the guard for good.
+          if ! sessions="$(.github/scripts/jellyfin-playing.sh "deploy@${DEPLOY_HOST}" "$port" "$api_key_file")"; then
+            echo "::warning::Could not read Jellyfin sessions from ${DEPLOY_HOST}; deploying without the playback check."
+            exit 0
+          fi
+
+          count="$(jq 'length' <<<"$sessions")"
+          if [ "$count" -eq 0 ]; then
+            echo "Jellyfin on ${DEPLOY_HOST} has no active playback."
+            exit 0
+          fi
+
+          echo "busy=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Skipping deployment of ${DEPLOY_HOST}"
+            echo
+            echo "Jellyfin is playing:"
+            jq --raw-output '.[] | "- \(.UserName // "unknown user"): \(.NowPlayingItem.Name // "unknown item")"' <<<"$sessions"
+            echo
+            echo "Re-run this workflow when playback stops, or dispatch it with \`force\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Jellyfin is playing ${count} item(s); skipping the deployment."
+      # Every gate must be ANDed in here. A new gate that sets its own output
+      # and forgets this condition is a silently disabled guard, so extend the
+      # shared `busy` output from the dispatcher rather than adding a second
+      # output name.
       - name: Deploy host
-        if: steps.tailscale.outcome == 'success'
+        if: steps.tailscale.outcome == 'success' && steps.playback.outputs.busy != 'true'
         env:
           DEPLOY_HOST: ${{ matrix.name }}
         run: nix run .#deploy -- ".#$DEPLOY_HOST"

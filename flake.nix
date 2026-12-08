@@ -274,6 +274,7 @@
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
             supernote-epub-css = config.packages.supernote-epub-css.tests;
+            jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
             amp-runner = import ./nixos-modules/amp/tests.nix { inherit pkgs; };
