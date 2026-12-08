@@ -27,7 +27,6 @@ Create the directory and entry point, then import a reviewed hardware module:
   my = {
     users = [ "account-name" ];
     home-manager.enable = true;
-    dix.enable = true;
   };
 
   system.stateVersion = "<existing-system-state-version>";
@@ -58,7 +57,8 @@ my = {
     authorizedKeys = [ "ssh-ed25519 AAAA... user-supplied-public-key" ];
   };
 
-  # Add the host to the closure-diff checks.
+  # Add the host to the closure-diff checks. Opt in only when the closure
+  # builds quickly on a hosted runner; only teeny currently does.
   dix.enable = true;
 };
 ```

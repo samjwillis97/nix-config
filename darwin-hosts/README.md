@@ -25,7 +25,6 @@ Use the platform system, select the account, and set the primary user to the sam
   my = {
     users = [ "account-name" ];
     home-manager.enable = true;
-    dix.enable = true;
   };
 
   system.primaryUser = "account-name";
@@ -40,7 +39,7 @@ For bootstrap and platform-specific installation details, use the [nix-darwin ma
 
 `my.users` is built from discovered Darwin account and home names. For every selected account, provide `users/<name>/darwin.nix`; the current Darwin users module imports that file for each selected name. Add `users/<name>/home.nix` when the account should receive Home Manager configuration, and set `my.home-manager.enable = true` to embed it. See [`users/README.md`](../users/README.md) for the file matrix. `system.primaryUser` should match the selected login account because shared Darwin modules use it for user-scoped system defaults.
 
-The host's `my.desktop.enable` and `my.work.enable` values are propagated into embedded Home Manager evaluation. Configure them on the host when the machine should use those profiles; configure other user features in the user's `home.nix`. `my.dix.enable` adds the Darwin system closure to the generated Dix checks; the [development guide](../docs/development.md) explains the check workflow.
+The host's `my.desktop.enable` and `my.work.enable` values are propagated into embedded Home Manager evaluation. Configure them on the host when the machine should use those profiles; configure other user features in the user's `home.nix`. The Darwin hosts leave `my.dix.enable` off because the generated Darwin diff jobs do not start with the repository's current runner configuration; the [development guide](../docs/development.md) explains the check workflow.
 
 ## Platform boundary
 

@@ -158,7 +158,7 @@ nix eval --json .#githubActions.deploy.matrix
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Evaluation](../.github/workflows/nix-eval.yml)            | On pull requests, evaluates standard outputs without building; additionally forces Darwin toplevel derivation paths and custom infrastructure/deploy/CI outputs.                                                                                                                                                                            |
 | [Checks](../.github/workflows/nix-github-actions.yml)      | On pull requests, builds the generated `githubActions.matrix` check attributes. The matrix currently selects a subset of package systems in `flake-module.nix`, not every supported system.                                                                                                                                                 |
-| [Closure differences](../.github/workflows/dix.yml)        | On pull requests, compares base/head closures selected by `my.dix.enable`, saves artifacts, and attempts a sticky PR comment. It supports NixOS, Darwin and any separately provided standalone Home Manager outputs; this repository does not generate standalone homes from users.                                                         |
+| [Closure differences](../.github/workflows/dix.yml)        | On pull requests, compares base/head closures selected by `my.dix.enable` (currently only `teeny`), saves artifacts, and attempts a sticky PR comment. It supports NixOS, Darwin and any separately provided standalone Home Manager outputs; this repository does not generate standalone homes from users.                                |
 | [Deployment](../.github/workflows/deploy.yml)              | On pushes to main, on merges of pull requests labelled `deploy:<host>`, and on permitted manual runs, builds or remotely builds the selected activation closures, joins the private network, and deploys through SSH in the workflow's protected environment. This is a separate workflow, not an explicit dependency on the PR check jobs. |
 | [Lock updates](../.github/workflows/update-flake-lock.yml) | Proposes input lock updates; it does not automatically demonstrate runtime compatibility.                                                                                                                                                                                                                                                   |
 
@@ -167,6 +167,12 @@ all checks run on every event. The closure-diff matrix comes from the PR head:
 new configurations have no prior closure, and removed/disabled entries are not
 a complete removal report. Comment permissions may be restricted for forks;
 the build logs and artifacts remain the diagnostic starting point.
+
+Closure diffs are opt-in per host and only `teeny` opts in. Its closure diffs in
+about five minutes; the desktop, WSL and staging closures take 35 to 90 minutes
+on a hosted runner, and the Darwin diff jobs do not start with the repository's
+current runner configuration. Enabling `my.dix.enable` on another host adds
+that build to every pull request.
 
 Deployment requires both `my.deploy-rs.enable` and
 `my.deploy-rs.githubActions.enable` on the selected NixOS host. Hosts deploy on

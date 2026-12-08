@@ -12,7 +12,6 @@
     styling.enable = true;
     desktop.enable = true;
     work.enable = true;
-    dix.enable = true;
   };
 
   system = {
