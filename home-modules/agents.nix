@@ -286,6 +286,7 @@ in
       ./skills/agent-browser
       ./skills/supernote-agent
       ./skills/wiki-steward
+      ./skills/swarm
     ];
   };
 }
