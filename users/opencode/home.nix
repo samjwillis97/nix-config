@@ -61,6 +61,12 @@ _: {
           headers.Authorization = "Bearer {env:SUPERNOTE_OPC_API_KEY}";
         };
       };
+
+      # Code Mode's agent() and llm() primitives, and the codemode-agents
+      # skill that documents them, are registered by a plugin gated behind
+      # this flag. Release builds default every flag off, so the swarm skill
+      # cannot run against this server without it.
+      settings.experimental.codemode_agents = true;
     };
   };
 }
