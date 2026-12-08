@@ -13,7 +13,7 @@ func TestCreateWikiRequestAbandonsAfterSixDays(t *testing.T) {
 	ctx := context.Background()
 	now := testTime
 	store := openTestStore(t, t.TempDir(), func() time.Time { return now })
-	store.SetWebhookSubscribers([]string{"test-subscriber"})
+	store.SetWebhookSubscribers([]WebhookSubscriber{{Name: "test-subscriber"}})
 
 	first, created, err := store.CreateWikiRequest(ctx, "clean the wiki")
 	if err != nil || !created {
@@ -82,7 +82,7 @@ func TestCreateWikiRequestDeduplicates(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	store.SetWebhookSubscribers([]string{"test-subscriber"})
+	store.SetWebhookSubscribers([]WebhookSubscriber{{Name: "test-subscriber"}})
 	ctx := context.Background()
 
 	first, created, err := store.CreateWikiRequest(ctx, "clean the wiki")
