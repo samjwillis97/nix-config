@@ -320,6 +320,12 @@ in
                 # empty guard leaves the host alone, while a Jellyfin guard
                 # points the playback probe at the port and root-only API key
                 # on the target. See the media module.
+                #
+                # This is a single descriptor because Jellyfin is the only gate
+                # today. A second gate should turn `guard` into a list of
+                # `{ kind; ... }` descriptors and have the workflow dispatch on
+                # `kind`, rather than growing another attribute that the job
+                # reads by name.
                 guard = baseLib.optionalAttrs jellyfin.holdDeploysWhileStreaming {
                   jellyfin = {
                     port = jellyfin.httpPort;

@@ -165,6 +165,10 @@ jobs:
       # starts during the closure build must still hold the switch. The matrix
       # carries no guard for most hosts; a guarded host names the Jellyfin port
       # and root-only API key file that the probe needs on the target.
+      #
+      # One step per gate kind. A second gate should move the probes behind one
+      # dispatcher (a `kind` switch in a single script, one ssh call) instead of
+      # copying this step, and it must join the Deploy host condition below.
       - id: playback
         name: Check for Jellyfin playback
         if: steps.tailscale.outcome == 'success' && matrix.guard.jellyfin != null
@@ -207,6 +211,10 @@ jobs:
             echo "Re-run this workflow when playback stops, or dispatch it with \`force\`."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Jellyfin is playing ${count} item(s); skipping the deployment."
+      # Every gate must be ANDed in here. A new gate that sets its own output
+      # and forgets this condition is a silently disabled guard, so extend the
+      # shared `busy` output from the dispatcher rather than adding a second
+      # output name.
       - name: Deploy host
         if: steps.tailscale.outcome == 'success' && steps.playback.outputs.busy != 'true'
         env:

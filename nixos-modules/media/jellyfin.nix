@@ -61,6 +61,10 @@ in
     # job therefore asks the target whether a session is playing and skips the
     # host while one is, so a merge does not kill a movie mid-episode. A manual
     # workflow dispatch with `force` bypasses the check.
+    #
+    # Keep this option about Jellyfin. A second gate belongs to the module that
+    # owns its service, and its parameters join the deploy matrix beside the
+    # Jellyfin descriptor rather than widening this one.
     holdDeploysWhileStreaming = lib.mkEnableOption "skipping CI deployments while a Jellyfin session is playing";
   };
 

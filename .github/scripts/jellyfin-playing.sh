@@ -7,6 +7,11 @@
 # that have a NowPlayingItem and are not paused, so each entry left is a person
 # actively watching. An empty array means the target is idle.
 #
+# This is one gate kind. A second kind should become a dispatcher that takes a
+# list of { kind, ... } descriptors and shares this ssh/sudo plumbing, instead
+# of copying this file. Reading a root-only secret on the target is the part
+# every gate will want.
+#
 # The API key is a root-only secret on the target, so the query runs there via
 # the deployment account's passwordless sudo and Jellyfin's loopback listener.
 # Nothing needs to be installed on the target for this: ssh feeds the remote
