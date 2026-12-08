@@ -10,6 +10,14 @@ let
     (pkgs.writeShellScriptBin "opencode2" ''
       set -eu
 
+      # The module sets the managed service port before starting the server.
+      # Record that request without starting the fake service.
+      if [ "$1" = "service" ] && [ "$2" = "set" ] && [ "$3" = "port" ]; then
+        mkdir -p "''${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+        printf '{"port":%s}\n' "$4" > "''${XDG_CONFIG_HOME:-$HOME/.config}/opencode/service.json"
+        exit 0
+      fi
+
       printf '%s\n' "$@" > "$HOME/opencode-server-arguments"
       printf '%s' "''${OPENCODE_SERVER_PASSWORD:-}" > "$HOME/opencode-server-password-seen"
       env > "$HOME/opencode-server-environment"
@@ -71,9 +79,12 @@ let
     enable = true;
     hostname = "0.0.0.0";
   };
+  defaultServicePort = (assertionConfig { enable = true; }).my.opencode.servicePort;
 in
 # A non-loopback bind without a password must add exactly one failed assertion.
 assert nonLoopbackFailures == loopbackFailures + 1;
+# The system server must stay off the CLI's default background service port.
+assert defaultServicePort == 61000;
 pkgs.testers.runNixOSTest {
   name = "opencode-server";
 
@@ -98,6 +109,7 @@ pkgs.testers.runNixOSTest {
         my.opencode = {
           enable = true;
           package = fakeOpenCode;
+          servicePort = 61001;
           extraReadWritePaths = [ "/var/lib/opencode-extra" ];
         };
 
@@ -147,6 +159,10 @@ pkgs.testers.runNixOSTest {
           {
             assertion = builtins.elem "/var/lib/opencode-extra" config.systemd.services.opencode-server.serviceConfig.ReadWritePaths;
             message = "extraReadWritePaths must be passed through to ReadWritePaths.";
+          }
+          {
+            assertion = config.my.opencode.servicePort == 61001;
+            message = "servicePort must be passed through to the managed service configuration.";
           }
           {
             assertion = config.systemd.services.opencode-server.environment ? GIT_CONFIG_GLOBAL;
@@ -261,6 +277,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("grep -Fx -- '--port' /var/lib/opencode/opencode-server-arguments")
     machine.succeed("grep -Fx -- '127.0.0.1' /var/lib/opencode/opencode-server-arguments")
     machine.succeed("grep -Fx -- '4096' /var/lib/opencode/opencode-server-arguments")
+    machine.succeed("grep -F '\"port\":61001' /var/lib/opencode/.config/opencode/service.json")
+    machine.succeed("systemctl show -p ExecStartPre --value opencode-server.service | grep -F 'opencode-service-port'")
     machine.succeed("test $(systemctl show -p ProtectHome --value opencode-server.service) = yes")
     machine.succeed("test $(systemctl show -p ProtectSystem --value opencode-server.service) = strict")
     machine.succeed("systemctl cat opencode-server.service | grep -F 'ReadWritePaths=/var/lib/opencode'")

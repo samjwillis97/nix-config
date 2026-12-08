@@ -14,6 +14,11 @@ let
   defaultStateDir = "/var/lib/opencode";
   defaultHostname = "127.0.0.1";
   defaultPort = 4096;
+  # The OpenCode CLI defaults its background service to 49374, which is also
+  # the default for a desktop or TUI client's background service. Keep the
+  # system server on a fixed port outside the kernel's usual ephemeral range so
+  # an interactive account can keep the CLI default.
+  defaultServicePort = 61000;
   loopbackHostnames = [
     "127.0.0.1"
     "::1"
@@ -199,6 +204,19 @@ in
       description = "TCP port the HTTP server listens on.";
     };
 
+    servicePort = lib.mkOption {
+      type = lib.types.port;
+      default = defaultServicePort;
+      description = ''
+        Loopback port for the server's managed background service. The
+        OpenCode CLI defaults this to 49374, which is also the default for a
+        desktop or TUI client's background service. Two accounts on one host
+        would collide, so the system server uses a fixed port outside the
+        kernel's usual ephemeral range and leaves the CLI default for
+        interactive users.
+      '';
+    };
+
     passwordFile = lib.mkOption {
       type = lib.types.nullOr (
         lib.types.oneOf [
@@ -322,6 +340,10 @@ in
           message = "my.opencode.hostname must be loopback when my.opencode.passwordFile is null. Without a password the server generates a random one, prints it to the journal, and rejects unauthenticated requests with 401, so a remote client has no usable password.";
         }
         {
+          assertion = !cfg.enable || cfg.servicePort != cfg.port;
+          message = "my.opencode.servicePort must differ from my.opencode.port; the managed background service and the HTTP listener cannot share a port.";
+        }
+        {
           assertion = !cfg.enable || builtins.hasAttr cfg.user config.users.users;
           message = "my.opencode.enable requires the ${cfg.user} account. Add users/${cfg.user}/default.nix and select \"${cfg.user}\" in my.users.";
         }
@@ -400,6 +422,15 @@ in
           StateDirectoryMode = "0700";
           LoadCredential = loadCredentials;
           EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
+          # The CLI owns the background service configuration. Set the port
+          # through its supported interface so the password and any other
+          # settings are preserved.
+          ExecStartPre = [
+            (pkgs.writeShellScript "opencode-service-port" ''
+              set -euo pipefail
+              exec ${serverCommand} service set port ${toString cfg.servicePort}
+            '')
+          ];
           ExecStart = serverStart;
           Restart = "on-failure";
           RestartSec = "5s";

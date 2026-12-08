@@ -1139,6 +1139,20 @@ wildcard bind; `my.opencode` rejects a non-loopback `hostname` without
 `passwordFile`. The server has no TLS of its own, so keep it on the tailnet
 rather than publishing it through the ingress or Cloudflare Tunnel.
 
+The HTTP listener and the server's managed background service use separate
+ports. `my.opencode.port` (4096) is the HTTP API; `my.opencode.servicePort`
+(default 61000) is the loopback port the CLI's background service binds. The
+CLI defaults the background service to 49374, which is also a desktop or TUI
+client's default, so the system server takes a fixed port outside the kernel's
+usual ephemeral range and leaves 49374 for interactive accounts.
+
+To use OpenCode Desktop as another account, launch it as that account and add
+the server by address (`http://<host>:4096`) with the `opencode-server-password`
+value from `sudo cat /run/secrets/opencode-server-password`. The server runs as
+`opencode` with `ProtectHome`, so its projects are limited to
+`/var/lib/opencode/workspace` and any `my.opencode.extraReadWritePaths`;
+`/home` is not visible to it.
+
 #### GitHub PR watcher
 
 `my.opencode.githubPrs.enable` adds the `sam.github-prs` plugin, built from

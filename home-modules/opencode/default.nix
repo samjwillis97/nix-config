@@ -75,7 +75,9 @@ let
 
   # The CLI and the desktop app's bundled server both start shell commands
   # from the environment they inherit. Add the same standard tool set that the
-  # other agent modules pass to their harnesses.
+  # other agent modules pass to their harnesses. A symlinkJoin keeps the
+  # package's share tree, so Desktop's .desktop entry, icons, and opencode://
+  # handler survive the wrapper.
   wrapWithAgentPath =
     name: package:
     if
@@ -83,16 +85,16 @@ let
     then
       package
     else
-      pkgs.runCommand "${name}-agent-path"
-        {
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-          meta.mainProgram = baseNameOf (lib.getExe package);
-        }
-        ''
-          mkdir -p $out/bin
-          makeWrapper ${lib.escapeShellArg (lib.getExe package)} $out/bin/${baseNameOf (lib.getExe package)} \
+      pkgs.symlinkJoin {
+        name = "${name}-agent-path";
+        paths = [ package ];
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        postBuild = ''
+          wrapProgram $out/bin/${baseNameOf (lib.getExe package)} \
             --suffix PATH : ${lib.escapeShellArg (lib.makeBinPath config.my.agents.standardPackages)}
         '';
+        meta.mainProgram = baseNameOf (lib.getExe package);
+      };
 
   # The v2 package installs its binary as opencode2 so it can sit beside v1.
   # Wrap it before adding the plain `opencode` alias below.
