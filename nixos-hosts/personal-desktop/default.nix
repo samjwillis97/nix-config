@@ -20,7 +20,6 @@
         "sam"
         "opencode"
       ];
-      dix.enable = true;
       home-manager.enable = true;
 
       styling.enable = true;

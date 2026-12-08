@@ -53,7 +53,7 @@ A new file directly under `nixos-modules/` is therefore a global change. A featu
 The shared modules define several `my.*` options used by host modules:
 
 - `my.users` selects account definitions from [`users/`](../users/README.md), and `my.home-manager.enable` enables the embedded Home Manager integration.
-- `my.desktop.enable`, `my.work.enable`, and `my.dix.enable` are shared flags. The latter is consumed by the flake's closure-diff checks; see the [development guide](../docs/development.md).
+- `my.desktop.enable`, `my.work.enable`, and `my.dix.enable` are shared flags. The latter is consumed by the flake's closure-diff checks, which only `teeny` currently opts into; see the [development guide](../docs/development.md).
 - `my.ingress.routes` is route-driven rather than controlled by a separate `enable` flag. A route must define exactly one of `upstream` or `root`; a non-empty route set enables nginx. For example:
 
   ```nix

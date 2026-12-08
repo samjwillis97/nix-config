@@ -9,7 +9,6 @@
     home-manager.enable = true;
     desktop.enable = true;
     styling.enable = true;
-    dix.enable = true;
   };
 
   services.tailscale.enable = true;
