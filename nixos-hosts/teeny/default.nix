@@ -249,6 +249,9 @@ in
           adminPasswordFile = config.sops.secrets."jellyfin/admin-password".path;
           openFirewall = true;
           ingress.enable = true;
+          # A merge should not restart the media stack while someone is
+          # watching, so CI skips this host while a Jellyfin session plays.
+          holdDeploysWhileStreaming = true;
 
           # Automatically map the users from secrets to the jellyfin configuration. The secrets are expected to be in the format "jellyfin/users/<username>/password".
           users =

@@ -308,10 +308,24 @@ in
           // {
             matrix.include = map (
               entry:
+              let
+                host = deployConfigurations.${entry.name};
+                jellyfin = host.config.my.media.jellyfin;
+              in
               entry
               // {
-                auto = deployConfigurations.${entry.name}.config.my.deploy-rs.githubActions.auto;
-                remoteBuild = deployConfigurations.${entry.name}.config.my.deploy-rs.remoteBuild;
+                auto = host.config.my.deploy-rs.githubActions.auto;
+                remoteBuild = host.config.my.deploy-rs.remoteBuild;
+                # The deploy job reads this before it activates anything: an
+                # empty guard leaves the host alone, while a Jellyfin guard
+                # points the playback probe at the port and root-only API key
+                # on the target. See the media module.
+                guard = baseLib.optionalAttrs jellyfin.holdDeploysWhileStreaming {
+                  jellyfin = {
+                    port = jellyfin.httpPort;
+                    apiKeyFile = toString jellyfin.apiKeyFile;
+                  };
+                };
               }
             ) base.matrix.include;
           };

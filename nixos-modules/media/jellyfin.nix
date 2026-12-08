@@ -55,6 +55,13 @@ in
     openFirewall = lib.mkEnableOption "open firewall for jellyfin, independent of ingress route";
 
     ingress.enable = lib.mkEnableOption "jellyfin ingress route";
+
+    # A deploy restarts Jellyfin: every nixpkgs bump restarts the media stack,
+    # and a cold start runs for minutes after that. The GitHub Actions deploy
+    # job therefore asks the target whether a session is playing and skips the
+    # host while one is, so a merge does not kill a movie mid-episode. A manual
+    # workflow dispatch with `force` bypasses the check.
+    holdDeploysWhileStreaming = lib.mkEnableOption "skipping CI deployments while a Jellyfin session is playing";
   };
 
   config = lib.mkIf (config.my.media.enable && config.my.media.jellyfin.enable) (
@@ -165,6 +172,13 @@ in
         # import always asks Jellyfin to scan the affected path.
         nixflix.notif.jellyfin.updateLibrary = lib.mkDefault true;
       }
+
+      (lib.mkIf config.my.media.jellyfin.holdDeploysWhileStreaming {
+        # The CI playback probe runs as root on the target over the deploy
+        # account and calls curl by its system-profile path, so the option owns
+        # putting curl there.
+        environment.systemPackages = [ pkgs.curl ];
+      })
 
       # nixflix allows 5 minutes, but a switch on teeny restarts Jellyfin under
       # load and it can still be initialising (HTTP 503) at that point. Being
