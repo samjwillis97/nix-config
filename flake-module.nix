@@ -148,6 +148,12 @@ in
           ./packages/neovim/profiles/full.nix
         ];
       };
+      demo = {
+        imports = [
+          ./packages/neovim/module.nix
+          ./packages/neovim/profiles/demo.nix
+        ];
+      };
     };
 
     nixosConfigurations = builtins.mapAttrs (

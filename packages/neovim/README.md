@@ -6,8 +6,8 @@ split into three contracts:
 - `lib.nix` exposes `mkNeovim`, which evaluates a Nixvim module list and
   returns the built editor package.
 - `module.nix` imports the reusable implementation modules beneath `modules/`.
-- `profiles/` contains opt-in compositions, including `full.nix`; profiles are
-  not imported automatically by `module.nix`.
+- `profiles/` contains opt-in compositions, including `full.nix` and
+  `demo.nix`; profiles are not imported automatically by `module.nix`.
 
 The package output registration and the package-set choice live in the root
 `flake.nix`. The generic package lifecycle is documented in
@@ -53,10 +53,19 @@ The result is `configuration.config.build.package`, not the intermediate
 Nixvim configuration attrset. Use a separate package registration when you
 want the result to be available as a flake package.
 
-The root flake follows this contract for its ordinary and full editor outputs.
-It evaluates both with the separately imported `unstable` package set; the full
-variant adds `profiles/full.nix`. That profile is an example of composition,
-not a requirement that every consumer use all features.
+The root flake follows this contract for its ordinary, full and demo editor
+outputs. It evaluates all three with the separately imported `unstable` package
+set; the full variant adds `profiles/full.nix`, the demo variant adds
+`profiles/demo.nix`. Those profiles are examples of composition, not a
+requirement that every consumer use all features.
+
+`profiles/demo.nix` is the Nix-only profile used by the self-hosted browser
+demo of this configuration. It keeps the Nix language module (nixd and
+nixfmt), the repository's treesitter grammars, gitsigns, diffview, and the
+snacks picker and explorer, and turns off the Python, Ruby, Perl and Node.js
+interpreters plus Wayland support. The point is a closure small enough to ship
+inside the demo VM's root image, so keep new features out of this profile
+unless the demo actually needs them.
 
 ## Add an implementation module
 
@@ -91,7 +100,8 @@ for every editor that imports the base module.
 The flake exports two reusable Nixvim module values under `nixvimModules`:
 
 - `nixvimModules.default` is the local implementation module;
-- `nixvimModules.full` imports that module and the full profile.
+- `nixvimModules.full` imports that module and the full profile;
+- `nixvimModules.demo` imports that module and the demo profile.
 
 A consumer composing its own Nixvim configuration can import one of those
 outputs from the flake input and then set the exposed options. A consumer that

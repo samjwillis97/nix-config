@@ -257,6 +257,11 @@
               pkgs = nvimPkgs;
               modules = [ ./packages/neovim/profiles/full.nix ];
             };
+            # Nix-only profile for the browser demo; see profiles/demo.nix.
+            neovim-demo = self.lib.mkNeovim {
+              pkgs = nvimPkgs;
+              modules = [ ./packages/neovim/profiles/demo.nix ];
+            };
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             decypharr = pkgs.callPackage ./packages/decypharr { };
