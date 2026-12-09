@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Run Route Planner</title>
+    <link
+      rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"
+      integrity="sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb"
+      crossorigin="anonymous"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <aside>
+      <h1>Run <span>Plotter</span></h1>
+      <p class="sub">
+        Pick a start, a distance and the kind of run. It downloads the streets and paths around you,
+        tries dozens of routes, and keeps the best three.
+      </p>
+
+      <label class="l" for="start">Start</label>
+      <div class="row">
+        <input
+          id="start"
+          type="text"
+          autocomplete="street-address"
+          placeholder="Street address, suburb"
+        />
+        <button class="btn" id="loc" title="Use my location">📍</button>
+      </div>
+      <div class="hint">Or tap the map to drop the start.</div>
+
+      <label class="l" for="km">Distance (km)</label>
+      <input id="km" type="number" min="0.5" max="50" step="0.5" inputmode="decimal" />
+
+      <label class="l">Terrain</label>
+      <div class="seg" id="terrain">
+        <button data-v="flat">Flat</button><button data-v="any">Any</button
+        ><button data-v="hilly">Hilly</button>
+      </div>
+
+      <label class="l">Shape</label>
+      <div class="seg" id="shape">
+        <button data-v="loop">Loop</button><button data-v="out">Out &amp; back</button>
+      </div>
+
+      <label class="l">Road crossings</label>
+      <div class="seg" id="cross">
+        <button data-v="avoid">Avoid</button><button data-v="ok">Don't mind</button>
+      </div>
+
+      <button class="go" id="go">PLOT MY RUN</button>
+      <div id="status" role="status"></div>
+      <div id="results"></div>
+
+      <p class="foot">
+        Street data: <a href="https://overpass-api.de">Overpass API</a>, backup routing:
+        <a href="https://routing.openstreetmap.de">FOSSGIS OSRM / Valhalla</a> · Geocoding:
+        <a href="https://photon.komoot.io">Photon</a> /
+        <a href="https://nominatim.openstreetmap.org">Nominatim</a> · Elevation:
+        <a href="https://open-meteo.com">Open-Meteo</a> · Map ©
+        <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, basemap ©
+        Esri. Elevation is from a ~90 m terrain model, so gains are approximate.
+      </p>
+    </aside>
+    <div id="map"></div>
+
+    <script
+      src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"
+      integrity="sha384-NElt3Op+9NBMCYaef5HxeJmU4Xeard/Lku8ek6hoPTvYkQPh3zLIrJP7KiRocsxO"
+      crossorigin="anonymous"
+    ></script>
+    <script>
+      // A module script never executes from file:// (module fetches are blocked), so
+      // the deferred app cannot explain itself. This classic script covers that case.
+      if (location.protocol === "file:") {
+        document.getElementById("status").textContent =
+          "The map library did not load. Open this page from a web address, not a preview or file viewer.";
+      }
+    </script>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
