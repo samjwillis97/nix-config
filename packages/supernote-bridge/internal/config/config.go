@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/state"
 	"github.com/samjwillis97/nix-config/packages/supernote-bridge/internal/watch"
 )
 
@@ -84,11 +85,13 @@ type WebhookConfig struct {
 }
 
 // WebhookSubscriber is one configured receiver. URL is secret because a
-// webhook URL such as Amp's acts as a password.
+// webhook URL such as Amp's acts as a password. Events filters the event types
+// the subscriber receives; nil receives every event type.
 type WebhookSubscriber struct {
 	Name   string
 	URL    string
 	Secret []byte
+	Events []string
 }
 
 // APIConfig is the authenticated device/agent API. An empty Listen disables
@@ -368,13 +371,49 @@ func loadWebhookSubscribers(getenv func(string) string) ([]WebhookSubscriber, er
 		if err != nil {
 			return nil, err
 		}
+		eventsEnv := webhookSubscriberEnv(name, "EVENTS")
+		events, err := parseWebhookEvents(eventsEnv, getenv(eventsEnv))
+		if err != nil {
+			return nil, err
+		}
 		subscribers = append(subscribers, WebhookSubscriber{
 			Name:   name,
 			URL:    urlValue,
 			Secret: []byte(secret),
+			Events: events,
 		})
 	}
 	return subscribers, nil
+}
+
+// parseWebhookEvents reads one subscriber's event-type filter. An unset or
+// empty value means every event type; a set value must name at least one type
+// the outbox emits.
+func parseWebhookEvents(envName, raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var events []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		eventType := strings.TrimSpace(part)
+		if eventType == "" {
+			continue
+		}
+		if !state.ValidWebhookEventType(eventType) {
+			return nil, fmt.Errorf("%s: unknown event type %q", envName, eventType)
+		}
+		if seen[eventType] {
+			continue
+		}
+		seen[eventType] = true
+		events = append(events, eventType)
+	}
+	if len(events) == 0 {
+		return nil, fmt.Errorf("%s must list at least one event type", envName)
+	}
+	return events, nil
 }
 
 func validWebhookSubscriberName(name string) bool {

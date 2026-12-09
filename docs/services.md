@@ -36,6 +36,7 @@ host_name="${NIXOS_HOST:?set NIXOS_HOST to a nixosConfigurations key}"
 
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernote"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernoteBridge"
+nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernoteReceiver"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.ingress"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.cloudflared"
 nix eval --json ".#nixosConfigurations.${host_name}.config.virtualisation.oci-containers.backend"
@@ -472,10 +473,224 @@ under `my.supernoteBridge.webhooks.subscribers`; each entry names two SOPS
 secrets (`urlSecret` and `secretSecret`) rather than putting the URL or secret
 in the Nix store. The list may be empty.
 
-The Amp receiver for these events is the project plugin at
-[`.amp/plugins/supernote-bridge.ts`](../.amp/plugins/supernote-bridge.ts). It
-must run in an unarchived orb thread: archiving that thread makes its webhook
-URL unavailable and pauses queued deliveries until the thread is restored.
+### Receivers
+
+Two receivers consume these events, and the bridge delivers to both:
+
+- The Amp receiver is the project plugin at
+  [`.amp/plugins/supernote-bridge.ts`](../.amp/plugins/supernote-bridge.ts). It
+  starts an Amp orb thread for a new request, and posts a decided review into
+  the thread whose URL registered the review. The plugin must run in an
+  unarchived thread: archiving that thread makes its webhook URL unavailable and
+  pauses queued deliveries until the thread is restored.
+- The OpenCode receiver is the [`my.supernoteReceiver`](#opencode-receiver)
+  service on `personal-desktop`. OpenCode v2 has no inbound webhook API, and its
+  HTTP API is behind Basic Auth, so this standalone service receives the signed
+  delivery and asks the OpenCode server to create or prompt a session.
+
+Both take verification, the SQLite deduplication store, and dispatch from the
+shared core at
+[`packages/supernote-receiver/src/core`](../packages/supernote-receiver/src/core/index.ts).
+The Amp plugin imports that core by relative path and re-exports its existing
+names, so its prompts, thread URL, and `~/.local/state/amp-supernote-bridge/`
+event store are unchanged. The receivers differ only in the identity they write
+into the bridge, the prompt wording, and how they start an agent.
+
+#### Subscriber event filters
+
+`my.supernoteBridge.webhooks.subscribers.<name>.events` restricts a subscriber
+to the event types it lists. Unset is the default and keeps today's behaviour:
+every subscriber receives every event. An unknown type is a configuration
+error. With more than one subscriber the module asserts that at most one
+receives `request.created`, because two agents would otherwise start sessions
+for one request. The list cannot be empty; to silence a subscriber, remove its
+block instead.
+
+Both receivers act only on `request.created` and `review.decided`; the other
+types are logged. So the usual multi-receiver split is one subscriber with
+`events = [ "request.created" "review.decided" ]` and the other with
+`events = [ "review.decided" ]`.
+
+### OpenCode receiver
+
+The module is
+[`nixos-modules/supernote-receiver/default.nix`](../nixos-modules/supernote-receiver/default.nix)
+and the code is
+[`packages/supernote-receiver/src/opencode`](../packages/supernote-receiver/src/opencode).
+It runs the `supernote-opencode-receiver` binary from
+[`packages/supernote-receiver`](../packages/supernote-receiver/default.nix) as a
+dynamic user with a systemd `StateDirectory`; the deduplication database is
+`/var/lib/supernote-receiver/webhook-events.sqlite`. It serves `POST /webhook`
+and `GET /healthz` (everything else is 404), rejects a body over 1 MiB with 413,
+and bounds one delivery at 30 seconds. Handled, duplicate, and rejected
+deliveries return 200; a claim conflict or handler failure returns 503 so the
+bridge retries. The state directory is disposable in the same way as the Amp
+store: losing it loses only the duplicate record.
+
+The receiver runs beside `opencode-server`, normally on `personal-desktop`, and
+authenticates to that server as user `opencode` with the password from
+`serverPasswordFile`. The bridge runs on `teeny`, so `teeny` posts across the
+tailnet to `http://<personal-desktop-tailscale-name>:18093/webhook`. That needs
+`listenAddress = "0.0.0.0"`; reachability comes from `my.tailscale` trusting
+`tailscale0`, so keep `openFirewall` off (the default) or the LAN is exposed
+too. `bridgeApiUrl` is the bridge API the receiver fetches details from, for
+teeny `https://supernote-bridge-teeny.williscloud.org`.
+
+Identity is `opencode:session:<session id>`. The receiver writes that string as
+a request's `agent` and a review's `origin`, and on a decision it accepts any
+origin matching `^opencode:session:(ses[A-Za-z0-9_-]{1,128})$`, so a review
+registered by an interactive OpenCode session also gets its decision. Everything
+else, including Amp thread URLs and `request:<id>`, is logged and ignored.
+Request sessions use the deterministic ids `ses_sn_<requestID>` and messages
+`msg_sn_<eventID>`, so a redelivered event resumes the same session instead of
+starting a second one.
+
+For `request.created` the receiver fetches the request and does nothing unless
+it is still `open`; otherwise it creates the session, records it against the
+event, and prompts with `delivery: "steer"`. For `review.decided` it fetches the
+review, acts only on `approved` or `changes_requested` with an origin it owns,
+and prompts with `delivery: "queue"`; a session that no longer exists is logged
+and counted as handled. Prompts never contain a secret. The agent's own
+`SUPERNOTE_BRIDGE_AGENT_TOKEN` and `SUPERNOTE_BRIDGE_API_URL` come from the
+OpenCode server's environment, which the receiver does not set.
+
+#### Enabling it
+
+The receiver needs the same signing secret the bridge uses, and the bridge agent
+token, readable on `personal-desktop`. The names are the defaults for a
+subscriber called `opencode`:
+
+- `supernote-bridge/webhook-opencode-url` on `teeny`: the receiver URL, entered
+  as `http://<personal-desktop-tailscale-name>:18093/webhook`.
+- `supernote-bridge/webhook-opencode-secret`: one value used on both hosts, as
+  the bridge's signing secret and the receiver's verification secret. Generate
+  it with `openssl rand -hex 32`.
+- `supernote-bridge/api-agent-token`: the bridge agent token, already declared
+  for the bridge; the receiver loads a copy and the OpenCode server passes the
+  same value to sessions.
+
+These snippets are follow-up host changes, not part of the module commit.
+`teeny` auto-deploys `main`, and its secret module declares a configured
+subscriber's two names immediately, so add the encrypted values in the same
+change as `subscribers.opencode` or activation fails on a missing secret.
+
+`secrets/supernote-bridge/secrets.yaml` is currently encrypted only to `sam`,
+`sam-wsl-personal`, and `teeny`. `personal-desktop` must be able to decrypt the
+signing secret and the agent token before the receiver can start. Either add
+`personal-desktop` to that creation rule in `.sops.yaml` and run
+`sops updatekeys secrets/supernote-bridge/secrets.yaml`, or keep a copy of the
+two values in a file encrypted to `personal-desktop` and point `sopsFile` at
+that file instead. Adding the host to the shared rule also gives it every other
+value in the file, including the LLM API key and the CalDAV password; choose the
+separate file when that is too broad.
+
+On `teeny`, give OpenCode new requests and leave Amp the decisions:
+
+```nix
+my.supernoteBridge.webhooks.subscribers = {
+  amp = {
+    urlSecret = "supernote-bridge/webhook-amp-url";
+    secretSecret = "supernote-bridge/webhook-amp-secret";
+    events = [ "review.decided" ];
+  };
+  opencode = {
+    urlSecret = "supernote-bridge/webhook-opencode-url";
+    secretSecret = "supernote-bridge/webhook-opencode-secret";
+    events = [ "request.created" "review.decided" ];
+  };
+};
+```
+
+On `personal-desktop`, declare the two runtime files and enable the receiver.
+The relative path in `sopsFile` assumes a host file under `nixos-hosts/`:
+
+```nix
+{ config, ... }:
+{
+  sops.secrets."supernote-bridge/webhook-opencode-secret" = {
+    sopsFile = ../../secrets/supernote-bridge/secrets.yaml;
+    restartUnits = [ "supernote-receiver.service" ];
+  };
+  sops.secrets."supernote-bridge/api-agent-token" = {
+    sopsFile = ../../secrets/supernote-bridge/secrets.yaml;
+    restartUnits = [ "supernote-receiver.service" ];
+  };
+
+  my.supernoteReceiver = {
+    enable = true;
+    bridgeApiUrl = "https://supernote-bridge-teeny.williscloud.org";
+    listenAddress = "0.0.0.0";
+    sessionDirectory = "/var/lib/opencode/workspace";
+    webhookSecretFile = config.sops.secrets."supernote-bridge/webhook-opencode-secret".path;
+    agentTokenFile = config.sops.secrets."supernote-bridge/api-agent-token".path;
+    serverPasswordFile = config.sops.secrets."opencode-server-password".path;
+    # model = "claude-agent/opus#medium";
+  };
+}
+```
+
+`sessionDirectory` is required and absolute; it is the working directory the
+session starts in, so use one the OpenCode account owns. `model` is optional and
+uses the `provider/model` or `provider/model#variant` form; unset means the
+OpenCode server's default model. Do not name `anthropic/claude-opus-5-5` here:
+the OpenCode server on `personal-desktop` does not have that model.
+
+The OpenCode server also needs the bridge environment for the agent itself. Add
+both lines to the `opencode-env` SOPS value on `personal-desktop` (it is a
+`KEY=value` file); updating it restarts the server:
+
+```dotenv
+SUPERNOTE_BRIDGE_API_URL=https://supernote-bridge-teeny.williscloud.org
+SUPERNOTE_BRIDGE_AGENT_TOKEN=<the supernote-bridge/api-agent-token value>
+```
+
+This puts the agent token in every OpenCode session's environment, which is how
+those sessions register reviews and claim requests. Rotate it in both places:
+the SOPS `api-agent-token` value and `opencode-env`.
+
+Deploy `personal-desktop` first so the listener exists, then `teeny` so the
+subscriber starts delivering. Verify the listener and then a real request:
+
+```sh
+curl -fsS http://127.0.0.1:18093/healthz
+systemctl status supernote-receiver.service
+journalctl -u supernote-receiver.service -f
+```
+
+The journal names the event, request, and session ids. It never logs the signing
+secret or the agent token. A request created while the receiver is down is
+retried by the bridge for about an hour. After that the request stays `open`; an
+agent can still claim it from a normal session, and a wiki request is superseded
+by the next weekly run. Re-delivery is safe because the session and message ids
+are derived from the event.
+
+#### Switching and rollback
+
+Switching providers is moving `request.created` between the two `events` lists;
+both keep `review.decided`. To roll back to Amp, give `amp` the two-element list
+and `opencode` only `review.decided`, or remove the `opencode` subscriber block
+as well (its secret values can stay). Keep the receiver enabled while an
+OpenCode session still owns an open review or a claimed request; disabling it
+stops decisions reaching that session.
+
+The filter is applied when the bridge writes its outbox, so an event already
+queued for the previous subscriber is still delivered once. The claim API is the
+final guard: a late `request.created` can start a second agent, but only one can
+claim the request and the other stops. Removing a subscriber fails its queued
+deliveries immediately with `subscriber is no longer configured` instead of
+retrying them.
+
+There is no migration between providers:
+
+- A review keeps the `origin` it was registered with. The decision event goes to
+  both subscribers, but only the receiver that owns the origin acts; the other
+  logs and ignores it. A review registered in an Amp thread is still decided
+  there after the switch, and vice versa.
+- A request already `claimed` stays with the agent that claimed it. That agent
+  must close it with the same `agent` string; switching `request.created` only
+  affects requests that are still `open`.
+- An OpenCode session started before a rollback keeps running; stop it from the
+  OpenCode server rather than relying on the webhook change.
 
 ### Weekly wiki steward
 
@@ -491,8 +706,8 @@ sudo systemctl start supernote-bridge-wiki.service   # run one pass now
 ```
 
 The command creates one request with `scope: "wiki"` in the same state database
-and leaves it for the normal webhook dispatcher, so every subscriber receives
-the same signed `request.created` event as for a device request. If a wiki
+and leaves it for the normal webhook dispatcher, so the subscriber that receives
+`request.created` gets the same signed event as for a device request. If a wiki
 request is already `open` or `claimed` and less than six days old, it creates
 nothing and prints the existing request. A request older than six days is marked
 `failed` with `superseded by the next weekly wiki run` and replaced, so an agent
@@ -506,16 +721,17 @@ state database and dynamic user, then `OnSuccess=`/`OnFailure=` start the bridge
 again so queued deliveries are sent. The admin command `supernote-bridge wiki`
 accepts no flags and needs the same environment and at least one subscriber.
 
-The Amp prompt for a wiki request tells the agent to follow
-[`home-modules/skills/wiki-steward/SKILL.md`](../home-modules/skills/wiki-steward/SKILL.md).
-The skill fixes the wiki in place through OPC's MCP wiki tools: it verifies that
-each cited note supports the page citing it, creates missing topic or project
-pages when the `DAILY` notebook was misfiled, and clears lint issues. It never
-edits `locked` or `protected_prose` pages, never invents a claim without a
-cited note, never deletes or merges pages, and never creates Supernote tasks
-because the compiler reads tasks as wiki sources. A routine pass reports only a
-short result on the closed request; a review EPUB is uploaded to `/INBOX/Agent`
-only when the user must decide something.
+The request prompt tells the agent to follow the `wiki-steward` skill
+([`home-modules/skills/wiki-steward/SKILL.md`](../home-modules/skills/wiki-steward/SKILL.md)),
+loaded with the harness's skill tool where it has one. The skill fixes the wiki
+in place through OPC's MCP wiki tools: it verifies that each cited note supports
+the page citing it, creates missing topic or project pages when the `DAILY`
+notebook was misfiled, and clears lint issues. It never edits `locked` or
+`protected_prose` pages, never invents a claim without a cited note, never
+deletes or merges pages, and never creates Supernote tasks because the compiler
+reads tasks as wiki sources. A routine pass reports only a short result on the
+closed request; a review EPUB is uploaded to `/INBOX/Agent` only when the user
+must decide something.
 
 ### Fastmail setup
 
@@ -557,7 +773,11 @@ Webhook subscribers add two more SOPS values per subscriber, named by their
 defaults are `supernote-bridge/webhook-amp-url` and
 `supernote-bridge/webhook-amp-secret`; the URL is secret because it acts as a
 password. The secret module declares these names for every configured
-subscriber, so only the encrypted values need adding.
+subscriber, so only the encrypted values need adding. An `opencode` subscriber
+adds `supernote-bridge/webhook-opencode-url` and
+`supernote-bridge/webhook-opencode-secret`. The receiver on `personal-desktop`
+needs copies of the signing secret and `supernote-bridge/api-agent-token` that
+host can decrypt; see [Enabling it](#enabling-it).
 
 ```sh
 nix develop -c sops secrets/supernote-opc/secrets.yaml
@@ -1167,6 +1387,11 @@ value from `sudo cat /run/secrets/opencode-server-password`. The server runs as
 `opencode` with `ProtectHome`, so its projects are limited to
 `/var/lib/opencode/workspace` and any `my.opencode.extraReadWritePaths`;
 `/home` is not visible to it.
+
+The Supernote OpenCode receiver calls this API on the same host, so it reuses
+the same `opencode` user and password file. It only asks the server to create or
+prompt a session; device and network clients still use the API as before. See
+[OpenCode receiver](#opencode-receiver).
 
 #### GitHub PR watcher
 

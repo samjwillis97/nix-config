@@ -46,7 +46,7 @@ func newTestAPI(t *testing.T) (http.Handler, *state.Store, *fakeResolver) {
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
-	store.SetWebhookSubscribers([]string{"test-subscriber"})
+	store.SetWebhookSubscribers([]state.WebhookSubscriber{{Name: "test-subscriber"}})
 	t.Cleanup(func() { _ = store.Close() })
 
 	resolver := &fakeResolver{files: map[string]opc.Note{

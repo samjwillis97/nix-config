@@ -17,6 +17,8 @@ let
   agentToken = "test-agent-token";
   webhookSigningSecret = "test-webhook-signing-secret";
   webhookReceiverURL = "http://127.0.0.1:18092/webhook";
+  reviewerSigningSecret = "test-reviewer-signing-secret";
+  reviewerURL = "http://127.0.0.1:18093/webhook";
 
   # The module only reads config.sops.secrets.<name>.path, so a stand-in
   # option with plain files replaces sops-nix. The real sops module needs an
@@ -54,6 +56,49 @@ let
       file_path = "NOTE/Note/DAILY.note";
     };
   };
+
+  # The module must reject two subscribers that both receive request.created,
+  # because two agents would start sessions for one request. This probe
+  # evaluates a complete throwaway system, so the only failing assertion is the
+  # one under test; the test machine below is the passing single-receiver case.
+  sharedRequestCreatedAccepted =
+    let
+      probe = import (pkgs.path + "/nixos/lib/eval-config.nix") {
+        system = pkgs.stdenv.hostPlatform.system;
+        modules = [
+          ./default.nix
+          ../ingress.nix
+          fakeSops
+          {
+            networking.hostName = "assertion-probe";
+            system.stateVersion = "26.05";
+            fileSystems."/" = {
+              device = "/dev/sda1";
+              fsType = "ext4";
+            };
+            boot.loader.grub.devices = [ "/dev/sda" ];
+            sops.secrets = {
+              "supernote-opc/webhook-secret" = { };
+              "supernote-bridge/opc-api-key" = { };
+              "supernote-bridge/api-device-token" = { };
+              "supernote-bridge/api-agent-token" = { };
+              "supernote-bridge/webhook-one-url" = { };
+              "supernote-bridge/webhook-one-secret" = { };
+              "supernote-bridge/webhook-two-url" = { };
+              "supernote-bridge/webhook-two-secret" = { };
+            };
+            my.supernoteBridge = {
+              enable = true;
+              webhooks.subscribers = {
+                one = { };
+                two = { };
+              };
+            };
+          }
+        ];
+      };
+    in
+    (builtins.tryEval probe.config.system.build.toplevel.drvPath).success;
 
   # Preloaded before the bridge's first start: an empty cursor must
   # fast-forward past these instead of processing them.
@@ -331,7 +376,9 @@ let
   '';
 
   # Verifies the bridge's outbound signature and idempotency key, fails the
-  # first delivery with 503 + Retry-After, and records accepted raw bodies.
+  # first delivery with 503 + Retry-After, and records accepted raw bodies. The
+  # port, state directory and signing secret come from the unit's environment so
+  # one script serves both subscribers.
   webhookReceiver = pkgs.writeText "supernote-webhook-receiver.py" ''
     import hashlib
     import hmac
@@ -340,8 +387,9 @@ let
     import sys
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    SECRET = b"${webhookSigningSecret}"
-    STATE = "/var/lib/webhook-receiver"
+    SECRET = os.environ["WEBHOOK_RECEIVER_SECRET"].encode()
+    STATE = os.environ.get("WEBHOOK_RECEIVER_STATE", "/var/lib/webhook-receiver")
+    PORT = int(os.environ.get("WEBHOOK_RECEIVER_PORT", "18092"))
     ATTEMPTS = os.path.join(STATE, "attempts")
     ACCEPTED = os.path.join(STATE, "accepted.jsonl")
     INVALID = os.path.join(STATE, "invalid.log")
@@ -398,7 +446,7 @@ let
             self.reply(204)
 
 
-    HTTPServer(("127.0.0.1", 18092), Handler).serve_forever()
+    HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -415,6 +463,13 @@ pkgs.testers.runNixOSTest {
 
       networking.hostName = "machine";
 
+      assertions = [
+        {
+          assertion = !sharedRequestCreatedAccepted;
+          message = "the module accepted two webhook subscribers that both receive request.created";
+        }
+      ];
+
       sops.secrets = {
         "supernote-opc/webhook-secret" = { };
         "supernote-bridge/opc-api-key" = { };
@@ -422,6 +477,8 @@ pkgs.testers.runNixOSTest {
         "supernote-bridge/api-agent-token" = { };
         "supernote-bridge/webhook-receiver-url" = { };
         "supernote-bridge/webhook-receiver-secret" = { };
+        "supernote-bridge/webhook-reviewer-url" = { };
+        "supernote-bridge/webhook-reviewer-secret" = { };
       };
 
       my.supernoteBridge = {
@@ -433,6 +490,13 @@ pkgs.testers.runNixOSTest {
         webhooks.subscribers.receiver = {
           urlSecret = "supernote-bridge/webhook-receiver-url";
           secretSecret = "supernote-bridge/webhook-receiver-secret";
+        };
+        # A filtered subscriber keeps review decisions but must never receive
+        # request.created, so the weekly wiki request starts one agent only.
+        webhooks.subscribers.reviewer = {
+          urlSecret = "supernote-bridge/webhook-reviewer-url";
+          secretSecret = "supernote-bridge/webhook-reviewer-secret";
+          events = [ "review.decided" ];
         };
       };
 
@@ -465,6 +529,14 @@ pkgs.testers.runNixOSTest {
             mode = "0400";
             argument = webhookSigningSecret;
           };
+          "/run/secrets/supernote-bridge/webhook-reviewer-url".f = {
+            mode = "0400";
+            argument = reviewerURL;
+          };
+          "/run/secrets/supernote-bridge/webhook-reviewer-secret".f = {
+            mode = "0400";
+            argument = reviewerSigningSecret;
+          };
         };
 
         services = {
@@ -487,9 +559,25 @@ pkgs.testers.runNixOSTest {
           webhook-receiver = {
             wantedBy = [ "multi-user.target" ];
             before = [ "supernote-bridge.service" ];
+            environment.WEBHOOK_RECEIVER_SECRET = webhookSigningSecret;
             serviceConfig = {
               Type = "simple";
               StateDirectory = "webhook-receiver";
+              ExecStart = "${pkgs.python3}/bin/python3 ${webhookReceiver}";
+            };
+          };
+
+          webhook-review-receiver = {
+            wantedBy = [ "multi-user.target" ];
+            before = [ "supernote-bridge.service" ];
+            environment = {
+              WEBHOOK_RECEIVER_PORT = "18093";
+              WEBHOOK_RECEIVER_STATE = "/var/lib/webhook-review-receiver";
+              WEBHOOK_RECEIVER_SECRET = reviewerSigningSecret;
+            };
+            serviceConfig = {
+              Type = "simple";
+              StateDirectory = "webhook-review-receiver";
               ExecStart = "${pkgs.python3}/bin/python3 ${webhookReceiver}";
             };
           };
@@ -546,6 +634,28 @@ pkgs.testers.runNixOSTest {
 
     def accepted_count():
         return journal().count("webhook accepted")
+
+    REVIEW_ACCEPTED = "/var/lib/webhook-review-receiver/accepted.jsonl"
+
+    def reviewer_accepted():
+        output = machine.succeed(
+            "cat " + REVIEW_ACCEPTED + " 2>/dev/null || true"
+        )
+        return [json.loads(line) for line in output.splitlines() if line.strip()]
+
+    def deliveries(event_type, subscriber):
+        query = (
+            "select count(*) from webhook_deliveries d"
+            " join webhook_events e on e.id = d.event_id"
+            " where e.event_type = '" + event_type + "'"
+            " and d.subscriber = '" + subscriber + "'"
+        )
+        return int(
+            machine.succeed(
+                "${pkgs.sqlite}/bin/sqlite3 /var/lib/supernote-bridge/state.db "
+                + shlex.quote(query)
+            ).strip()
+        )
 
     def processed_seqs():
         seqs = []
@@ -612,7 +722,15 @@ pkgs.testers.runNixOSTest {
     # supersede, request claim/complete, and a webhook that is 503 once.
     machine.wait_for_open_port(18091)
     machine.wait_for_open_port(18092)
+    machine.wait_for_open_port(18093)
     machine.succeed("test \"$(curl -fsS http://127.0.0.1:18091/healthz)\" = ok")
+    # The unfiltered subscriber renders no filter variable, while the reviewer's
+    # filter is rendered as a comma-separated list for the bridge to parse.
+    environment = machine.succeed(
+        "systemctl show supernote-bridge.service -p Environment"
+    )
+    assert "SUPERNOTE_BRIDGE_WEBHOOK_REVIEWER_EVENTS=review.decided" in environment, environment
+    assert "SUPERNOTE_BRIDGE_WEBHOOK_RECEIVER_EVENTS" not in environment, environment
     assert api("GET", "/api/v1/reviews")[0] == 401
     assert api("GET", "/api/v1/reviews", "not-a-token")[0] == 401
     assert api("POST", "/api/v1/reviews", DEVICE_TOKEN, {})[0] == 403
@@ -660,6 +778,11 @@ pkgs.testers.runNixOSTest {
     assert attempts >= 2, attempts
     machine.succeed("test ! -s /var/lib/webhook-receiver/invalid.log")
 
+    # The outbox filtered the reviewer out of review.created: no delivery row
+    # exists for it, while the unfiltered receiver has one.
+    assert deliveries("review.created", "receiver") >= 1
+    assert deliveries("review.created", "reviewer") == 0
+
     assert api("GET", "/api/v1/reviews?status=pending", DEVICE_TOKEN)[0] == 200
     status, body = api(
         "POST",
@@ -668,6 +791,17 @@ pkgs.testers.runNixOSTest {
         {"decision": "approved", "note": "PRIVATE APPROVAL NOTE"},
     )
     assert status == 200 and body["review"]["status"] == "approved", (status, body)
+
+    # review.decided is not filtered, so both subscribers receive it; the
+    # filtered subscriber's stream still holds no review.created event.
+    machine.wait_until_succeeds(
+        "grep -F '\"type\":\"review.decided\"' " + REVIEW_ACCEPTED
+        + " | grep -F " + shlex.quote(review_id),
+        timeout=30,
+    )
+    reviewer_types = [event["type"] for event in reviewer_accepted()]
+    assert "review.decided" in reviewer_types, reviewer_types
+    assert "review.created" not in reviewer_types, reviewer_types
 
     # changes_requested -> a new version supersedes the old review.
     status, body = api(
@@ -792,8 +926,9 @@ pkgs.testers.runNixOSTest {
     failures = [line for line in logs.splitlines() if "webhook delivery failed" in line]
     assert failures, logs
     for line in failures:
-        assert "subscriber=receiver" in line and "event_id=evt_" in line, line
-        assert "18092" not in line, line
+        assert "subscriber=receiver" in line or "subscriber=reviewer" in line, line
+        assert "event_id=evt_" in line, line
+        assert "18092" not in line and "18093" not in line, line
     assert "PRIVATE REVIEW NOTE" not in machine.succeed(
         "cat /var/lib/webhook-receiver/accepted.jsonl"
     )
@@ -1027,6 +1162,12 @@ pkgs.testers.runNixOSTest {
         " | grep -F " + shlex.quote(wiki["id"]),
         timeout=30,
     )
+    # The wiki request.created event reached the unfiltered subscriber only; the
+    # reviewer kept receiving review.decided but never a request.created.
+    assert deliveries("request.created", "receiver") >= 1
+    assert deliveries("request.created", "reviewer") == 0
+    reviewer_types = [event["type"] for event in reviewer_accepted()]
+    assert "request.created" not in reviewer_types, reviewer_types
 
     machine.succeed("systemctl start supernote-bridge-wiki.service")
     machine.wait_until_succeeds(
