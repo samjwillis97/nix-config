@@ -178,7 +178,11 @@ AWS allows only one provider per issuer URL and a second declaration would
 conflict. It also does not reuse the `GitHubActionsTerraformRole` from `aws-tf`:
 that role is trusted for a wide set of repository contexts and can create and
 modify IAM roles and policies, so a token stolen from that identity is far more
-consequential than one that can only reach this state bucket. Each environment
+consequential than one that can only reach this state bucket. The subject
+claims are matched against the format GitHub actually issues, which since 2026
+embeds the owner and repository IDs; if GitHub changes the format again,
+capture a live token's claims from a run and update `aws-state.nix`. Each
+environment
 here assumes a role whose entire permission set is the state object, its lock
 sibling, and the bucket listing.
 
@@ -276,12 +280,21 @@ Perform these steps once, in order. They assume the `aws-tf` repository already
 created the account's GitHub OIDC provider, and that the operator controls the
 AWS account and the GitHub repository.
 
-1. **Create the state bucket and roles.** Use an AWS profile with administrator
+1. **Create the state bucket and roles.** Use an AWS identity with administrator
    access; the stack creates IAM roles, so narrower credentials fail. Keep the
    resulting local state.
 
+   The `aws login` browser flow stores its session in `~/.aws/config` as a
+   `login_session`, which only the AWS CLI can resolve, so export the resolved
+   credentials into the environment and drop the profile before invoking
+   OpenTofu:
+
    ```console
-   AWS_PROFILE=<admin> nix run .#aws-state.apply -- -input=false
+   aws login --profile <admin>
+   eval $(aws configure export-credentials --format env --profile <admin>)
+   unset AWS_PROFILE
+
+   nix run .#aws-state.apply -- -input=false
    ```
 
    Copy the `tofu_plan_role_arn` and `tofu_apply_role_arn` outputs; step 3
@@ -297,9 +310,13 @@ AWS account and the GitHub repository.
    export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
    export AWS_PROFILE=<profile-that-can-write-the-bucket>
 
-   nix run .#cloudflare.init -- -migrate-state -force-copy -input=false
+   nix run .#cloudflare.init -- -migrate-state -force-copy -reconfigure -input=false
    nix run .#cloudflare.plan -- -lock=false -no-color
    ```
+
+   If a previous `init` already registered the S3 backend, `-migrate-state`
+   alone is a silent no-op; `-reconfigure` forces the backend to be set up
+   again so the migration actually runs.
 
    OpenTofu renames the previous local `terraform.tfstate` to
    `terraform.tfstate.backup` in `.terranix/cloudflare`. Keep that backup until
