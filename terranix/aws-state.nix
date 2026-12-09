@@ -153,7 +153,12 @@ in
             sid = "ReadCloudflareState";
             effect = "Allow";
             actions = [ "s3:GetObject" ];
-            resources = [ stateObjectArn ];
+            # Releasing the S3 lockfile lock reads the lock object before
+            # deleting it, so the apply role must be able to read it too.
+            resources = [
+              stateObjectArn
+              lockObjectArn
+            ];
           }
           {
             sid = "WriteCloudflareState";
