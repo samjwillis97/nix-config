@@ -12,8 +12,13 @@ let
   githubOidcAudience = "sts.amazonaws.com";
 
   # GitHub environments pin each role to a single workflow context.
-  planSubject = "repo:${stateSettings.githubRepo}:environment:${stateSettings.planEnvironment}";
-  applySubject = "repo:${stateSettings.githubRepo}:environment:${stateSettings.applyEnvironment}";
+  # GitHub's OIDC subject now embeds the owner and repository IDs:
+  # repo:<owner>@<ownerId>/<repoName>@<repoId>:environment:<name>. Verified from
+  # a live Actions token on this repo; both IDs are stable, so exact matching
+  # still pins the trust to this repository and environment.
+  repoName = lib.removePrefix "${stateSettings.githubOwner}/" stateSettings.githubRepo;
+  planSubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.planEnvironment}";
+  applySubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.applyEnvironment}";
 
   # Role and inline-policy names are stable so the operator and the workflows
   # can refer to them without reading state.

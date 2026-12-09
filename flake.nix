@@ -254,6 +254,12 @@
               bucket = "${awsAccount}-nix-config-tofu-state";
               cloudflareKey = "cloudflare/terraform.tfstate";
               githubRepo = "samjwillis97/nix-config";
+
+              # GitHub's OIDC subject embeds these two IDs since 2026, so the
+              # AWS trust policies need them to match a token exactly.
+              githubOwner = "samjwillis97";
+              githubOwnerId = "37866085";
+              githubRepoId = "1340405325";
               planEnvironment = "cloudflare-plan";
               applyEnvironment = "cloudflare-apply";
             };
