@@ -238,6 +238,31 @@
             includeSystemImages = false;
             includeCmake = false;
           };
+
+          # Remote state settings shared by the aws-state stack that creates the
+          # state bucket and IAM roles, and the cloudflare stack that stores its
+          # state in that bucket. Both Terranix configurations receive this
+          # attrset as the extraArgs argument `stateSettings`.
+          stateSettings =
+            let
+              # The bucket name is derived so the account id cannot drift from it.
+              awsAccount = "010526262146";
+            in
+            {
+              accountId = awsAccount;
+              region = "ap-southeast-2";
+              bucket = "${awsAccount}-nix-config-tofu-state";
+              cloudflareKey = "cloudflare/terraform.tfstate";
+              githubRepo = "samjwillis97/nix-config";
+
+              # GitHub's OIDC subject embeds these two IDs since 2026, so the
+              # AWS trust policies need them to match a token exactly.
+              githubOwner = "samjwillis97";
+              githubOwnerId = "37866085";
+              githubRepoId = "1340405325";
+              planEnvironment = "cloudflare-plan";
+              applyEnvironment = "cloudflare-apply";
+            };
         in
         {
           packages = {
@@ -309,6 +334,7 @@
             ];
 
             extraArgs = {
+              inherit stateSettings;
               inherit (self) cloudflareHosts;
               runPlannerSite = config.packages.run-planner;
               cloudflareSettings = {
@@ -327,16 +353,37 @@
                 pkgs.sops
               ];
 
+              # CI provides CLOUDFLARE_API_TOKEN for the job, so only decrypt the
+              # token from SOPS when the variable is not already set.
               prefixText = ''
-                CLOUDFLARE_API_TOKEN="$(
-                  sops \
-                    --decrypt \
-                    --extract '["api-token"]' \
-                    ${./secrets/terranix/cloudflare.yaml}
-                )"
-                export CLOUDFLARE_API_TOKEN
+                if [[ -z "''${CLOUDFLARE_API_TOKEN:-}" ]]; then
+                  CLOUDFLARE_API_TOKEN="$(
+                    sops \
+                      --decrypt \
+                      --extract '["api-token"]' \
+                      ${./secrets/terranix/cloudflare.yaml}
+                  )"
+                  export CLOUDFLARE_API_TOKEN
+                fi
               '';
             };
+          };
+
+          # The aws-state stack creates the S3 state bucket and the GitHub OIDC
+          # roles that CI assumes. It is applied by an operator with AWS admin
+          # credentials and keeps its own state local.
+          terranix.terranixConfigurations.aws-state = {
+            modules = [
+              ./terranix/aws-state.nix
+            ];
+
+            extraArgs = {
+              inherit stateSettings;
+            };
+
+            workdir = ".terranix/aws-state";
+
+            terraformWrapper.package = pkgs.opentofu;
           };
 
           treefmt = {

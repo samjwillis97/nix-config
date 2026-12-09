@@ -3,6 +3,7 @@
   cloudflareSettings,
   lib,
   runPlannerSite,
+  stateSettings,
   ...
 }:
 let
@@ -73,6 +74,18 @@ in
   terraform.required_providers.cloudflare = {
     source = "cloudflare/cloudflare";
     version = "~> 5.23";
+  };
+
+  # CI and operators share this remote state. The credentials come from the
+  # ambient AWS environment (environment variables or profiles), never from
+  # this configuration, and the bucket plus its IAM roles are created by the
+  # aws-state configuration. `use_lockfile` uses the native S3 lock object
+  # instead of DynamoDB, so no lock table is configured here.
+  terraform.backend.s3 = {
+    inherit (stateSettings) bucket region;
+    key = stateSettings.cloudflareKey;
+    encrypt = true;
+    use_lockfile = true;
   };
 
   resource = {

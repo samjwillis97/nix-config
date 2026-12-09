@@ -1,0 +1,109 @@
+name: OpenTofu apply (Cloudflare)
+
+# Applies the Cloudflare Terranix configuration after a push to main. The plan
+# in .github/workflows/tofu-plan.yml is advisory: this job re-plans from the
+# merged revision and applies that plan. A plan captured on a pull request is
+# stale once main moves, and it can contain sensitive values, so no plan
+# artifact crosses from one workflow to the other.
+#
+# The workflow assumes:
+#   - terranix/cloudflare.nix renders the S3 backend block, so `tofu init` in
+#     the generated workdir reads and locks the remote state.
+#   - The OpenTofu wrapper in flake.nix skips sops when CLOUDFLARE_API_TOKEN is
+#     already exported, because CI holds no age identity.
+#   - The GitHub environment `cloudflare-apply` exists with a required
+#     reviewer and a deployment branch policy limited to main, a secret
+#     `CLOUDFLARE_API_TOKEN`, and a variable `AWS_TOFU_ROLE_ARN` naming the
+#     NixConfigTofuApply role.
+#   - The AWS account behind that role holds the state bucket created by the
+#     `aws-state` Terranix configuration, and the account already has the
+#     GitHub OIDC provider that aws-tf created.
+#
+# The first run requires the bootstrap and state migration described in
+# terranix/README.md, otherwise `tofu init` finds an empty bucket and applies
+# every resource as new.
+on:
+  push:
+    branches:
+      - main
+    # Same derivation as tofu-plan.yml: host and module ingress routes feed
+    # cloudflareHosts, and the configuration hashes the built run planner
+    # assets. A merge that misses all of these changes nothing infrastructure
+    # related, so it does not apply.
+    paths:
+      - terranix/**
+      - packages/run-planner/**
+      - nixos-hosts/**
+      - nixos-modules/**
+      - flake.nix
+      - flake.lock
+      - flake-module.nix
+      - .github/workflows/tofu-apply.yml
+  # A manual dispatch bypasses the path filter, so the operator can re-run an
+  # apply that failed after the merge commit stopped being the head of main.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialise every apply and never cancel one mid-flight: an interrupted apply
+# leaves Cloudflare half-changed and the state lock stale. The group is
+# deliberately distinct from tofu-plan.yml so a cancelled plan cannot cancel an
+# apply; serialisation between the two comes from the backend lock.
+concurrency:
+  group: ${{ github.workflow }}-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: Apply cloudflare
+    # Deployment history and the reviewer gate live here. The plan environment
+    # is separate and holds no reviewer.
+    environment: cloudflare-apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # required to assume the AWS role that owns the state bucket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          skipPush: true
+      # The apply role may read, write and delete the state object and its lock
+      # sibling, and list the bucket, which is what `tofu init` and the apply
+      # need.
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_TOFU_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: tofu-apply-cloudflare
+      # The apply uploads assets.directory from the store, so build the site
+      # before OpenTofu runs.
+      - name: Build the run planner site
+        run: nix build --no-link -L .#run-planner
+      # A separate init step keeps backend and provider failures out of the
+      # diff, and makes the failure obvious in the job log.
+      - name: Initialise the state backend
+        env:
+          # The wrapper must skip sops when the token is already exported.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_INPUT: "0"
+        run: nix run .#cloudflare.init -- -input=false -no-color
+      - name: Apply
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # The implicit init inside the generated apply script must never
+          # prompt.
+          TF_INPUT: "0"
+        # The generated script runs `tofu init` and then `tofu apply`. Do not
+        # pass -lock=false here: the apply must hold the state lock.
+        run: nix run .#cloudflare.apply -- -input=false -auto-approve -no-color
