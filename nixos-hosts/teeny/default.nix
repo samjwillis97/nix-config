@@ -138,6 +138,11 @@ in
         ingress.enable = true;
       };
 
+      runPlanner = {
+        enable = true;
+        ingress.enable = true;
+      };
+
       amp = {
         enable = true;
         runner = {

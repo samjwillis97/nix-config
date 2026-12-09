@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Run Route Planner</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#14161a);--panel:light-dark(#f4f5f7,#1d2026);--ink:light-dark(#15171c,#eef0f3);--mute:light-dark(#5d6370,#9aa1ad);--line:light-dark(#dfe2e7,#2e333b);--run:#ff5a1f;--run2:#2f6fde}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;display:grid;grid-template-columns:380px minmax(0,1fr);overflow:hidden}
+aside{overflow-y:auto;padding:20px;border-right:1px solid var(--line)}
+h1{font:700 34px/1 'Barlow Condensed',sans-serif;margin:0 0 4px;letter-spacing:.2px}
+h1 span{color:var(--run)}
+.sub{color:var(--mute);margin:0 0 18px;font-size:14px}
+label.l{display:block;font-weight:600;font-size:13px;margin:14px 0 6px}
+input[type=text],input[type=number]{width:100%;font:16px Inter,sans-serif;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+input:focus-visible,button:focus-visible{outline:2px solid var(--run);outline-offset:2px}
+.row{display:flex;gap:8px}
+.seg{display:flex;background:var(--panel);border-radius:10px;padding:3px;gap:3px}
+.seg button{flex:1;border:0;background:none;color:var(--ink);font:500 14px Inter,sans-serif;padding:10px 6px;border-radius:8px;cursor:pointer;min-height:44px}
+.seg button.on{background:var(--bg);box-shadow:0 1px 3px #0003;font-weight:600}
+.btn{border:1px solid var(--line);background:var(--bg);color:var(--ink);font:500 14px Inter,sans-serif;padding:0 12px;border-radius:10px;min-height:44px;cursor:pointer;white-space:nowrap}
+.go{width:100%;margin-top:18px;background:var(--run);border:0;color:#fff;font:700 20px 'Barlow Condensed',sans-serif;letter-spacing:.5px;min-height:52px;border-radius:12px;cursor:pointer}
+.go:disabled{opacity:.6;cursor:wait}
+.hint{font-size:13px;color:var(--mute);margin-top:6px}
+#status{font-size:13px;color:var(--mute);margin:12px 0 0;min-height:20px}
+#status.err{color:#d33}
+.card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-top:12px;cursor:pointer;background:var(--bg)}
+.card.on{border-color:var(--run);box-shadow:0 0 0 1px var(--run)}
+.card h3{margin:0;font:700 20px 'Barlow Condensed',sans-serif;display:flex;justify-content:space-between}
+.stats{display:flex;gap:14px;font-size:13px;color:var(--mute);flex-wrap:wrap;margin-top:2px}
+.stats b{color:var(--ink);font-weight:600}
+.card svg{width:100%;height:54px;display:block;margin-top:8px}
+.acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.acts a,.acts button{font-size:13px;min-height:38px;display:inline-flex;align-items:center;text-decoration:none}
+#map{height:100%;background:var(--panel)}
+.km{background:var(--ink);color:var(--bg);font:600 11px Inter,sans-serif;border-radius:9px;padding:1px 6px;white-space:nowrap;border:2px solid var(--bg)}
+.foot{font-size:12px;color:var(--mute);margin-top:22px}
+.foot a{color:inherit}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:48vh minmax(0,1fr);overflow:auto;height:auto}#map{grid-row:1;height:48vh;position:sticky;top:0;z-index:0}aside{grid-row:2;border:0;overflow:visible}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Run <span>Plotter</span></h1>
+  <p class="sub">Pick a start, a distance and the kind of run. It downloads the streets and paths around you, tries dozens of routes, and keeps the best three.</p>
+
+  <label class="l" for="start">Start</label>
+  <div class="row">
+    <input id="start" type="text" autocomplete="street-address" placeholder="Street address, suburb">
+    <button class="btn" id="loc" title="Use my location">📍</button>
+  </div>
+  <div class="hint">Or tap the map to drop the start.</div>
+
+  <label class="l" for="km">Distance (km)</label>
+  <input id="km" type="number" min="0.5" max="50" step="0.5" inputmode="decimal">
+
+  <label class="l">Terrain</label>
+  <div class="seg" id="terrain">
+    <button data-v="flat">Flat</button><button data-v="any">Any</button><button data-v="hilly">Hilly</button>
+  </div>
+
+  <label class="l">Shape</label>
+  <div class="seg" id="shape">
+    <button data-v="loop">Loop</button><button data-v="out">Out &amp; back</button>
+  </div>
+
+  <label class="l">Road crossings</label>
+  <div class="seg" id="cross">
+    <button data-v="avoid">Avoid</button><button data-v="ok">Don't mind</button>
+  </div>
+
+  <button class="go" id="go">PLOT MY RUN</button>
+  <div id="status" role="status"></div>
+  <div id="results"></div>
+
+  <p class="foot">Street data: <a href="https://overpass-api.de">Overpass API</a>, backup routing: <a href="https://routing.openstreetmap.de">FOSSGIS OSRM / Valhalla</a> · Geocoding: <a href="https://photon.komoot.io">Photon</a> / <a href="https://nominatim.openstreetmap.org">Nominatim</a> · Elevation: <a href="https://open-meteo.com">Open-Meteo</a> · Map © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, basemap © Esri. Elevation is from a ~90 m terrain model, so gains are approximate.</p>
+</aside>
+<div id="map"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+if(!window.L)document.getElementById('status').textContent='The map library did not load. Open this page from a web address, not a preview or file viewer.';
+else{
+const $=s=>document.querySelector(s);
+const OSRM='https://routing.openstreetmap.de/routed-foot/route/v1/driving/';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let start=null, results=[], sel=0, layers=[];
+
+// ---- settings (remembered) ----
+const defaults={q:'',km:3,terrain:'flat',shape:'loop',cross:'avoid'};
+let cfg=defaults;
+try{cfg={...defaults,...JSON.parse(localStorage.getItem('runplot')||'{}')}}catch(e){}
+$('#start').value=cfg.q; $('#km').value=cfg.km;
+function seg(id,key){const el=$(id);const set=v=>{cfg[key]=v;el.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.v===v))};el.addEventListener('click',e=>{if(e.target.dataset.v)set(e.target.dataset.v)});set(cfg[key])}
+seg('#terrain','terrain'); seg('#shape','shape'); seg('#cross','cross');
+const save=()=>{try{localStorage.setItem('runplot',JSON.stringify(cfg))}catch(e){}};
+
+// ---- map ----
+const map=L.map('map',{zoomControl:true}).setView([-32.927,151.77],14);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri, HERE, Garmin, © OpenStreetMap contributors'}).addTo(map);
+let startMk=null;
+function setStart(p,label,pan){start=p;if(label!=null)$('#start').value=label;
+  if(startMk)startMk.remove();
+  startMk=L.circleMarker([p.lat,p.lon],{radius:9,color:'#fff',weight:3,fillColor:'#15171c',fillOpacity:1}).addTo(map).bindTooltip('Start');
+  if(pan)map.setView([p.lat,p.lon],15)}
+map.on('click',e=>{setStart({lat:e.latlng.lat,lon:e.latlng.lng},`${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`);start.pinned=true});
+$('#start').addEventListener('input',()=>{start=null});
+$('#loc').addEventListener('click',()=>{
+  if(!navigator.geolocation)return status('Location not available in this browser.',1);
+  status('Finding you…');
+  navigator.geolocation.getCurrentPosition(p=>{setStart({lat:p.coords.latitude,lon:p.coords.longitude,pinned:true},'My location',true);status('')},()=>status('Could not get your location.',1),{enableHighAccuracy:true,timeout:10000})});
+
+function status(t,err){const s=$('#status');s.textContent=t;s.className=err?'err':''}
+
+// ---- geo helpers ----
+const R=6371000,rad=d=>d*Math.PI/180,deg=r=>r*180/Math.PI;
+function dest(p,brg,d){const f1=rad(p.lat),l1=rad(p.lon),t=rad(brg),dl=d/R;
+  const f2=Math.asin(Math.sin(f1)*Math.cos(dl)+Math.cos(f1)*Math.sin(dl)*Math.cos(t));
+  const l2=l1+Math.atan2(Math.sin(t)*Math.sin(dl)*Math.cos(f1),Math.cos(dl)-Math.sin(f1)*Math.sin(f2));
+  return{lat:deg(f2),lon:deg(l2)}}
+function hav(a,b){const dp=rad(b[0]-a[0]),dl=rad(b[1]-a[1]);const h=Math.sin(dp/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(dl/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+function resample(cs,step){const out=[{p:cs[0],d:0}];let acc=0,next=step;
+  for(let i=1;i<cs.length;i++){const a=cs[i-1],b=cs[i],seg=hav(a,b);
+    while(acc+seg>=next){const t=(next-acc)/seg;out.push({p:[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],d:next});next+=step}
+    acc+=seg}
+  out.push({p:cs[cs.length-1],d:acc});return out}
+
+// ---- APIs ----
+async function getJSON(u,tries=3){let r;for(let a=0;a<tries;a++){try{r=await fetch(u)}catch(e){throw new Error(`Couldn't reach ${new URL(u).host} (network or browser blocked it).`)}
+  if(r.status!==429)break;await sleep(1500*(a+1)+Math.random()*500)}
+  if(!r.ok)throw new Error(`${r.status} from ${new URL(u).host}`);return r.json()}
+async function geocode(q){const c=map.getCenter();
+  try{const j=await getJSON(`https://photon.komoot.io/api/?limit=1&lat=${c.lat}&lon=${c.lng}&q=`+encodeURIComponent(q));
+    if(j.features&&j.features.length){const [x,y]=j.features[0].geometry.coordinates;return{lat:y,lon:x}}}catch(e){console.warn('photon',e)}
+  const j=await getJSON('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent(q));
+  if(!j.length)throw new Error('Could not find that address. Try adding the suburb, or tap the map.');return{lat:+j[0].lat,lon:+j[0].lon}}
+// Turn points may only snap to a path within 200 m, so a point in water or bushland fails instead of jumping across a harbour.
+const noSeg=()=>Object.assign(new Error('no path near turn point'),{noSeg:true});
+async function routeOSRM(pts){const rads=pts.map((_,i)=>i===0||i===pts.length-1?'unlimited':'200').join(';');
+  let j;try{j=await getJSON(OSRM+pts.map(p=>p.lon.toFixed(6)+','+p.lat.toFixed(6)).join(';')+'?overview=full&geometries=geojson&radiuses='+rads)}
+  catch(e){if(/^400/.test(e.message))throw noSeg();throw e}
+  if(j.code==='NoSegment')throw noSeg();
+  if(j.code!=='Ok')throw new Error(j.message||j.code);const r=j.routes[0];return{dist:r.distance,coords:r.geometry.coordinates.map(([x,y])=>[y,x])}}
+function poly6(str){let i=0,lat=0,lon=0,out=[];while(i<str.length){for(const k of [0,1]){let sh=0,res=0,b;do{b=str.charCodeAt(i++)-63;res|=(b&31)<<sh;sh+=5}while(b>=32);const d=res&1?~(res>>1):res>>1;if(k===0)lat+=d;else lon+=d}out.push([lat/1e6,lon/1e6])}return out}
+async function routeValhalla(pts){const body={locations:pts.map((p,i)=>({lat:p.lat,lon:p.lon,type:i===0||i===pts.length-1?'break':'through',...(i&&i<pts.length-1?{search_cutoff:200}:{})})),costing:'pedestrian',units:'kilometers'};
+  const j=await getJSON('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
+  const t=j.trip;let coords=[];for(const l of t.legs)coords=coords.concat(poly6(l.shape));return{dist:t.summary.length*1000,coords}}
+async function route(pts){try{return await routeOSRM(pts)}catch(e){if(e.noSeg)throw e;console.warn('osrm',e);
+  try{return await routeValhalla(pts)}catch(v){if(/^400/.test(v.message))throw noSeg();throw v}}}
+// Elevation: terrain model is ~90 m, so snap samples to ~80 m cells and cache, to stay inside Open-Meteo's rate limit.
+const elevCache=new Map(),ck=p=>Math.round(p[0]/0.0007)+':'+Math.round(p[1]/0.0008);
+async function fillElevations(allPts){const need=new Map();for(const p of allPts){const k=ck(p);if(!elevCache.has(k)&&!need.has(k))need.set(k,[Math.round(p[0]/0.0007)*0.0007,Math.round(p[1]/0.0008)*0.0008])}
+  const keys=[...need.keys()];
+  for(let i=0;i<keys.length;i+=100){const ks=keys.slice(i,i+100),ps=ks.map(k=>need.get(k));
+    status(`Checking hills… ${Math.min(i+100,keys.length)}/${keys.length} points`);
+    const j=await getJSON('https://api.open-meteo.com/v1/elevation?latitude='+ps.map(p=>p[0].toFixed(5)).join(',')+'&longitude='+ps.map(p=>p[1].toFixed(5)).join(','),5);
+    ks.forEach((k,n)=>elevCache.set(k,j.elevation[n]))}}
+const elevAt=p=>elevCache.get(ck(p));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function pool(items,n,fn){let i=0;const run=async()=>{while(i<items.length){const k=i++;await fn(items[k],k)}};await Promise.all(Array.from({length:n},run))}
+
+// ---- local street network (one Overpass download, then routing in the browser) ----
+const OVERPASS=['https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+const HW='footway|path|pedestrian|cycleway|steps|track|living_street|residential|unclassified|service|tertiary|tertiary_link|secondary|secondary_link|primary|primary_link|road';
+// Cost multipliers: favour paths and quiet streets, avoid busy roads and stairs.
+const FAC={footway:.85,path:.85,pedestrian:.85,cycleway:.9,track:.95,living_street:.9,residential:1,unclassified:1,road:1,service:1.15,tertiary:1.1,tertiary_link:1.1,secondary:1.25,secondary_link:1.25,primary:1.45,primary_link:1.45,steps:3};
+async function overpass(s,radius){const q=`[out:json][timeout:40];way(around:${radius},${s.lat.toFixed(5)},${s.lon.toFixed(5)})[highway~"^(${HW})$"][access!~"^(private|no)$"][foot!~"^(no|private)$"][service!~"^(parking_aisle|driveway)$"];out body;>;out skel qt;`;
+  const t0=Date.now(),tick=setInterval(()=>status(`Downloading nearby streets and paths… ${Math.round((Date.now()-t0)/1000)} s (first time near a start can take up to a minute)`),1000);
+  try{for(const u of OVERPASS){try{const r=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:AbortSignal.timeout(90000)});
+      if(!r.ok){console.warn('overpass',u,r.status);continue}const t=await r.text();if(t[0]!=='{'){console.warn('overpass',u,'not json');continue}
+      const j=JSON.parse(t);if(j.elements&&j.elements.length)return j}catch(e){console.warn('overpass',u,e)}}}
+  finally{clearInterval(tick)}
+  throw new Error('Could not download the street network.')}
+// Road crossings, as an extra cost in metres. Touching a busy road from a path or side street costs half the
+// road's value at each end of the edge, so crossing a main road costs its full value; a mapped crossing adds a little more.
+const BUSY={primary:220,primary_link:220,secondary:160,secondary_link:160,tertiary:100,tertiary_link:100,residential:25,unclassified:25,living_street:10,service:10,road:25};
+function parseOverpass(j){const idx=new Map(),lat=[],lon=[],eA=[],eB=[],eF=[],eX=[];
+  for(const e of j.elements)if(e.type==='node'){idx.set(e.id,lat.length);lat.push(+e.lat.toFixed(6));lon.push(+e.lon.toFixed(6))}
+  const roadAt=new Map();// node -> busiest road value through it
+  for(const e of j.elements)if(e.type==='way'){const b=BUSY[e.tags&&e.tags.highway];if(b)for(const n of e.nodes)if((roadAt.get(n)||0)<b)roadAt.set(n,b)}
+  for(const e of j.elements)if(e.type==='way'){const t=e.tags||{},hw=t.highway,f=FAC[hw]||1.2,ns=e.nodes,own=BUSY[hw]||0;
+    const isX=t.footway==='crossing'||t.cycleway==='crossing'||t.path==='crossing';
+    for(let k=1;k<ns.length;k++){const a=idx.get(ns[k-1]),b=idx.get(ns[k]);if(a==null||b==null||a===b)continue;
+      let x=isX?20:0;for(const n of [ns[k-1],ns[k]]){const r=roadAt.get(n)||0;if(r>own&&r>=25)x+=r/2}
+      eA.push(a);eB.push(b);eF.push(f);eX.push(Math.round(x))}}
+  return{lat,lon,eA,eB,eF,eX}}
+function buildGraph({lat,lon,eA,eB,eF,eX}){const adj=lat.map(()=>[]),eL=new Float64Array(eA.length);
+  for(let id=0;id<eA.length;id++){const a=eA[id],b=eB[id];eL[id]=hav([lat[a],lon[a]],[lat[b],lon[b]]);adj[a].push(id);adj[b].push(id)}
+  const comp=new Int32Array(lat.length).fill(-1);let best=-1,bestN=0,c=0;
+  for(let i=0;i<lat.length;i++){if(comp[i]>=0||!adj[i].length)continue;let n=0;const st=[i];comp[i]=c;
+    while(st.length){const u=st.pop();n++;for(const id of adj[u]){const v=eA[id]===u?eB[id]:eA[id];if(comp[v]<0){comp[v]=c;st.push(v)}}}
+    if(n>bestN){bestN=n;best=c}c++}
+  const main=[];for(let i=0;i<lat.length;i++)if(comp[i]===best)main.push(i);
+  if(main.length<50)throw new Error('Not enough mapped streets or paths here.');
+  return{lat,lon,adj,eA,eB,eL,eF,eX,main,xw:1}}
+function nearest(g,p){const kx=Math.cos(rad(p.lat));let bi=-1,bd=Infinity;for(const i of g.main){const dy=g.lat[i]-p.lat,dx=(g.lon[i]-p.lon)*kx,d=dx*dx+dy*dy;if(d<bd){bd=d;bi=i}}return bi}
+function dijkstra(g,src,dst,pen){const n=g.lat.length,dist=new Float64Array(n).fill(Infinity),prev=new Int32Array(n).fill(-1),h=[[0,src]];dist[src]=0;
+  const push=x=>{h.push(x);let i=h.length-1;while(i>0){const p=(i-1)>>1;if(h[p][0]<=h[i][0])break;[h[p],h[i]]=[h[i],h[p]];i=p}};
+  const pop=()=>{const top=h[0],last=h.pop();if(h.length){h[0]=last;let i=0;for(;;){const l=2*i+1,r=l+1;let m=i;if(l<h.length&&h[l][0]<h[m][0])m=l;if(r<h.length&&h[r][0]<h[m][0])m=r;if(m===i)break;[h[m],h[i]]=[h[i],h[m]];i=m}}return top};
+  while(h.length){const [d,u]=pop();if(d>dist[u])continue;if(u===dst)break;
+    for(const id of g.adj[u]){const v=g.eA[id]===u?g.eB[id]:g.eA[id],nd=d+(g.eL[id]*g.eF[id]+g.eX[id]*g.xw)*(pen.get(id)||1);if(nd<dist[v]){dist[v]=nd;prev[v]=id;push([nd,v])}}}
+  if(!isFinite(dist[dst]))return null;const nodes=[dst],edges=[];let u=dst;
+  while(u!==src){const id=prev[u];edges.push(id);u=g.eA[id]===u?g.eB[id]:g.eA[id];nodes.push(u)}
+  return{nodes:nodes.reverse(),edges:edges.reverse()}}
+// Each leg makes already-used streets 4x as costly, so the way home differs from the way out.
+function countCross(g,edges){let n=0,busy=0,run=0,peak=0;
+  for(const id of edges){const x=g.eX[id];if(x>=20){run=1;peak=Math.max(peak,x)}else if(run){n++;if(peak>=100)busy++;run=0;peak=0}}
+  if(run){n++;if(peak>=100)busy++}return{n,busy}}
+function localRoute(g,pts,out){const ids=pts.map(p=>nearest(g,p)),pen=new Map();let nodes=[],edges=[],len=0;
+  if(out){const r=dijkstra(g,ids[0],ids[1],pen);if(!r||ids[0]===ids[1])return null;for(const id of r.edges)len+=g.eL[id];
+    const c=r.nodes.map(i=>[g.lat[i],g.lon[i]]),x=countCross(g,r.edges);
+    return{dist:2*len,coords:c.concat(c.slice(0,-1).reverse()),cross:{n:2*x.n,busy:2*x.busy}}}
+  for(let k=1;k<ids.length;k++){if(ids[k]===ids[k-1])continue;const r=dijkstra(g,ids[k-1],ids[k],pen);if(!r)return null;
+    for(const id of r.edges){len+=g.eL[id];pen.set(id,4)}edges=edges.concat(r.edges);nodes=nodes.length?nodes.concat(r.nodes.slice(1)):r.nodes}
+  return nodes.length<2?null:{dist:len,coords:nodes.map(i=>[g.lat[i],g.lon[i]]),cross:countCross(g,edges)}}
+function candidateLocal(g,s,v,D){const perim=v.shape==='out'?2:2+2*Math.sin(rad(v.spread));let r=D/(perim*1.25),best=null;
+  for(let it=0;it<6;it++){const rt=localRoute(g,waypoints(s,v,r),v.shape==='out');
+    if(!rt||rt.dist<50){r*=1.3;continue}
+    rt.err=Math.abs(rt.dist-D)/D;if(!best||rt.err<best.err)best=rt;
+    if(rt.err<0.03)break;r*=Math.min(1.6,Math.max(.6,D/rt.dist))}
+  if(best)best.bearing=v.b;return best}
+// The street network is cached in this browser for 30 days per start point, so repeat plots skip the download.
+let G=null,Gkey='';
+async function getGraph(s,D){const radius=Math.min(7000,Math.round(D*0.5+250)),key=s.lat.toFixed(3)+','+s.lon.toFixed(3);
+  if(G&&Gkey===key&&G.radius>=radius)return G;
+  let raw=null;try{const o=JSON.parse(localStorage.getItem('runplot-net2')||'null');if(o&&o.key===key&&o.eX&&o.radius>=radius&&Date.now()-o.t<30*864e5)raw=o}catch(e){}
+  if(!raw){raw=parseOverpass(await overpass(s,radius));raw.key=key;raw.radius=radius;raw.t=Date.now();
+    try{localStorage.setItem('runplot-net2',JSON.stringify(raw))}catch(e){console.warn('cache',e)}}
+  status('Building street graph…');await sleep(20);G=buildGraph(raw);G.radius=raw.radius;Gkey=key;return G}
+
+// ---- candidate generation (online router fallback) ----
+// Loop = start → two turn points `spread`° either side of bearing b at radius r → start.
+function waypoints(s,v,r){return v.shape==='out'?[s,dest(s,v.b,r),s]:[s,dest(s,v.b-v.spread,r),dest(s,v.b+v.spread,r),s]}
+async function candidate(s,v,D){
+  const perim=v.shape==='out'?2:2+2*Math.sin(rad(v.spread));
+  let r=D/(perim*1.3),best=null;
+  for(let it=0;it<4;it++){let rt;
+    try{rt=await route(waypoints(s,v,r))}catch(e){if(e.noSeg){r*=0.8;continue}await sleep(500);continue}
+    if(rt.dist>2.5*D){r*=0.75;continue}
+    rt.err=Math.abs(rt.dist-D)/D;if(!best||rt.err<best.err)best=rt;
+    if(rt.err<0.04)break;r*=Math.min(1.8,Math.max(.55,D/rt.dist))}
+  if(best)best.bearing=v.b;return best}
+// ~20 m grid cells along the route; consecutive repeats collapse, so "retraced" = share of cells entered more than once.
+function cells(cs){const s=resample(cs,10),keys=[];for(const o of s){const k=Math.round(o.p[0]/0.00018)+':'+Math.round(o.p[1]/0.00021);if(keys[keys.length-1]!==k)keys.push(k)}return{keys,set:new Set(keys)}}
+function profile(el,d){const sm=el.map((_,i)=>{const w=el.slice(Math.max(0,i-1),i+2);return w.reduce((a,b)=>a+b,0)/w.length});
+  let gain=0,loss=0,ref=sm[0];for(const e of sm){if(e-ref>=1){gain+=e-ref;ref=e}else if(ref-e>=1){loss+=ref-e;ref=e}}
+  let mg=0,j=0;for(let i=0;i<sm.length;i++){while(j<sm.length&&d[j]-d[i]<150)j++;if(j<sm.length)mg=Math.max(mg,Math.abs(sm[j]-sm[i])/(d[j]-d[i])*100)}
+  return{gain,loss,maxGrade:mg,min:Math.min(...sm),max:Math.max(...sm),sm}}
+
+async function plot(){
+  const go=$('#go');const D=parseFloat($('#km').value)*1000;
+  if(!(D>=500&&D<=50000))return status('Enter a distance between 0.5 and 50 km.',1);
+  cfg.km=D/1000;cfg.q=$('#start').value.trim();save();
+  go.disabled=true;$('#results').innerHTML='';clear();
+  try{
+    if(!start||!start.pinned){status('Finding start…');setStart(await geocode(cfg.q),null,true)}
+    const s=start,cands=[];let g=null;
+    if(D<=15000){try{g=await getGraph(s,D)}catch(e){console.warn(e)}}
+    if(g){g.xw=cfg.cross==='ok'?0.1:1;status('Planning routes…');await sleep(20);
+      const vs=cfg.shape==='out'?Array.from({length:24},(_,i)=>({shape:'out',b:i*15}))
+        :[25,45,65].flatMap(sp=>Array.from({length:12},(_,i)=>({shape:'loop',b:i*30+15,spread:sp})));
+      for(const v of vs){const c=candidateLocal(g,s,v,D);if(c)cands.push(c)}}
+    else{const variants=cfg.shape==='out'
+        ?Array.from({length:16},(_,i)=>({shape:'out',b:i*22.5}))
+        :Array.from({length:24},(_,i)=>({shape:'loop',b:(i>>1)*30+15,spread:i%2?60:28}));
+      let done=0;status(`Routing options online… 0/${variants.length}`);
+      await pool(variants,2,async v=>{const c=await candidate(s,v,D);if(c)cands.push(c);status(`Routing options online… ${++done}/${variants.length}`)});}
+    if(!cands.length)throw new Error('The routing service didn’t return any routes. Try again in a minute.');
+    status('Checking hills…');
+    for(const c of cands)c.samples=resample(c.coords,Math.max(40,c.dist/120));
+    let elevOK=true;try{await fillElevations(cands.flatMap(c=>c.samples.map(o=>o.p)))}catch(e){elevOK=false;console.warn('elev',e)}
+    for(const c of cands){const el=c.samples.map(o=>elevAt(o.p));c.elev=elevOK&&el.every(v=>typeof v==='number')?el:null}
+    for(const c of cands){const cl=cells(c.coords);c.cells=cl.set;c.retrace=1-cl.set.size/cl.keys.length;
+      c.prof=c.elev?profile(c.elev,c.samples.map(o=>o.d)):null;
+      const gpk=c.prof?c.prof.gain/(c.dist/1000):0;let sc=c.err*10;
+      if(cfg.terrain==='flat')sc+=gpk/5+(c.prof?c.prof.maxGrade/8:0);
+      if(cfg.terrain==='hilly')sc-=Math.min(gpk,40)/8;
+      if(cfg.shape==='loop')sc+=c.retrace*3;
+      if(c.cross&&cfg.cross==='avoid')sc+=c.cross.busy*0.35+c.cross.n*0.05;
+      c.score=sc}
+    cands.sort((a,b)=>a.score-b.score);
+    results=[];for(const c of cands){if(results.length===3)break;
+      if(results.some(r=>{let n=0;for(const k of c.cells)if(r.cells.has(k))n++;return n/c.cells.size>.75}))continue;results.push(c)}
+    status(`Best ${results.length} of ${cands.length} routes. Tap one to view it.`);
+    render();show(0);
+  }catch(e){status(e.message||String(e),1)}
+  finally{go.disabled=false}
+}
+$('#go').addEventListener('click',plot);
+$('#start').addEventListener('keydown',e=>{if(e.key==='Enter')plot()});
+$('#km').addEventListener('keydown',e=>{if(e.key==='Enter')plot()});
+
+// ---- output ----
+const compass=b=>['N','NE','E','SE','S','SW','W','NW'][Math.round(((b%360)+360)%360/45)%8];
+function spark(c){if(!c.prof)return'<div class="hint">No elevation data.</div>';
+  const {sm,min,max}=c.prof,span=Math.max(10,max-min),n=sm.length;
+  const pts=sm.map((e,i)=>`${(i/(n-1)*300).toFixed(1)},${(50-(e-min)/span*44).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 300 54" preserveAspectRatio="none" aria-label="Elevation profile"><polygon points="0,54 ${pts} 300,54" fill="var(--run)" opacity=".15"/><polyline points="${pts}" fill="none" stroke="var(--run)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`}
+function render(){$('#results').innerHTML=results.map((c,i)=>`
+  <div class="card${i===sel?' on':''}" data-i="${i}">
+    <h3><span>Option ${i+1} · heads ${compass(c.bearing)}</span><span>${(c.dist/1000).toFixed(2)} km</span></h3>
+    <div class="stats"><span>Climb <b>${c.prof?Math.round(c.prof.gain)+' m':'–'}</b></span><span>Steepest <b>${c.prof?c.prof.maxGrade.toFixed(1)+'%':'–'}</b></span>${c.cross?`<span>Busy-road crossings <b>${c.cross.busy}</b></span><span>All crossings <b>${c.cross.n}</b></span>`:''}${cfg.shape==='loop'?`<span>Retraced <b>${Math.round(c.retrace*100)}%</b></span>`:''}</div>
+    ${spark(c)}
+    <div class="acts"><button class="btn" data-gpx="${i}">Download GPX</button><a class="btn" href="${esc(gmaps(c))}" target="_blank" rel="noopener">Open in Google Maps</a></div>
+  </div>`).join('')}
+$('#results').addEventListener('click',e=>{const g=e.target.closest('[data-gpx]');if(g){gpx(results[+g.dataset.gpx]);return}
+  const c=e.target.closest('.card');if(c&&!e.target.closest('a')){show(+c.dataset.i)}});
+function clear(){layers.forEach(l=>l.remove());layers=[]}
+function show(i){sel=i;clear();document.querySelectorAll('.card').forEach((c,k)=>c.classList.toggle('on',k===i));
+  results.forEach((c,k)=>{if(k!==i)layers.push(L.polyline(c.coords,{color:'#8a909b',weight:3,opacity:.5,dashArray:'4 6'}).addTo(map).on('click',()=>show(k)))});
+  const c=results[i];
+  layers.push(L.polyline(c.coords,{color:'#fff',weight:9,opacity:.9}).addTo(map));
+  const line=L.polyline(c.coords,{color:'#ff5a1f',weight:5}).addTo(map);layers.push(line);
+  for(const o of resample(c.coords,1000).slice(1,-1))layers.push(L.marker(o.p,{icon:L.divIcon({className:'',html:`<span class="km">${Math.round(o.d/1000)} km</span>`,iconSize:null,iconAnchor:[14,9]}),interactive:false}).addTo(map));
+  // direction hint at ~8% in
+  const a=resample(c.coords,c.dist*0.08)[1];if(a)layers.push(L.circleMarker(a.p,{radius:6,color:'#fff',weight:2,fillColor:'#2f6fde',fillOpacity:1}).bindTooltip('Go this way first').addTo(map));
+  map.fitBounds(line.getBounds(),{padding:[30,30]});
+  if(startMk)startMk.bringToFront()}
+function gmaps(c){const s=resample(c.coords,c.dist/9).slice(1,-1).slice(0,8).map(o=>o.p[0].toFixed(5)+','+o.p[1].toFixed(5));
+  const o=c.coords[0].map(v=>v.toFixed(5)).join(',');
+  return `https://www.google.com/maps/dir/?api=1&travelmode=walking&origin=${o}&destination=${o}&waypoints=${encodeURIComponent(s.join('|'))}`}
+function gpx(c){const name=`Run ${(c.dist/1000).toFixed(1)}km ${cfg.terrain} ${cfg.shape}`;
+  const pts=c.coords.map(p=>`<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"/>`).join('\n');
+  const x=`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Run Plotter" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>${esc(name)}</name></metadata><trk><name>${esc(name)}</name><trkseg>\n${pts}\n</trkseg></trk></gpx>`;
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([x],{type:'application/gpx+xml'}));a.download=name.replace(/\s+/g,'-')+'.gpx';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
+}
+</script>
+</body>
+</html>
