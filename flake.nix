@@ -290,6 +290,7 @@
               inherit pkgs;
             };
             opencode-server = import ./nixos-modules/opencode/tests.nix { inherit pkgs; };
+            run-planner = import ./nixos-modules/run-planner/tests.nix { inherit pkgs; };
           };
 
           # deploy-rs' own package is built from source against our nixpkgs pin
@@ -342,6 +343,9 @@
               prettier.enable = true;
               gofmt.enable = true;
             };
+
+            # The run planner page is served exactly as authored.
+            settings.global.excludes = [ "nixos-modules/run-planner/site/index.html" ];
           };
 
           pre-commit.settings.hooks = {
