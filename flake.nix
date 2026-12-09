@@ -245,6 +245,7 @@
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
+            run-planner = pkgs.callPackage ./packages/run-planner { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
             triage-dispatcher = pkgs.callPackage ./packages/triage-dispatcher { };
@@ -274,6 +275,8 @@
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
             supernote-epub-css = config.packages.supernote-epub-css.tests;
+            run-planner-lint = config.packages.run-planner.tests.lint;
+            run-planner-unit = config.packages.run-planner.tests.unit;
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
@@ -290,7 +293,6 @@
               inherit pkgs;
             };
             opencode-server = import ./nixos-modules/opencode/tests.nix { inherit pkgs; };
-            run-planner = import ./nixos-modules/run-planner/tests.nix { inherit pkgs; };
           };
 
           # deploy-rs' own package is built from source against our nixpkgs pin
@@ -308,6 +310,7 @@
 
             extraArgs = {
               inherit (self) cloudflareHosts;
+              runPlannerSite = config.packages.run-planner;
               cloudflareSettings = {
                 accountId = "75eabfce45add00e729e977b056ea024";
                 zoneId = "4a5b0bb6db200785f5dfe66b28f971e0";
@@ -342,10 +345,20 @@
               shellcheck.enable = true;
               prettier.enable = true;
               gofmt.enable = true;
+
+              # Oxfmt owns the run planner tree; prettier stays out of it so the
+              # two formatters cannot rewrite each other. Nix files stay with
+              # nixfmt, which also matches the package directory.
+              oxfmt = {
+                enable = true;
+                includes = [ "packages/run-planner/**" ];
+              };
             };
 
-            # The run planner page is served exactly as authored.
-            settings.global.excludes = [ "nixos-modules/run-planner/site/index.html" ];
+            settings.formatter = {
+              oxfmt.excludes = [ "*.nix" ];
+              prettier.excludes = [ "packages/run-planner/**" ];
+            };
           };
 
           pre-commit.settings.hooks = {

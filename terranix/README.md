@@ -209,6 +209,71 @@ older host-keyed DNS record address to the current route-keyed address when a
 route's subdomain equals its tunnel host. This preserves state for that known
 migration; it is not a general rollback or rename facility.
 
+## Static sites on Cloudflare Workers
+
+The run route planner is not served through a tunnel. `cloudflare.nix`
+generates two additional objects for it:
+
+- `cloudflare_workers_script.run_planner` uploads the built site as Workers
+  static assets. The script has no Worker module: only `assets.directory` and
+  `assets.config` are set, which the provider accepts as an assets-only script.
+- `cloudflare_workers_custom_domain.run_planner` routes
+  `run-planner.${cloudflareSettings.zoneName}` to that script. For the current
+  zone the public hostname is `run-planner.williscloud.org`.
+
+The script name is `run-planner`, and the custom domain's `service` field is a
+reference to the script's `script_name`, so OpenTofu creates the script before
+attaching the domain. Cloudflare creates the DNS record and certificate for a
+custom domain, which is why this module declares no `cloudflare_dns_record` for
+the hostname. A pre-existing CNAME with the same name blocks the custom domain
+and must be removed before the first apply.
+
+`assets.directory` is the store path of `packages.<system>.run-planner`, passed
+to the module as `runPlannerSite`. The provider reads and hashes that directory
+while planning, so changed site content is planned as an asset-manifest change
+even if the path string stays the same. The upload itself happens during
+`apply`, not during the Nix build:
+
+- `nix run .#cloudflare.plan` builds the site and shows the manifest hash in
+  the plan.
+- `nix run .#cloudflare.apply` builds the site and uploads it. The generated
+  scripts realise the configuration that references the site package, so the
+  built directory is in the local store before OpenTofu runs.
+- A direct `tofu apply` in an existing `.terranix/cloudflare` workdir uses the
+  configuration symlinked by an earlier script run. If that store path was
+  garbage-collected, run `nix build .#run-planner` again before applying.
+
+The first deployment is:
+
+1. Confirm that no DNS record exists for `run-planner.williscloud.org`.
+2. Run `nix run .#cloudflare.plan`, check the two `run_planner` resources and
+   the asset manifest hash, then run `nix run .#cloudflare.apply`.
+3. Open the hostname and check that the page loads.
+
+A redeploy after a site change uses the same plan and apply commands. Only the
+script's asset version changes; the custom domain stays attached. To roll back,
+revert the site change in version control, plan, and apply the previous
+content. Removing the resource declarations and applying deletes the script and
+the custom domain instead of restoring an earlier version.
+
+The token permissions for this part are:
+
+- Account > Workers Scripts > Edit, to upload the script and its assets.
+- Zone > Workers Routes > Write, to attach the custom domain. Cloudflare's
+  Workers authorization guide requires this in addition to edit access to the
+  Worker.
+- Zone > DNS > Write, for the tunnel route records that the module already
+  manages. The provider's `cloudflare_workers_script` and
+  `cloudflare_workers_custom_domain` pages list Workers Scripts Read and Write
+  as their accepted permissions. Cloudflare creates the custom domain's DNS
+  record itself, so the custom domain adds no separate DNS permission.
+
+On the Workers Free plan the current limits are 100 Workers per account, 20,000
+static asset files per Worker version, 25 MiB per individual asset file, and
+100,000 requests per day for requests that invoke a Worker script. Requests
+served from static assets are free and unlimited, so this site's normal traffic
+does not consume that request quota.
+
 ## Onboard a host or route
 
 The reusable NixOS modules are discovered automatically by
@@ -359,7 +424,8 @@ recovery work; losing it can require imports and manual reconciliation.
 - [`flake-module.nix`](../flake-module.nix): NixOS configuration discovery
   and the `cloudflareHosts` export.
 - [`cloudflare.nix`](cloudflare.nix): generated tunnels, ingress, DNS,
-  migration addresses, data sources, and outputs.
+  migration addresses, data sources, outputs, and the run planner's
+  static-assets script and custom domain.
 - [`nixos-modules/ingress.nix`](../nixos-modules/ingress.nix): route schema,
   nginx loopback listener, and upstream/root assertion.
 - [`nixos-modules/cloudflared.nix`](../nixos-modules/cloudflared.nix):

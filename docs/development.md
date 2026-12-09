@@ -81,10 +81,12 @@ new feature is safely gated or that a state migration is correct.
 ## Formatting and checks
 
 The root flake configures treefmt with Nix formatting, ShellCheck, Prettier and
-Go formatting. Pre-commit additionally enables deadnix, statix, flake-checker,
-actionlint, AWS credential detection, private-key detection and zizmor's GitHub
-Actions audit. Their configuration in [`flake.nix`](../flake.nix), rather than a
-manually maintained tool-version table, is authoritative.
+Go formatting. Oxfmt formats only `packages/run-planner`, and Prettier excludes
+that tree so the two formatters cannot rewrite each other. Pre-commit
+additionally enables deadnix, statix, flake-checker, actionlint, AWS credential
+detection, private-key detection and zizmor's GitHub Actions audit. Their
+configuration in [`flake.nix`](../flake.nix), rather than a manually maintained
+tool-version table, is authoritative.
 
 ```sh
 # Format using the repository's flake formatter.

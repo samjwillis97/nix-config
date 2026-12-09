@@ -865,6 +865,21 @@ resources does not create a local service. Use the
 configuration shell, credential handling, and `tofu plan`/`tofu apply` workflow;
 do not put Cloudflare credentials in Nix source.
 
+### Static sites on Cloudflare
+
+The run planner is the first site deployed as a Cloudflare Workers static-assets
+site rather than through the NixOS Nginx ingress. The package
+`packages/run-planner` installs only the served files, and the flake passes its
+store path to the Cloudflare Terranix configuration as `runPlannerSite`. The
+`cloudflare_workers_script.run_planner` resource uploads that directory as
+assets and `cloudflare_workers_custom_domain.run_planner` attaches the public
+hostname; Cloudflare creates the DNS record itself, so no
+`cloudflare_dns_record` resource exists for the site and a hand-made CNAME for
+the same name would block the custom domain. Because the upload is a store-path
+directory, rebuild and apply the Terranix configuration after changing the site.
+See the [Terranix operations guide](../terranix/README.md) for the apply
+workflow and the current resource definitions.
+
 ## Actual and media state
 
 The Actual wrapper is [`nixos-modules/actual.nix`](../nixos-modules/actual.nix).

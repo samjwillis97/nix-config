@@ -1,0 +1,15 @@
+{
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "browser": true,
+    "builtin": true
+  },
+  "globals": {
+    "L": "readonly"
+  },
+  "rules": {
+    "curly": "error"
+  }
+}
