@@ -35,6 +35,30 @@ const MIME = {
 const DEFAULT_PORT = 8765;
 const DEFAULT_HOST = "127.0.0.1";
 const ONE_HOUR = 60 * 60;
+const ONE_YEAR = 365 * 24 * ONE_HOUR;
+
+/**
+ * Directories whose file names change with their content (the site build
+ * hashes the images and pins the vendor versions), so they can be cached
+ * forever. site.json names those files and is revalidated instead.
+ */
+const IMMUTABLE_PREFIXES = ["img/", "vendor/", "fonts/"];
+const REVALIDATE_NAMES = new Set(["site.json"]);
+
+/** The cache policy for a file: revalidate the entry points, freeze assets. */
+function cacheControl(root, filePath) {
+  const relative = filePath.slice(root.length + 1);
+
+  if (REVALIDATE_NAMES.has(relative) || extname(relative).toLowerCase() === ".html") {
+    return "no-cache";
+  }
+
+  if (IMMUTABLE_PREFIXES.some((prefix) => relative.startsWith(prefix))) {
+    return `public, max-age=${ONE_YEAR}, immutable`;
+  }
+
+  return `public, max-age=${ONE_HOUR}`;
+}
 
 /** Parses `--key value` and boolean flags off the command line. */
 function parseArgs(argv) {
@@ -138,10 +162,9 @@ async function handle(request, response, config) {
   const headers = {
     "content-type": MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream",
     "accept-ranges": "bytes",
-    // HTML must be revalidated so a rebuilt page is picked up; static assets can
-    // stay cached. Content-hashed file names would let this be immutable.
-    "cache-control":
-      extname(filePath).toLowerCase() === ".html" ? "no-cache" : `public, max-age=${ONE_HOUR}`,
+    // HTML and the manifest are revalidated so a rebuilt page is picked up;
+    // content-hashed images and pinned vendor files are immutable.
+    "cache-control": cacheControl(config.root, filePath),
     // A stable validator makes unkernel's strict disk mode happy; a timestamp
     // is what every static host sends anyway.
     etag: `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`,

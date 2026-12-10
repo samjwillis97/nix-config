@@ -1,10 +1,11 @@
-// Static-page prototype for the browser nvim demo.
+// Static page for the browser Neovim demo.
 //
-// No bundler: this file is an ES module that imports the npm packages through
-// the import map in index.html. Everything it needs is a static file next to
-// it in the served directory.
+// No bundler: this file is an ES module that imports the vendored packages
+// through the import map in index.html. Everything it loads is a static file
+// next to it in the served directory; the only dynamic input is site.json,
+// which names the content-hashed boot images.
 
-import { checkSupport, createKernel } from "unkernel";
+import { bundledBoot, bundledKernelUrl, checkSupport, createKernel } from "unkernel";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 
@@ -12,7 +13,7 @@ import { FitAddon } from "@xterm/addon-fit";
 // Configuration
 // ---------------------------------------------------------------------------
 
-/** Font family the terminal opens with. The font file is optional for now. */
+/** Font family the terminal opens with. Must match the @font-face in index.html. */
 const FONT_FAMILY = '"JetBrainsMono Nerd Font Mono", ui-monospace, monospace';
 const FONT_SIZE = 16;
 
@@ -21,6 +22,16 @@ const FONT_TIMEOUT_MS = 3000;
 
 /** Guest memory. 2048 MiB is the safe default for nvim + an LSP. */
 const DEFAULT_MEMORY_MIB = 2048;
+
+/** Where the build writes the image manifest. */
+const SITE_MANIFEST_URL = "site.json";
+
+/** Kernel command line escape hatch: boot the guest's plain shell instead. */
+const SHELL_CMDLINE = "kwdemo.shell=1";
+
+const OSC_BACKGROUND = 11;
+const OSC_QUERY = "?";
+const OSC_TERMINATOR = "\x1b\\";
 
 const THEME = {
   background: "#11131a",
@@ -37,6 +48,14 @@ const THEME = {
   white: "#a9b1d6",
 };
 
+/** Boot bar positions for the stages that have no byte count of their own. */
+const BAR_DOWNLOAD_MAX = 0.5;
+const BAR_COMPILED = 0.6;
+const BAR_MEMORY = 0.75;
+const BAR_INSTANTIATE = 0.9;
+const BAR_START = 0.95;
+const BAR_DONE = 1;
+
 /** Kernel exit reasons that are fatal for the page rather than a normal exit. */
 const FATAL_EXIT_KINDS = new Set(["trap", "panic"]);
 
@@ -46,9 +65,16 @@ const FATAL_EXIT_KINDS = new Set(["trap", "panic"]);
 
 const dom = {
   terminal: document.getElementById("terminal"),
-  overlay: document.getElementById("overlay"),
-  enter: document.getElementById("enter"),
+  landing: document.getElementById("landing"),
+  launch: document.getElementById("launch"),
+  boot: document.getElementById("boot"),
+  bootText: document.getElementById("boot-text"),
+  bootBar: document.getElementById("boot-bar"),
   support: document.getElementById("support"),
+  hud: document.getElementById("hud"),
+  keys: document.getElementById("keys"),
+  help: document.getElementById("help"),
+  helpClose: document.getElementById("help-close"),
   banner: document.getElementById("banner"),
   status: document.getElementById("status"),
   error: document.getElementById("error"),
@@ -60,16 +86,18 @@ const dom = {
 
 const params = new URLSearchParams(location.search);
 
-/** `?distro=<url>` boots a distro image instead of the built-in base shell. */
-const distroUrl = params.get("distro") ?? "";
-/** `?repo=<url>` attaches the git-history image as the second disk (/dev/wdb). */
-const repoUrl = params.get("repo") ?? "";
+/** `?distro=<url>` overrides the image named in site.json. */
+const distroOverride = params.get("distro") ?? "";
+/** `?repo=<url>` overrides the repository image named in site.json. */
+const repoOverride = params.get("repo") ?? "";
 /** `?worker=0` runs the kernel on the page thread; default is a Web Worker. */
 const useWorker = params.get("worker") !== "0";
 /** `?mem=<MiB>` overrides the guest memory. */
 const memoryMiB = Number(params.get("mem")) || DEFAULT_MEMORY_MIB;
-/** `?autoboot=1` boots without waiting for the "Enter demo" click (tests). */
+/** `?autoboot=1` boots without waiting for the launch click (tests). */
 const autoBoot = params.get("autoboot") === "1";
+/** `?shell=1` boots with `kwdemo.shell=1` instead of the guest's autostart. */
+const bootShell = params.get("shell") === "1";
 
 // ---------------------------------------------------------------------------
 // Page state, exposed for headless tests
@@ -88,10 +116,13 @@ const state = {
   term: null,
   fit: null,
   support: null,
+  /** The parsed site.json, or {} when there is none. */
+  site: {},
   banner: "",
   error: "",
   bootStartedAt: 0,
   bootMs: 0,
+  bootStage: "",
   bootPromise: null,
   unloadGuardArmed: false,
 };
@@ -133,6 +164,29 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** "8.4 MB" for a byte count, for the boot progress line. */
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+
+  const units = ["B", "kB", "MB", "GB"];
+  const exponent = Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1);
+  const value = bytes / 1000 ** exponent;
+  return `${value.toFixed(exponent === 0 ? 0 : 1)} ${units[exponent]}`;
+}
+
+/** Updates the boot screen: stage text, and the bar position (0..1, or null to keep it). */
+function setBootProgress(text, fraction) {
+  state.bootStage = text;
+  dom.boot.hidden = false;
+  dom.bootText.textContent = text;
+
+  if (fraction !== null) {
+    dom.bootBar.style.width = `${Math.round(fraction * 100)}%`;
+  }
+}
+
 /**
  * Waits for the configured terminal font to be usable.
  *
@@ -167,9 +221,66 @@ async function waitForFont(family) {
   }
 }
 
+/**
+ * Reads site.json, which the Nix build writes next to the page.
+ *
+ * The values are page-relative image paths (or null); a missing or broken
+ * manifest is not fatal, because every image can also be named in the URL.
+ */
+async function loadSiteManifest() {
+  try {
+    const response = await fetch(SITE_MANIFEST_URL, { cache: "no-cache" });
+
+    if (!response.ok) {
+      log("no site.json:", response.status);
+      return {};
+    }
+
+    const manifest = await response.json();
+    log("site manifest", manifest);
+    return manifest;
+  } catch (err) {
+    log("site.json unreadable:", err);
+    return {};
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Terminal
 // ---------------------------------------------------------------------------
+
+/** "#11131a" -> "1111/1313/1a1a", the X11 colour form OSC 11 uses. */
+function x11Colour(hex) {
+  const value = hex.replace(/^#/, "");
+  const channels = [0, 2, 4].map((offset) => value.slice(offset, offset + 2));
+  return channels.map((channel) => channel.repeat(2)).join("/");
+}
+
+/**
+ * Answers the terminal queries Neovim sends during startup.
+ *
+ * Neovim emits `OSC 11 ; ?` and `CSI 5n` before its configuration loads and
+ * waits for a reply. xterm.js answers the DSR (`CSI 5n` -> `CSI 0n`) itself,
+ * which is what keeps E1568 away, but it knows nothing about the OSC 11
+ * background query: without a reply Neovim keeps its built-in 'background'
+ * default. This handler replies with the page's background colour so the TUI
+ * classifies the terminal as dark and loads the matching colourscheme.
+ */
+function installColourResponder(term) {
+  const reply = `\x1b]${OSC_BACKGROUND};rgb:${x11Colour(THEME.background)}${OSC_TERMINATOR}`;
+
+  term.parser.registerOscHandler(OSC_BACKGROUND, (data) => {
+    // Anything but a query (`OSC 11 ; ?`) is a real colour set; xterm drops
+    // those, and so does this handler.
+    if (data !== OSC_QUERY) {
+      return false;
+    }
+
+    log("answering OSC 11 with", reply);
+    state.vm?.write(reply);
+    return true;
+  });
+}
 
 /** Opens xterm and wires it to the VM as soon as the VM exists. */
 function openTerminal() {
@@ -206,7 +317,7 @@ function openTerminal() {
   });
 
   const observer = new ResizeObserver(() => {
-    // fit() throws while the element is hidden behind the overlay.
+    // fit() throws while the element has no layout size.
     try {
       fit.fit();
     } catch {
@@ -214,6 +325,8 @@ function openTerminal() {
     }
   });
   observer.observe(dom.terminal);
+
+  installColourResponder(term);
 
   state.term = term;
   state.fit = fit;
@@ -233,6 +346,33 @@ function pipeOutput(bytes) {
 // VM lifecycle
 // ---------------------------------------------------------------------------
 
+/**
+ * Loads the bundled kernel and appends `extra` to its command line.
+ *
+ * `cmdline` in createKernel() replaces the whole command line, and with a
+ * distro image the bundled command line is what makes the bundled initramfs
+ * mount it, so the extra argument is appended to the kernel's own text. The
+ * compiled module is handed to createKernel() so the download and compile are
+ * not repeated.
+ */
+async function kernelWithCmdline(extra) {
+  const response = await fetch(bundledKernelUrl);
+
+  if (!response.ok) {
+    throw new Error(`kernel download failed: HTTP ${response.status}`);
+  }
+
+  const module = await WebAssembly.compileStreaming(response);
+  const bundled = bundledBoot(module);
+
+  if (!bundled.cmdline) {
+    throw new Error("the bundled kernel carries no command line to append to");
+  }
+
+  log("kernel cmdline", `${bundled.cmdline} ${extra}`);
+  return { kernel: module, cmdline: `${bundled.cmdline} ${extra}` };
+}
+
 /** Boots the kernel with the terminal's current size. */
 async function boot() {
   if (state.phase !== IDLE) {
@@ -241,24 +381,18 @@ async function boot() {
 
   state.phase = BOOTING;
   state.bootStartedAt = performance.now();
-  dom.enter.disabled = true;
+  dom.launch.disabled = true;
+  dom.boot.hidden = false;
   setError("");
 
   state.bootPromise = (async () => {
-    const support = await checkSupport();
-    state.support = support;
-
-    if (!support.ok) {
+    if (!state.support?.ok) {
       state.phase = FAILED;
-      setError(`This browser cannot run the demo:\n${support.problems.join("\n")}`);
+      setError(`This browser cannot run the demo:\n${state.support?.problems.join("\n") ?? "unknown reason"}`);
       return;
     }
 
-    setStatus([
-      "JSPI ok",
-      `worker=${useWorker ? "yes" : "no"}`,
-      `coi=${String(crossOriginIsolated)}`,
-    ]);
+    setBootProgress("checking browser support", null);
 
     const options = {
       memoryMiB,
@@ -266,7 +400,7 @@ async function boot() {
       onOutput: pipeOutput,
       onProgress: (progress) => {
         log("boot stage", progress.stage, progress);
-        setStatus([`stage=${progress.stage}`, `coi=${String(crossOriginIsolated)}`]);
+        progressToBootScreen(progress);
       },
       // The SDK logs kernel and disk messages through this callback.
       log: (message) => {
@@ -274,20 +408,35 @@ async function boot() {
       },
     };
 
-    // A custom distro image replaces the built-in base shell. The image URL is
-    // served with Range support; unkernel needs 206 responses for disks.
+    // A distro image replaces the built-in base shell. The image URL is served
+    // with Range support; unkernel needs 206 responses for disks.
+    const distroUrl = distroOverride || state.site.distro || "";
     if (distroUrl) {
-      options.distro = distroUrl;
+      options.distro = new URL(distroUrl, location.href).href;
     }
 
     // The repo image is read-only; the guest's kw-init overlays a tmpfs on it so
     // visitors can still edit and commit. A worker needs an absolute URL.
+    const repoUrl = repoOverride || state.site.repo || "";
     if (repoUrl) {
       options.disks = [{ kind: "http", url: new URL(repoUrl, location.href).href, readOnly: true }];
     }
 
     if (useWorker) {
       options.worker = true;
+    }
+
+    // The shell escape hatch needs the kernel's own command line first.
+    if (bootShell) {
+      setBootProgress("loading the kernel", null);
+
+      try {
+        Object.assign(options, await kernelWithCmdline(SHELL_CMDLINE));
+      } catch (err) {
+        state.phase = FAILED;
+        setError(`cannot append to the kernel command line:\n${err?.stack ?? err}`);
+        return;
+      }
     }
 
     let vm;
@@ -312,6 +461,13 @@ async function boot() {
       `coi=${String(crossOriginIsolated)}`,
     ]);
 
+    // The VM is up: reveal it. The guest's own init paints from here on.
+    setBootProgress("running", BAR_DONE);
+    dom.landing.hidden = true;
+    dom.hud.hidden = false;
+    state.fit?.fit();
+    state.term.focus();
+
     armUnloadGuard();
 
     vm.exited.then((result) => {
@@ -332,6 +488,49 @@ async function boot() {
   })();
 
   return state.bootPromise;
+}
+
+/** Maps an unkernel boot progress event onto the boot screen. */
+function progressToBootScreen(progress) {
+  switch (progress.stage) {
+    case "download": {
+      // The kernel download is the first half of the bar; the compile and the
+      // boot stages that follow own the rest.
+      const fraction = progress.total
+        ? (progress.loaded / progress.total) * BAR_DOWNLOAD_MAX
+        : null;
+      const total = progress.total ? ` / ${formatBytes(progress.total)}` : "";
+      setBootProgress(
+        `downloading ${progress.what} ${formatBytes(progress.loaded)}${total}`,
+        fraction,
+      );
+      return;
+    }
+
+    case "compile":
+      setBootProgress("compiling the kernel", BAR_DOWNLOAD_MAX);
+      return;
+
+    case "compiled":
+      setBootProgress(`kernel compiled in ${Math.round(progress.ms)} ms`, BAR_COMPILED);
+      return;
+
+    case "memory":
+      setBootProgress("allocating guest memory", BAR_MEMORY);
+      return;
+
+    case "instantiate":
+      setBootProgress("instantiating the kernel", BAR_INSTANTIATE);
+      return;
+
+    case "start":
+      setBootProgress("booting Linux", BAR_START);
+      return;
+
+    default:
+      // "worker" is an internal detail; leave the previous line alone.
+      return;
+  }
 }
 
 /** Asks the browser to warn before a reload or tab close while the VM runs. */
@@ -369,7 +568,7 @@ function onBeforeUnload(event) {
 }
 
 // ---------------------------------------------------------------------------
-// "Enter demo": fullscreen + Keyboard Lock
+// "Launch": fullscreen + Keyboard Lock
 // ---------------------------------------------------------------------------
 
 /** True when this browser exposes the Keyboard Lock API. */
@@ -411,9 +610,6 @@ async function enterDemo() {
     }
   }
 
-  dom.overlay.hidden = true;
-  state.fit?.fit();
-
   await boot();
 }
 
@@ -430,10 +626,22 @@ function onFullscreenChange() {
 }
 
 // ---------------------------------------------------------------------------
+// Key cheatsheet
+// ---------------------------------------------------------------------------
+
+/** Shows or hides the key cheatsheet; the guest keeps the keyboard either way. */
+function setHelpOpen(open) {
+  dom.help.hidden = !open;
+  dom.keys.setAttribute("aria-expanded", String(open));
+}
+
+// ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
 
 async function main() {
+  state.site = await loadSiteManifest();
+
   const font = await waitForFont(FONT_FAMILY);
   log("font", font);
 
@@ -444,11 +652,13 @@ async function main() {
 
   if (!support.ok) {
     dom.support.textContent = `unsupported browser: ${support.problems.join("; ")}`;
-    dom.enter.disabled = true;
+    dom.support.classList.add("bad");
+    dom.launch.disabled = true;
     setError(`This browser cannot run the demo:\n${support.problems.join("\n")}`);
     return;
   }
 
+  dom.support.classList.add("ok");
   dom.support.textContent = [
     "JSPI ok",
     `keyboard.lock ${hasKeyboardLock() ? "available" : "unavailable"}`,
@@ -468,11 +678,15 @@ async function main() {
     `coi=${String(crossOriginIsolated)}`,
   ]);
 
+  dom.launch.addEventListener("click", enterDemo);
   document.addEventListener("fullscreenchange", onFullscreenChange);
-  dom.enter.addEventListener("click", enterDemo);
+  dom.keys.addEventListener("click", () => setHelpOpen(dom.help.hidden));
+  dom.helpClose.addEventListener("click", () => setHelpOpen(false));
 
   if (autoBoot) {
-    dom.overlay.hidden = true;
+    dom.landing.hidden = true;
+    dom.hud.hidden = false;
+    setBootProgress("starting", null);
     state.fit?.fit();
     await boot();
   }
@@ -484,6 +698,7 @@ window.demo = {
   boot,
   enterDemo,
   setBanner,
+  setHelpOpen,
   get term() {
     return state.term;
   },

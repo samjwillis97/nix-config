@@ -3,28 +3,30 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>nix-config · nvim in the browser (prototype)</title>
+    <title>nix-config · Neovim in the browser</title>
 
-    <!-- xterm.js stylesheet, straight out of the project-local npm install. -->
-    <link rel="stylesheet" href="/node_modules/@xterm/xterm/css/xterm.css" />
+    <!-- xterm.js stylesheet, from the vendored directory. -->
+    <link rel="stylesheet" href="./vendor/xterm/xterm.css" />
 
     <style>
       /* The bundled Nerd Font. Its family name must match FONT_FAMILY in main.js. */
       @font-face {
         font-family: "JetBrainsMono Nerd Font Mono";
-        src: url("/fonts/JetBrainsMonoNerdFontMono-Regular.woff2") format("woff2");
+        src: url("./fonts/JetBrainsMonoNerdFontMono-Regular.woff2") format("woff2");
         font-weight: 400;
         font-style: normal;
-        font-display: swap;
+        font-display: block;
       }
 
       :root {
         --bg: #11131a;
         --fg: #c8ccd4;
+        --muted: #8b93a7;
         --accent: #7aa2f7;
         --warn: #e0af68;
         --err: #f7768e;
         --panel: #1b1e27;
+        --panel-border: #2a2f3d;
       }
 
       * {
@@ -37,13 +39,21 @@
         margin: 0;
         background: var(--bg);
         color: var(--fg);
-        font: 14px/1.5 ui-sans-serif, system-ui, sans-serif;
+        font: 15px/1.55 ui-sans-serif, system-ui, sans-serif;
         overflow: hidden;
       }
 
+      /* A one-line bar for the key list button and the diagnostics; the
+         terminal gets the rest, so neither overlays Neovim. */
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+
       #screen {
-        position: absolute;
-        inset: 0;
+        position: relative;
+        flex: 1;
+        min-height: 0;
         padding: 8px;
       }
 
@@ -57,39 +67,60 @@
         height: 100%;
       }
 
-      #overlay {
+      /* ------------------------------------------------------------------ */
+      /* Landing / boot screen                                              */
+      /* ------------------------------------------------------------------ */
+
+      #landing {
         position: absolute;
         inset: 0;
         display: flex;
-        flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 12px;
-        text-align: center;
-        background: radial-gradient(circle at 50% 40%, #1b2030 0%, #0d0f15 70%);
+        padding: 24px;
+        background: radial-gradient(circle at 50% 35%, #1b2030 0%, #0d0f15 70%);
         z-index: 10;
       }
 
-      #overlay[hidden] {
+      #landing[hidden] {
         display: none;
       }
 
-      #overlay h1 {
-        margin: 0;
-        font-size: 22px;
+      #landing main {
+        width: min(60ch, 100%);
+        text-align: center;
+      }
+
+      .eyebrow {
+        margin: 0 0 6px;
+        font: 12px/1.4 ui-monospace, monospace;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+
+      #landing h1 {
+        margin: 0 0 14px;
+        font-size: 28px;
         font-weight: 600;
-        letter-spacing: 0.2px;
+        letter-spacing: -0.01em;
       }
 
-      #overlay p {
-        margin: 0;
-        max-width: 46ch;
-        color: #8b93a7;
+      .lede {
+        margin: 0 auto 22px;
+        max-width: 52ch;
+        color: var(--muted);
+        text-wrap: pretty;
       }
 
-      #enter {
-        margin-top: 8px;
-        padding: 10px 22px;
+      .lede a {
+        color: var(--fg);
+        text-decoration-color: var(--accent);
+        text-underline-offset: 2px;
+      }
+
+      #launch {
+        padding: 11px 26px;
         font: inherit;
         font-weight: 600;
         color: #0d0f15;
@@ -99,9 +130,166 @@
         cursor: pointer;
       }
 
-      #enter:disabled {
-        opacity: 0.5;
+      #launch:disabled {
+        opacity: 0.55;
         cursor: progress;
+      }
+
+      .fine {
+        margin: 14px 0 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+
+      #support.ok {
+        color: #9ece6a;
+      }
+
+      #support.bad {
+        color: var(--err);
+      }
+
+      /* Boot progress: stage text plus a determinate bar while downloading. */
+      #boot {
+        margin: 20px auto 0;
+        width: min(36ch, 100%);
+      }
+
+      #boot[hidden] {
+        display: none;
+      }
+
+      #boot-text {
+        margin: 0 0 8px;
+        font: 12px/1.4 ui-monospace, monospace;
+        color: var(--fg);
+      }
+
+      #boot-track {
+        height: 3px;
+        overflow: hidden;
+        background: var(--panel);
+        border-radius: 2px;
+      }
+
+      #boot-bar {
+        width: 0;
+        height: 100%;
+        background: var(--accent);
+        transition: width 120ms linear;
+      }
+
+      /* ------------------------------------------------------------------ */
+      /* In-session HUD                                                     */
+      /* ------------------------------------------------------------------ */
+
+      #hud {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        flex: none;
+        order: -1;
+        padding: 3px 8px;
+        font: 11px/1.4 ui-monospace, monospace;
+        color: #6b7280;
+        background: var(--panel);
+        border-bottom: 1px solid var(--panel-border);
+        z-index: 15;
+      }
+
+      #hud[hidden] {
+        display: none;
+      }
+
+      #keys {
+        padding: 2px 8px;
+        font: inherit;
+        color: var(--fg);
+        background: transparent;
+        border: 1px solid var(--panel-border);
+        border-radius: 4px;
+        cursor: pointer;
+      }
+
+      #keys:hover {
+        border-color: var(--accent);
+      }
+
+      #status {
+        pointer-events: none;
+        white-space: pre;
+      }
+
+      /* Key cheatsheet. */
+      #help {
+        position: absolute;
+        left: 16px;
+        top: 16px;
+        width: min(38ch, calc(100% - 32px));
+        max-height: calc(100% - 32px);
+        overflow: auto;
+        padding: 14px 16px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 8px;
+        box-shadow: 0 12px 40px rgb(0 0 0 / 45%);
+        z-index: 18;
+      }
+
+      #help[hidden] {
+        display: none;
+      }
+
+      #help h2 {
+        margin: 0 0 10px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+
+      #help dl {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 6px 12px;
+        margin: 0;
+        font-size: 12.5px;
+      }
+
+      #help dt {
+        white-space: nowrap;
+      }
+
+      #help dd {
+        margin: 0;
+        color: var(--muted);
+      }
+
+      #help .fine {
+        margin-top: 12px;
+      }
+
+      #help-close {
+        position: absolute;
+        top: 8px;
+        right: 10px;
+        padding: 0 4px;
+        font: 14px/1 ui-monospace, monospace;
+        color: var(--muted);
+        background: transparent;
+        border: 0;
+        cursor: pointer;
+      }
+
+      kbd {
+        display: inline-block;
+        padding: 0 4px;
+        font: 11.5px/1.6 ui-monospace, monospace;
+        color: var(--fg);
+        background: #11131a;
+        border: 1px solid var(--panel-border);
+        border-bottom-width: 2px;
+        border-radius: 4px;
       }
 
       #banner {
@@ -118,20 +306,6 @@
 
       #banner[hidden] {
         display: none;
-      }
-
-      #status {
-        position: absolute;
-        top: 0;
-        right: 0;
-        padding: 2px 8px;
-        font: 11px/1.4 ui-monospace, monospace;
-        color: #6b7280;
-        background: var(--panel);
-        border-bottom-left-radius: 6px;
-        pointer-events: none;
-        white-space: pre;
-        z-index: 15;
       }
 
       #error {
@@ -154,18 +328,28 @@
       #error[hidden] {
         display: none;
       }
+
+      @media (max-width: 520px) {
+        #landing h1 {
+          font-size: 22px;
+        }
+
+        .lede {
+          font-size: 13px;
+        }
+      }
     </style>
 
     <!--
-      No bundler: the npm packages are served from /node_modules and resolved
-      through an import map. Web-standard ESM, nothing to build.
+      No bundler: the npm packages are vendored under ./vendor and resolved
+      through this import map. Web-standard ESM, nothing to build.
     -->
     <script type="importmap">
       {
         "imports": {
-          "unkernel": "/node_modules/unkernel/dist/web.mjs",
-          "@xterm/xterm": "/node_modules/@xterm/xterm/lib/xterm.mjs",
-          "@xterm/addon-fit": "/node_modules/@xterm/addon-fit/lib/addon-fit.mjs"
+          "unkernel": "./vendor/unkernel/web.mjs",
+          "@xterm/xterm": "./vendor/xterm/xterm.mjs",
+          "@xterm/addon-fit": "./vendor/addon-fit/addon-fit.mjs"
         }
       }
     </script>
@@ -174,22 +358,71 @@
   <body>
     <div id="screen"><div id="terminal"></div></div>
 
-    <div id="status">booting page…</div>
-
-    <div id="overlay">
-      <h1>nix-config · nvim</h1>
-      <p>
-        A Linux VM boots inside this tab and drops you into Neovim on the
-        nix-config repo. This prototype boots unkernel's built-in base shell.
-      </p>
-      <button id="enter" type="button">Enter demo</button>
-      <p id="support">checking browser support…</p>
+    <div id="hud" hidden>
+      <button id="keys" type="button" aria-controls="help" aria-expanded="false">
+        Keys
+      </button>
+      <div id="status">starting…</div>
     </div>
+
+    <div id="landing">
+      <main>
+        <p class="eyebrow">nix-config · live demo</p>
+        <h1>Neovim in your browser</h1>
+        <p class="lede">
+          This page boots a small Linux VM inside your tab and opens
+          <a href="https://github.com/samjwillis97/nix-config">my nix-config</a>
+          Neovim setup on a copy of that repository, full git history included.
+          Everything runs locally in your browser: no server, nothing uploaded.
+        </p>
+        <button id="launch" type="button">Launch Neovim</button>
+
+        <div id="boot" hidden>
+          <p id="boot-text">starting…</p>
+          <div id="boot-track"><div id="boot-bar"></div></div>
+        </div>
+
+        <p id="support" class="fine">checking browser support…</p>
+        <p class="fine">
+          Chrome or Edge 137+ recommended. Entering the demo takes full screen
+          and captures the keyboard so <kbd>Ctrl</kbd> keys reach Neovim;
+          <kbd>Esc</kbd> held briefly leaves full screen. The <b>Keys</b>
+          button in the corner lists shortcuts worth trying.
+        </p>
+      </main>
+    </div>
+
+    <aside id="help" hidden>
+      <button id="help-close" type="button" aria-label="Close the key list">×</button>
+      <h2>Things to try</h2>
+      <dl>
+        <dt><kbd>\</kbd><kbd>f</kbd><kbd>f</kbd></dt>
+        <dd>Find a file in the repo</dd>
+        <dt><kbd>\</kbd><kbd>s</kbd><kbd>f</kbd></dt>
+        <dd>Grep the tracked files</dd>
+        <dt><kbd>Ctrl</kbd><kbd>n</kbd></dt>
+        <dd>Toggle the file explorer</dd>
+        <dt><kbd>\</kbd><kbd>g</kbd><kbd>g</kbd></dt>
+        <dd>Git status (fugitive)</dd>
+        <dt><kbd>\</kbd><kbd>d</kbd><kbd>v</kbd><kbd>o</kbd></dt>
+        <dd>Diff working tree against HEAD</dd>
+        <dt><kbd>\</kbd><kbd>f</kbd><kbd>h</kbd></dt>
+        <dd>Full commit history of the file</dd>
+        <dt><kbd>[</kbd><kbd>g</kbd> / <kbd>]</kbd><kbd>g</kbd></dt>
+        <dd>Previous / next git hunk</dd>
+        <dt><kbd>j</kbd><kbd>k</kbd></dt>
+        <dd>Leave insert mode</dd>
+      </dl>
+      <p class="fine">
+        <kbd>\</kbd> is the leader. Edits are discarded when you reload: the
+        repository is mounted read-only with a scratch overlay.
+      </p>
+    </aside>
 
     <div id="banner" hidden></div>
 
     <pre id="error" hidden></pre>
 
-    <script type="module" src="/main.js"></script>
+    <script type="module" src="./main.js"></script>
   </body>
 </html>
