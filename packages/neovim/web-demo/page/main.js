@@ -64,6 +64,30 @@ const params = new URLSearchParams(location.search);
 const distroUrl = params.get("distro") ?? "";
 /** `?repo=<url>` attaches the git-history image as the second disk (/dev/wdb). */
 const repoUrl = params.get("repo") ?? "";
+
+/** Manifest the site package writes next to the page, naming its images. */
+const SITE_MANIFEST_URL = "site.json";
+
+/**
+ * Reads the deployment's `site.json`, which points at the content-hashed disk
+ * images this build ships.
+ *
+ * A missing or broken manifest is not an error: the dev server has none, and
+ * the page then boots unkernel's base shell, exactly as without ?distro=.
+ */
+async function loadSiteManifest() {
+  try {
+    const response = await fetch(SITE_MANIFEST_URL, { cache: "no-cache" });
+
+    if (!response.ok) {
+      return {};
+    }
+
+    return await response.json();
+  } catch {
+    return {};
+  }
+}
 /** `?worker=0` runs the kernel on the page thread; default is a Web Worker. */
 const useWorker = params.get("worker") !== "0";
 /** `?mem=<MiB>` overrides the guest memory. */
@@ -275,15 +299,20 @@ async function boot() {
     };
 
     // A custom distro image replaces the built-in base shell. The image URL is
-    // served with Range support; unkernel needs 206 responses for disks.
-    if (distroUrl) {
-      options.distro = distroUrl;
+    // served with Range support; unkernel needs 206 responses for disks. With
+    // neither parameter given, the manifest decides.
+    const site = await loadSiteManifest();
+    const bootDistroUrl = distroUrl || site.distro || "";
+    const bootRepoUrl = repoUrl || site.repo || "";
+
+    if (bootDistroUrl) {
+      options.distro = bootDistroUrl;
     }
 
     // The repo image is read-only; the guest's kw-init overlays a tmpfs on it so
     // visitors can still edit and commit. A worker needs an absolute URL.
-    if (repoUrl) {
-      options.disks = [{ kind: "http", url: new URL(repoUrl, location.href).href, readOnly: true }];
+    if (bootRepoUrl) {
+      options.disks = [{ kind: "http", url: new URL(bootRepoUrl, location.href).href, readOnly: true }];
     }
 
     if (useWorker) {
