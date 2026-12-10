@@ -20,10 +20,14 @@ let
     "$schema" = "https://opencode.ai/config.json";
     worktree.directory = defaultWorktreeDirectory;
 
-    # The strategy plugin shells out to f and git, so bake in the store paths
-    # instead of relying on the PATH that the desktop app's server process
-    # inherits.
-    plugins = lib.optional config.my.f.enable "${pluginDir}";
+    # Each plugin shells out to a tool, so bake in its store path instead of
+    # relying on the PATH that the desktop app's server process inherits. The
+    # list is assembled here with lib.optional; a user-supplied `plugins` value
+    # in my.opencode.settings replaces the whole list at the recursiveUpdate
+    # below, so never merge plugin lists with recursiveUpdate.
+    plugins =
+      lib.optional config.my.f.enable "${pluginDir}"
+      ++ lib.optional config.my.opencode.githubPrs.enable "${githubPrsPluginDir}";
   };
 
   # f owns the workspace layout, so the plugin makes worktree create, list, and
@@ -41,6 +45,21 @@ let
     install -m 0444 ${pluginFile} $out/index.ts
   '';
 
+  # The GitHub PR watcher entry imports its runtime and core modules by
+  # relative path. Copy all three into one store directory as real files, for
+  # the same symlink reason as the f plugin, and keep the source filenames so
+  # the relative imports resolve.
+  githubPrsPluginFile = pkgs.replaceVars ./github-prs.ts.in {
+    gh = lib.getExe pkgs.gh;
+  };
+
+  githubPrsPluginDir = pkgs.runCommand "opencode-github-prs" { } ''
+    mkdir -p $out
+    install -m 0444 ${githubPrsPluginFile} $out/index.ts
+    install -m 0444 ${./github-prs-runtime.ts} $out/github-prs-runtime.ts
+    install -m 0444 ${./github-prs-core.ts} $out/github-prs-core.ts
+  '';
+
   settings = lib.recursiveUpdate defaultSettings (
     {
       instructions = [ "${pkgs.writeText "opencode-agents.md" config.my.agents.context}" ];
@@ -56,7 +75,9 @@ let
 
   # The CLI and the desktop app's bundled server both start shell commands
   # from the environment they inherit. Add the same standard tool set that the
-  # other agent modules pass to their harnesses.
+  # other agent modules pass to their harnesses. A symlinkJoin keeps the
+  # package's share tree, so Desktop's .desktop entry, icons, and opencode://
+  # handler survive the wrapper.
   wrapWithAgentPath =
     name: package:
     if
@@ -64,16 +85,16 @@ let
     then
       package
     else
-      pkgs.runCommand "${name}-agent-path"
-        {
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-          meta.mainProgram = baseNameOf (lib.getExe package);
-        }
-        ''
-          mkdir -p $out/bin
-          makeWrapper ${lib.escapeShellArg (lib.getExe package)} $out/bin/${baseNameOf (lib.getExe package)} \
+      pkgs.symlinkJoin {
+        name = "${name}-agent-path";
+        paths = [ package ];
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        postBuild = ''
+          wrapProgram $out/bin/${baseNameOf (lib.getExe package)} \
             --suffix PATH : ${lib.escapeShellArg (lib.makeBinPath config.my.agents.standardPackages)}
         '';
+        meta.mainProgram = baseNameOf (lib.getExe package);
+      };
 
   # The v2 package installs its binary as opencode2 so it can sit beside v1.
   # Wrap it before adding the plain `opencode` alias below.
@@ -116,6 +137,17 @@ in
         default = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.opencode2-desktop;
         description = "OpenCode Desktop package.";
       };
+    };
+
+    githubPrs = {
+      # The watcher is for the headless server account, which has a GitHub
+      # token in its environment. Workstations do not need it, so it stays off
+      # unless an account opts in.
+      enable = lib.mkEnableOption ''
+        the OpenCode GitHub PR watcher plugin. The plugin shells out to the
+        GitHub CLI, so the OpenCode process needs a working `gh` authentication
+        (for example a `GH_TOKEN` from the server's environment file)
+      '';
     };
 
     settings = lib.mkOption {

@@ -1,0 +1,16 @@
+import { Plugin } from "@opencode/plugin"
+import { createSetup } from "./github-prs-runtime.ts"
+
+// The Nix module substitutes the gh store path below. Keeping the watcher
+// logic in separate modules lets Node's test runner exercise it without
+// resolving @opencode/plugin.
+const GH = "@gh@"
+const setup = createSetup({ gh: GH })
+
+export default Plugin.define({
+  id: "sam.github-prs",
+  // The runtime context is a deliberate structural subset of the plugin
+  // context. OpenCode's generic tool editor is wider, so adapt here to keep
+  // @opencode/plugin types out of the runtime module.
+  setup: (ctx) => setup(ctx as unknown as Parameters<typeof setup>[0]),
+})

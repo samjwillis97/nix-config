@@ -1,0 +1,186 @@
+name: OpenTofu plan (Cloudflare)
+
+# Plans the Cloudflare Terranix configuration against the remote S3 state and
+# posts the result as one sticky pull request comment. Nothing is applied here;
+# .github/workflows/tofu-apply.yml applies the same configuration on merge.
+#
+# The workflow assumes:
+#   - terranix/cloudflare.nix renders the S3 backend block, so `tofu init` in
+#     the generated workdir reads and locks the remote state.
+#   - The OpenTofu wrapper in flake.nix skips sops when CLOUDFLARE_API_TOKEN is
+#     already exported, because CI holds no age identity.
+#   - The GitHub environment `cloudflare-plan` exists with no required
+#     reviewer, a secret `CLOUDFLARE_API_TOKEN`, and a variable
+#     `AWS_TOFU_ROLE_ARN` naming the NixConfigTofuPlan role.
+#   - The AWS account behind that role holds the state bucket created by the
+#     `aws-state` Terranix configuration, and the account already has the
+#     GitHub OIDC provider that aws-tf created.
+#
+# Known accepted tradeoff: the tunnel-token data source in
+# terranix/cloudflare.nix needs a write-scoped Cloudflare token even to plan.
+# The hardening follow-up is to drop that data source and its output and give
+# this environment a read-only token.
+#
+# The first run requires the bootstrap and state migration described in
+# terranix/README.md, otherwise `tofu init` finds an empty bucket and plans
+# every resource as new.
+#
+# Fork pull requests are skipped: they receive no OIDC token and no secrets.
+on:
+  pull_request:
+    branches:
+      - main
+    # cloudflareHosts is derived from nixos-hosts/** and nixos-modules/**
+    # (my.ingress.routes, my.cloudflared.enable), and the configuration hashes
+    # the built run planner assets, so every one of these inputs changes the
+    # plan. An unrelated or workflow-only pull request simply does not plan.
+    paths:
+      - terranix/**
+      - packages/run-planner/**
+      - nixos-hosts/**
+      - nixos-modules/**
+      - flake.nix
+      - flake.lock
+      - flake-module.nix
+      - .github/workflows/tofu-plan.yml
+
+permissions:
+  contents: read
+
+# A new push supersedes the previous plan for the same pull request. The plan
+# runs with -lock=false, so cancelling here cannot strand the state lock.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan cloudflare
+    # Fork pull requests get no OIDC token and no repository secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the Cloudflare token and the AWS role variable. Reviewer gates do
+    # not belong on a plan environment; the apply environment carries one.
+    environment: cloudflare-plan
+    permissions:
+      contents: read
+      id-token: write # required to assume the AWS role that owns the state bucket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Plan the pull request revision, not the merge commit.
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          skipPush: true
+      # The plan role may read and list the state bucket but not write to it;
+      # the -lock=false plan below therefore never fights the apply role.
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_TOFU_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: tofu-plan-cloudflare
+      # The plan hashes assets.directory from the store, so build the site
+      # first and keep a garbage-collected path from failing the plan halfway.
+      - name: Build the run planner site
+        run: nix build --no-link -L .#run-planner
+      # A separate init step keeps backend and provider failures out of the
+      # plan output, so the comment shows plan differences and not download
+      # noise. `tofu init` lists workspaces, which the plan role may do.
+      - name: Initialise the state backend
+        env:
+          # The wrapper must skip sops when the token is already exported.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_INPUT: "0"
+        run: nix run .#cloudflare.init -- -input=false -no-color
+      - id: plan
+        name: Plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # The implicit init inside the generated plan script must never prompt.
+          TF_INPUT: "0"
+        # Capture the output with the real exit code: the step must fail on a
+        # failed plan, and the comment job must still get the text.
+        run: |
+          set -euo pipefail
+          plan_file="$RUNNER_TEMP/tofu-plan.txt"
+
+          set +e
+          nix run .#cloudflare.plan -- -input=false -lock=false -no-color 2>&1 | tee "$plan_file"
+          status=${PIPESTATUS[0]}
+          set -e
+
+          exit "$status"
+      - name: Save plan output
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tofu-plan
+          path: ${{ runner.temp }}/tofu-plan.txt
+          if-no-files-found: ignore
+
+  comment:
+    name: Comment plan
+    needs: plan
+    # Runs whatever the plan outcome was, so a failed plan still gets a
+    # comment. The fork guard keeps untrusted pull requests out.
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No environment here: this job needs the pull request token only, never the
+    # Cloudflare secret or an OIDC identity.
+    permissions:
+      contents: read
+      pull-requests: write # required to write the sticky plan comment
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tofu-plan
+          path: plan
+          if-no-artifact-found: ignore
+      - id: assemble
+        name: Assemble comment body
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/tofu-plan-comment.md"
+          plan="plan/tofu-plan.txt"
+          # GitHub rejects a comment body over 65536 characters. Reserve room
+          # for the wrapper text and truncate the plan well below the cap.
+          plan_byte_limit=55000
+          # The plan is fenced with four backticks and any run of four or more
+          # backticks in the plan text is collapsed, so plan content cannot
+          # close the fence and inject markup.
+          fence_break_run='`{4,}'
+
+          {
+            printf '### OpenTofu plan: **cloudflare**\n\n'
+            printf 'Result: **%s**\n\n' "$PLAN_RESULT"
+            if [ -s "$plan" ]; then
+              printf '<details><summary>Plan output</summary>\n\n````text\n'
+              head -c "$plan_byte_limit" "$plan" | sed -E "s/${fence_break_run}/\`\`\`/g"
+              if [ "$(wc -c <"$plan")" -gt "$plan_byte_limit" ]; then
+                printf '\n\n_[Output truncated at %s bytes.]_\n' "$plan_byte_limit"
+              fi
+              printf '\n````\n</details>\n'
+            else
+              printf '_No plan output was produced._\n'
+            fi
+          } > "$body"
+
+          printf 'body=%s\n' "$body" >> "$GITHUB_OUTPUT"
+      - name: Update plan comment
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        with:
+          header: tofu-plan-cloudflare
+          path: ${{ steps.assemble.outputs.body }}
+          skip_unchanged: true

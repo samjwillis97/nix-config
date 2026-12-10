@@ -865,6 +865,21 @@ resources does not create a local service. Use the
 configuration shell, credential handling, and `tofu plan`/`tofu apply` workflow;
 do not put Cloudflare credentials in Nix source.
 
+### Static sites on Cloudflare
+
+The run planner is the first site deployed as a Cloudflare Workers static-assets
+site rather than through the NixOS Nginx ingress. The package
+`packages/run-planner` installs only the served files, and the flake passes its
+store path to the Cloudflare Terranix configuration as `runPlannerSite`. The
+`cloudflare_workers_script.run_planner` resource uploads that directory as
+assets and `cloudflare_workers_custom_domain.run_planner` attaches the public
+hostname; Cloudflare creates the DNS record itself, so no
+`cloudflare_dns_record` resource exists for the site and a hand-made CNAME for
+the same name would block the custom domain. Because the upload is a store-path
+directory, rebuild and apply the Terranix configuration after changing the site.
+See the [Terranix operations guide](../terranix/README.md) for the apply
+workflow and the current resource definitions.
+
 ## Actual and media state
 
 The Actual wrapper is [`nixos-modules/actual.nix`](../nixos-modules/actual.nix).
@@ -1138,6 +1153,77 @@ The server still requires HTTP basic auth: user `opencode`, password from the
 wildcard bind; `my.opencode` rejects a non-loopback `hostname` without
 `passwordFile`. The server has no TLS of its own, so keep it on the tailnet
 rather than publishing it through the ingress or Cloudflare Tunnel.
+
+The HTTP listener and the server's managed background service use separate
+ports. `my.opencode.port` (4096) is the HTTP API; `my.opencode.servicePort`
+(default 61000) is the loopback port the CLI's background service binds. The
+CLI defaults the background service to 49374, which is also a desktop or TUI
+client's default, so the system server takes a fixed port outside the kernel's
+usual ephemeral range and leaves 49374 for interactive accounts.
+
+To use OpenCode Desktop as another account, launch it as that account and add
+the server by address (`http://<host>:4096`) with the `opencode-server-password`
+value from `sudo cat /run/secrets/opencode-server-password`. The server runs as
+`opencode` with `ProtectHome`, so its projects are limited to
+`/var/lib/opencode/workspace` and any `my.opencode.extraReadWritePaths`;
+`/home` is not visible to it.
+
+#### GitHub PR watcher
+
+`my.opencode.githubPrs.enable` adds the `sam.github-prs` plugin, built from
+[`github-prs.ts.in`](../home-modules/opencode/github-prs.ts.in),
+[`github-prs-runtime.ts`](../home-modules/opencode/github-prs-runtime.ts), and
+[`github-prs-core.ts`](../home-modules/opencode/github-prs-core.ts). The module
+copies all three into one store directory as real files because OpenCode
+refuses to load a symlinked entry point. The option defaults to false and only
+the headless server account in
+[`users/opencode/home.nix`](../users/opencode/home.nix) enables it; the
+workstation accounts keep the default.
+
+The plugin registers `github_prs_create_pr`, `github_prs_watch_pr`,
+`github_prs_unwatch_pr`, and `github_prs_watch_status`. `create_pr` runs
+`gh pr create` in the session's working directory and then watches the URL it
+prints; the agent must commit and push first. `watch_pr` accepts an existing
+GitHub pull request URL. Every watch is bound to the session and working
+directory that created it and is persisted in OpenCode's plugin storage, so a
+server restart resumes watches for that location instead of adopting another
+worktree's watch.
+
+Each active watch starts `gh event listen --follow --resource <PR URL>` for
+review, state-change, and check-suite events. Listener events are wakeups only:
+the plugin debounces them and reconciles through `gh pr view`, then compares
+the result with the persisted baseline. It also polls every 60 seconds even
+while the listener is healthy. The first snapshot after a watch starts is a
+silent baseline, so existing reviews and checks do not replay. A new review or
+a settled-check transition produces one message; head changes alone do not.
+Closed or merged pull requests stop the watch. If the listener exits, the
+plugin restarts it with exponential backoff from 1 second to 60 seconds, and
+replaces a healthy listener after 23 hours before GitHub's 24-hour subscription
+expiry. An unavailable session is retried without ever binding the watch to a
+different session.
+
+`notify` mode only annotates the session: the agent receives a synthetic
+message and no model turn starts. `follow-through` queues prompts for
+actionable reviews and failing checks so the agent can fix them within the
+original task. The server account instructions tell the agent to use `notify`
+by default and reserve `follow-through` for an explicit request to shepherd
+the PR until it is green or merged.
+
+`gh event listen` is not a delivery guarantee. It sees only events the
+authenticated token may read; events emitted while the listener is reconnecting
+or during a network outage can be missed, and GitHub can change or remove the
+command. The 60-second `gh pr view` poll reconciles missed wakeups. The plugin
+advances its baseline only after session admission and uses deterministic
+OpenCode message IDs, so retrying after a crash cannot duplicate an admitted
+message. A permanent GitHub, storage, or session outage still prevents
+delivery; this is not an audit log.
+
+The tools run with the server's `GH_TOKEN`, staged from the
+`opencode-github-token` secret, so their reach is the scope of that token.
+Review bodies are reduced to counts and states before reaching a prompt; the
+plugin does not copy untrusted review text into a model turn. `follow-through`
+autonomy is therefore bounded to the original task, and nothing
+token-related is written to the Nix store.
 
 `my.tailscale.exitNode.enable` currently adds IPv6 forwarding sysctl state only.
 It does not advertise an exit node, configure IPv4 forwarding/NAT, approve a

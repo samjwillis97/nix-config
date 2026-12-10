@@ -81,10 +81,12 @@ new feature is safely gated or that a state migration is correct.
 ## Formatting and checks
 
 The root flake configures treefmt with Nix formatting, ShellCheck, Prettier and
-Go formatting. Pre-commit additionally enables deadnix, statix, flake-checker,
-actionlint, AWS credential detection, private-key detection and zizmor's GitHub
-Actions audit. Their configuration in [`flake.nix`](../flake.nix), rather than a
-manually maintained tool-version table, is authoritative.
+Go formatting. Oxfmt formats only `packages/run-planner`, and Prettier excludes
+that tree so the two formatters cannot rewrite each other. Pre-commit
+additionally enables deadnix, statix, flake-checker, actionlint, AWS credential
+detection, private-key detection and zizmor's GitHub Actions audit. Their
+configuration in [`flake.nix`](../flake.nix), rather than a manually maintained
+tool-version table, is authoritative.
 
 ```sh
 # Format using the repository's flake formatter.
@@ -160,6 +162,8 @@ nix eval --json .#githubActions.deploy.matrix
 | [Checks](../.github/workflows/nix-github-actions.yml)      | On pull requests, builds the generated `githubActions.matrix` check attributes. The matrix currently selects a subset of package systems in `flake-module.nix`, not every supported system.                                                                                                                                                 |
 | [Closure differences](../.github/workflows/dix.yml)        | On pull requests, compares base/head closures selected by `my.dix.enable` (currently only `teeny`), saves artifacts, and attempts a sticky PR comment. It supports NixOS, Darwin and any separately provided standalone Home Manager outputs; this repository does not generate standalone homes from users.                                |
 | [Deployment](../.github/workflows/deploy.yml)              | On pushes to main, on merges of pull requests labelled `deploy:<host>`, and on permitted manual runs, builds or remotely builds the selected activation closures, joins the private network, and deploys through SSH in the workflow's protected environment. This is a separate workflow, not an explicit dependency on the PR check jobs. |
+| [OpenTofu plan](../.github/workflows/tofu-plan.yml)        | On pull requests touching the Terranix, host, module or flake inputs, plans the cloudflare configuration against the remote S3 state with the read-only plan role, and posts the result as a sticky comment.                                                                                                                                |
+| [OpenTofu apply](../.github/workflows/tofu-apply.yml)      | On pushes to main with those same paths, and on manual dispatch, re-plans and applies the merged revision inside the `cloudflare-apply` environment, which requires a reviewer.                                                                                                                                                             |
 | [Lock updates](../.github/workflows/update-flake-lock.yml) | Proposes input lock updates; it does not automatically demonstrate runtime compatibility.                                                                                                                                                                                                                                                   |
 
 Read workflow triggers and protections in the linked files instead of assuming
@@ -190,6 +194,12 @@ host key in [`.github/ssh_known_hosts`](../.github/ssh_known_hosts), and appropr
 repository/environment permissions. Those secret names are the workflow API,
 not literal credentials. [Operations](operations.md#remote-deployment) covers
 bootstrap and the root-equivalent trust granted to the deployment account.
+
+Infrastructure CI is separate from the checks above and from the deployment
+workflow. The OpenTofu workflows read and write the state bucket and the
+Cloudflare account described in [Terranix](terranix/README.md); their GitHub
+environments, AWS roles and state migration come from that guide's first-time
+setup, not from a generated matrix.
 
 Build jobs share the public [`samjwillis97` Cachix
 cache](https://samjwillis97.cachix.org). Pull-request jobs read from it without a

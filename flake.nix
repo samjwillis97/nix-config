@@ -259,6 +259,31 @@
             includeSystemImages = false;
             includeCmake = false;
           };
+
+          # Remote state settings shared by the aws-state stack that creates the
+          # state bucket and IAM roles, and the cloudflare stack that stores its
+          # state in that bucket. Both Terranix configurations receive this
+          # attrset as the extraArgs argument `stateSettings`.
+          stateSettings =
+            let
+              # The bucket name is derived so the account id cannot drift from it.
+              awsAccount = "010526262146";
+            in
+            {
+              accountId = awsAccount;
+              region = "ap-southeast-2";
+              bucket = "${awsAccount}-nix-config-tofu-state";
+              cloudflareKey = "cloudflare/terraform.tfstate";
+              githubRepo = "samjwillis97/nix-config";
+
+              # GitHub's OIDC subject embeds these two IDs since 2026, so the
+              # AWS trust policies need them to match a token exactly.
+              githubOwner = "samjwillis97";
+              githubOwnerId = "37866085";
+              githubRepoId = "1340405325";
+              planEnvironment = "cloudflare-plan";
+              applyEnvironment = "cloudflare-apply";
+            };
         in
         {
           packages = {
@@ -266,6 +291,7 @@
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
+            run-planner = pkgs.callPackage ./packages/run-planner { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
             triage-dispatcher = pkgs.callPackage ./packages/triage-dispatcher { };
@@ -326,6 +352,8 @@
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
             supernote-epub-css = config.packages.supernote-epub-css.tests;
+            run-planner-lint = config.packages.run-planner.tests.lint;
+            run-planner-unit = config.packages.run-planner.tests.unit;
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
@@ -361,7 +389,9 @@
             ];
 
             extraArgs = {
+              inherit stateSettings;
               inherit (self) cloudflareHosts;
+              runPlannerSite = config.packages.run-planner;
               cloudflareSettings = {
                 accountId = "75eabfce45add00e729e977b056ea024";
                 zoneId = "4a5b0bb6db200785f5dfe66b28f971e0";
@@ -378,16 +408,37 @@
                 pkgs.sops
               ];
 
+              # CI provides CLOUDFLARE_API_TOKEN for the job, so only decrypt the
+              # token from SOPS when the variable is not already set.
               prefixText = ''
-                CLOUDFLARE_API_TOKEN="$(
-                  sops \
-                    --decrypt \
-                    --extract '["api-token"]' \
-                    ${./secrets/terranix/cloudflare.yaml}
-                )"
-                export CLOUDFLARE_API_TOKEN
+                if [[ -z "''${CLOUDFLARE_API_TOKEN:-}" ]]; then
+                  CLOUDFLARE_API_TOKEN="$(
+                    sops \
+                      --decrypt \
+                      --extract '["api-token"]' \
+                      ${./secrets/terranix/cloudflare.yaml}
+                  )"
+                  export CLOUDFLARE_API_TOKEN
+                fi
               '';
             };
+          };
+
+          # The aws-state stack creates the S3 state bucket and the GitHub OIDC
+          # roles that CI assumes. It is applied by an operator with AWS admin
+          # credentials and keeps its own state local.
+          terranix.terranixConfigurations.aws-state = {
+            modules = [
+              ./terranix/aws-state.nix
+            ];
+
+            extraArgs = {
+              inherit stateSettings;
+            };
+
+            workdir = ".terranix/aws-state";
+
+            terraformWrapper.package = pkgs.opentofu;
           };
 
           treefmt = {
@@ -396,6 +447,19 @@
               shellcheck.enable = true;
               prettier.enable = true;
               gofmt.enable = true;
+
+              # Oxfmt owns the run planner tree; prettier stays out of it so the
+              # two formatters cannot rewrite each other. Nix files stay with
+              # nixfmt, which also matches the package directory.
+              oxfmt = {
+                enable = true;
+                includes = [ "packages/run-planner/**" ];
+              };
+            };
+
+            settings.formatter = {
+              oxfmt.excludes = [ "*.nix" ];
+              prettier.excludes = [ "packages/run-planner/**" ];
             };
           };
 

@@ -1,0 +1,250 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #14161a);
+  --panel: light-dark(#f4f5f7, #1d2026);
+  --ink: light-dark(#15171c, #eef0f3);
+  --mute: light-dark(#5d6370, #9aa1ad);
+  --line: light-dark(#dfe2e7, #2e333b);
+  --run: #ff5a1f;
+  --run2: #2f6fde;
+}
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+html,
+body {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    15px/1.5 Inter,
+    system-ui,
+    sans-serif;
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  overflow: hidden;
+}
+aside {
+  overflow-y: auto;
+  padding: 20px;
+  border-right: 1px solid var(--line);
+}
+h1 {
+  font:
+    700 34px/1 "Barlow Condensed",
+    sans-serif;
+  margin: 0 0 4px;
+  letter-spacing: 0.2px;
+}
+h1 span {
+  color: var(--run);
+}
+.sub {
+  color: var(--mute);
+  margin: 0 0 18px;
+  font-size: 14px;
+}
+label.l {
+  display: block;
+  font-weight: 600;
+  font-size: 13px;
+  margin: 14px 0 6px;
+}
+input[type="text"],
+input[type="number"] {
+  width: 100%;
+  font:
+    16px Inter,
+    sans-serif;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+}
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--run);
+  outline-offset: 2px;
+}
+.row {
+  display: flex;
+  gap: 8px;
+}
+.seg {
+  display: flex;
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+.seg button {
+  flex: 1;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font:
+    500 14px Inter,
+    sans-serif;
+  padding: 10px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  min-height: 44px;
+}
+.seg button.on {
+  background: var(--bg);
+  box-shadow: 0 1px 3px #0003;
+  font-weight: 600;
+}
+.btn {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    500 14px Inter,
+    sans-serif;
+  padding: 0 12px;
+  border-radius: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.go {
+  width: 100%;
+  margin-top: 18px;
+  background: var(--run);
+  border: 0;
+  color: #fff;
+  font:
+    700 20px "Barlow Condensed",
+    sans-serif;
+  letter-spacing: 0.5px;
+  min-height: 52px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.go:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.hint {
+  font-size: 13px;
+  color: var(--mute);
+  margin-top: 6px;
+}
+#status {
+  font-size: 13px;
+  color: var(--mute);
+  margin: 12px 0 0;
+  min-height: 20px;
+}
+#status.err {
+  color: #d33;
+}
+.card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-top: 12px;
+  cursor: pointer;
+  background: var(--bg);
+}
+.card.on {
+  border-color: var(--run);
+  box-shadow: 0 0 0 1px var(--run);
+}
+.card h3 {
+  margin: 0;
+  font:
+    700 20px "Barlow Condensed",
+    sans-serif;
+  display: flex;
+  justify-content: space-between;
+}
+.stats {
+  display: flex;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--mute);
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.stats b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.card svg {
+  width: 100%;
+  height: 54px;
+  display: block;
+  margin-top: 8px;
+}
+.acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.acts a,
+.acts button {
+  font-size: 13px;
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+#map {
+  height: 100%;
+  background: var(--panel);
+}
+.km {
+  background: var(--ink);
+  color: var(--bg);
+  font:
+    600 11px Inter,
+    sans-serif;
+  border-radius: 9px;
+  padding: 1px 6px;
+  white-space: nowrap;
+  border: 2px solid var(--bg);
+}
+.foot {
+  font-size: 12px;
+  color: var(--mute);
+  margin-top: 22px;
+}
+.foot a {
+  color: inherit;
+}
+@media (max-width: 760px) {
+  body {
+    grid-template-columns: 1fr;
+    grid-template-rows: 48vh minmax(0, 1fr);
+    overflow: auto;
+    height: auto;
+  }
+  #map {
+    grid-row: 1;
+    height: 48vh;
+    position: sticky;
+    top: 0;
+    z-index: 0;
+  }
+  aside {
+    grid-row: 2;
+    border: 0;
+    overflow: visible;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
