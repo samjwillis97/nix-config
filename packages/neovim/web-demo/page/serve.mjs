@@ -1,13 +1,21 @@
 // Minimal static file server for the demo page.
 //
-// Two jobs the deployment target must also do:
+// Jobs the deployment target must also do:
 //   1. answer single-range GETs with 206 + an exact Content-Range, which is what
 //      unkernel's HTTP disk layer requires (a 200 is a hard error);
 //   2. optionally send COOP/COEP so the page is cross-origin isolated, which is
-//      what SharedArrayBuffer (fast keyboard transport) and cpus > 1 need.
+//      what SharedArrayBuffer (fast keyboard transport) and cpus > 1 need;
+//   3. with --no-range, answer Range requests with 200 + the full body, which
+//      mimics Cloudflare Workers static assets. That is the honest local test
+//      for the chunked deployment: the server cannot satisfy unkernel's
+//      ranges at all, so only the service worker (page/sw.js) synthesizing
+//      206 responses from chunk files can boot the demo;
+//   4. apply a Cloudflare-style `_headers` file from the site root when one is
+//      present (exact paths and trailing-`*` prefix patterns), so the headers
+//      a Workers deployment would send are what local tests exercise.
 //
 // Node stdlib only. Usage:
-//   node serve.mjs [--root DIR] [--port 8765] [--coi] [--host 127.0.0.1]
+//   node serve.mjs [--root DIR] [--port 8765] [--coi] [--no-range] [--host 127.0.0.1]
 
 import { createReadStream, promises as fs } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -42,9 +50,16 @@ const ONE_YEAR = 365 * 24 * ONE_HOUR;
  * hashes the image names and puts the pinned versions in the vendor path), so
  * they can be cached forever. site.json names the images and is revalidated;
  * the font keeps its name across rebuilds, so it falls through to the default.
+ * Chunk files are named by their sha256, so chunks/ is immutable too, while
+ * the manifests that list them (and sw.js, which must update in place) are
+ * revalidated like the entry points.
  */
-const IMMUTABLE_PREFIXES = ["img/", "vendor/"];
-const REVALIDATE_NAMES = new Set(["site.json"]);
+const IMMUTABLE_PREFIXES = ["chunks/", "img/", "vendor/"];
+const REVALIDATE_NAMES = new Set(["site.json", "sw.js"]);
+const REVALIDATE_SUFFIXES = [".chunks.json"];
+
+/** Name of the Cloudflare-style header rules file at the site root. */
+const HEADERS_FILE_NAME = "_headers";
 
 /** The cache policy for a file: revalidate the entry points, freeze assets. */
 function cacheControl(root, filePath) {
@@ -52,6 +67,7 @@ function cacheControl(root, filePath) {
 
   if (
     REVALIDATE_NAMES.has(relative) ||
+    REVALIDATE_SUFFIXES.some((suffix) => relative.endsWith(suffix)) ||
     extname(relative).toLowerCase() === ".html"
   ) {
     return "no-cache";
@@ -66,13 +82,18 @@ function cacheControl(root, filePath) {
 
 /** Parses `--key value` and boolean flags off the command line. */
 function parseArgs(argv) {
-  const args = { coi: false };
+  const args = { coi: false, noRange: false };
 
   for (let i = 2; i < argv.length; i++) {
     const token = argv[i];
 
     if (token === "--coi") {
       args.coi = true;
+      continue;
+    }
+
+    if (token === "--no-range") {
+      args.noRange = true;
       continue;
     }
 
@@ -134,6 +155,81 @@ function parseRange(header, size) {
   return { start, end };
 }
 
+/**
+ * Loads the site root's `_headers` rules, if any.
+ *
+ * Format (the subset of Cloudflare's that the deployment uses): a path line
+ * (`/`, `/chunks/*`, ...) followed by indented `Name: value` lines; `#` lines
+ * and blank lines are ignored. Placeholder patterns (`:name`) are not
+ * supported; such a pattern simply never matches a literal path.
+ */
+async function loadHeadersRules(root) {
+  let text;
+
+  try {
+    text = await fs.readFile(join(root, HEADERS_FILE_NAME), "utf8");
+  } catch {
+    return [];
+  }
+
+  const rules = [];
+  let current = null;
+
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+
+    // A path line starts in column 0; header lines are indented under it.
+    if (!/^\s/.test(line)) {
+      current = { pattern: trimmed, headers: new Map() };
+      rules.push(current);
+      continue;
+    }
+
+    if (!current) {
+      continue;
+    }
+
+    const colon = trimmed.indexOf(":");
+
+    if (colon > 0) {
+      current.headers.set(
+        trimmed.slice(0, colon).trim().toLowerCase(),
+        trimmed.slice(colon + 1).trim(),
+      );
+    }
+  }
+
+  return rules;
+}
+
+/** True when a `_headers` pattern matches a request path (`/chunks/ab…`). */
+function headersPatternMatches(pattern, requestPath) {
+  if (pattern.endsWith("*")) {
+    return requestPath.startsWith(pattern.slice(0, -1));
+  }
+
+  return requestPath === pattern;
+}
+
+/** Applies every matching `_headers` rule to the response headers, in order. */
+function applyHeadersRules(headers, rules, relativePath) {
+  const requestPath = `/${relativePath}`;
+
+  for (const rule of rules) {
+    if (!headersPatternMatches(rule.pattern, requestPath)) {
+      continue;
+    }
+
+    for (const [name, value] of rule.headers) {
+      headers[name] = value;
+    }
+  }
+}
+
 async function handle(request, response, config) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     response.writeHead(405, { allow: "GET, HEAD" });
@@ -182,7 +278,19 @@ async function handle(request, response, config) {
     headers["cross-origin-resource-policy"] = "same-origin";
   }
 
-  const range = parseRange(request.headers.range, stat.size);
+  // _headers rules win over both built-in policies, in file order, which is
+  // what lets a Workers-style site carry its own COOP/COEP and cache rules.
+  applyHeadersRules(
+    headers,
+    config.headersRules,
+    filePath.slice(config.root.length + 1),
+  );
+
+  // --no-range mimics Workers static assets: the Range header is ignored and
+  // the whole file goes out with a 200, however the client asked.
+  const range = config.noRange
+    ? null
+    : parseRange(request.headers.range, stat.size);
 
   if (!range) {
     headers["content-length"] = String(stat.size);
@@ -216,6 +324,8 @@ const args = parseArgs(process.argv);
 const config = {
   root: resolve(args.root ?? process.cwd()),
   coi: args.coi,
+  noRange: args.noRange,
+  headersRules: await loadHeadersRules(resolve(args.root ?? process.cwd())),
 };
 const port = Number(args.port ?? DEFAULT_PORT);
 const host = args.host ?? DEFAULT_HOST;
@@ -230,7 +340,7 @@ const server = createServer((request, response) => {
 
 server.listen(port, host, () => {
   console.log(
-    `serving ${config.root} on http://${host}:${port}/ (coi=${config.coi})`,
+    `serving ${config.root} on http://${host}:${port}/ (coi=${config.coi}, noRange=${config.noRange}, headersRules=${config.headersRules.length})`,
   );
 });
 

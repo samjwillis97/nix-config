@@ -190,13 +190,87 @@ the page is cross-origin isolated (faster `shared` keyboard transport). For a
 built (chunked) site the Range answers that matter come from the page's
 service worker in the browser, not from the server: `serve.mjs` just serves
 the files. Its own Range handling only matters when previewing the raw
-`page/` tree against real `.erofs` files in `img/`.
+`page/` tree against real `.erofs` files in `img/`. With `--no-range` it
+answers Range requests with `200` and the full body, mimicking Cloudflare
+Workers static assets (see the next subsection), and it applies a
+Cloudflare-style `_headers` file at the site root when one is present.
 
 Open `http://localhost:8765/` and click **Launch Neovim**. The page enters
 full screen, locks the keyboard, shows the kernel download and boot stages, and
 hands over to the guest. The top bar keeps a **Keys** button (the cheatsheet:
 `<leader>ff`, `<leader>sf`, `Ctrl-n`, `<leader>gg`, `<leader>dvo`,
 `<leader>fh`, `[g` / `]g`) and the boot diagnostics.
+
+### Chunked images and the service worker
+
+The Cloudflare deployment cannot serve the image files directly: Workers
+static assets answer Range requests with `200` plus the full body, and
+unkernel's HTTP disk layer throws unless every range comes back `206` with an
+exact `Content-Range`. The deployed layout is therefore chunked:
+
+| Path | Content |
+| ---- | ------- |
+| `img/nvim.erofs`, `img/repo.erofs` | *virtual* — never deployed; these are the URLs handed to unkernel |
+| `img/<name>.chunks.json` | `{"version":1,"name":…,"size":…,"chunkSize":…,"sha256":…,"chunks":["<hex>",…]}` |
+| `chunks/<sha256hex>` | raw chunk bytes, content-addressed and shared across images |
+
+`page/sw.js` is registered by `main.js` at page load, before anything can
+boot. The page waits for `navigator.serviceWorker.ready` and for control
+(the worker claims clients on activate) before `createKernel` runs — on a
+first visit the worker is not controlling yet, so this wait is what makes
+first-visit boots work. A dedicated worker created by a controlled page is
+itself controlled by the same service worker, and worker-mode boots were
+verified to read their disk through it. The service worker:
+
+- intercepts only `GET`/`HEAD` requests for `/img/<name>.erofs`;
+- loads the matching `.chunks.json` once per worker lifetime with
+  `cache: "no-cache"` (a stopped-and-restarted worker picks up a new deploy;
+  while one worker lives, a stale manifest can only serve the previous
+  consistent image, because every chunk is verified against that manifest);
+- copies the image's `sha256` into a quoted `ETag` (the validator unkernel's
+  strict read-only disks compare across responses) and answers ranges with
+  `206`, exact `Content-Range`/`Content-Length`, `Accept-Ranges: bytes` and
+  `Cross-Origin-Resource-Policy: same-origin`, with `Cache-Control: private,
+  no-store` (the chunk cache below is the real cache);
+- fetches chunks through the Cache API cache `nvim-web-demo-chunks-v1`,
+  coalescing concurrent loads of the same chunk and fetching with limited
+  concurrency, and verifies every chunk's sha256 with WebCrypto — network
+  bytes and cache hits alike. A chunk that fails verification is evicted or
+  refetched bypassing the HTTP cache, never served;
+- handles the shapes the pinned SDK does not send anyway: `HEAD`, suffix and
+  open-ended ranges, `If-Range`, and no-range whole-image `GET`s (streamed
+  from chunks, `200`). Out-of-bounds and multi-range requests get `416`;
+- proxies the original request untouched when no manifest exists, so legacy
+  sites serving a real `.erofs` file keep working with the worker registered.
+
+If the browser has no service worker (or registration/control fails) and
+`site.json` names the virtual chunked images (`rootfs`/`distro` or `repo`),
+the page shows an error and disables Launch rather than booting into
+certain `404`/`200`-instead-of-`206` failures. There is no non-worker
+fallback. On a legacy deployment the worker is best-effort only.
+
+Counters (image/range requests, chunk network fetches and bytes, cache hits,
+verifications, manifest fetches) are available in the console and to tests as
+`await window.demo.swStats()`.
+
+Local, honest test of the whole path — a range-less origin, so only the
+service worker can satisfy unkernel:
+
+```sh
+nix shell nixpkgs#nodejs -c node packages/neovim/web-demo/page/serve.mjs \
+  --root <chunked-site> --port 8781 --no-range --coi
+# then open http://127.0.0.1:8781/?autoboot=1
+```
+
+Measured headless (Chromium, stock rootfs image): first visit to nvim's
+first paint fetched 97 chunks / 25,182,208 bytes in 71 range requests; a
+repeat visit fetched **0** chunk bytes (97 Cache API hits; `:e flake.nix`
+added 6 more hits and no network fetches). `worker=0` and `?shell=1` boot
+the same way. The worker logic itself is unit-tested without a browser:
+
+```sh
+nix shell nixpkgs#nodejs -c node packages/neovim/web-demo/node/sw-range.test.mjs
+```
 
 URL parameters, all optional and mainly for testing:
 
