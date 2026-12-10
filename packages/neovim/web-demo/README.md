@@ -419,7 +419,7 @@ script: it bills every request, static ones included.
 ### Repository image
 
 A flake source has no `.git`, so the deployed history comes from
-`nix/repo.nix`: a `fetchgit` (full clone, `.git` kept) at the revision in
+`nix/repo.nix`: a fixed-output git fetch (full history, `.git` kept) at the revision in
 `nix/repo-pin.json`, packed into the `kwrepo` erofs with a fixed timestamp
 and UUID so the chunks are reproducible. The pin lags main by design;
 `.github/workflows/nvim-web-demo-repo-pin.yml` bumps it weekly (and on

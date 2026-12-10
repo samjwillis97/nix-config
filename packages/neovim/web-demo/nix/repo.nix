@@ -3,19 +3,20 @@
 # included, as the read-only second disk at /home/user/nix-config.
 #
 # A flake source has no .git, so the history cannot come from `self`: it is
-# fetched with fetchgit (leaveDotGit + deepClone) at the revision pinned in
-# repo-pin.json next to this file. The pin is a fixed-output derivation, so
+# fetched (full history, .git kept) at the revision pinned in repo-pin.json
+# next to this file. The pin is a fixed-output derivation, so
 # the Terranix configuration stays reproducible -- any host rendering it
 # fetches exactly the pinned history. The pin lags main by design; the
 # nvim-web-demo-repo-pin workflow bumps it on a schedule (see the pin file).
 {
+  cacert,
   erofs-utils,
-  fetchgit,
   git,
+  lib,
   runCommand,
 }:
 let
-  # The pinned revision and its fetchgit hash. Bumped by
+  # The pinned revision and the fixed-output hash of its fetch. Bumped by
   # .github/workflows/nvim-web-demo-repo-pin.yml; never edit the hash by
   # hand (a wrong hash fails the build with the correct one in the message).
   repoPin = builtins.fromJSON (builtins.readFile ./repo-pin.json);
@@ -37,56 +38,72 @@ let
 
   repoImageLabel = "kwrepo";
 
-  # The branch the visitor finds checked out. fetchgit's own branch is
-  # called "fetchgit", which means nothing inside the demo.
+  # The branch the visitor finds checked out.
   repoBranch = "main";
 
-  # The full-history checkout at the pinned revision. The name avoids a
-  # "-source" suffix so the cachix push filter in CI does not skip it.
-  #
-  # fetchgit's deepClone fetches every remote branch, and its gc keeps the
-  # largest pack, so objects of unrelated branches stay in .git and the hash
-  # would change whenever anyone pushes any branch. postFetch therefore
-  # rebuilds .git from scratch holding only the objects reachable from the
-  # pinned revision: a fresh repository fetches HEAD from the checkout (a
-  # local fetch transfers reachable objects only) and repacks
-  # single-threaded, as nixpkgs' make_deterministic_repo does. The pack is
-  # stored uncompressed (compression level 0): nixpkgs' git links zlib-ng,
-  # whose deflate output differs between x86_64 and aarch64, so a compressed
-  # pack gave the same pin a different hash on each architecture. The image
-  # below recompresses it. git fetch would also start auto-maintenance in a
-  # detached background process that writes commit-graph files while the
-  # repack and the move run, so maintenance and gc are off for every command
-  # and any commit-graph is removed. The config is written by hand so no host
-  # probe ends up in it, and logs and FETCH_HEAD go because they carry
-  # timestamps.
-  repoHistory = fetchgit {
-    name = "nvim-web-demo-repo-history";
-    url = "https://github.com/samjwillis97/nix-config.git";
-    inherit (repoPin) rev hash;
-    leaveDotGit = true;
-    deepClone = true;
-    postFetch = ''
-      export GIT_CONFIG_COUNT=3
-      export GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false
-      export GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
-      export GIT_CONFIG_KEY_2=fetch.writeCommitGraph GIT_CONFIG_VALUE_2=false
+  # Where the history is fetched from.
+  repoUrl = "https://github.com/samjwillis97/nix-config.git";
 
-      rebuilt="$(mktemp -d)"
-      git init --quiet --template= --initial-branch=${repoBranch} "$rebuilt"
-      git -C "$rebuilt" fetch --quiet --no-tags --update-head-ok \
-        "$out" HEAD:refs/heads/${repoBranch}
-      git -C "$rebuilt" -c pack.threads=1 -c pack.compression=0 \
-        -c core.compression=0 repack -a -d -f -q
-      rm -rf "$rebuilt/.git/logs" "$rebuilt/.git/FETCH_HEAD" \
-        "$rebuilt/.git/objects/info/commit-graph" \
-        "$rebuilt/.git/objects/info/commit-graphs"
-      printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n' \
-        > "$rebuilt/.git/config"
-      rm -rf "$out/.git"
-      mv "$rebuilt/.git" "$out/.git"
-    '';
+  # git settings for every command in the fetch. git fetch otherwise starts
+  # auto-maintenance in a detached background process, which can write
+  # commit-graph files into the output after the build step has finished
+  # with it -- the same pin then hashed differently on different runners.
+  gitQuietConfig = {
+    GIT_CONFIG_NOSYSTEM = "1";
+    GIT_CONFIG_COUNT = "3";
+    GIT_CONFIG_KEY_0 = "maintenance.auto";
+    GIT_CONFIG_VALUE_0 = "false";
+    GIT_CONFIG_KEY_1 = "gc.auto";
+    GIT_CONFIG_VALUE_1 = "0";
+    GIT_CONFIG_KEY_2 = "fetch.writeCommitGraph";
+    GIT_CONFIG_VALUE_2 = "false";
   };
+
+  # The full-history checkout at the pinned revision, as a fixed-output
+  # derivation. The name avoids a "-source" suffix so the cachix push filter
+  # in CI does not skip it.
+  #
+  # Not fetchgit: its deepClone fetches every remote branch and its gc keeps
+  # the largest pack, so objects of unrelated branches stayed in .git and the
+  # hash changed whenever anyone pushed any branch. This fetches only the
+  # pinned commit's history (GitHub serves any reachable commit by id),
+  # repacks it single-threaded and uncompressed (a level-0 pack does not
+  # depend on the zlib build; the image below recompresses it), and writes
+  # the config by hand so no host probe ends up in it. Logs, FETCH_HEAD,
+  # ORIG_HEAD and the index go because they carry timestamps or stat data.
+  repoHistory =
+    runCommand "nvim-web-demo-repo-history"
+      (
+        gitQuietConfig
+        // {
+          nativeBuildInputs = [
+            git
+            cacert
+          ];
+          SSL_CERT_FILE = "${cacert}/etc/ssl/certs/ca-bundle.crt";
+          impureEnvVars = lib.fetchers.proxyImpureEnvVars;
+          outputHashMode = "recursive";
+          outputHashAlgo = "sha256";
+          outputHash = repoPin.hash;
+        }
+      )
+      ''
+        set -euo pipefail
+        export HOME="$TMPDIR"
+
+        git init --quiet --template= --initial-branch=${repoBranch} "$out"
+        git -C "$out" fetch --quiet --no-tags ${repoUrl} ${repoPin.rev}
+        git -C "$out" update-ref refs/heads/${repoBranch} ${repoPin.rev}
+        git -C "$out" reset --quiet --hard ${repoBranch}
+        git -C "$out" -c pack.threads=1 -c pack.compression=0 \
+          -c core.compression=0 repack -a -d -f -n -q
+
+        rm -rf "$out/.git/logs" "$out/.git/FETCH_HEAD" "$out/.git/ORIG_HEAD" \
+          "$out/.git/index" "$out/.git/objects/info/commit-graph" \
+          "$out/.git/objects/info/commit-graphs"
+        printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n' \
+          > "$out/.git/config"
+      '';
 in
 runCommand "nvim-web-demo-repo-image"
   {

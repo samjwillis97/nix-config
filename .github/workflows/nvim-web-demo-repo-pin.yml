@@ -2,7 +2,7 @@ name: Neovim web demo repository pin
 
 # Bumps the revision pinned in packages/neovim/web-demo/nix/repo-pin.json,
 # which is the git history the deployed demo ships (nix/repo.nix). The pin
-# is a fixed-output fetchgit, so its hash changes with every revision and
+# is a fixed-output git fetch, so its hash changes with every revision and
 # cannot be computed at evaluation time; this job does it on a schedule,
 # in the open, as one commit touching only the pin file, pushed to main.
 # A push made with the workflow's GITHUB_TOKEN starts no other workflow
@@ -81,7 +81,7 @@ jobs:
           fi
           echo "bumping pin $current_rev -> $target_rev"
 
-          # Learn the fetchgit hash for the new revision the standard way:
+          # Learn the fetch hash for the new revision the standard way:
           # build the pinned source with a fake hash and read the correct
           # one out of the mismatch message.
           fake_hash="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="

@@ -136,7 +136,7 @@ The demo's repository history is pinned in
 `packages/neovim/web-demo/nix/repo-pin.json` and bumped weekly by the
 `nvim-web-demo-repo-pin` workflow; dispatch that workflow manually for an
 immediate bump instead of editing the pin by hand (its `hash` is a
-fetchgit hash that only a build can produce).
+fixed-output fetch hash that only a build can produce).
 
 ## Updating inputs
 
