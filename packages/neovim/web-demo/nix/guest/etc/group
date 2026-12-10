@@ -1,0 +1,5 @@
+# Group database for the two accounts in /etc/passwd. tty is what a getty
+# would want; nothing else in the image uses groups.
+root:x:0:
+user:x:1000:
+tty:x:5:

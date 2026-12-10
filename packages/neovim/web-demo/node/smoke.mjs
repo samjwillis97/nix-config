@@ -1,5 +1,8 @@
 // Smoke test: boot the custom image, dump the console, check the repo disk.
+// Boots with the shell escape hatch (kwdemo.shell=1), because every check here
+// wants a shell; session.mjs covers the real session (nvim as uid 1000).
 import { createKernel, checkSupport } from "unkernel/node";
+import { DISTRO, disks, shellCmdline } from "./kernel-args.mjs";
 
 const t0 = performance.now();
 const el = () => (performance.now() - t0).toFixed(0);
@@ -10,10 +13,12 @@ console.log("support", JSON.stringify(support));
 let out = "";
 let firstPromptAt = null;
 const vm = await createKernel({
-  distro: "img/nvim.erofs",
-  disks: [{ kind: "file", path: "img/repo.erofs", readOnly: true }],
+  distro: DISTRO,
+  disks: disks(),
   memoryMiB: 2048,
   consoleSize: { cols: 120, rows: 40 },
+  // A root shell instead of nvim, so the checks below can run.
+  cmdline: await shellCmdline(),
   onProgress: (p) => console.log(`[${el()}ms] progress ${p.stage}`),
   onOutput: (b) => {
     const s = new TextDecoder().decode(b);

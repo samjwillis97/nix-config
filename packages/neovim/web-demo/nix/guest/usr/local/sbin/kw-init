@@ -1,0 +1,41 @@
+#!/bin/busybox sh
+# PID 1 of the demo image. unkernel's base initramfs mounted /dev /proc /sys
+# /run /tmp and pivot_root'ed into the root overlay before exec'ing this file;
+# this script mounts the repository disk and hands PID 1 to busybox init
+# (/etc/inittab), which runs the console session.
+export PATH=/bin:/usr/bin
+export TERM=xterm-256color
+export TERMINFO_DIRS=/usr/share/terminfo
+
+# The visitor account (see /etc/passwd) and its home.
+USER_ID=1000
+USER_GID=1000
+USER_HOME=/home/user
+REPO_MOUNT=$USER_HOME/nix-config
+
+# Writable copy of the repository: the erofs lower (/dev/wdb, first of the
+# disks the host attaches after the root image) plus a tmpfs upper, mounted as
+# an overlay and bind-mounted at ~/nix-config. The upper cannot live on / (an
+# overlay on an overlay is EINVAL), hence the tmpfs.
+mkdir -p /mnt/repo /mnt/up /mnt/merged
+if [ -b /dev/wdb ]; then
+  mount -t erofs -o ro /dev/wdb /mnt/repo &&
+  mount -t tmpfs -o mode=0755 tmpfs /mnt/up &&
+  mkdir -p /mnt/up/upper /mnt/up/work &&
+  mount -t overlay overlay -o lowerdir=/mnt/repo,upperdir=/mnt/up/upper,workdir=/mnt/up/work /mnt/merged &&
+  mount --bind /mnt/merged "$REPO_MOUNT"
+else
+  echo "kw-init: no /dev/wdb (repo disk); $REPO_MOUNT stays empty"
+fi
+
+# The visitor owns its home and its XDG directories, so nvim can write state
+# and the visitor can create files; the repository's own files keep the
+# ownership the image gave them (a recursive chown would copy the whole
+# checkout up into the tmpfs).
+chown "$USER_ID:$USER_GID" "$USER_HOME" "$REPO_MOUNT"
+for dir in .config .local .local/share .local/state .cache; do
+  mkdir -p "$USER_HOME/$dir"
+  chown "$USER_ID:$USER_GID" "$USER_HOME/$dir"
+done
+
+exec /bin/busybox init

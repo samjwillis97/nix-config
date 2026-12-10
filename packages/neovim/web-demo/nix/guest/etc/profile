@@ -1,0 +1,18 @@
+# Login environment of the root shell (the kwdemo.shell=1 escape hatch) and of
+# the base layer's own scripts that source /etc/profile.
+export HOME=${HOME:-/home/user}
+export TERM=xterm-256color
+export TERMINFO_DIRS=/usr/share/terminfo
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share
+export XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/bin:/nix/var/nix/profiles/default/bin
+export PAGER=cat
+# nvim 0.12 warns E1568 when the console does not answer its background-colour
+# query; see the longer note in /usr/local/bin/kw-session. The same setting
+# keeps a shell started here from warning when it runs nvim by hand.
+export NVIM_NOTTYFAST=1
+# A prompt the boot-time harnesses wait for; it is also what tells them the
+# escape hatch is up rather than nvim.
+export PS1='kwdemo:\w\$ '
+# The root shell is not the visitor's shell: go where the repository is.
+cd /home/user/nix-config 2>/dev/null || cd "$HOME"
