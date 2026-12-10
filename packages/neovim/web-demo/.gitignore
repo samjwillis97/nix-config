@@ -1,4 +1,5 @@
 img/
+logs/
 node_modules/
 results.json
 page/img

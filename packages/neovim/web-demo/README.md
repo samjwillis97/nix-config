@@ -108,13 +108,39 @@ In Chrome/Edge, after **Enter demo** (fullscreen + keyboard lock):
 In Firefox/Safari: a banner warns that browser shortcuts are not captured,
 and closing the tab while the VM runs asks for confirmation.
 
+## CI
+
+`.github/workflows/nvim-web-demo.yml` builds the real demo image in GitHub
+Actions and boots it there. It runs on `ubuntu-24.04-arm`, the one runner that
+can build the aarch64 `neovim-demo` closure natively (a 4-core standard runner,
+free because this repository is public).
+
+- Triggers: pushes to `main` and `nvim-web-demo` touching
+  `packages/neovim/**`, `flake.nix`, `flake.lock` or the workflow itself, plus
+  `workflow_dispatch`.
+- Job `image`: checks out with `fetch-depth: 0` (the repo image packs the whole
+  history), builds `.#nvim-web-demo-rootfs`, runs `scripts/build-repo.sh`, then
+  runs `node/smoke.mjs`, `node/session.mjs` and `node/measure.mjs`.
+- The measurement tables are written to the run summary, and both images,
+  `results.json` and the harness logs are uploaded as the `nvim-web-demo`
+  artifact for 7 days.
+- Built paths are pushed to the `samjwillis97` cachix cache, so a later run and
+  the teeny deployment substitute the nixvim wrappers and the image instead of
+  rebuilding them.
+- Job `site` builds `.#nvim-web-demo-site` on `ubuntu-latest`. It is not a
+  gate: it only proves the static output still evaluates on x86_64, and its
+  failure must not hide the measurements.
+
+CI boots the guest and measures it; the browser page and the keyboard lock are
+still checked by hand (section 4).
+
 ## Known gaps
 
-- **Stock nvim, not this config.** The image carries `neovim-unwrapped`; the
-  nixvim-wrapped `neovim-demo` needs 34 small aarch64 derivations built,
-  which this x86_64 host cannot do. Next step: build
-  `.#packages.aarch64-linux.neovim-demo` on an `ubuntu-24.04-arm` CI runner
-  and put it in the image.
+- **Stock nvim locally, this config in CI.** `build-image.sh` carries
+  `neovim-unwrapped`; the nixvim-wrapped `neovim-demo` needs 34 small aarch64
+  derivations built, which an x86_64 host cannot do. The CI job above builds
+  `.#nvim-web-demo-rootfs` on an `ubuntu-24.04-arm` runner, so the measured
+  image there is the real config.
 - **The console shell is root**, and nvim is started by hand; the finished
   demo should launch nvim directly as `user`.
 - **nixd is diagnostics-only.** Hover/completion need an evaluation target
