@@ -515,9 +515,10 @@ Two inputs differ from the run planner's purely local site directory:
 - The repository history is pinned in
   `packages/neovim/web-demo/nix/repo-pin.json` and fetched as a
   fixed-output derivation (`nix/repo.nix`), because a flake source has no
-  `.git`. The `nvim-web-demo-repo-pin` workflow bumps the pin weekly; the
-  resulting commit is what re-triggers this apply path with a refreshed
-  history. Until a bump lands, the deployed history is the pinned
+  `.git`. The `nvim-web-demo-repo-pin` workflow bumps the pin weekly,
+  pushes the commit to main and dispatches `tofu-apply` (a push made with
+  `GITHUB_TOKEN` starts no workflow by itself), so the apply carries the
+  refreshed history. Until a bump lands, the deployed history is the pinned
   revision, unchanged.
 
 The first deployment follows the run planner's: confirm no DNS record

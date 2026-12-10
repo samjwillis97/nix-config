@@ -30,8 +30,8 @@ on:
     # cloudflareHosts, and the configuration hashes the built run planner
     # and Neovim web demo assets. A merge that misses all of these changes
     # nothing infrastructure related, so it does not apply. The demo pin
-    # bump commit touches only packages/neovim/**, which is exactly how a
-    # refreshed demo history reaches this workflow.
+    # bump is pushed with GITHUB_TOKEN, which triggers no push run; the pin
+    # workflow dispatches this workflow instead.
     paths:
       - terranix/**
       - packages/neovim/**

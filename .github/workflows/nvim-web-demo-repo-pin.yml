@@ -4,10 +4,11 @@ name: Neovim web demo repository pin
 # which is the git history the deployed demo ships (nix/repo.nix). The pin
 # is a fixed-output fetchgit, so its hash changes with every revision and
 # cannot be computed at evaluation time; this job does it on a schedule,
-# in the open, as one commit touching only the pin file. That commit is a
-# normal push to main, so it flows through the usual gates: the image job
-# rebuilds (and re-measures) on it, and tofu-apply deploys the refreshed
-# site. The bump commit itself is never inside the pinned history: the
+# in the open, as one commit touching only the pin file, pushed to main.
+# A push made with the workflow's GITHUB_TOKEN starts no other workflow
+# (GitHub suppresses token-triggered push events), so the job then
+# dispatches the image workflow and tofu-apply explicitly; workflow_dispatch
+# is the one event that token may trigger. The bump commit itself is never inside the pinned history: the
 # target revision walks back past previous bump commits, so the visitor's
 # `git log` ends at the last real main commit before the bump.
 on:
@@ -36,6 +37,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write # required to push the pin commit to main
+      actions: write # required to dispatch the image and apply workflows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,3 +130,14 @@ jobs:
         run: |
           set -euo pipefail
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+      # The token-authored push above starts no workflow on its own, so run
+      # the image measurement and the Cloudflare apply against the new main
+      # explicitly. The apply still waits on the cloudflare-apply reviewer.
+      - name: Dispatch the image and apply workflows
+        if: steps.bump.outputs.bumped == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh workflow run nvim-web-demo.yml --repo "$GITHUB_REPOSITORY" --ref main
+          gh workflow run tofu-apply.yml --repo "$GITHUB_REPOSITORY" --ref main

@@ -899,8 +899,9 @@ carries no `.git`, so `packages/neovim/web-demo/nix/repo.nix` fetches the
 full history at the revision in `nix/repo-pin.json` as a fixed-output
 derivation, which keeps the Terranix configuration reproducible on any
 host. The `nvim-web-demo-repo-pin` workflow bumps that pin weekly (or on
-manual dispatch) in a single commit touching only the pin file, and that
-push is what triggers the next `tofu-apply` run with a refreshed history.
+manual dispatch) in a single commit touching only the pin file, pushes it
+to main and then dispatches `tofu-apply` (a `GITHUB_TOKEN` push starts no
+workflow by itself), so the next apply carries the refreshed history.
 The deployed demo's `git log` therefore lags `main` by at most a week and
 never includes a bump commit. The root image needs no pin: it is a normal
 derivation of the current flake, and the tofu plan/apply jobs run on the
