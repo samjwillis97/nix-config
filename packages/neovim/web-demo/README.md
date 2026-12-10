@@ -60,34 +60,21 @@ output keeps no references to that closure (`unsafeDiscardReferences`), and two
 builds from the same inputs are byte-identical (fixed UUID and timestamp,
 sorted copy order).
 
-`flake.nix` does not expose it yet. Until it does, build the stock variant from
-this directory (any host; `x86_64-linux` is this one's system):
+The flake exposes two variants (Linux systems only):
 
 ```sh
-ROOT=$(git rev-parse --show-toplevel)
-HERE=$PWD
-nix build --impure --no-link --print-out-paths --expr "
-let
-  f = builtins.getFlake \"git+file://$ROOT\";
-  pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
-  guestPkgs = import f.inputs.unstable { system = \"aarch64-linux\"; };
-in pkgs.callPackage $HERE/nix/rootfs.nix {
-  inherit guestPkgs;
-  nvim = guestPkgs.neovim-unwrapped;
-  additionalGuestPackages = [
-    guestPkgs.nixd
-    guestPkgs.vimPlugins.nvim-treesitter.builtGrammars.nix
-  ];
-}"                                          # -> /nix/store/…-nvim-web-demo-rootfs
+nix build .#nvim-web-demo-rootfs-stock   # stock neovim-unwrapped + nixd; substitutes, builds anywhere
+nix build .#nvim-web-demo-rootfs         # the demo profile (profiles/demo.nix); needs the aarch64
+                                         # neovim-demo closure: built by CI, or by an aarch64 host
 ```
 
-`$out/nvim.erofs` (167 MB) and `$out/nvim.erofs.sha256` are what the page and
-the harnesses want; copy them into `img/` to use the defaults below. For the
-nixvim profile, pass `nvim = self.lib.mkNeovim { pkgs = guestPkgs; modules =
-[ ./packages/neovim/profiles/demo.nix ]; }` instead (see "Known gaps": it needs
-aarch64 builds).
+`result/nvim.erofs` (167 MB for the stock variant) and `result/nvim.erofs.sha256`
+are what the page and the harnesses want; point `DISTRO=` at it or copy both
+into `img/`. On x86_64, `.#nvim-web-demo-rootfs` only builds once the arm CI job
+has pushed the aarch64 `neovim-demo` closure to the `samjwillis97` cache
+(`nix build --dry-run --max-jobs 0` shows whether anything aarch64 is missing).
 
-Then the other two artifacts:
+Then the repository image:
 
 ```sh
 ./scripts/build-repo.sh    # img/repo.erofs, ~14 MiB, clones the current checkout
@@ -142,34 +129,30 @@ hint ~0.07-0.12 s, `nvim --headless +qa` ~0.22 s, `nvim --headless -u NONE +qa`
 arguments, so the same file builds a complete site or a page-only one:
 
 ```sh
-cd packages/neovim/web-demo
+# The flake output: the real root image, no repository image (a flake source
+# has no git history). Same x86_64 caveat as .#nvim-web-demo-rootfs.
+nix build .#nvim-web-demo-site
 
-# Page only: no images, the launch screen starts unkernel's base shell.
-nix build --impure --expr '
-  let
-    f = builtins.getFlake "git+file://'"$(git rev-parse --show-toplevel)"'";
-    pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
-  in
-  pkgs.callPackage ./nix/site.nix { }'
-
-# With the images that the scripts above built.
+# Local testing: the stock root image plus the repository image built above.
 nix build --impure --print-out-paths --expr '
   let
     f = builtins.getFlake "git+file://'"$(git rev-parse --show-toplevel)"'";
-    pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
-    asFile = src: pkgs.runCommand "image-file" { } "cp ${src} $out";
+    p = f.packages.x86_64-linux;
   in
-  pkgs.callPackage ./nix/site.nix {
-    rootfs = asFile ./img/nvim.erofs;
-    repoImage = asFile ./img/repo.erofs;
+  p.nvim-web-demo-site.override {
+    rootfs = "${p.nvim-web-demo-rootfs-stock}/nvim.erofs";
+    repoImage = builtins.path { path = '"$PWD"'/img/repo.erofs; name = "repo.erofs"; };
   }'
 ```
+
+`rootfs` and `repoImage` both default to null; a site with neither boots
+unkernel's base shell.
 
 The images land in the output as `img/nvim-<sha256 prefix>.erofs` and
 `img/repo-<sha256 prefix>.erofs`, and `site.json` names them. Nothing else in
 the site changes when an image is rebuilt, so a host can serve `site.json` with
-`no-cache`, everything under `img/`, `vendor/` and `fonts/` as `immutable`, and
-`index.html` revalidated.
+`no-cache`, everything under `img/` and `vendor/<pinned versions>/` as
+`immutable`, and `index.html` and the font revalidated.
 
 The derivation vendors the npm packages as tarballs
 (`npm view <pkg>@<version> dist.integrity` gives the hashes) and installs only
@@ -197,14 +180,14 @@ hands over to the guest. The top bar keeps a **Keys** button (the cheatsheet:
 
 URL parameters, all optional and mainly for testing:
 
-| Parameter | Effect |
-|---|---|
-| `?distro=<url>` | boot this image instead of the one in `site.json` |
-| `?repo=<url>` | attach this repository image instead of the one in `site.json` |
-| `?shell=1` | append `kwdemo.shell=1` to the kernel command line (the guest's escape hatch to a plain shell) |
-| `?mem=<MiB>` | guest memory, default 2048 |
-| `?worker=0` | run the kernel on the page thread instead of a Worker |
-| `?autoboot=1` | skip the launch click (tests; no full screen or key lock) |
+| Parameter       | Effect                                                                                         |
+| --------------- | ---------------------------------------------------------------------------------------------- |
+| `?distro=<url>` | boot this image instead of the one in `site.json`                                              |
+| `?repo=<url>`   | attach this repository image instead of the one in `site.json`                                 |
+| `?shell=1`      | append `kwdemo.shell=1` to the kernel command line (the guest's escape hatch to a plain shell) |
+| `?mem=<MiB>`    | guest memory, default 2048                                                                     |
+| `?worker=0`     | run the kernel on the page thread instead of a Worker                                          |
+| `?autoboot=1`   | skip the launch click (tests; no full screen or key lock)                                      |
 
 `?shell=1` works by reading the command line out of the bundled kernel and
 appending to it: `CreateKernelOptions.cmdline` in unkernel 0.3.0 replaces the
@@ -217,7 +200,7 @@ console=hvc0 rdinit=/init kwdemo.shell=1`.
 - **`E1568` is gone.** Neovim 0.12 probes the terminal with `OSC 11 ; ?` and
   `CSI 5n` before its configuration loads. xterm.js answers the DSR itself
   (`CSI 0n`), which is what the warning waits for: a browser run of `nvim
-  --clean` emits no `E1568`, and suppressing that reply makes it appear. The
+--clean` emits no `E1568`, and suppressing that reply makes it appear. The
   page also answers the OSC 11 query with its background colour (registered
   with `term.parser.registerOscHandler`), so Neovim classifies the terminal as
   dark instead of keeping its default.
@@ -347,12 +330,12 @@ Two steps have to happen before the first request works:
 
 Serving policy for the route:
 
-| path | `Cache-Control` | why |
-| --- | --- | --- |
-| `/` and other unhashed entry points | `no-cache` | stable name across deploys; revalidate with the ETag |
-| `/img/` | `public, max-age=31536000, immutable` | file names carry a content hash |
-| `/vendor/` | `public, max-age=31536000, immutable` | the path carries the pinned npm versions |
-| `/fonts/` | `no-cache` (the `/` policy) | stable file name; revalidated with the ETag |
+| path                                | `Cache-Control`                       | why                                                  |
+| ----------------------------------- | ------------------------------------- | ---------------------------------------------------- |
+| `/` and other unhashed entry points | `no-cache`                            | stable name across deploys; revalidate with the ETag |
+| `/img/`                             | `public, max-age=31536000, immutable` | file names carry a content hash                      |
+| `/vendor/`                          | `public, max-age=31536000, immutable` | the path carries the pinned npm versions             |
+| `/fonts/`                           | `no-cache` (the `/` policy)           | stable file name; revalidated with the ETag          |
 
 Every response also carries `Cross-Origin-Opener-Policy: same-origin`,
 `Cross-Origin-Embedder-Policy: require-corp` and
@@ -421,4 +404,3 @@ than from measurement. `cloudflared` itself adds no Range handling — it proxie
 `unkernel.wasm` is GPL-2.0. Before the URL is advertised, ship the pinned
 source (the `unkernel` version in `page/package.json`,
 `0.3.0-261208-e33fa0c`) — for example a page linking the upstream commit.
-

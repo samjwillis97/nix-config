@@ -38,18 +38,22 @@ const ONE_HOUR = 60 * 60;
 const ONE_YEAR = 365 * 24 * ONE_HOUR;
 
 /**
- * Directories whose file names change with their content (the site build
- * hashes the images and pins the vendor versions), so they can be cached
- * forever. site.json names those files and is revalidated instead.
+ * Directories whose paths change with their content (the site build
+ * hashes the image names and puts the pinned versions in the vendor path), so
+ * they can be cached forever. site.json names the images and is revalidated;
+ * the font keeps its name across rebuilds, so it falls through to the default.
  */
-const IMMUTABLE_PREFIXES = ["img/", "vendor/", "fonts/"];
+const IMMUTABLE_PREFIXES = ["img/", "vendor/"];
 const REVALIDATE_NAMES = new Set(["site.json"]);
 
 /** The cache policy for a file: revalidate the entry points, freeze assets. */
 function cacheControl(root, filePath) {
   const relative = filePath.slice(root.length + 1);
 
-  if (REVALIDATE_NAMES.has(relative) || extname(relative).toLowerCase() === ".html") {
+  if (
+    REVALIDATE_NAMES.has(relative) ||
+    extname(relative).toLowerCase() === ".html"
+  ) {
     return "no-cache";
   }
 
@@ -160,7 +164,8 @@ async function handle(request, response, config) {
   }
 
   const headers = {
-    "content-type": MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream",
+    "content-type":
+      MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream",
     "accept-ranges": "bytes",
     // HTML and the manifest are revalidated so a rebuilt page is picked up;
     // content-hashed images and pinned vendor files are immutable.
@@ -202,7 +207,9 @@ async function handle(request, response, config) {
     return;
   }
 
-  createReadStream(filePath, { start: range.start, end: range.end }).pipe(response);
+  createReadStream(filePath, { start: range.start, end: range.end }).pipe(
+    response,
+  );
 }
 
 const args = parseArgs(process.argv);
@@ -222,7 +229,9 @@ const server = createServer((request, response) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`serving ${config.root} on http://${host}:${port}/ (coi=${config.coi})`);
+  console.log(
+    `serving ${config.root} on http://${host}:${port}/ (coi=${config.coi})`,
+  );
 });
 
 for (const signal of ["SIGINT", "SIGTERM"]) {

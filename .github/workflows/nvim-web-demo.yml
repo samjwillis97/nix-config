@@ -186,10 +186,12 @@ jobs:
 
   site:
     name: Build the static site (x86_64)
-    # The page is architecture independent, so a cheap x64 job proves the flake
-    # output evaluates on the other supported Linux system. It is not a gate:
-    # a site that still builds on arm but not here should not hide the image
-    # measurements above.
+    # The site embeds the real root image, whose aarch64 nvim closure an x64
+    # runner cannot build. The image job pushes that closure to the cache, so
+    # this job runs after it and only substitutes it; that is also how teeny
+    # (x86_64) would build the site. It is not a gate: a site that fails here
+    # should not hide the image measurements above.
+    needs: image
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -202,5 +204,10 @@ jobs:
           extra_nix_config: |
             extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
             extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      # Read-only: the image job already pushed everything this job needs.
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          skipPush: true
       - name: Build the site
         run: nix build -L .#nvim-web-demo-site
