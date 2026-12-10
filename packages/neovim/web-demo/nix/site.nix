@@ -50,6 +50,13 @@ let
   fontName = "JetBrainsMonoNerdFontMono-Regular";
   fontDir = "${nerd-fonts.jetbrains-mono}/share/fonts/truetype/NerdFonts/JetBrainsMono";
 
+  # The vendored modules live under a directory named after the pinned
+  # versions, so a bump changes every vendored URL and a host can serve
+  # vendor/ with an immutable cache policy. index.html's import map and
+  # stylesheet link are rewritten to it below.
+  vendorKey = "unkernel-${unkernelVersion}_xterm-${xtermVersion}_addon-fit-${addonFitVersion}";
+  vendorDir = "$out/vendor/${vendorKey}";
+
   # Path of an optional image, or the empty string when it was not given.
   imagePath = image: if image == null then "" else "${image}";
 in
@@ -78,25 +85,25 @@ runCommand "nvim-web-demo-site"
     # node.mjs and cli.mjs for the Node entry. Leaving them out keeps the site
     # at ~15 MB instead of ~18 MB, and the wasm is the only large file either
     # way.
-    install -d $out/vendor/unkernel/_chunks
-    install -m644 unpack/unkernel/dist/web.mjs $out/vendor/unkernel/web.mjs
-    install -m644 unpack/unkernel/dist/_chunks/core.mjs $out/vendor/unkernel/_chunks/core.mjs
-    install -m644 unpack/unkernel/dist/unkernel.wasm $out/vendor/unkernel/unkernel.wasm
+    install -d ${vendorDir}/unkernel/_chunks
+    install -m644 unpack/unkernel/dist/web.mjs ${vendorDir}/unkernel/web.mjs
+    install -m644 unpack/unkernel/dist/_chunks/core.mjs ${vendorDir}/unkernel/_chunks/core.mjs
+    install -m644 unpack/unkernel/dist/unkernel.wasm ${vendorDir}/unkernel/unkernel.wasm
 
     # unkernel is GPL-2.0 (the wasm) and MIT (the SDK); its licence files ship
     # with the site because serving the wasm is distribution.
     install -m644 unpack/unkernel/LICENSE unpack/unkernel/LICENSE-MIT \
-      unpack/unkernel/THIRD-PARTY.md $out/vendor/unkernel/
+      unpack/unkernel/THIRD-PARTY.md ${vendorDir}/unkernel/
 
     # xterm.js: the ESM build, its stylesheet and the licence.
-    install -d $out/vendor/xterm
+    install -d ${vendorDir}/xterm
     install -m644 unpack/xterm/lib/xterm.mjs unpack/xterm/css/xterm.css \
-      unpack/xterm/LICENSE $out/vendor/xterm/
+      unpack/xterm/LICENSE ${vendorDir}/xterm/
 
     # The one addon the page loads.
-    install -d $out/vendor/addon-fit
+    install -d ${vendorDir}/addon-fit
     install -m644 unpack/addon-fit/lib/addon-fit.mjs unpack/addon-fit/LICENSE \
-      $out/vendor/addon-fit/
+      ${vendorDir}/addon-fit/
 
     # The font: nixpkgs carries the TTF, browsers want woff2.
     install -d $out/fonts
@@ -107,6 +114,7 @@ runCommand "nvim-web-demo-site"
     # The page. main.js is served as-is; index.html carries the import map that
     # points at the directories above.
     install -m644 ${../page/index.html} $out/index.html
+    substituteInPlace $out/index.html --replace-fail "./vendor/" "./vendor/${vendorKey}/"
     install -m644 ${../page/main.js} $out/main.js
 
     # Optional boot images, copied under a content-hashed name. Returns the
@@ -155,7 +163,7 @@ runCommand "nvim-web-demo-site"
     EOF
 
     # A manifest of what went into the site, useful when debugging a deploy.
-    echo "unkernel ${unkernelVersion}" > $out/vendor/versions.txt
-    echo "xterm ${xtermVersion}" >> $out/vendor/versions.txt
-    echo "addon-fit ${addonFitVersion}" >> $out/vendor/versions.txt
+    echo "unkernel ${unkernelVersion}" > ${vendorDir}/versions.txt
+    echo "xterm ${xtermVersion}" >> ${vendorDir}/versions.txt
+    echo "addon-fit ${addonFitVersion}" >> ${vendorDir}/versions.txt
   ''

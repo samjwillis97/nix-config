@@ -62,6 +62,8 @@ The shared modules define several `my.*` options used by host modules:
   };
   ```
 
+  `headers` adds response headers to every response of the route, and a `root` route can also set `staticLocations` to give a path prefix (for example `/img/`) its own header set and therefore its own caching policy. The module re-emits the route headers in each location because nginx drops inherited `add_header` directives once a nested block declares one.
+
 - `my.deploy-rs.enable` adds the deploy account and deploy output only when a non-empty `my.deploy-rs.authorizedKeys` list is supplied. `my.deploy-rs.githubActions.enable` additionally requires `my.deploy-rs.enable`.
 - `my.cloudflared.enable` is what makes a NixOS host appear in the generated Cloudflare host map; its connector option additionally requires `my.cloudflared.enable` and a token file.
 - `my.amp.enable` installs the pinned Amp CLI only; `my.amp.runner.enable` separately opts a host into the credentialed system runner and requires both runtime credential files. See the [Amp runbook](../docs/amp.md) for the browser workflow and operational gates.
