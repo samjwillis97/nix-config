@@ -26,6 +26,39 @@ const DEFAULT_MEMORY_MIB = 2048;
 /** Where the build writes the image manifest. */
 const SITE_MANIFEST_URL = "site.json";
 
+/**
+ * Service worker that answers unkernel's Range requests for the virtual
+ * `img/<name>.erofs` URLs from the chunk store (see sw.js). Registered before
+ * any boot: a worker created by a controlled page is itself controlled, so
+ * unkernel's worker-mode disk fetches are intercepted too.
+ */
+const SERVICE_WORKER_URL = "sw.js";
+
+/**
+ * Registration scope: this page's directory, which is `/` at the site root.
+ * A scope wider than the script's directory would be refused, so the page
+ * directory is the widest scope that always registers.
+ */
+const SERVICE_WORKER_SCOPE = "./";
+
+/** How long a chunked deployment may take to hand over control. */
+const SW_CONTROL_TIMEOUT_MS = 10000;
+
+/** Shorter control wait on legacy deployments, where the SW is optional. */
+const SW_CONTROL_TIMEOUT_LEGACY_MS = 2000;
+
+/** Message type that asks sw.js for its counters (see `swStats` below). */
+const SW_STATS_MESSAGE_TYPE = "nwd:stats";
+
+/** How long to wait for one stats reply from the service worker. */
+const SW_STATS_TIMEOUT_MS = 2000;
+
+/**
+ * The virtual image URLs of a chunked deployment. Only these names are ever
+ * synthesized by sw.js; any other `img/*.erofs` URL is a real deployed file.
+ */
+const CHUNKED_IMAGE_RE = /(?:^|\/)img\/(?:nvim|repo)\.erofs$/;
+
 /** Kernel command line escape hatch: boot the guest's plain shell instead. */
 const SHELL_CMDLINE = "kwdemo.shell=1";
 
@@ -118,6 +151,14 @@ const state = {
   support: null,
   /** The parsed site.json, or {} when there is none. */
   site: {},
+  /** Service-worker registration state; see ensureServiceWorkerControl(). */
+  sw: {
+    supported: false,
+    chunked: false,
+    controlled: false,
+    registration: null,
+    error: "",
+  },
   banner: "",
   error: "",
   bootStartedAt: 0,
@@ -243,6 +284,173 @@ async function loadSiteManifest() {
     log("site.json unreadable:", err);
     return {};
   }
+}
+
+// ---------------------------------------------------------------------------
+// Service worker (chunk store)
+// ---------------------------------------------------------------------------
+
+/** True when a page-relative or absolute URL is a virtual chunked image. */
+function isChunkedImageUrl(value) {
+  if (!value) {
+    return false;
+  }
+
+  try {
+    return CHUNKED_IMAGE_RE.test(new URL(value, location.href).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when this deployment serves its images as chunks: site.json names the
+ * virtual `img/nvim.erofs` / `img/repo.erofs` URLs, which no server hosts, so
+ * the service worker is the only thing that can answer unkernel's reads.
+ * `rootfs` is the chunked contract key; `distro` is the pre-chunk site.json
+ * key for the same image, and either spelling is honored.
+ */
+function isChunkedSite() {
+  const distroUrl = distroOverride || state.site.rootfs || state.site.distro || "";
+  const repoUrl = repoOverride || state.site.repo || "";
+  return isChunkedImageUrl(distroUrl) || isChunkedImageUrl(repoUrl);
+}
+
+/**
+ * Resolves true once this page is controlled, false when the timeout expires.
+ *
+ * The check runs again after the listener is attached, because clients.claim()
+ * in the worker (or control from a previous visit) may already have happened
+ * by the time registration resolves.
+ */
+function waitForServiceWorkerControl(timeoutMs) {
+  if (navigator.serviceWorker.controller) {
+    return Promise.resolve(true);
+  }
+
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(false);
+    }, timeoutMs);
+
+    const onControllerChange = () => {
+      if (!navigator.serviceWorker.controller) {
+        return;
+      }
+
+      cleanup();
+      resolve(true);
+    };
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+    };
+
+    navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+
+    if (navigator.serviceWorker.controller) {
+      onControllerChange();
+    }
+  });
+}
+
+/**
+ * Registers sw.js and waits until this page is controlled by it.
+ *
+ * On a first visit nothing controls the page until the worker activates and
+ * claims its clients, so boot must wait for `controllerchange` rather than
+ * racing createKernel() against activation. The outcome is recorded in
+ * `state.sw`; a chunked deployment treats failure as fatal (see boot()),
+ * while a legacy deployment serving real .erofs files can boot without it.
+ */
+async function ensureServiceWorkerControl() {
+  state.sw.chunked = isChunkedSite();
+  state.sw.supported = "serviceWorker" in navigator;
+
+  if (!state.sw.supported) {
+    state.sw.controlled = false;
+    state.sw.error = "this browser has no service workers";
+    log("service worker unavailable:", state.sw.error);
+    return false;
+  }
+
+  try {
+    const registration = await navigator.serviceWorker.register(
+      new URL(SERVICE_WORKER_URL, location.href).href,
+      {
+        scope: new URL(SERVICE_WORKER_SCOPE, location.href).href,
+        updateViaCache: "none",
+      },
+    );
+    state.sw.registration = registration;
+
+    await navigator.serviceWorker.ready;
+
+    const timeoutMs = state.sw.chunked
+      ? SW_CONTROL_TIMEOUT_MS
+      : SW_CONTROL_TIMEOUT_LEGACY_MS;
+    state.sw.controlled = await waitForServiceWorkerControl(timeoutMs);
+
+    if (!state.sw.controlled) {
+      state.sw.error = `service worker did not take control within ${timeoutMs} ms`;
+      log("service worker not controlling:", state.sw.error);
+      return false;
+    }
+
+    state.sw.error = "";
+    log("service worker controlling this page");
+    return true;
+  } catch (err) {
+    state.sw.controlled = false;
+    state.sw.error = String(err?.message ?? err);
+    log("service worker registration failed:", err);
+    return false;
+  }
+}
+
+/**
+ * Asks the controlling worker for its counters (chunk fetches, cache hits,
+ * bytes served), for headless tests and the console. Null when unavailable.
+ */
+async function requestServiceWorkerStats() {
+  const controller = navigator.serviceWorker?.controller;
+
+  if (!controller) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    let settled = false;
+
+    const finish = (value) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(value);
+    };
+
+    const timer = setTimeout(() => {
+      finish(null);
+    }, SW_STATS_TIMEOUT_MS);
+
+    channel.port1.onmessage = (event) => {
+      finish(event.data?.counters ?? null);
+    };
+
+    try {
+      controller.postMessage({ type: SW_STATS_MESSAGE_TYPE }, [channel.port2]);
+    } catch (err) {
+      log("service worker stats request failed:", err);
+      finish(null);
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -394,6 +602,25 @@ async function boot() {
 
     setBootProgress("checking browser support", null);
 
+    // A chunked deployment has no real image files to fall back on: without a
+    // controlling service worker the virtual URLs would 404 (or, against a
+    // range-less host, download whole images unkernel then rejects). main()
+    // already registered the worker; this re-check covers a boot() call that
+    // races page startup, and fails with the worker's own error noted.
+    if (isChunkedSite() && !navigator.serviceWorker?.controller) {
+      setBootProgress("waiting for the service worker", null);
+
+      if (!(await ensureServiceWorkerControl())) {
+        state.phase = FAILED;
+        setError(
+          "This deployment serves its disk images as chunks and needs a service worker to answer the guest's reads, but it is not running:\n" +
+            `${state.sw.error || "unknown reason"}\n` +
+            "Try reloading the page in a current Chrome or Edge over HTTPS (or localhost).",
+        );
+        return;
+      }
+    }
+
     const options = {
       memoryMiB,
       consoleSize: { cols: state.term.cols, rows: state.term.rows },
@@ -408,9 +635,13 @@ async function boot() {
       },
     };
 
-    // A distro image replaces the built-in base shell. The image URL is served
-    // with Range support; unkernel needs 206 responses for disks.
-    const distroUrl = distroOverride || state.site.distro || "";
+    // A distro image replaces the built-in base shell. unkernel needs 206
+    // responses for disks: a legacy deployment serves the real file with
+    // Range support, a chunked deployment serves the virtual img/nvim.erofs
+    // URL that sw.js answers. `rootfs` is the chunked site.json key for this
+    // image; `distro` is the pre-chunk key and still honored.
+    const distroUrl =
+      distroOverride || state.site.rootfs || state.site.distro || "";
     if (distroUrl) {
       options.distro = new URL(distroUrl, location.href).href;
     }
@@ -459,6 +690,7 @@ async function boot() {
       stats ? `compile ${Math.round(stats.compileMs)} ms` : "",
       vm.transport ? `transport=${vm.transport}` : "",
       `coi=${String(crossOriginIsolated)}`,
+      `sw=${navigator.serviceWorker?.controller ? "on" : "off"}`,
     ]);
 
     // The VM is up: reveal it. The guest's own init paints from here on.
@@ -642,6 +874,11 @@ function setHelpOpen(open) {
 async function main() {
   state.site = await loadSiteManifest();
 
+  // Register the chunk-store worker before anything can boot. On a first
+  // visit this costs one activation; on later visits the page is controlled
+  // immediately. A legacy (non-chunked) deployment boots without it.
+  const swControlled = await ensureServiceWorkerControl();
+
   const font = await waitForFont(FONT_FAMILY);
   log("font", font);
 
@@ -658,11 +895,27 @@ async function main() {
     return;
   }
 
+  // A chunked deployment cannot boot without its service worker: the image
+  // URLs in site.json are virtual, and no server response can satisfy
+  // unkernel's reads. Fail here with the reason instead of at createKernel.
+  if (state.sw.chunked && !swControlled) {
+    dom.support.textContent = `service worker unavailable: ${state.sw.error}`;
+    dom.support.classList.add("bad");
+    dom.launch.disabled = true;
+    setError(
+      "This deployment serves its disk images as chunks and needs a service worker to answer the guest's reads, but it is not running:\n" +
+        `${state.sw.error || "unknown reason"}\n` +
+        "Try reloading the page in a current Chrome or Edge over HTTPS (or localhost).",
+    );
+    return;
+  }
+
   dom.support.classList.add("ok");
   dom.support.textContent = [
     "JSPI ok",
     `keyboard.lock ${hasKeyboardLock() ? "available" : "unavailable"}`,
     `crossOriginIsolated ${String(crossOriginIsolated)}`,
+    `service worker ${swControlled ? "controlling" : "off"}`,
     `font ${font.loaded ? "loaded" : `fallback (${font.reason})`}`,
   ].join(" · ");
 
@@ -676,6 +929,7 @@ async function main() {
     `xterm ${term.cols}×${term.rows}`,
     `worker=${useWorker ? "yes" : "no"}`,
     `coi=${String(crossOriginIsolated)}`,
+    `sw=${swControlled ? "on" : "off"}`,
   ]);
 
   dom.launch.addEventListener("click", enterDemo);
@@ -697,6 +951,9 @@ window.demo = {
   state,
   boot,
   enterDemo,
+  ensureServiceWorkerControl,
+  /** Counters from sw.js (chunk fetches, cache hits, bytes), or null. */
+  swStats: requestServiceWorkerStats,
   setBanner,
   setHelpOpen,
   get term() {
