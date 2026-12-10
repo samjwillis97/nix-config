@@ -11,6 +11,7 @@
 {
   erofs-utils,
   fetchgit,
+  git,
   runCommand,
 }:
 let
@@ -36,19 +37,48 @@ let
 
   repoImageLabel = "kwrepo";
 
+  # The branch the visitor finds checked out. fetchgit's own branch is
+  # called "fetchgit", which means nothing inside the demo.
+  repoBranch = "main";
+
   # The full-history checkout at the pinned revision. The name avoids a
   # "-source" suffix so the cachix push filter in CI does not skip it.
+  #
+  # fetchgit's deepClone fetches every remote branch, and its gc keeps the
+  # largest pack, so objects of unrelated branches stay in .git and the hash
+  # would change whenever anyone pushes any branch. postFetch therefore
+  # rebuilds .git from scratch holding only the objects reachable from the
+  # pinned revision: a fresh repository fetches HEAD from the checkout (a
+  # local fetch transfers reachable objects only) and repacks
+  # single-threaded, as nixpkgs' make_deterministic_repo does. The
+  # config is written by hand so no host probe ends up in it, and logs and
+  # FETCH_HEAD go because they carry timestamps.
   repoHistory = fetchgit {
     name = "nvim-web-demo-repo-history";
     url = "https://github.com/samjwillis97/nix-config.git";
     inherit (repoPin) rev hash;
     leaveDotGit = true;
     deepClone = true;
+    postFetch = ''
+      rebuilt="$(mktemp -d)"
+      git init --quiet --template= --initial-branch=${repoBranch} "$rebuilt"
+      git -C "$rebuilt" fetch --quiet --no-tags --update-head-ok \
+        "$out" HEAD:refs/heads/${repoBranch}
+      git -C "$rebuilt" -c pack.threads=1 repack -a -d -f -q
+      rm -rf "$rebuilt/.git/logs" "$rebuilt/.git/FETCH_HEAD"
+      printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n' \
+        > "$rebuilt/.git/config"
+      rm -rf "$out/.git"
+      mv "$rebuilt/.git" "$out/.git"
+    '';
   };
 in
 runCommand "nvim-web-demo-repo-image"
   {
-    nativeBuildInputs = [ erofs-utils ];
+    nativeBuildInputs = [
+      erofs-utils
+      git
+    ];
 
     # The fetched history this image was built from, for callers that want
     # to reuse it (the pin workflow builds it to learn a new pin's hash).
@@ -68,6 +98,12 @@ runCommand "nvim-web-demo-repo-image"
     mkdir -p "$staging"
     cp -a ${repoHistory}/. "$staging"/
     chmod -R u+w "$staging"
+
+    # The fetch keeps no index, so git in the guest would report every file
+    # as deleted and untracked. read-tree (without -u) writes an index whose
+    # entries carry zeroed stat data: deterministic, and the guest's first
+    # `git status` re-hashes the files once and finds them clean.
+    git -C "$staging" read-tree HEAD
     find "$staging" -exec touch -h -d @${toString repoEpoch} {} +
 
     # The image: kwrepo, lz4hc like scripts/build-repo.sh, every file owned
