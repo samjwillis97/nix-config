@@ -50,9 +50,16 @@ let
   # rebuilds .git from scratch holding only the objects reachable from the
   # pinned revision: a fresh repository fetches HEAD from the checkout (a
   # local fetch transfers reachable objects only) and repacks
-  # single-threaded, as nixpkgs' make_deterministic_repo does. The
-  # config is written by hand so no host probe ends up in it, and logs and
-  # FETCH_HEAD go because they carry timestamps.
+  # single-threaded, as nixpkgs' make_deterministic_repo does. The pack is
+  # stored uncompressed (compression level 0): nixpkgs' git links zlib-ng,
+  # whose deflate output differs between x86_64 and aarch64, so a compressed
+  # pack gave the same pin a different hash on each architecture. The image
+  # below recompresses it. git fetch would also start auto-maintenance in a
+  # detached background process that writes commit-graph files while the
+  # repack and the move run, so maintenance and gc are off for every command
+  # and any commit-graph is removed. The config is written by hand so no host
+  # probe ends up in it, and logs and FETCH_HEAD go because they carry
+  # timestamps.
   repoHistory = fetchgit {
     name = "nvim-web-demo-repo-history";
     url = "https://github.com/samjwillis97/nix-config.git";
@@ -60,12 +67,20 @@ let
     leaveDotGit = true;
     deepClone = true;
     postFetch = ''
+      export GIT_CONFIG_COUNT=3
+      export GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false
+      export GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
+      export GIT_CONFIG_KEY_2=fetch.writeCommitGraph GIT_CONFIG_VALUE_2=false
+
       rebuilt="$(mktemp -d)"
       git init --quiet --template= --initial-branch=${repoBranch} "$rebuilt"
       git -C "$rebuilt" fetch --quiet --no-tags --update-head-ok \
         "$out" HEAD:refs/heads/${repoBranch}
-      git -C "$rebuilt" -c pack.threads=1 repack -a -d -f -q
-      rm -rf "$rebuilt/.git/logs" "$rebuilt/.git/FETCH_HEAD"
+      git -C "$rebuilt" -c pack.threads=1 -c pack.compression=0 \
+        -c core.compression=0 repack -a -d -f -q
+      rm -rf "$rebuilt/.git/logs" "$rebuilt/.git/FETCH_HEAD" \
+        "$rebuilt/.git/objects/info/commit-graph" \
+        "$rebuilt/.git/objects/info/commit-graphs"
       printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n' \
         > "$rebuilt/.git/config"
       rm -rf "$out/.git"
@@ -104,6 +119,12 @@ runCommand "nvim-web-demo-repo-image"
     # entries carry zeroed stat data: deterministic, and the guest's first
     # `git status` re-hashes the files once and finds them clean.
     git -C "$staging" read-tree HEAD
+
+    # Recompress the pack the fetch stored uncompressed (see repoHistory).
+    # zlib-ng's output depends on the build architecture, so the image is
+    # reproducible per architecture, which is what the input-addressed
+    # store path promises.
+    git -C "$staging" -c pack.threads=1 repack -a -d -f -q
     find "$staging" -exec touch -h -d @${toString repoEpoch} {} +
 
     # The image: kwrepo, lz4hc like scripts/build-repo.sh, every file owned
