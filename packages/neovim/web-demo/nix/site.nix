@@ -1,24 +1,41 @@
 # The static site for the browser Neovim demo.
 #
 # Every file the page loads lives in $out: the page itself, the pinned npm
-# packages (unpacked from their registry tarballs, so nothing runs npm at build
-# time), the Nerd Font as woff2, and the boot images under content-hashed names
-# so a static host can serve them with an immutable cache policy. There is no
-# bundler either: the page is an ES module whose bare imports resolve through
-# the import map in index.html, and each vendored directory holds exactly the
-# files that map can reach, plus the package's licence.
+# packages (unpacked from their registry tarballs, so nothing runs npm at
+# build time), the Nerd Font as woff2, and the boot images as a content-
+# addressed chunk store (see nix/chunk-image.nix): chunks/<sha256> files plus
+# an img/<name>.chunks.json manifest per image. There is no .erofs file in
+# the output. Cloudflare Workers static assets answer Range requests with
+# 200 + the full body, which unkernel's HttpBase rejects, so the page hands
+# unkernel the virtual URLs img/nvim.erofs and img/repo.erofs and the service
+# worker (page/sw.js, when present) synthesizes the 206 responses from the
+# chunk files. site.json names those virtual URLs; _headers (which Workers
+# static assets applies to asset responses) freezes the chunk and vendor
+# trees immutably and revalidates everything whose name is stable.
+#
+# There is no bundler: the page is an ES module whose bare imports resolve
+# through the import map in index.html, and each vendored directory holds
+# exactly the files that map can reach, plus the package's licence.
 {
   lib,
   runCommand,
   fetchurl,
   nerd-fonts,
   woff2,
-  # Root image (erofs, label kwroot) to boot. Null builds a site without one,
-  # which can only start unkernel's built-in base shell.
+  python3,
+  writeText,
+  # Root image (erofs, label kwroot) to boot: a derivation, a store path, or
+  # a plain file path (CI builds the repo image outside Nix). Null builds a
+  # site without one, which can only start unkernel's built-in base shell.
   rootfs ? null,
   # Git-history image (erofs, label kwrepo) to attach as the read-only second
-  # disk. Null builds a site with no repository.
+  # disk. Null builds a site with no repository; a deployment overrides this
+  # with an image built by scripts/build-repo.sh, e.g.
+  #   .override { repoImage = builtins.path { path = ./img/repo.erofs; name = "repo.erofs"; }; }
   repoImage ? null,
+  # Chunk size for the image store; see nix/chunk-image.nix. Equal to
+  # unkernel's HttpBase default so SDK ranges land on chunk boundaries.
+  chunkSize ? 262144,
 }:
 
 let
@@ -57,17 +74,62 @@ let
   vendorKey = "unkernel-${unkernelVersion}_xterm-${xtermVersion}_addon-fit-${addonFitVersion}";
   vendorDir = "$out/vendor/${vendorKey}";
 
-  # Path of an optional image, or the empty string when it was not given.
-  imagePath = image: if image == null then "" else "${image}";
+  # Chunk each image in its own derivation (nix/chunk-image.nix): the two
+  # images chunk in parallel, and an unchanged image stays cached. Names are
+  # the contract names: "nvim" for the root image, "repo" for the repo image.
+  chunkImage = import ./chunk-image.nix {
+    inherit
+      lib
+      runCommand
+      writeText
+      python3
+      ;
+  };
+  nvimChunks =
+    if rootfs == null then
+      null
+    else
+      chunkImage {
+        name = "nvim";
+        src = rootfs;
+        inherit chunkSize;
+      };
+  repoChunks =
+    if repoImage == null then
+      null
+    else
+      chunkImage {
+        name = "repo";
+        src = repoImage;
+        inherit chunkSize;
+      };
+
+  # Virtual image URLs handed to unkernel (no such files are deployed): the
+  # service worker intercepts them. site.json carries "distro" as an alias of
+  # "rootfs" until page/main.js reads the contract key alone.
+  rootfsVirtualUrl = "img/nvim.erofs";
+  repoVirtualUrl = "img/repo.erofs";
+
+  # The service worker is written by its own track; copy it when it exists so
+  # this file builds before and after that lands. ${../page/sw.js} would fail
+  # evaluation while the file is absent, hence pathExists.
+  hasServiceWorker = builtins.pathExists ../page/sw.js;
 in
 runCommand "nvim-web-demo-site"
   {
     nativeBuildInputs = [ woff2 ];
 
     # The images the site was built against, for callers that want to reuse
-    # them (a deploy step can read the hashed names back out of site.json).
+    # them (a deploy step can read the virtual names back out of site.json,
+    # and the chunk derivations back out of here).
     passthru = {
-      inherit rootfs repoImage;
+      inherit
+        rootfs
+        repoImage
+        chunkSize
+        nvimChunks
+        repoChunks
+        ;
     };
   }
   ''
@@ -116,18 +178,23 @@ runCommand "nvim-web-demo-site"
     install -m644 ${../page/index.html} $out/index.html
     substituteInPlace $out/index.html --replace-fail "./vendor/" "./vendor/${vendorKey}/"
     install -m644 ${../page/main.js} $out/main.js
+    ${lib.optionalString hasServiceWorker "install -m644 ${../page/sw.js} $out/sw.js"}
 
-    # Optional boot images, copied under a content-hashed name. Returns the
-    # relative path it installed, which goes into site.json.
-    install -d $out/img
-    add_image() {
-      src=$1
-      stem=$2
-      hash=$(sha256sum "$src" | cut -c1-16)
-      name=$stem-$hash.erofs
-      install -m644 "$src" "$out/img/$name"
-      printf 'img/%s' "$name"
-    }
+    # The image chunk store: one shared chunks/ tree (identical chunk files
+    # from the two derivations overwrite with identical bytes) and one
+    # manifest per image under img/. No .erofs file is deployed; the service
+    # worker synthesizes Range responses for the virtual URLs in site.json.
+    # Plain cp -r (not -a): -a would copy the store directory's read-only
+    # mode onto $out/chunks and refuse every subsequent file.
+    install -d $out/chunks $out/img
+    ${lib.optionalString (nvimChunks != null) ''
+      cp -r ${nvimChunks}/chunks/. $out/chunks/
+      install -m644 ${nvimChunks}/img/nvim.chunks.json $out/img/nvim.chunks.json
+    ''}
+    ${lib.optionalString (repoChunks != null) ''
+      cp -r ${repoChunks}/chunks/. $out/chunks/
+      install -m644 ${repoChunks}/img/repo.chunks.json $out/img/repo.chunks.json
+    ''}
 
     # Quotes a value for JSON, or writes null for the empty string.
     json_string() {
@@ -138,28 +205,61 @@ runCommand "nvim-web-demo-site"
       printf '"%s"' "$1"
     }
 
-    rootfs_path=${lib.escapeShellArg (imagePath rootfs)}
-    repo_path=${lib.escapeShellArg (imagePath repoImage)}
-
+    # What the page reads to find its images: the virtual URLs the service
+    # worker intercepts, or null when that image was not built in. site.json
+    # is the only file whose name is stable across image rebuilds, so a host
+    # can send it no-cache and everything it names immutable.
     distro_rel=""
-    if [ -n "$rootfs_path" ]; then
-      distro_rel=$(add_image "$rootfs_path" nvim)
-    fi
+    ${lib.optionalString (nvimChunks != null) "distro_rel=${rootfsVirtualUrl}"}
 
     repo_rel=""
-    if [ -n "$repo_path" ]; then
-      repo_rel=$(add_image "$repo_path" repo)
-    fi
+    ${lib.optionalString (repoChunks != null) "repo_rel=${repoVirtualUrl}"}
 
-    # What the page reads to find its images: page-relative paths, or null when
-    # that image was not built in. site.json is the only file whose name is
-    # stable across image rebuilds, so a host can send it no-cache and
-    # everything it names immutable.
     cat > $out/site.json <<EOF
     {
+      "rootfs": $(json_string "$distro_rel"),
       "distro": $(json_string "$distro_rel"),
       "repo": $(json_string "$repo_rel")
     }
+    EOF
+
+    # Workers static assets headers. Cross-origin isolation applies to every
+    # asset response; Cache-Control is set only on the specific rules below
+    # (a header matched by two rules would be joined with a comma). Chunk and
+    # vendor names carry their content, so they freeze forever; everything
+    # with a stable name revalidates. Note _headers never applies to responses
+    # a Worker generates — the service worker sets its own headers on the
+    # synthesized 206s, which no _headers rule could match anyway (the .erofs
+    # URLs are virtual).
+    cat > $out/_headers <<'EOF'
+    /*
+      Cross-Origin-Opener-Policy: same-origin
+      Cross-Origin-Embedder-Policy: require-corp
+      Cross-Origin-Resource-Policy: same-origin
+
+    /index.html
+      Cache-Control: no-cache
+
+    /main.js
+      Cache-Control: no-cache
+
+    /site.json
+      Cache-Control: no-cache
+
+    /sw.js
+      Cache-Control: no-cache
+
+    /fonts/*
+      Cache-Control: no-cache
+
+    /img/*.chunks.json
+      Cache-Control: no-cache
+
+    /chunks/*
+      Cache-Control: public, max-age=31536000, immutable
+
+    /vendor/*
+      Cache-Control: public, max-age=31536000, immutable
     EOF
 
     # A manifest of what went into the site, useful when debugging a deploy.

@@ -21,8 +21,15 @@ This directory is a spike, not the finished demo. What works today:
   on reload.
 - **Site** (`nix/site.nix`): the static page as a derivation: the page files,
   the pinned npm packages unpacked from their registry tarballs, the Nerd Font
-  as woff2, and the two images copied in under content-hashed names with a
-  `site.json` manifest the page reads.
+  as woff2, and the two images split into a content-addressed chunk store
+  (`chunks/<sha256>` plus an `img/<name>.chunks.json` manifest per image, via
+  `nix/chunk-image.nix`) with a `site.json` manifest the page reads. No
+  `.erofs` file is deployed: the page's service worker answers unkernel's
+  Range requests for the virtual `img/nvim.erofs` / `img/repo.erofs` URLs
+  with synthesized 206 responses assembled from chunks (Cloudflare Workers
+  static assets answer Range with 200 + the full body, which unkernel
+  rejects). The site also emits `_headers` (immutable chunks/vendor,
+  no-cache entry points) for the Cloudflare deployment.
 - **Page** (`page/`): xterm.js + unkernel, no bundler, with a launch screen,
   boot progress, keyboard capture and a key cheatsheet.
 - **Node harness** (`node/`): boots both images headless and measures them.
@@ -148,11 +155,21 @@ nix build --impure --print-out-paths --expr '
 `rootfs` and `repoImage` both default to null; a site with neither boots
 unkernel's base shell.
 
-The images land in the output as `img/nvim-<sha256 prefix>.erofs` and
-`img/repo-<sha256 prefix>.erofs`, and `site.json` names them. Nothing else in
-the site changes when an image is rebuilt, so a host can serve `site.json` with
-`no-cache`, everything under `img/` and `vendor/<pinned versions>/` as
-`immutable`, and `index.html` and the font revalidated.
+The images land in the output as a chunk store: `chunks/<sha256>` files
+(shared across both images) and `img/nvim.chunks.json` / `img/repo.chunks.json`
+manifests (`version`, `name`, `size`, `chunkSize`, whole-image `sha256`, and
+the ordered chunk hashes; the last chunk may be short). Chunk size is
+262144 bytes — unkernel's `HttpBase` default — so every Range the SDK issues
+starts and ends on a chunk boundary. `site.json` names the _virtual_ image
+URLs (`{"rootfs": "img/nvim.erofs", "repo": "img/repo.erofs"}`, or null when
+an image was not built in); the service worker intercepts those URLs, and no
+`.erofs` file exists in the output. `rootfs` may be a store path or a plain
+file path, and `repoImage` likewise (CI passes the `build-repo.sh` output):
+override with e.g. `.override { repoImage = builtins.path { path =
+./img/repo.erofs; name = "repo.erofs"; }; }`. Nothing else in the site
+changes when an image is rebuilt, so `_headers` serves `site.json`,
+`index.html`, `sw.js` and the manifests with `no-cache`, and everything under
+`chunks/` and `vendor/<pinned versions>/` as `immutable`.
 
 The derivation vendors the npm packages as tarballs
 (`npm view <pkg>@<version> dist.integrity` gives the hashes) and installs only
@@ -168,9 +185,12 @@ To serve a built site:
 nix shell nixpkgs#nodejs -c node page/serve.mjs --root <result> --port 8765 --coi
 ```
 
-`serve.mjs` answers HTTP Range requests (unkernel's disk layer needs `206`
-responses) and, with `--coi`, sends COOP/COEP so the page is cross-origin
-isolated (faster `shared` keyboard transport).
+`serve.mjs` answers HTTP Range requests and, with `--coi`, sends COOP/COEP so
+the page is cross-origin isolated (faster `shared` keyboard transport). For a
+built (chunked) site the Range answers that matter come from the page's
+service worker in the browser, not from the server: `serve.mjs` just serves
+the files. Its own Range handling only matters when previewing the raw
+`page/` tree against real `.erofs` files in `img/`.
 
 Open `http://localhost:8765/` and click **Launch Neovim**. The page enters
 full screen, locks the keyboard, shows the kernel download and boot stages, and
@@ -333,9 +353,13 @@ Serving policy for the route:
 | path                                | `Cache-Control`                       | why                                                  |
 | ----------------------------------- | ------------------------------------- | ---------------------------------------------------- |
 | `/` and other unhashed entry points | `no-cache`                            | stable name across deploys; revalidate with the ETag |
-| `/img/`                             | `public, max-age=31536000, immutable` | file names carry a content hash                      |
+| `/img/*.chunks.json`                | `no-cache`                            | stable name; revalidate so a new image is picked up  |
+| `/chunks/`                          | `public, max-age=31536000, immutable` | file names are content hashes                        |
 | `/vendor/`                          | `public, max-age=31536000, immutable` | the path carries the pinned npm versions             |
 | `/fonts/`                           | `no-cache` (the `/` policy)           | stable file name; revalidated with the ETag          |
+
+On Cloudflare this table is the `_headers` file `nix/site.nix` emits; a
+tunnel/nginx deployment would encode the same policy in its route config.
 
 Every response also carries `Cross-Origin-Opener-Policy: same-origin`,
 `Cross-Origin-Embedder-Policy: require-corp` and
@@ -352,12 +376,18 @@ options behind that policy; any other static route can use them.
 ### Range requests and compression
 
 unkernel's HTTP disk layer requires `206 Partial Content` with an exact
-`Content-Range`; a plain `200` is a hard error. nginx serves static files with
-byte ranges by default, and the module leaves compression off (NixOS enables
-gzip only when a host sets `services.nginx.recommendedGzipSettings`, and this
-repository does not). Compression would break the `.erofs` range contract
-anyway: do not add `recommendedGzipSettings` to a host serving this route, and
-do not add a Cloudflare compression rule for `/img/`.
+`Content-Range`; a plain `200` is a hard error (`HttpBase.open` throws
+"server does not support Range requests", and `rangeSize` rejects any range
+whose `Content-Range` does not match the request exactly). The chunked site
+gets its 206s from the page's service worker, which intercepts the virtual
+`/img/*.erofs` URLs and assembles each requested range from `chunks/` files,
+so the serving host never sees a Range request for an image at all. (Serving
+the raw, unchunked layout, nginx would answer ranges itself; the module
+leaves compression off — NixOS enables gzip only when a host sets
+`services.nginx.recommendedGzipSettings`, and this repository does not.
+Compression would break a `.erofs` range contract anyway: do not add
+`recommendedGzipSettings` to a host serving this route, and do not add a
+Cloudflare compression rule for `/img/` or `/chunks/`.)
 
 The VM test (`tests/ingress.nix`) covers that contract: it boots nginx with the
 module, a fake site and a fake 5 MiB image, then asserts the headers, the cache
