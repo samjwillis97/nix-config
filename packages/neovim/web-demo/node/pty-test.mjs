@@ -1,12 +1,15 @@
 // Focused pty test: what does the demo path (shell -> nvim TUI) actually do?
 import { createKernel } from "unkernel/node";
+import { DISTRO, disks, shellCmdline } from "./kernel-args.mjs";
 
 let out = "";
 const vm = await createKernel({
-  distro: "img/nvim.erofs",
-  disks: [{ kind: "file", path: "img/repo.erofs", readOnly: true }],
+  distro: DISTRO,
+  disks: disks(),
   memoryMiB: 2048,
   consoleSize: { cols: 120, rows: 40 },
+  // A root shell, so the pty below can be started by hand.
+  cmdline: await shellCmdline(),
   onOutput: (b) => { out += new TextDecoder().decode(b); },
 });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

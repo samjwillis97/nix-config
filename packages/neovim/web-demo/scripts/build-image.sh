@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# DEPRECATED: superseded by nix/rootfs.nix, which builds the same erofs image
+# reproducibly (label kwroot, lz4hc, fixed timestamps and UUID, all files
+# root-owned) from the same substituted aarch64 closure. This script also boots
+# to a root shell instead of nvim; the derivation's guest does the opposite.
+# It stays only until flake.nix exposes packages.<sys>.nvim-web-demo-rootfs.
+#
 # Build the unkernel distro image (label kwroot) holding an aarch64 nvim+nixd+git
 # closure taken from cache.nixos.org (never built locally), plus a busybox
 # /bin/sh, terminfo and a kw-init that mounts the repo disk and gives the

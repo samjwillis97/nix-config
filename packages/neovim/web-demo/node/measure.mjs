@@ -2,9 +2,7 @@
 // git, rg/fd, pty TUI path, treesitter parser, guest/host memory.
 import { createKernel, checkSupport } from "unkernel/node";
 import fs from "node:fs";
-
-const IMG = "img/nvim.erofs";
-const REPO = "img/repo.erofs";
+import { DISTRO as IMG, REPO, disks, shellCmdline } from "./kernel-args.mjs";
 const REPO_PATH = "/home/user/nix-config";
 const RUNS = Number(process.env.RUNS ?? 3);
 const OUT_JSON = process.env.OUT_JSON ?? "results.json";
@@ -20,9 +18,11 @@ let consoleOut = "";
 let promptAt = null;
 const vm = await createKernel({
   distro: IMG,
-  disks: [{ kind: "file", path: REPO, readOnly: true }],
+  disks: disks(),
   memoryMiB: 2048,
   consoleSize: { cols: 120, rows: 40 },
+  // A root shell instead of nvim: the benchmarks below drive commands.
+  cmdline: await shellCmdline(),
   onOutput: (b) => {
     const s = new TextDecoder().decode(b);
     consoleOut += s;

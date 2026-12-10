@@ -1,0 +1,8 @@
+# The repository disk is read through an overlay whose lower files belong to
+# its builder, and the visitor may be a different uid than that builder, so
+# git must not refuse the checkout as "dubious ownership". The pager is cat
+# because the demo terminal has no less(1).
+[safe]
+	directory = *
+[core]
+	pager = cat

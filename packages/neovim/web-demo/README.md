@@ -9,9 +9,12 @@ This directory is a spike, not the finished demo. What works today:
 
 - **The `neovim-demo` package** (`profiles/demo.nix`): the Nix-only profile.
   Builds natively; not yet booted inside the VM (see "Known gaps").
-- **Root image** (`scripts/build-image.sh`): an erofs image (label `kwroot`)
-  holding **stock** aarch64 nvim, nixd, git-minimal, ripgrep, fd and busybox,
-  substituted from cache.nixos.org (never built locally).
+- **Root image** (`nix/rootfs.nix`): the erofs image (label `kwroot`) as a
+  reproducible Nix derivation holding the runtime closure of the guest
+  (aarch64) packages — nixvim's nvim or **stock** nvim, nixd, git-minimal,
+  ripgrep, fd, busybox — taken from cache.nixos.org and never built locally.
+  The guest boots into nvim as uid 1000; `kwdemo.shell=1` on the kernel command
+  line gives a root shell instead.
 - **Repo image** (`scripts/build-repo.sh`): a full-history clone of this repo
   as a second erofs disk, mounted read-only with a tmpfs overlay at
   `/home/user/nix-config`, so visitors can edit and commit; everything resets
@@ -42,30 +45,91 @@ diffview (`:DiffviewFileHistory`), and the snacks picker/explorer.
 
 ## 2. Build the images
 
-From this directory (`packages/neovim/web-demo`):
+The root image is a Nix derivation, `nix/rootfs.nix`. It copies the runtime
+closure of the guest (aarch64) packages into an erofs image (label `kwroot`,
+lz4hc, one fixed timestamp, every file root-owned) and adds `/etc`, a busybox
+`/bin`, the terminfo database, `kw-init` (PID 1: mounts the repo disk) and
+`kw-session` (drops to uid 1000 and runs nvim). The derivation itself builds on
+the host; only its _inputs_ are aarch64 store paths, so they must be
+substitutable — a host without an aarch64 builder still produces the image. The
+output keeps no references to that closure (`unsafeDiscardReferences`), and two
+builds from the same inputs are byte-identical (fixed UUID and timestamp,
+sorted copy order).
+
+`flake.nix` does not expose it yet. Until it does, build the stock variant from
+this directory (any host; `x86_64-linux` is this one's system):
 
 ```sh
-./scripts/build-image.sh   # img/nvim.erofs, ~160 MiB
+ROOT=$(git rev-parse --show-toplevel)
+HERE=$PWD
+nix build --impure --no-link --print-out-paths --expr "
+let
+  f = builtins.getFlake \"git+file://$ROOT\";
+  pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+  guestPkgs = import f.inputs.unstable { system = \"aarch64-linux\"; };
+in pkgs.callPackage $HERE/nix/rootfs.nix {
+  inherit guestPkgs;
+  nvim = guestPkgs.neovim-unwrapped;
+  additionalGuestPackages = [
+    guestPkgs.nixd
+    guestPkgs.vimPlugins.nvim-treesitter.builtGrammars.nix
+  ];
+}"                                          # -> /nix/store/…-nvim-web-demo-rootfs
+```
+
+`$out/nvim.erofs` (167 MB) and `$out/nvim.erofs.sha256` are what the page and
+the harnesses want; copy them into `img/` to use the defaults below. For the
+nixvim profile, pass `nvim = self.lib.mkNeovim { pkgs = guestPkgs; modules =
+[ ./packages/neovim/profiles/demo.nix ]; }` instead (see "Known gaps": it needs
+aarch64 builds).
+
+Then the other two artifacts:
+
+```sh
 ./scripts/build-repo.sh    # img/repo.erofs, ~14 MiB, clones the current checkout
 ./scripts/build-font.sh    # page/fonts/JetBrainsMonoNerdFontMono-Regular.woff2
 ```
 
-`img/`, `node_modules/` and `page/fonts/` are git-ignored.
+The repo image's files belong to uid/gid 1000, the visitor: the guest writes
+through an overlay, and overlayfs refuses a write when the lower file's owner is
+somebody else, so a root-owned image would make every edit of an existing file
+fail with EACCES.
+
+`scripts/build-image.sh` is the old imperative version of the derivation. It is
+deprecated: it produces the same image content but boots to a root shell, and it
+will go once the flake outputs land.
+
+`img/`, `node_modules` and `page/fonts/` are git-ignored.
 
 ## 3. Headless check in Node
 
 ```sh
 (cd node && nix shell nixpkgs#nodejs -c npm ci)
-nix shell nixpkgs#nodejs -c node node/smoke.mjs     # boot, git log count, tool versions, poweroff
+nix shell nixpkgs#nodejs -c node node/smoke.mjs     # escape-hatch shell: boot, git log, tool versions, poweroff
+nix shell nixpkgs#nodejs -c node node/session.mjs   # the real session: nvim as uid 1000, quit, relaunch, poweroff
 nix shell nixpkgs#nodejs -c node node/measure.mjs   # timings -> results.json
 ```
 
-`smoke.mjs` should print a `kwdemo:/home/user/nix-config#` prompt, the commit
-count, the paths of nvim/nixd/git/rg/fd, and exit with `{"code":0,"kind":"halt"}`.
+`DISTRO=` and `REPO=` point all three at other images
+(`DISTRO=/nix/store/…-nvim-web-demo-rootfs/nvim.erofs`), and `session.mjs`
+exits non-zero if a check fails.
 
-Spike numbers (Node 24, x86_64 host): boot to prompt ~0.37 s; `nvim
---headless +qa` ~0.18 s; nixd attach ~0.4-0.5 s, first diagnostics
-~0.6-0.9 s; `git log` over all commits ~0.17 s.
+`smoke.mjs` and `measure.mjs` boot with `kwdemo.shell=1` on the kernel command
+line, which `kw-session` honours by running a root shell with the old
+`kwdemo:` prompt; `smoke.mjs` should print `kwdemo:/home/user/nix-config#`, the
+commit count, the paths of nvim/nixd/git/rg/fd, and exit with
+`{"code":0,"kind":"halt"}`. `createKernel`'s `cmdline` _replaces_ unkernel's
+bundled line (`console=hvc0 rdinit=/init`) rather than appending, so
+`node/kernel-args.mjs` reads the bundled line out of the kernel and appends the
+marker. `session.mjs` boots without it and asserts nvim comes up by itself
+(`\x1b[?1049h`), that `:!id -u` is 1000 in `/home/user/nix-config`, that a file
+in the repo can be written, and that quitting nvim offers the relaunch hint.
+
+Spike numbers (Node 24, x86_64 host, stock image): boot to the shell prompt
+~0.46-0.51 s, boot to nvim's alt screen ~0.40-0.46 s, nvim relaunch after the
+hint ~0.07-0.12 s, `nvim --headless +qa` ~0.22 s, `nvim --headless -u NONE +qa`
+~0.09 s, nixd attach ~1.4 s, `git log` over all commits ~0.23 s. The image is
+167.4 MB (the old `build-image.sh` image: 167.6 MB).
 
 ## 4. In the browser
 
@@ -86,12 +150,16 @@ http://localhost:8765/?distro=/img/nvim.erofs&repo=/img/repo.erofs
 ```
 
 Click **Enter demo**. The status line in the top right should show
-`coi=true` and `transport=shared`. At the prompt (already in the repo):
+`coi=true` and `transport=shared`. nvim comes up as the visitor (uid 1000) in
+the repository; try:
 
-```sh
-git log --oneline | wc -l
-nvim flake.nix
+```vim
+:!git log --oneline | wc -l
+:e flake.nix
 ```
+
+Quitting nvim leaves a one-line hint: Enter starts it again, `shell` gives a
+root shell.
 
 Other URL parameters: `?autoboot=1` (skip the button), `?mem=<MiB>`
 (guest memory, default 2048), `?worker=0` (kernel on the page thread).
@@ -111,16 +179,22 @@ and closing the tab while the VM runs asks for confirmation.
 ## Known gaps
 
 - **Stock nvim, not this config.** The image carries `neovim-unwrapped`; the
-  nixvim-wrapped `neovim-demo` needs 34 small aarch64 derivations built,
-  which this x86_64 host cannot do. Next step: build
-  `.#packages.aarch64-linux.neovim-demo` on an `ubuntu-24.04-arm` CI runner
-  and put it in the image.
-- **The console shell is root**, and nvim is started by hand; the finished
-  demo should launch nvim directly as `user`.
+  nixvim-wrapped `neovim-demo` needs 36 aarch64 derivations built (treesitter
+  query packages, xz-bin, the wrapper), which this x86_64 host cannot do. The
+  rootfs derivation is not the blocker: with `nvim = self.lib.mkNeovim { pkgs =
+guestPkgs; ... }` its `.drvPath` evaluates, and `nix build --dry-run` plans 36
+  aarch64 builds. Next step: build
+  `.#packages.aarch64-linux.neovim-demo` on an `ubuntu-24.04-arm` runner and
+  point the derivation at it.
+- **Not in flake.nix.** The integrator has to add
+  `packages.<sys>.nvim-web-demo-rootfs` (and `-stock`); see "Build the images".
 - **nixd is diagnostics-only.** Hover/completion need an evaluation target
   (nixpkgs + flake inputs in the image).
-- **`E1568`**: nvim 0.12 warns that the terminal did not answer its
-  background-colour query. Cosmetic.
+- **`E1568` is gone** for the session and for the shell: `kw-session` and
+  `/etc/profile` export `NVIM_NOTTYFAST=1`, which skips the background-colour
+  query nvim 0.12 sends before `--cmd` and the user config run (`:help
+'ttyfast'`). It also turns `'ttyfast'` off, which is the wrong trade only on a
+  fast terminal; the guest is a wasm VM.
 - **Hosting.** Nothing is deployed. GitHub Pages cannot send COOP/COEP;
   Cloudflare Pages caps files at 25 MiB. The plan is teeny's nginx with COOP/COEP
   headers and immutable caching for content-hashed images.
