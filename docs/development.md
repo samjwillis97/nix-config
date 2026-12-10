@@ -119,6 +119,25 @@ running normal `.#...` validation; avoid indiscriminate staging of secret files.
 An explicit `path:` flake reference includes local files differently and is not
 proof that a normal Git-backed build sees them.
 
+### Cloudflare sites and the demo pin
+
+The Terranix Cloudflare configuration hashes two built sites (the run
+planner and the Neovim web demo), so rendering it realizes both packages;
+on a host that cannot build the demo's aarch64 root closure, evaluate to
+the derivation path instead of building, and let CI (which plans on the
+arm runner) prove the render:
+
+```sh
+nix eval --raw .#cloudflare.config.drvPath
+nix eval --raw .#packages.x86_64-linux.nvim-web-demo-site.drvPath
+```
+
+The demo's repository history is pinned in
+`packages/neovim/web-demo/nix/repo-pin.json` and bumped weekly by the
+`nvim-web-demo-repo-pin` workflow; dispatch that workflow manually for an
+immediate bump instead of editing the pin by hand (its `hash` is a
+fetchgit hash that only a build can produce).
+
 ## Updating inputs
 
 Input URLs and `follows` relationships live in [`flake.nix`](../flake.nix);

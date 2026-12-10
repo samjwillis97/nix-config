@@ -332,11 +332,21 @@
                 nvimGuestPkgs.vimPlugins.nvim-treesitter.builtGrammars.nix
               ];
             };
-            # The static site with the real root image. The repository image
-            # needs git history, which a flake source lacks, so it is left out
-            # here; a deployment passes one with .override { repoImage = ...; }.
+            # The repository image: this repository's full git history at the
+            # revision pinned in web-demo/nix/repo-pin.json, fetched as a
+            # fixed-output derivation (nix/repo.nix). A flake source has no
+            # .git, so the pin is how a deployment ships the history while
+            # the Terranix configuration stays reproducible; the
+            # nvim-web-demo-repo-pin workflow bumps the pin.
+            nvim-web-demo-repo-image = pkgs.callPackage ./packages/neovim/web-demo/nix/repo.nix { };
+            # The fetched history the image above was built from. The pin
+            # workflow builds this output to learn a new pin's hash.
+            nvim-web-demo-repo-src = config.packages.nvim-web-demo-repo-image.src;
+            # The static site with the real root image and the pinned
+            # repository image.
             nvim-web-demo-site = pkgs.callPackage ./packages/neovim/web-demo/nix/site.nix {
               rootfs = "${config.packages.nvim-web-demo-rootfs}/nvim.erofs";
+              repoImage = "${config.packages.nvim-web-demo-repo-image}/repo.erofs";
             };
             supernote-plugin = pkgs.callPackage ./packages/supernote-plugin {
               nodejs = supernoteAndroidPkgs.nodejs_22;
@@ -360,9 +370,6 @@
             amp-runner = import ./nixos-modules/amp/tests.nix { inherit pkgs; };
             buildkite-agents = import ./nixos-modules/buildkite/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
-            # Static hosting contract of the web demo route (headers, cache
-            # policy, Range); uses a fake site, so no aarch64 image is built.
-            nvim-web-demo-ingress = import ./packages/neovim/web-demo/tests/ingress.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
             supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
             supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix { inherit pkgs; };
@@ -391,6 +398,7 @@
             extraArgs = {
               inherit stateSettings;
               inherit (self) cloudflareHosts;
+              nvimWebDemoSite = config.packages.nvim-web-demo-site;
               runPlannerSite = config.packages.run-planner;
               cloudflareSettings = {
                 accountId = "75eabfce45add00e729e977b056ea024";

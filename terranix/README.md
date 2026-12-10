@@ -378,7 +378,8 @@ AWS account and the GitHub repository.
 ## What the Cloudflare module generates
 
 `cloudflare.nix` receives `cloudflareHosts`, `cloudflareSettings`,
-`runPlannerSite` and `stateSettings` through Terranix `extraArgs`. The
+`runPlannerSite`, `nvimWebDemoSite` and `stateSettings` through Terranix
+`extraArgs`. The
 Cloudflare settings are defined in the `cloudflare` entry in
 [`flake.nix`](../flake.nix):
 
@@ -482,6 +483,42 @@ script's asset version changes; the custom domain stays attached. To roll back,
 revert the site change in version control, plan, and apply the previous
 content. Removing the resource declarations and applying deletes the script and
 the custom domain instead of restoring an earlier version.
+
+### The Neovim web demo
+
+The browser Neovim demo is a second assets-only Workers script.
+`cloudflare.nix` declares `cloudflare_workers_script.nvim_web_demo`, which
+uploads the built `nvim-web-demo-site` package (passed in as
+`nvimWebDemoSite`), and `cloudflare_workers_custom_domain.nvim_web_demo`,
+which routes `nvim.${cloudflareSettings.zoneName}` -- for the current zone,
+`nvim.williscloud.org`. The hostname lives in the single `nvimWebDemo`
+constant in `cloudflare.nix`. As with the run planner, `run_worker_first`
+is false and no Worker module is declared, so serving never invokes a
+Worker and stays within the free static-assets request behaviour
+described above; the page's own browser service worker synthesises the
+HTTP Range responses the guest disk layer needs from the site's
+content-addressed image chunks.
+
+Two inputs differ from the run planner's purely local site directory:
+
+- The root image embeds the aarch64 guest closure. The plan and apply
+  jobs run on `ubuntu-24.04-arm`, where that closure builds natively or
+  substitutes from the `samjwillis97` cache (the `cachix-action` step in
+  both workflows registers that substituter read-only), so neither job
+  races the image workflow's cache push.
+- The repository history is pinned in
+  `packages/neovim/web-demo/nix/repo-pin.json` and fetched as a
+  fixed-output derivation (`nix/repo.nix`), because a flake source has no
+  `.git`. The `nvim-web-demo-repo-pin` workflow bumps the pin weekly; the
+  resulting commit is what re-triggers this apply path with a refreshed
+  history. Until a bump lands, the deployed history is the pinned
+  revision, unchanged.
+
+The first deployment follows the run planner's: confirm no DNS record
+exists for the hostname, plan (the demo site packages must build; on an
+x86_64 host without the `samjwillis97` cache the root image can only be
+evaluated, and CI proves the rest), check the two `nvim_web_demo`
+resources and the asset manifest hash, then apply.
 
 The token permissions for this part are:
 
@@ -657,7 +694,8 @@ stack](#aws-state-stack).
   and the `cloudflareHosts` export.
 - [`cloudflare.nix`](cloudflare.nix): the S3 backend, generated tunnels,
   ingress, DNS, migration addresses, data sources, outputs, and the run
-  planner's static-assets script and custom domain.
+  planner's and the Neovim web demo's static-assets scripts and custom
+  domains.
 - [`aws-state.nix`](aws-state.nix): the state bucket and the two GitHub OIDC
   roles with their trust and permission policies.
 - [`.github/workflows/tofu-plan.yml`](../.github/workflows/tofu-plan.yml):

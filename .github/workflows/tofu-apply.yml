@@ -28,10 +28,13 @@ on:
       - main
     # Same derivation as tofu-plan.yml: host and module ingress routes feed
     # cloudflareHosts, and the configuration hashes the built run planner
-    # assets. A merge that misses all of these changes nothing infrastructure
-    # related, so it does not apply.
+    # and Neovim web demo assets. A merge that misses all of these changes
+    # nothing infrastructure related, so it does not apply. The demo pin
+    # bump commit touches only packages/neovim/**, which is exactly how a
+    # refreshed demo history reaches this workflow.
     paths:
       - terranix/**
+      - packages/neovim/**
       - packages/run-planner/**
       - nixos-hosts/**
       - nixos-modules/**
@@ -60,7 +63,10 @@ jobs:
     # Deployment history and the reviewer gate live here. The plan environment
     # is separate and holds no reviewer.
     environment: cloudflare-apply
-    runs-on: ubuntu-latest
+    # Arm runner, as in tofu-plan.yml: the demo site's aarch64 rootfs
+    # closure builds natively here, so the apply can never start before the
+    # image job has pushed that closure to the cache.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     permissions:
       contents: read
@@ -86,10 +92,12 @@ jobs:
           role-to-assume: ${{ vars.AWS_TOFU_ROLE_ARN }}
           aws-region: ap-southeast-2
           role-session-name: tofu-apply-cloudflare
-      # The apply uploads assets.directory from the store, so build the site
+      # The apply uploads assets.directory from the store, so build the sites
       # before OpenTofu runs.
       - name: Build the run planner site
         run: nix build --no-link -L .#run-planner
+      - name: Build the Neovim web demo site
+        run: nix build --no-link -L .#nvim-web-demo-site
       # A separate init step keeps backend and provider failures out of the
       # diff, and makes the failure obvious in the job log.
       - name: Initialise the state backend
