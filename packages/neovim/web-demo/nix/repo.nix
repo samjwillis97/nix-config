@@ -71,6 +71,10 @@ let
   # depend on the zlib build; the image below recompresses it), and writes
   # the config by hand so no host probe ends up in it. Logs, FETCH_HEAD,
   # ORIG_HEAD and the index go because they carry timestamps or stat data.
+  # The repack is -F (--no-reuse-object), not -f: -f only recomputes deltas
+  # and copies the other objects' compressed bytes from the pack GitHub
+  # sent, whose compression varies between fetches, so the level-0 setting
+  # never reached them and the hash differed on every runner.
   repoHistory =
     runCommand "nvim-web-demo-repo-history"
       (
@@ -96,7 +100,7 @@ let
         git -C "$out" update-ref refs/heads/${repoBranch} ${repoPin.rev}
         git -C "$out" reset --quiet --hard ${repoBranch}
         git -C "$out" -c pack.threads=1 -c pack.compression=0 \
-          -c core.compression=0 repack -a -d -f -n -q
+          -c core.compression=0 repack -a -d -F -n -q
 
         rm -rf "$out/.git/logs" "$out/.git/FETCH_HEAD" "$out/.git/ORIG_HEAD" \
           "$out/.git/index" "$out/.git/objects/info/commit-graph" \
@@ -137,11 +141,11 @@ runCommand "nvim-web-demo-repo-image"
     # `git status` re-hashes the files once and finds them clean.
     git -C "$staging" read-tree HEAD
 
-    # Recompress the pack the fetch stored uncompressed (see repoHistory).
-    # zlib-ng's output depends on the build architecture, so the image is
-    # reproducible per architecture, which is what the input-addressed
-    # store path promises.
-    git -C "$staging" -c pack.threads=1 repack -a -d -f -q
+    # Recompress the pack the fetch stored uncompressed (see repoHistory);
+    # -F because -f would copy the level-0 bytes unchanged. zlib-ng does not
+    # promise identical output across architectures, which an
+    # input-addressed image does not need.
+    git -C "$staging" -c pack.threads=1 repack -a -d -F -q
     find "$staging" -exec touch -h -d @${toString repoEpoch} {} +
 
     # The image: kwrepo, lz4hc like scripts/build-repo.sh, every file owned
