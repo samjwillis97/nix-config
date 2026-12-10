@@ -32,10 +32,14 @@ on:
       - main
     # cloudflareHosts is derived from nixos-hosts/** and nixos-modules/**
     # (my.ingress.routes, my.cloudflared.enable), and the configuration hashes
-    # the built run planner assets, so every one of these inputs changes the
-    # plan. An unrelated or workflow-only pull request simply does not plan.
+    # the built run planner and Neovim web demo assets, so every one of these
+    # inputs changes the plan. An unrelated or workflow-only pull request
+    # simply does not plan. The demo's repository history is pinned
+    # (packages/neovim/web-demo/nix/repo-pin.json), so commits that only
+    # advance main without a pin bump do not change the planned assets.
     paths:
       - terranix/**
+      - packages/neovim/**
       - packages/run-planner/**
       - nixos-hosts/**
       - nixos-modules/**
@@ -58,7 +62,12 @@ jobs:
     name: Plan cloudflare
     # Fork pull requests get no OIDC token and no repository secrets.
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    # The plan job runs on the arm runner because the configuration now
+    # hashes the Neovim demo site, whose root image embeds the aarch64 guest
+    # closure: on arm that closure builds natively (or substitutes), so a
+    # plan never races the image job's cachix push the way an x86_64 runner
+    # would have to. The cloudflare provider publishes linux/arm64 builds.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     # Holds the Cloudflare token and the AWS role variable. Reviewer gates do
     # not belong on a plan environment; the apply environment carries one.
@@ -88,10 +97,15 @@ jobs:
           role-to-assume: ${{ vars.AWS_TOFU_ROLE_ARN }}
           aws-region: ap-southeast-2
           role-session-name: tofu-plan-cloudflare
-      # The plan hashes assets.directory from the store, so build the site
+      # The plan hashes assets.directory from the store, so build the sites
       # first and keep a garbage-collected path from failing the plan halfway.
       - name: Build the run planner site
         run: nix build --no-link -L .#run-planner
+      # The demo site embeds the aarch64 rootfs closure and the pinned
+      # repository history; on this arm runner both build or substitute
+      # without waiting for any other workflow.
+      - name: Build the Neovim web demo site
+        run: nix build --no-link -L .#nvim-web-demo-site
       # A separate init step keeps backend and provider failures out of the
       # plan output, so the comment shows plan differences and not download
       # noise. `tofu init` lists workspaces, which the plan role may do.

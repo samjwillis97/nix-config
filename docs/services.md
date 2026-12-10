@@ -880,6 +880,33 @@ directory, rebuild and apply the Terranix configuration after changing the site.
 See the [Terranix operations guide](../terranix/README.md) for the apply
 workflow and the current resource definitions.
 
+The Neovim browser demo is the second Workers static-assets site:
+`cloudflare_workers_script.nvim_web_demo` uploads
+`packages.<system>.nvim-web-demo-site` (passed to the Terranix configuration
+as `nvimWebDemoSite`) and `cloudflare_workers_custom_domain.nvim_web_demo`
+attaches `nvim.williscloud.org` -- the single `nvimWebDemo.hostname`
+constant in [`terranix/cloudflare.nix`](../terranix/cloudflare.nix). Like the
+run planner it is assets-only with `run_worker_first = false`, so no Worker
+code runs and requests stay on the free, unmetered static-assets path. The
+demo's two disk images exceed the 25 MiB per-file asset limit and Workers
+answers Range requests with `200` and the full body rather than `206`, so
+the site ships the images split into content-addressed chunk files and the
+page's browser service worker synthesises the `206` responses unkernel
+requires; see the [web demo README](../packages/neovim/web-demo/README.md).
+
+The repository history inside the demo is pinned, not live: a flake source
+carries no `.git`, so `packages/neovim/web-demo/nix/repo.nix` fetches the
+full history at the revision in `nix/repo-pin.json` as a fixed-output
+derivation, which keeps the Terranix configuration reproducible on any
+host. The `nvim-web-demo-repo-pin` workflow bumps that pin weekly (or on
+manual dispatch) in a single commit touching only the pin file, and that
+push is what triggers the next `tofu-apply` run with a refreshed history.
+The deployed demo's `git log` therefore lags `main` by at most a week and
+never includes a bump commit. The root image needs no pin: it is a normal
+derivation of the current flake, and the tofu plan/apply jobs run on the
+arm runner so its aarch64 closure builds natively instead of racing the
+image job's cachix push.
+
 ## Actual and media state
 
 The Actual wrapper is [`nixos-modules/actual.nix`](../nixos-modules/actual.nix).
