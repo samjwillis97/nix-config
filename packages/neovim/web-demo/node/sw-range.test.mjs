@@ -261,7 +261,10 @@ async function loadServiceWorker() {
     handlers[type] = handler;
   };
 
-  const source = await readFile(new URL("../page/sw.js", import.meta.url), "utf8");
+  const source = await readFile(
+    new URL("../page/sw.js", import.meta.url),
+    "utf8",
+  );
   new Function(source)();
 
   assert.ok(handlers.fetch, "sw.js registered no fetch handler");
@@ -303,7 +306,10 @@ function imageRequest({ range, ifRange, method = "GET" } = {}) {
     headers["if-range"] = ifRange;
   }
 
-  return new Request(`${TEST_ORIGIN}/img/${IMAGE_NAME}.erofs`, { method, headers });
+  return new Request(`${TEST_ORIGIN}/img/${IMAGE_NAME}.erofs`, {
+    method,
+    headers,
+  });
 }
 
 /** Asks the worker for its counters through the message-handler port reply. */
@@ -345,29 +351,32 @@ async function check(name, run) {
 
 // HttpBase.open(): GET Range bytes=0-262143 must come back 206 with an exact
 // Content-Range and a stable ETag validator.
-await check("open range returns exact 206 headers and first chunk", async () => {
-  await loadServiceWorker();
-  const response = await dispatchFetch(
-    imageRequest({ range: `bytes=0-${CHUNK_SIZE - 1}` }),
-  );
+await check(
+  "open range returns exact 206 headers and first chunk",
+  async () => {
+    await loadServiceWorker();
+    const response = await dispatchFetch(
+      imageRequest({ range: `bytes=0-${CHUNK_SIZE - 1}` }),
+    );
 
-  assert.equal(response.status, 206);
-  assert.equal(
-    response.headers.get("content-range"),
-    `bytes 0-${CHUNK_SIZE - 1}/${IMAGE_SIZE}`,
-  );
-  assert.equal(response.headers.get("content-length"), String(CHUNK_SIZE));
-  assert.equal(response.headers.get("accept-ranges"), "bytes");
-  assert.equal(response.headers.get("etag"), EXPECTED_ETAG);
-  assert.equal(
-    response.headers.get("cross-origin-resource-policy"),
-    "same-origin",
-  );
-  assert.deepEqual(
-    await bodyBytes(response),
-    imageBytes.slice(0, CHUNK_SIZE),
-  );
-});
+    assert.equal(response.status, 206);
+    assert.equal(
+      response.headers.get("content-range"),
+      `bytes 0-${CHUNK_SIZE - 1}/${IMAGE_SIZE}`,
+    );
+    assert.equal(response.headers.get("content-length"), String(CHUNK_SIZE));
+    assert.equal(response.headers.get("accept-ranges"), "bytes");
+    assert.equal(response.headers.get("etag"), EXPECTED_ETAG);
+    assert.equal(
+      response.headers.get("cross-origin-resource-policy"),
+      "same-origin",
+    );
+    assert.deepEqual(
+      await bodyBytes(response),
+      imageBytes.slice(0, CHUNK_SIZE),
+    );
+  },
+);
 
 // HttpBase reads are unaligned runs across its own 256 KiB chunks; the
 // worker must slice across its chunk boundaries exactly.
@@ -381,10 +390,7 @@ await check("unaligned range slices across chunk boundaries", async () => {
     response.headers.get("content-range"),
     `bytes 100000-400000/${IMAGE_SIZE}`,
   );
-  assert.deepEqual(
-    await bodyBytes(response),
-    imageBytes.slice(100000, 400001),
-  );
+  assert.deepEqual(await bodyBytes(response), imageBytes.slice(100000, 400001));
 });
 
 // rangeSize() in the SDK expects the end clamped to size-1 when the client
@@ -403,41 +409,50 @@ await check("range past EOF clamps to the last byte", async () => {
 });
 
 // Open-ended and suffix forms are not sent by HttpBase but must not break.
-await check("open-ended and suffix ranges resolve to the image tail", async () => {
-  const openEnded = await dispatchFetch(
-    imageRequest({ range: "bytes=699000-" }),
-  );
-  assert.equal(openEnded.status, 206);
-  assert.deepEqual(await bodyBytes(openEnded), imageBytes.slice(699000));
+await check(
+  "open-ended and suffix ranges resolve to the image tail",
+  async () => {
+    const openEnded = await dispatchFetch(
+      imageRequest({ range: "bytes=699000-" }),
+    );
+    assert.equal(openEnded.status, 206);
+    assert.deepEqual(await bodyBytes(openEnded), imageBytes.slice(699000));
 
-  const suffix = await dispatchFetch(imageRequest({ range: "bytes=-100" }));
-  assert.equal(suffix.status, 206);
-  assert.equal(
-    suffix.headers.get("content-range"),
-    `bytes ${IMAGE_SIZE - 100}-${IMAGE_SIZE - 1}/${IMAGE_SIZE}`,
-  );
-  assert.deepEqual(await bodyBytes(suffix), imageBytes.slice(-100));
-});
+    const suffix = await dispatchFetch(imageRequest({ range: "bytes=-100" }));
+    assert.equal(suffix.status, 206);
+    assert.equal(
+      suffix.headers.get("content-range"),
+      `bytes ${IMAGE_SIZE - 100}-${IMAGE_SIZE - 1}/${IMAGE_SIZE}`,
+    );
+    assert.deepEqual(await bodyBytes(suffix), imageBytes.slice(-100));
+  },
+);
 
 // Every chunk touched so far came from the network exactly once; repeating a
 // range must be served from the Cache API with no new network fetches.
-await check("repeat ranges hit the Cache API without network fetches", async () => {
-  const before = (await workerStats()).chunkNetworkFetches;
-  const response = await dispatchFetch(
-    imageRequest({ range: `bytes=0-${CHUNK_SIZE - 1}` }),
-  );
+await check(
+  "repeat ranges hit the Cache API without network fetches",
+  async () => {
+    const before = (await workerStats()).chunkNetworkFetches;
+    const response = await dispatchFetch(
+      imageRequest({ range: `bytes=0-${CHUNK_SIZE - 1}` }),
+    );
 
-  assert.equal(response.status, 206);
-  assert.deepEqual(await bodyBytes(response), imageBytes.slice(0, CHUNK_SIZE));
+    assert.equal(response.status, 206);
+    assert.deepEqual(
+      await bodyBytes(response),
+      imageBytes.slice(0, CHUNK_SIZE),
+    );
 
-  const stats = await workerStats();
-  assert.equal(stats.chunkNetworkFetches, before);
-  assert.ok(
-    stats.chunkCacheHits >= 1,
-    `expected cache hits, got ${stats.chunkCacheHits}`,
-  );
-  assert.equal(stats.manifestFetches, 1);
-});
+    const stats = await workerStats();
+    assert.equal(stats.chunkNetworkFetches, before);
+    assert.ok(
+      stats.chunkCacheHits >= 1,
+      `expected cache hits, got ${stats.chunkCacheHits}`,
+    );
+    assert.equal(stats.manifestFetches, 1);
+  },
+);
 
 // HEAD carries the 206 headers (including the would-be length) and no body.
 await check("HEAD range returns headers only", async () => {
@@ -467,98 +482,101 @@ await check("no-range GET streams the whole image with 200", async () => {
 });
 
 // Ranges starting at EOF, and multi-range requests, are 416 with the size.
-await check("out-of-bounds and multi ranges are 416 with Content-Range */size", async () => {
-  const atEof = await dispatchFetch(
-    imageRequest({ range: `bytes=${IMAGE_SIZE}-${IMAGE_SIZE + 10}` }),
-  );
-  assert.equal(atEof.status, 416);
-  assert.equal(
-    atEof.headers.get("content-range"),
-    `bytes */${IMAGE_SIZE}`,
-  );
+await check(
+  "out-of-bounds and multi ranges are 416 with Content-Range */size",
+  async () => {
+    const atEof = await dispatchFetch(
+      imageRequest({ range: `bytes=${IMAGE_SIZE}-${IMAGE_SIZE + 10}` }),
+    );
+    assert.equal(atEof.status, 416);
+    assert.equal(atEof.headers.get("content-range"), `bytes */${IMAGE_SIZE}`);
 
-  const multi = await dispatchFetch(
-    imageRequest({ range: "bytes=0-10,20-30" }),
-  );
-  assert.equal(multi.status, 416);
-  assert.equal(multi.headers.get("content-range"), `bytes */${IMAGE_SIZE}`);
-});
+    const multi = await dispatchFetch(
+      imageRequest({ range: "bytes=0-10,20-30" }),
+    );
+    assert.equal(multi.status, 416);
+    assert.equal(multi.headers.get("content-range"), `bytes */${IMAGE_SIZE}`);
+  },
+);
 
 // If-Range gates on the validator: a stale validator yields the whole body,
 // the current ETag yields the range. HttpBase never sends If-Range; this
 // pins the worker's behavior for other clients.
-await check("If-Range mismatch falls back to 200, match honors the range", async () => {
-  const stale = await dispatchFetch(
-    imageRequest({ range: "bytes=0-99", ifRange: '"stale"' }),
-  );
-  assert.equal(stale.status, 200);
-  assert.deepEqual(await bodyBytes(stale), imageBytes);
+await check(
+  "If-Range mismatch falls back to 200, match honors the range",
+  async () => {
+    const stale = await dispatchFetch(
+      imageRequest({ range: "bytes=0-99", ifRange: '"stale"' }),
+    );
+    assert.equal(stale.status, 200);
+    assert.deepEqual(await bodyBytes(stale), imageBytes);
 
-  const current = await dispatchFetch(
-    imageRequest({ range: "bytes=0-99", ifRange: EXPECTED_ETAG }),
-  );
-  assert.equal(current.status, 206);
-  assert.deepEqual(await bodyBytes(current), imageBytes.slice(0, 100));
-});
+    const current = await dispatchFetch(
+      imageRequest({ range: "bytes=0-99", ifRange: EXPECTED_ETAG }),
+    );
+    assert.equal(current.status, 206);
+    assert.deepEqual(await bodyBytes(current), imageBytes.slice(0, 100));
+  },
+);
 
 // Non-image requests and non-GET/HEAD methods are not intercepted at all.
-await check("non-image and non-GET requests are left to the network", async () => {
-  const page = await dispatchFetch(
-    new Request(`${TEST_ORIGIN}/index.html`),
-  );
-  assert.equal(page, null);
+await check(
+  "non-image and non-GET requests are left to the network",
+  async () => {
+    const page = await dispatchFetch(new Request(`${TEST_ORIGIN}/index.html`));
+    assert.equal(page, null);
 
-  const chunk = await dispatchFetch(
-    new Request(`${TEST_ORIGIN}/chunks/${chunkHexes[0]}`),
-  );
-  assert.equal(chunk, null);
+    const chunk = await dispatchFetch(
+      new Request(`${TEST_ORIGIN}/chunks/${chunkHexes[0]}`),
+    );
+    assert.equal(chunk, null);
 
-  const post = await dispatchFetch(
-    new Request(`${TEST_ORIGIN}/img/${IMAGE_NAME}.erofs`, { method: "POST" }),
-  );
-  assert.equal(post, null);
-});
+    const post = await dispatchFetch(
+      new Request(`${TEST_ORIGIN}/img/${IMAGE_NAME}.erofs`, { method: "POST" }),
+    );
+    assert.equal(post, null);
+  },
+);
 
 // A corrupt network chunk must fail the read and must not be cached; once
 // the network serves the right bytes again, the same range succeeds.
-await check("corrupt network chunk fails, is not cached, then recovers", async () => {
-  await loadServiceWorker();
-  stub.corruptHexes.add(chunkHexes[1]);
+await check(
+  "corrupt network chunk fails, is not cached, then recovers",
+  async () => {
+    await loadServiceWorker();
+    stub.corruptHexes.add(chunkHexes[1]);
 
-  const failed = await dispatchFetch(
-    imageRequest({ range: `bytes=${CHUNK_SIZE}-${CHUNK_SIZE + 99}` }),
-  );
-  assert.equal(failed.status, 500);
+    const failed = await dispatchFetch(
+      imageRequest({ range: `bytes=${CHUNK_SIZE}-${CHUNK_SIZE + 99}` }),
+    );
+    assert.equal(failed.status, 500);
 
-  const cache = await globalThis.caches.open(CHUNK_CACHE_NAME);
-  const cached = await cache.match(
-    `${TEST_ORIGIN}/chunks/${chunkHexes[1]}`,
-  );
-  assert.equal(cached, undefined);
+    const cache = await globalThis.caches.open(CHUNK_CACHE_NAME);
+    const cached = await cache.match(`${TEST_ORIGIN}/chunks/${chunkHexes[1]}`);
+    assert.equal(cached, undefined);
 
-  stub.corruptHexes.clear();
-  const recovered = await dispatchFetch(
-    imageRequest({ range: `bytes=${CHUNK_SIZE}-${CHUNK_SIZE + 99}` }),
-  );
-  assert.equal(recovered.status, 206);
-  assert.deepEqual(
-    await bodyBytes(recovered),
-    imageBytes.slice(CHUNK_SIZE, CHUNK_SIZE + 100),
-  );
-  assert.ok(
-    networkFetchesFor(chunkHexes[1]) >= 2,
-    "expected corrupt attempts plus a clean refetch",
-  );
-});
+    stub.corruptHexes.clear();
+    const recovered = await dispatchFetch(
+      imageRequest({ range: `bytes=${CHUNK_SIZE}-${CHUNK_SIZE + 99}` }),
+    );
+    assert.equal(recovered.status, 206);
+    assert.deepEqual(
+      await bodyBytes(recovered),
+      imageBytes.slice(CHUNK_SIZE, CHUNK_SIZE + 100),
+    );
+    assert.ok(
+      networkFetchesFor(chunkHexes[1]) >= 2,
+      "expected corrupt attempts plus a clean refetch",
+    );
+  },
+);
 
 // A corrupted Cache API entry is detected by the same verification, evicted,
 // and replaced by a clean network fetch instead of being served.
 await check("corrupt cache entry is evicted and refetched", async () => {
   await loadServiceWorker();
 
-  const first = await dispatchFetch(
-    imageRequest({ range: "bytes=0-99" }),
-  );
+  const first = await dispatchFetch(imageRequest({ range: "bytes=0-99" }));
   assert.equal(first.status, 206);
   await bodyBytes(first);
   const fetchesBefore = networkFetchesFor(chunkHexes[0]);
@@ -582,60 +600,66 @@ await check("corrupt cache entry is evicted and refetched", async () => {
 
 // Without a manifest the worker proxies the original request, so a legacy
 // site serving the real .erofs file behaves exactly as if no worker existed.
-await check("missing manifest proxies the original request untouched", async () => {
-  await loadServiceWorker();
-  stub.manifestPresent = false;
-  stub.proxyResponder = (request) => {
-    const range = request.headers.get("range");
-    const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
+await check(
+  "missing manifest proxies the original request untouched",
+  async () => {
+    await loadServiceWorker();
+    stub.manifestPresent = false;
+    stub.proxyResponder = (request) => {
+      const range = request.headers.get("range");
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
 
-    if (!match) {
-      return new Response(imageBytes.slice(), { status: 200 });
-    }
+      if (!match) {
+        return new Response(imageBytes.slice(), { status: 200 });
+      }
 
-    const start = Number(match[1]);
-    const end = Math.min(Number(match[2]), IMAGE_SIZE - 1);
-    return new Response(imageBytes.slice(start, end + 1), {
-      status: 206,
-      headers: {
-        "content-range": `bytes ${start}-${end}/${IMAGE_SIZE}`,
-        etag: '"legacy-origin"',
-      },
-    });
-  };
+      const start = Number(match[1]);
+      const end = Math.min(Number(match[2]), IMAGE_SIZE - 1);
+      return new Response(imageBytes.slice(start, end + 1), {
+        status: 206,
+        headers: {
+          "content-range": `bytes ${start}-${end}/${IMAGE_SIZE}`,
+          etag: '"legacy-origin"',
+        },
+      });
+    };
 
-  const response = await dispatchFetch(imageRequest({ range: "bytes=5-14" }));
-  assert.equal(response.status, 206);
-  assert.equal(response.headers.get("etag"), '"legacy-origin"');
-  assert.deepEqual(await bodyBytes(response), imageBytes.slice(5, 15));
-});
+    const response = await dispatchFetch(imageRequest({ range: "bytes=5-14" }));
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("etag"), '"legacy-origin"');
+    assert.deepEqual(await bodyBytes(response), imageBytes.slice(5, 15));
+  },
+);
 
 // install takes over immediately; activate claims clients and deletes chunk
 // caches from older worker versions while keeping the current one.
-await check("install skips waiting and activate claims plus prunes old caches", async () => {
-  await loadServiceWorker();
-  await globalThis.caches.open("nvim-web-demo-chunks-v0");
-  await globalThis.caches.open(CHUNK_CACHE_NAME);
+await check(
+  "install skips waiting and activate claims plus prunes old caches",
+  async () => {
+    await loadServiceWorker();
+    await globalThis.caches.open("nvim-web-demo-chunks-v0");
+    await globalThis.caches.open(CHUNK_CACHE_NAME);
 
-  let installWaited = null;
-  handlers.install({
-    waitUntil(promise) {
-      installWaited = promise;
-    },
-  });
-  await installWaited;
-  assert.equal(lifecycle.skipWaitingCalls, 1);
+    let installWaited = null;
+    handlers.install({
+      waitUntil(promise) {
+        installWaited = promise;
+      },
+    });
+    await installWaited;
+    assert.equal(lifecycle.skipWaitingCalls, 1);
 
-  let activateWaited = null;
-  handlers.activate({
-    waitUntil(promise) {
-      activateWaited = promise;
-    },
-  });
-  await activateWaited;
-  assert.equal(lifecycle.claimCalls, 1);
-  assert.deepEqual(await globalThis.caches.keys(), [CHUNK_CACHE_NAME]);
-});
+    let activateWaited = null;
+    handlers.activate({
+      waitUntil(promise) {
+        activateWaited = promise;
+      },
+    });
+    await activateWaited;
+    assert.equal(lifecycle.claimCalls, 1);
+    assert.deepEqual(await globalThis.caches.keys(), [CHUNK_CACHE_NAME]);
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Result

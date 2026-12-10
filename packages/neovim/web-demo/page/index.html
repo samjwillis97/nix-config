@@ -12,7 +12,8 @@
       /* The bundled Nerd Font. Its family name must match FONT_FAMILY in main.js. */
       @font-face {
         font-family: "JetBrainsMono Nerd Font Mono";
-        src: url("./fonts/JetBrainsMonoNerdFontMono-Regular.woff2") format("woff2");
+        src: url("./fonts/JetBrainsMonoNerdFontMono-Regular.woff2")
+          format("woff2");
         font-weight: 400;
         font-style: normal;
         font-display: block;
@@ -39,7 +40,10 @@
         margin: 0;
         background: var(--bg);
         color: var(--fg);
-        font: 15px/1.55 ui-sans-serif, system-ui, sans-serif;
+        font:
+          15px/1.55 ui-sans-serif,
+          system-ui,
+          sans-serif;
         overflow: hidden;
       }
 
@@ -93,7 +97,9 @@
 
       .eyebrow {
         margin: 0 0 6px;
-        font: 12px/1.4 ui-monospace, monospace;
+        font:
+          12px/1.4 ui-monospace,
+          monospace;
         letter-spacing: 0.12em;
         text-transform: uppercase;
         color: var(--accent);
@@ -162,7 +168,9 @@
 
       #boot-text {
         margin: 0 0 8px;
-        font: 12px/1.4 ui-monospace, monospace;
+        font:
+          12px/1.4 ui-monospace,
+          monospace;
         color: var(--fg);
       }
 
@@ -192,7 +200,9 @@
         flex: none;
         order: -1;
         padding: 3px 8px;
-        font: 11px/1.4 ui-monospace, monospace;
+        font:
+          11px/1.4 ui-monospace,
+          monospace;
         color: #6b7280;
         background: var(--panel);
         border-bottom: 1px solid var(--panel-border);
@@ -274,7 +284,9 @@
         top: 8px;
         right: 10px;
         padding: 0 4px;
-        font: 14px/1 ui-monospace, monospace;
+        font:
+          14px/1 ui-monospace,
+          monospace;
         color: var(--muted);
         background: transparent;
         border: 0;
@@ -284,7 +296,9 @@
       kbd {
         display: inline-block;
         padding: 0 4px;
-        font: 11.5px/1.6 ui-monospace, monospace;
+        font:
+          11.5px/1.6 ui-monospace,
+          monospace;
         color: var(--fg);
         background: #11131a;
         border: 1px solid var(--panel-border);
@@ -317,7 +331,9 @@
         overflow: auto;
         padding: 8px;
         margin: 0;
-        font: 12px/1.4 ui-monospace, monospace;
+        font:
+          12px/1.4 ui-monospace,
+          monospace;
         color: var(--err);
         background: var(--panel);
         border-radius: 6px;
@@ -359,7 +375,12 @@
     <div id="screen"><div id="terminal"></div></div>
 
     <div id="hud" hidden>
-      <button id="keys" type="button" aria-controls="help" aria-expanded="false">
+      <button
+        id="keys"
+        type="button"
+        aria-controls="help"
+        aria-expanded="false"
+      >
         Keys
       </button>
       <div id="status">starting…</div>
@@ -393,7 +414,9 @@
     </div>
 
     <aside id="help" hidden>
-      <button id="help-close" type="button" aria-label="Close the key list">×</button>
+      <button id="help-close" type="button" aria-label="Close the key list">
+        ×
+      </button>
       <h2>Things to try</h2>
       <dl>
         <dt><kbd>\</kbd><kbd>f</kbd><kbd>f</kbd></dt>

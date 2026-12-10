@@ -398,7 +398,9 @@
             extraArgs = {
               inherit stateSettings;
               inherit (self) cloudflareHosts;
-              nvimWebDemoSite = config.packages.nvim-web-demo-site;
+              # The demo's site only exists on Linux, and the tofu jobs build it on
+              # aarch64-linux runners; name that system so other systems still evaluate.
+              nvimWebDemoSite = self.packages.aarch64-linux.nvim-web-demo-site;
               runPlannerSite = config.packages.run-planner;
               cloudflareSettings = {
                 accountId = "75eabfce45add00e729e977b056ea024";

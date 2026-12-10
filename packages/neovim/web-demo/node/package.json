@@ -2,5 +2,7 @@
   "name": "kw-nvim-spike",
   "private": true,
   "type": "module",
-  "dependencies": { "unkernel": "0.3.0-261208-e33fa0c" }
+  "dependencies": {
+    "unkernel": "0.3.0-261208-e33fa0c"
+  }
 }

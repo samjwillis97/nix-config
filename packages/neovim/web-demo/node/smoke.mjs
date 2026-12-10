@@ -30,7 +30,9 @@ const vm = await createKernel({
     }
   },
 });
-console.log(`[${el()}ms] createKernel resolved; transport=${vm.transport} compileMs=${vm.stats().compileMs}`);
+console.log(
+  `[${el()}ms] createKernel resolved; transport=${vm.transport} compileMs=${vm.stats().compileMs}`,
+);
 console.log("cmdline:", vm.cmdline);
 
 const deadline = performance.now() + 60000;
@@ -39,7 +41,9 @@ while (firstPromptAt === null && performance.now() < deadline) {
 }
 console.log(`[${el()}ms] waited for prompt`);
 
-vm.write("mount | head -20; echo ---; ls /home/user/nix-config | head; echo ---; git -C /home/user/nix-config log --oneline | wc -l; echo ---; which nvim nixd git rg fd; nvim --version | head -3; echo ---DONE\n");
+vm.write(
+  "mount | head -20; echo ---; ls /home/user/nix-config | head; echo ---; git -C /home/user/nix-config log --oneline | wc -l; echo ---; which nvim nixd git rg fd; nvim --version | head -3; echo ---DONE\n",
+);
 const d2 = performance.now() + 120000;
 while (!out.includes("---DONE") && performance.now() < d2) {
   await new Promise((r) => setTimeout(r, 100));

@@ -363,12 +363,16 @@ async function fetchChunkFromNetwork(chunkUrl, expectedHex) {
     }
 
     if (attempt + 1 >= MAX_CHUNK_ATTEMPTS) {
-      throw new Error(`${chunkUrl.href}: sha256 mismatch (expected ${expectedHex})`);
+      throw new Error(
+        `${chunkUrl.href}: sha256 mismatch (expected ${expectedHex})`,
+      );
     }
   }
 
   // Unreachable: the loop either returns or throws on its last attempt.
-  throw new Error(`${chunkUrl.href}: sha256 mismatch (expected ${expectedHex})`);
+  throw new Error(
+    `${chunkUrl.href}: sha256 mismatch (expected ${expectedHex})`,
+  );
 }
 
 /**
@@ -391,10 +395,7 @@ async function loadChunk(manifest, imageUrl, index) {
   if (cached) {
     const bytes = new Uint8Array(await cached.arrayBuffer());
 
-    if (
-      bytes.length === expectedLength &&
-      (await verifyChunk(bytes, hex))
-    ) {
+    if (bytes.length === expectedLength && (await verifyChunk(bytes, hex))) {
       counters.chunkCacheHits += 1;
       return bytes;
     }
@@ -712,7 +713,8 @@ function imageResponseHeaders(manifest) {
 /** A 416 response naming the image size, per RFC 9110 section 15.5.21. */
 function rangeNotSatisfiableResponse(manifest, isHead) {
   const headers = imageResponseHeaders(manifest);
-  headers["content-range"] = `${RANGE_UNIT_BYTES} ${RANGE_STAR}/${manifest.size}`;
+  headers["content-range"] =
+    `${RANGE_UNIT_BYTES} ${RANGE_STAR}/${manifest.size}`;
   headers["content-length"] = "0";
   return new Response(isHead ? null : "", {
     status: STATUS_RANGE_NOT_SATISFIABLE,

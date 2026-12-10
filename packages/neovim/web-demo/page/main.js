@@ -5,7 +5,12 @@
 // next to it in the served directory; the only dynamic input is site.json,
 // which names the content-hashed boot images.
 
-import { bundledBoot, bundledKernelUrl, checkSupport, createKernel } from "unkernel";
+import {
+  bundledBoot,
+  bundledKernelUrl,
+  checkSupport,
+  createKernel,
+} from "unkernel";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 
@@ -212,7 +217,10 @@ function formatBytes(bytes) {
   }
 
   const units = ["B", "kB", "MB", "GB"];
-  const exponent = Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1);
+  const exponent = Math.min(
+    Math.floor(Math.log10(bytes) / 3),
+    units.length - 1,
+  );
   const value = bytes / 1000 ** exponent;
   return `${value.toFixed(exponent === 0 ? 0 : 1)} ${units[exponent]}`;
 }
@@ -311,7 +319,8 @@ function isChunkedImageUrl(value) {
  * key for the same image, and either spelling is honored.
  */
 function isChunkedSite() {
-  const distroUrl = distroOverride || state.site.rootfs || state.site.distro || "";
+  const distroUrl =
+    distroOverride || state.site.rootfs || state.site.distro || "";
   const repoUrl = repoOverride || state.site.repo || "";
   return isChunkedImageUrl(distroUrl) || isChunkedImageUrl(repoUrl);
 }
@@ -345,10 +354,16 @@ function waitForServiceWorkerControl(timeoutMs) {
 
     const cleanup = () => {
       clearTimeout(timer);
-      navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+      navigator.serviceWorker.removeEventListener(
+        "controllerchange",
+        onControllerChange,
+      );
     };
 
-    navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+    navigator.serviceWorker.addEventListener(
+      "controllerchange",
+      onControllerChange,
+    );
 
     if (navigator.serviceWorker.controller) {
       onControllerChange();
@@ -596,7 +611,9 @@ async function boot() {
   state.bootPromise = (async () => {
     if (!state.support?.ok) {
       state.phase = FAILED;
-      setError(`This browser cannot run the demo:\n${state.support?.problems.join("\n") ?? "unknown reason"}`);
+      setError(
+        `This browser cannot run the demo:\n${state.support?.problems.join("\n") ?? "unknown reason"}`,
+      );
       return;
     }
 
@@ -650,7 +667,13 @@ async function boot() {
     // visitors can still edit and commit. A worker needs an absolute URL.
     const repoUrl = repoOverride || state.site.repo || "";
     if (repoUrl) {
-      options.disks = [{ kind: "http", url: new URL(repoUrl, location.href).href, readOnly: true }];
+      options.disks = [
+        {
+          kind: "http",
+          url: new URL(repoUrl, location.href).href,
+          readOnly: true,
+        },
+      ];
     }
 
     if (useWorker) {
@@ -665,7 +688,9 @@ async function boot() {
         Object.assign(options, await kernelWithCmdline(SHELL_CMDLINE));
       } catch (err) {
         state.phase = FAILED;
-        setError(`cannot append to the kernel command line:\n${err?.stack ?? err}`);
+        setError(
+          `cannot append to the kernel command line:\n${err?.stack ?? err}`,
+        );
         return;
       }
     }
@@ -712,7 +737,9 @@ async function boot() {
       ]);
 
       if (FATAL_EXIT_KINDS.has(result.kind)) {
-        setError(`guest ${result.kind}: ${result.reason ?? ""}\n${result.error ?? ""}`);
+        setError(
+          `guest ${result.kind}: ${result.reason ?? ""}\n${result.error ?? ""}`,
+        );
       }
     });
 
@@ -744,7 +771,10 @@ function progressToBootScreen(progress) {
       return;
 
     case "compiled":
-      setBootProgress(`kernel compiled in ${Math.round(progress.ms)} ms`, BAR_COMPILED);
+      setBootProgress(
+        `kernel compiled in ${Math.round(progress.ms)} ms`,
+        BAR_COMPILED,
+      );
       return;
 
     case "memory":
@@ -805,7 +835,9 @@ function onBeforeUnload(event) {
 
 /** True when this browser exposes the Keyboard Lock API. */
 function hasKeyboardLock() {
-  return Boolean(navigator.keyboard && typeof navigator.keyboard.lock === "function");
+  return Boolean(
+    navigator.keyboard && typeof navigator.keyboard.lock === "function",
+  );
 }
 
 /**
@@ -891,7 +923,9 @@ async function main() {
     dom.support.textContent = `unsupported browser: ${support.problems.join("; ")}`;
     dom.support.classList.add("bad");
     dom.launch.disabled = true;
-    setError(`This browser cannot run the demo:\n${support.problems.join("\n")}`);
+    setError(
+      `This browser cannot run the demo:\n${support.problems.join("\n")}`,
+    );
     return;
   }
 

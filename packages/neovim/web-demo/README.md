@@ -93,10 +93,6 @@ through an overlay, and overlayfs refuses a write when the lower file's owner is
 somebody else, so a root-owned image would make every edit of an existing file
 fail with EACCES.
 
-`scripts/build-image.sh` is the old imperative version of the derivation. It is
-deprecated: it produces the same image content but boots to a root shell, and it
-will go once the flake outputs land.
-
 `img/`, `node_modules` and `page/fonts/` are git-ignored. The site build makes
 its own font from nixpkgs, so `scripts/build-font.sh` is only needed when
 previewing the raw `page/` tree with a local npm install.
@@ -129,7 +125,7 @@ Spike numbers (Node 24, x86_64 host, stock image): boot to the shell prompt
 ~0.46-0.51 s, boot to nvim's alt screen ~0.40-0.46 s, nvim relaunch after the
 hint ~0.07-0.12 s, `nvim --headless +qa` ~0.22 s, `nvim --headless -u NONE +qa`
 ~0.09 s, nixd attach ~1.4 s, `git log` over all commits ~0.23 s. The image is
-167.4 MB (the old `build-image.sh` image: 167.6 MB).
+167.4 MB.
 
 ## 4. The static site
 

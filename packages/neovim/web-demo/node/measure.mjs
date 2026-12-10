@@ -9,7 +9,8 @@ const OUT_JSON = process.env.OUT_JSON ?? "results.json";
 const TSNIX = process.env.TSNIX ?? "";
 
 const t0 = performance.now();
-const log = (...a) => console.error(`[${(performance.now() - t0).toFixed(0)}ms]`, ...a);
+const log = (...a) =>
+  console.error(`[${(performance.now() - t0).toFixed(0)}ms]`, ...a);
 
 const support = await checkSupport();
 log("support", JSON.stringify(support));
@@ -38,7 +39,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (pred, ms) => {
   const end = performance.now() + ms;
   while (performance.now() < end) {
-    if (pred()) { return true; }
+    if (pred()) {
+      return true;
+    }
     await wait(25);
   }
   return false;
@@ -61,24 +64,42 @@ const GUEST_ENV = {
 async function sh(cmd, { timeout = 180000, input } = {}) {
   const t = performance.now();
   try {
-    const r = await vm.exec("/bin/sh", ["-c", cmd], { user: "root", env: GUEST_ENV, timeout, input });
+    const r = await vm.exec("/bin/sh", ["-c", cmd], {
+      user: "root",
+      env: GUEST_ENV,
+      timeout,
+      input,
+    });
     return { ms: performance.now() - t, ...r };
   } catch (e) {
-    return { ms: performance.now() - t, error: `${e.code ?? e.name}: ${e.message}` };
+    return {
+      ms: performance.now() - t,
+      error: `${e.code ?? e.name}: ${e.message}`,
+    };
   }
 }
 
 async function put(path, body) {
   const r = await sh(`cat > ${path}`, { input: body });
-  if (r.exitCode !== 0) { throw new Error(`put ${path} failed: ${JSON.stringify(r)}`); }
+  if (r.exitCode !== 0) {
+    throw new Error(`put ${path} failed: ${JSON.stringify(r)}`);
+  }
 }
 
 const results = {
   measuredAt: new Date().toISOString(),
   support,
   images: {
-    distro: { file: IMG, bytes: fs.statSync(IMG).size, sha256: fs.readFileSync(`${IMG}.sha256`, "utf8").split(/\s+/)[0] },
-    repo: { file: REPO, bytes: fs.statSync(REPO).size, sha256: fs.readFileSync(`${REPO}.sha256`, "utf8").split(/\s+/)[0] },
+    distro: {
+      file: IMG,
+      bytes: fs.statSync(IMG).size,
+      sha256: fs.readFileSync(`${IMG}.sha256`, "utf8").split(/\s+/)[0],
+    },
+    repo: {
+      file: REPO,
+      bytes: fs.statSync(REPO).size,
+      sha256: fs.readFileSync(`${REPO}.sha256`, "utf8").split(/\s+/)[0],
+    },
   },
   boot: {
     booted,
@@ -94,7 +115,9 @@ const results = {
   memory: {},
 };
 
-results.commands.uname = (await sh("uname -a; nproc; cat /proc/version")).stdout?.trim();
+results.commands.uname = (
+  await sh("uname -a; nproc; cat /proc/version")
+).stdout?.trim();
 results.commands.execOverheadMs = Math.round((await sh("/bin/true")).ms);
 
 const bench = async (name, cmd, opts = {}) => {
@@ -109,9 +132,18 @@ const bench = async (name, cmd, opts = {}) => {
       stdout: r.stdout?.slice(0, opts.full ? 2000 : 300),
       stderr: r.stderr?.slice(0, 300),
     });
-    log(name, i, runs.at(-1).ms, "ms", runs.at(-1).exitCode ?? runs.at(-1).error);
+    log(
+      name,
+      i,
+      runs.at(-1).ms,
+      "ms",
+      runs.at(-1).exitCode ?? runs.at(-1).error,
+    );
   }
-  const warm = runs.slice(1).map((r) => r.ms).sort((a, b) => a - b);
+  const warm = runs
+    .slice(1)
+    .map((r) => r.ms)
+    .sort((a, b) => a - b);
   results.commands[name] = {
     cmd,
     runs,
@@ -125,7 +157,10 @@ const bench = async (name, cmd, opts = {}) => {
 await bench("nvim-version", "nvim --version | head -2");
 await bench("nvim-headless-quit", "nvim --headless +qa");
 await bench("nvim-headless-quit-uNONE", "nvim --headless -u NONE +qa");
-await bench("nvim-edit-flake-quit", `nvim --headless -u NONE ${REPO_PATH}/flake.nix +qa`);
+await bench(
+  "nvim-edit-flake-quit",
+  `nvim --headless -u NONE ${REPO_PATH}/flake.nix +qa`,
+);
 
 // ---- c1. nixd over LSP on the real flake.nix (attach + diagnostics)
 const LSP_LUA = `
@@ -162,7 +197,11 @@ f:close()
 vim.cmd("qa!")
 `;
 await put("/tmp/lsp.lua", LSP_LUA);
-await bench("nixd-lsp-flake", "rm -f /tmp/lsp.json; nvim --headless -u NONE -l /tmp/lsp.lua 2>/tmp/lsp.err; cat /tmp/lsp.json", { full: true, runs: 3, timeout: 180000 });
+await bench(
+  "nixd-lsp-flake",
+  "rm -f /tmp/lsp.json; nvim --headless -u NONE -l /tmp/lsp.lua 2>/tmp/lsp.err; cat /tmp/lsp.json",
+  { full: true, runs: 3, timeout: 180000 },
+);
 
 // ---- c2. nixd reports a syntax error (proves the LSP does real work)
 const BAD_LUA = `
@@ -197,7 +236,11 @@ vim.cmd("qa!")
 `;
 await put(`${REPO_PATH}/kw-spike-bad.nix`, "{ foo = ;\n");
 await put("/tmp/lspbad.lua", BAD_LUA);
-await bench("nixd-lsp-syntax-error", `rm -f /tmp/lspbad.json; nvim --headless -u NONE -l /tmp/lspbad.lua; cat /tmp/lspbad.json`, { full: true, runs: 2, timeout: 180000 });
+await bench(
+  "nixd-lsp-syntax-error",
+  `rm -f /tmp/lspbad.json; nvim --headless -u NONE -l /tmp/lspbad.lua; cat /tmp/lspbad.json`,
+  { full: true, runs: 2, timeout: 180000 },
+);
 await sh(`rm -f ${REPO_PATH}/kw-spike-bad.nix`);
 
 // ---- d. git
@@ -218,13 +261,19 @@ results.memory.guestDuring = (await sh("free -m")).stdout;
 // ---- pty: the demo path (nvim TUI on a terminal)
 async function ptyNvim(label, extraArgs) {
   const t = performance.now();
-  const pty = await vm.spawn("/bin/sh", ["-l"], { cols: 120, rows: 40, timeout: 60000 });
+  const pty = await vm.spawn("/bin/sh", ["-l"], {
+    cols: 120,
+    rows: 40,
+    timeout: 60000,
+  });
   let p = "";
   const reader = pty.output.getReader();
   const pump = (async () => {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) { break; }
+      if (done) {
+        break;
+      }
       p += new TextDecoder().decode(value);
     }
   })();
@@ -279,26 +328,47 @@ vim.cmd("qa!")
 `;
 if (TSNIX) {
   await put("/tmp/ts.lua", TS_LUA);
-  const r = await sh("rm -f /tmp/ts.json; nvim --headless -u NONE -l /tmp/ts.lua; cat /tmp/ts.json", { timeout: 120000 });
-  results.treesitter = { ms: Math.round(r.ms), exitCode: r.exitCode ?? null, output: r.stdout, stderr: r.stderr, runs: 2 };
-  const r2 = await sh("nvim --headless -u NONE -l /tmp/ts.lua", { timeout: 120000 });
+  const r = await sh(
+    "rm -f /tmp/ts.json; nvim --headless -u NONE -l /tmp/ts.lua; cat /tmp/ts.json",
+    { timeout: 120000 },
+  );
+  results.treesitter = {
+    ms: Math.round(r.ms),
+    exitCode: r.exitCode ?? null,
+    output: r.stdout,
+    stderr: r.stderr,
+    runs: 2,
+  };
+  const r2 = await sh("nvim --headless -u NONE -l /tmp/ts.lua", {
+    timeout: 120000,
+  });
   results.treesitter.warmMs = Math.round(r2.ms);
   log("treesitter", JSON.stringify(results.treesitter));
 }
 
 // ---- memory
-results.memory.guestAfter = (await sh("free -m; grep -E 'MemTotal|MemFree|Cached' /proc/meminfo")).stdout;
+results.memory.guestAfter = (
+  await sh("free -m; grep -E 'MemTotal|MemFree|Cached' /proc/meminfo")
+).stdout;
 results.memory.vmStats = { ...vm.stats(), block: vm.stats().block };
 const hostStatus = fs.readFileSync("/proc/self/status", "utf8");
 results.memory.hostRssKb = Number(hostStatus.match(/VmRSS:\s+(\d+)/)[1]);
 results.memory.hostPeakRssKb = Number(hostStatus.match(/VmHWM:\s+(\d+)/)[1]);
 results.memory.hostMemoryUsageMiB = Object.fromEntries(
-  Object.entries(process.memoryUsage()).map(([k, v]) => [k, Math.round(v / 1048576)]),
+  Object.entries(process.memoryUsage()).map(([k, v]) => [
+    k,
+    Math.round(v / 1048576),
+  ]),
 );
 
 fs.writeFileSync(OUT_JSON, JSON.stringify(results, null, 2));
 log("wrote", OUT_JSON);
 
 vm.write("poweroff\n");
-log("exited", JSON.stringify(await Promise.race([vm.exited, wait(15000).then(() => "timeout")])));
+log(
+  "exited",
+  JSON.stringify(
+    await Promise.race([vm.exited, wait(15000).then(() => "timeout")]),
+  ),
+);
 process.exit(0);

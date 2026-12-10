@@ -1,8 +1,9 @@
 // Image paths and kernel command line shared by the harnesses.
 //
-// DISTRO and REPO override the images (default: the ones build-image.sh and
-// build-repo.sh write under ../img), so a derivation's image can be tested in
-// place without copying it around.
+// DISTRO and REPO override the images (default: img/nvim.erofs and the
+// img/repo.erofs that build-repo.sh writes, relative to the web-demo
+// directory), so a derivation's image can be tested in place without copying
+// it around.
 //
 // createKernel's `cmdline` *replaces* the command line the kernel was built
 // with (unkernel's bundled one is "console=hvc0 rdinit=/init"; its own zram,
