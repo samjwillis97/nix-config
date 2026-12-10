@@ -201,23 +201,44 @@
           ...
         }:
         let
-          nvimPkgs = import inputs.unstable {
-            system = pkgs.stdenv.hostPlatform.system;
-            config.allowUnfree = true;
-            overlays = [
-              (_final: prev: {
-                pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
-                  (_pyFinal: pyPrev: {
-                    # Upstream's ~8 min integration suite (lldb/gdb attach, local
-                    # networking) is environment-sensitive and fails in the Darwin
-                    # build sandbox (test_lldb_command). It is only a nvim-dap-python
-                    # dependency here; pythonImportsCheck still runs.
-                    debugpy = pyPrev.debugpy.overridePythonAttrs { doCheck = false; };
-                  })
-                ];
-              })
-            ];
-          };
+          nvimPkgsFor =
+            system:
+            import inputs.unstable {
+              inherit system;
+              config.allowUnfree = true;
+              overlays = [
+                (_final: prev: {
+                  pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
+                    (_pyFinal: pyPrev: {
+                      # Upstream's ~8 min integration suite (lldb/gdb attach, local
+                      # networking) is environment-sensitive and fails in the Darwin
+                      # build sandbox (test_lldb_command). It is only a nvim-dap-python
+                      # dependency here; pythonImportsCheck still runs.
+                      debugpy = pyPrev.debugpy.overridePythonAttrs { doCheck = false; };
+                    })
+                  ];
+                })
+              ];
+            };
+          nvimPkgs = nvimPkgsFor pkgs.stdenv.hostPlatform.system;
+          # The browser demo's guest is aarch64 whatever the build host is. On
+          # an x86_64 host its paths are substituted (or built by the arm CI
+          # job), never built here. An aarch64 host reuses its own instance, so
+          # the image's nvim is the same store path as packages.neovim-demo.
+          guestSystem = "aarch64-linux";
+          nvimGuestPkgs =
+            if pkgs.stdenv.hostPlatform.system == guestSystem then nvimPkgs else nvimPkgsFor guestSystem;
+          # The demo's root image: the guest closure of the given nvim in an
+          # erofs image (see packages/neovim/web-demo/nix/rootfs.nix). nixd is
+          # linked onto /usr/bin in both variants so the harnesses find it.
+          mkNvimWebDemoRootfs =
+            args:
+            pkgs.callPackage ./packages/neovim/web-demo/nix/rootfs.nix (
+              {
+                guestPkgs = nvimGuestPkgs;
+              }
+              // args
+            );
           # The Supernote plugin's native Android module needs platform 35,
           # build-tools 35.0.0 and React Native 0.79's NDK. Use a composed SDK
           # instead of the all-in-one androidsdk package, which pulls every
@@ -265,6 +286,32 @@
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             decypharr = pkgs.callPackage ./packages/decypharr { };
+            # Browser demo root image with this repository's demo profile.
+            # Needs the aarch64 neovim-demo closure, so an x86_64 host can
+            # only build it once CI has pushed that closure to the cache.
+            nvim-web-demo-rootfs = mkNvimWebDemoRootfs {
+              nvim = self.lib.mkNeovim {
+                pkgs = nvimGuestPkgs;
+                modules = [ ./packages/neovim/profiles/demo.nix ];
+              };
+              additionalGuestPackages = [ nvimGuestPkgs.nixd ];
+            };
+            # Reference image with stock nvim: fully substitutable, so it
+            # builds on any Linux host for local testing.
+            nvim-web-demo-rootfs-stock = mkNvimWebDemoRootfs {
+              name = "nvim-web-demo-rootfs-stock";
+              nvim = nvimGuestPkgs.neovim-unwrapped;
+              additionalGuestPackages = [
+                nvimGuestPkgs.nixd
+                nvimGuestPkgs.vimPlugins.nvim-treesitter.builtGrammars.nix
+              ];
+            };
+            # The static site with the real root image. The repository image
+            # needs git history, which a flake source lacks, so it is left out
+            # here; a deployment passes one with .override { repoImage = ...; }.
+            nvim-web-demo-site = pkgs.callPackage ./packages/neovim/web-demo/nix/site.nix {
+              rootfs = "${config.packages.nvim-web-demo-rootfs}/nvim.erofs";
+            };
             supernote-plugin = pkgs.callPackage ./packages/supernote-plugin {
               nodejs = supernoteAndroidPkgs.nodejs_22;
               jdk = supernoteAndroidPkgs.jdk21;
