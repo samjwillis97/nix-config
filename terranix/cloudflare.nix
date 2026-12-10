@@ -191,6 +191,12 @@ in
           html_handling = "auto-trailing-slash";
           not_found_handling = "404-page";
           run_worker_first = false;
+
+          # Cross-origin isolation and cache policy. The provider uploads a
+          # `_headers` file in the directory as an ordinary asset and only
+          # applies this string, so the site keeps the rules in
+          # nix/headers.txt and exposes them as passthru.
+          inherit (nvimWebDemoSite) headers;
         };
       };
 

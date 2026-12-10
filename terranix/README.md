@@ -499,6 +499,12 @@ described above; the page's own browser service worker synthesises the
 HTTP Range responses the guest disk layer needs from the site's
 content-addressed image chunks.
 
+Its response headers (COOP/COEP/CORP and the cache policy) are set through
+`assets.config.headers`, from the site's `passthru.headers`
+(`packages/neovim/web-demo/nix/headers.txt`). The provider does not parse a
+`_headers` file in `assets.directory` -- it would upload one as an ordinary
+asset -- so the site deliberately ships none.
+
 Two inputs differ from the run planner's purely local site directory:
 
 - The root image embeds the aarch64 guest closure. The plan and apply

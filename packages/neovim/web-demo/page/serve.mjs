@@ -10,12 +10,16 @@
 //      for the chunked deployment: the server cannot satisfy unkernel's
 //      ranges at all, so only the service worker (page/sw.js) synthesizing
 //      206 responses from chunk files can boot the demo;
-//   4. apply a Cloudflare-style `_headers` file from the site root when one is
-//      present (exact paths and trailing-`*` prefix patterns), so the headers
-//      a Workers deployment would send are what local tests exercise.
+//   4. apply a Cloudflare-style `_headers` file (exact paths and trailing-`*`
+//      prefix patterns), so the headers a Workers deployment would send are
+//      what local tests exercise. The file is `--headers FILE`, else
+//      `_headers` at the site root when present. A built site carries no
+//      `_headers` (the deployment passes nix/headers.txt to Cloudflare as
+//      configuration), so pass `--headers nix/headers.txt` for it.
 //
 // Node stdlib only. Usage:
-//   node serve.mjs [--root DIR] [--port 8765] [--coi] [--no-range] [--host 127.0.0.1]
+//   node serve.mjs [--root DIR] [--port 8765] [--coi] [--no-range]
+//                  [--headers FILE] [--host 127.0.0.1]
 
 import { createReadStream, promises as fs } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -97,7 +101,12 @@ function parseArgs(argv) {
       continue;
     }
 
-    if (token === "--root" || token === "--port" || token === "--host") {
+    if (
+      token === "--root" ||
+      token === "--port" ||
+      token === "--host" ||
+      token === "--headers"
+    ) {
       args[token.slice(2)] = argv[++i];
       continue;
     }
@@ -156,18 +165,18 @@ function parseRange(header, size) {
 }
 
 /**
- * Loads the site root's `_headers` rules, if any.
+ * Loads `_headers` rules from `path`, if the file exists.
  *
  * Format (the subset of Cloudflare's that the deployment uses): a path line
  * (`/`, `/chunks/*`, ...) followed by indented `Name: value` lines; `#` lines
  * and blank lines are ignored. Placeholder patterns (`:name`) are not
  * supported; such a pattern simply never matches a literal path.
  */
-async function loadHeadersRules(root) {
+async function loadHeadersRules(path) {
   let text;
 
   try {
-    text = await fs.readFile(join(root, HEADERS_FILE_NAME), "utf8");
+    text = await fs.readFile(path, "utf8");
   } catch {
     return [];
   }
@@ -321,11 +330,18 @@ async function handle(request, response, config) {
 }
 
 const args = parseArgs(process.argv);
+const root = resolve(args.root ?? process.cwd());
+
+// An explicit --headers file wins; otherwise a `_headers` at the site root.
+const headersPath = args.headers
+  ? resolve(args.headers)
+  : join(root, HEADERS_FILE_NAME);
+
 const config = {
-  root: resolve(args.root ?? process.cwd()),
+  root,
   coi: args.coi,
   noRange: args.noRange,
-  headersRules: await loadHeadersRules(resolve(args.root ?? process.cwd())),
+  headersRules: await loadHeadersRules(headersPath),
 };
 const port = Number(args.port ?? DEFAULT_PORT);
 const host = args.host ?? DEFAULT_HOST;

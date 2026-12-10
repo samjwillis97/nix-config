@@ -28,8 +28,9 @@ This directory is a spike, not the finished demo. What works today:
   Range requests for the virtual `img/nvim.erofs` / `img/repo.erofs` URLs
   with synthesized 206 responses assembled from chunks (Cloudflare Workers
   static assets answer Range with 200 + the full body, which unkernel
-  rejects). The site also emits `_headers` (immutable chunks/vendor,
-  no-cache entry points) for the Cloudflare deployment.
+  rejects). Its response headers (immutable chunks/vendor, no-cache entry
+  points, COOP/COEP) live in `nix/headers.txt` and reach Cloudflare as
+  configuration, not as a file in the site.
 - **Page** (`page/`): xterm.js + unkernel, no bundler, with a launch screen,
   boot progress, keyboard capture and a key cheatsheet.
 - **Node harness** (`node/`): boots both images headless and measures them.
@@ -164,12 +165,16 @@ starts and ends on a chunk boundary. `site.json` names the _virtual_ image
 URLs (`{"rootfs": "img/nvim.erofs", "repo": "img/repo.erofs"}`, or null when
 an image was not built in); the service worker intercepts those URLs, and no
 `.erofs` file exists in the output. `rootfs` may be a store path or a plain
-file path, and `repoImage` likewise (CI passes the `build-repo.sh` output):
-override with e.g. `.override { repoImage = builtins.path { path =
+file path, and `repoImage` likewise. The flake output passes the pinned
+repository image (`nix/repo.nix`, see [Hosting](#hosting)); a local preview
+can override it with e.g. `.override { repoImage = builtins.path { path =
 ./img/repo.erofs; name = "repo.erofs"; }; }`. Nothing else in the site
-changes when an image is rebuilt, so `_headers` serves `site.json`,
+changes when an image is rebuilt, so `nix/headers.txt` serves `site.json`,
 `index.html`, `sw.js` and the manifests with `no-cache`, and everything under
-`chunks/` and `vendor/<pinned versions>/` as `immutable`.
+`chunks/` and `vendor/<pinned versions>/` as `immutable`. The site output
+carries no `_headers` file: the OpenTofu provider would upload it as an
+ordinary asset, so the rules are exposed as `passthru.headers` and passed as
+`assets.config.headers`.
 
 The derivation vendors the npm packages as tarballs
 (`npm view <pkg>@<version> dist.integrity` gives the hashes) and installs only
@@ -182,7 +187,8 @@ this page runs a terminal, and the pruned site boots (checked in the browser).
 To serve a built site:
 
 ```sh
-nix shell nixpkgs#nodejs -c node page/serve.mjs --root <result> --port 8765 --coi
+nix shell nixpkgs#nodejs -c node page/serve.mjs --root <result> --port 8765 \
+  --coi --no-range --headers nix/headers.txt
 ```
 
 `serve.mjs` answers HTTP Range requests and, with `--coi`, sends COOP/COEP so
@@ -193,7 +199,8 @@ the files. Its own Range handling only matters when previewing the raw
 `page/` tree against real `.erofs` files in `img/`. With `--no-range` it
 answers Range requests with `200` and the full body, mimicking Cloudflare
 Workers static assets (see the next subsection), and it applies a
-Cloudflare-style `_headers` file at the site root when one is present.
+Cloudflare-style `_headers` file: `--headers FILE`, else `_headers` at the
+site root when present.
 
 Open `http://localhost:8765/` and click **Launch Neovim**. The page enters
 full screen, locks the keyboard, shows the kernel download and boot stages, and
@@ -208,11 +215,11 @@ static assets answer Range requests with `200` plus the full body, and
 unkernel's HTTP disk layer throws unless every range comes back `206` with an
 exact `Content-Range`. The deployed layout is therefore chunked:
 
-| Path | Content |
-| ---- | ------- |
-| `img/nvim.erofs`, `img/repo.erofs` | *virtual* — never deployed; these are the URLs handed to unkernel |
-| `img/<name>.chunks.json` | `{"version":1,"name":…,"size":…,"chunkSize":…,"sha256":…,"chunks":["<hex>",…]}` |
-| `chunks/<sha256hex>` | raw chunk bytes, content-addressed and shared across images |
+| Path                               | Content                                                                         |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| `img/nvim.erofs`, `img/repo.erofs` | _virtual_ — never deployed; these are the URLs handed to unkernel               |
+| `img/<name>.chunks.json`           | `{"version":1,"name":…,"size":…,"chunkSize":…,"sha256":…,"chunks":["<hex>",…]}` |
+| `chunks/<sha256hex>`               | raw chunk bytes, content-addressed and shared across images                     |
 
 `page/sw.js` is registered by `main.js` at page load, before anything can
 boot. The page waits for `navigator.serviceWorker.ready` and for control
@@ -231,7 +238,7 @@ verified to read their disk through it. The service worker:
   strict read-only disks compare across responses) and answers ranges with
   `206`, exact `Content-Range`/`Content-Length`, `Accept-Ranges: bytes` and
   `Cross-Origin-Resource-Policy: same-origin`, with `Cache-Control: private,
-  no-store` (the chunk cache below is the real cache);
+no-store` (the chunk cache below is the real cache);
 - fetches chunks through the Cache API cache `nvim-web-demo-chunks-v1`,
   coalescing concurrent loads of the same chunk and fetching with limited
   concurrency, and verifies every chunk's sha256 with WebCrypto — network
@@ -337,12 +344,15 @@ free because this repository is public).
 - The measurement tables are written to the run summary, and both images,
   `results.json` and the harness logs are uploaded as the `nvim-web-demo`
   artifact for 7 days.
-- Built paths are pushed to the `samjwillis97` cachix cache, so a later run and
-  the teeny deployment substitute the nixvim wrappers and the image instead of
-  rebuilding them.
-- Job `site` builds `.#nvim-web-demo-site` on `ubuntu-latest`. It is not a
-  gate: it only proves the static output still evaluates on x86_64, and its
-  failure must not hide the measurements.
+- The job also builds `.#nvim-web-demo-repo-image` (the pinned repository
+  image the deployed site ships).
+- Built paths are pushed to the `samjwillis97` cachix cache, so a later run,
+  the site job and the tofu jobs substitute the nixvim wrappers and the image
+  instead of rebuilding them.
+- Job `site` builds `.#nvim-web-demo-site` on `ubuntu-latest`, writes file,
+  byte and chunk counts to the run summary and uploads the site as the
+  `nvim-web-demo-site` artifact. It is not a gate: its failure must not hide
+  the measurements.
 
 CI boots the guest and measures it; the browser page and the keyboard lock are
 still checked by hand (section 4).
@@ -363,145 +373,75 @@ still checked by hand (section 4).
   query nvim 0.12 sends before `--cmd` and the user config run (`:help
 'ttyfast'`). It also turns `'ttyfast'` off, which is the wrong trade only on a
   fast terminal; the guest is a wasm VM.
-- **Hosting.** Nothing is deployed. GitHub Pages cannot send COOP/COEP and
-  Cloudflare Pages caps files at 25 MiB, so the target is teeny's nginx; see
-  [Hosting](#hosting).
+- **Hosting.** Cloudflare Workers static assets, declared in Terranix and
+  applied by `tofu-apply.yml` after merge to main; see [Hosting](#hosting).
 - **Licensing.** `unkernel.wasm` is GPL-2.0; a public deployment needs a source
   page for the pinned unkernel commit.
 
 ## Hosting
 
-The demo is a static directory plus two disk images, so hosting needs only a
-static file server that answers Range requests with `206` and can send
-COOP/COEP. The target is **teeny** (x86_64): nginx on loopback, published by a
-Cloudflare Tunnel connector. The route mechanism is
-[`nixos-modules/ingress.nix`](../../../nixos-modules/ingress.nix) plus
-[`nixos-modules/cloudflared.nix`](../../../nixos-modules/cloudflared.nix), and
-the public hostnames/DNS/tunnel ingress are generated by
-[`terranix/cloudflare.nix`](../../../terranix/cloudflare.nix) from
-`my.ingress.routes`. The tunnel sends every public route to
-`http://127.0.0.1:8080` and sets `http_host_header` to the route name, which is
-also the nginx virtual host name.
+The demo is served by **Cloudflare Workers static assets**, the same
+mechanism as the run planner: `terranix/cloudflare.nix` declares an
+assets-only `cloudflare_workers_script.nvim_web_demo` whose
+`assets.directory` is `.#nvim-web-demo-site`, with `run_worker_first = false`,
+and a `cloudflare_workers_custom_domain.nvim_web_demo`. The hostname is the
+single constant `nvimWebDemo.hostname` in that file (`nvim.williscloud.org`).
+`tofu-plan.yml` plans it on pull requests touching `packages/neovim/**` and
+`tofu-apply.yml` applies it after merge to main, behind the
+`cloudflare-apply` environment's reviewer gate. Both run on
+`ubuntu-24.04-arm`, where the aarch64 root image builds natively or
+substitutes, so a plan never waits on the image job's cache push.
 
-There is no Cloudflare Access application in front of these routes: a route on
-teeny with `my.cloudflared.enable` is public once DNS and the ingress rule are
-applied.
+### Why chunks and a service worker
 
-### The site package
+Workers static assets answer a `Range` request with `200` and the whole file
+(no `Content-Range`), and cap a file at 25 MiB; unkernel's HTTP disk layer
+requires `206 Partial Content` with an exact `Content-Range` (`HttpBase.open`
+throws "server does not support Range requests" otherwise). So the site
+ships no `.erofs`: each image is split into 256 KiB content-addressed
+`chunks/<sha256>` files plus an `img/<name>.chunks.json` manifest, and
+`page/sw.js` intercepts the virtual `img/<name>.erofs` URLs, fetches the
+chunks a range covers (Cache API first, every chunk sha256-verified), and
+answers with a synthesized `206`. The page waits for the service worker to
+control it before booting; unkernel's disk reads run in a blob-URL dedicated
+worker, which inherits the page's controller (checked in Chromium and
+Firefox).
 
-The route serves `.#nvim-web-demo-site` (`nix/site.nix`, section 4). Its
-`vendor/<unkernel>-<xterm>-<addon-fit>/` directory is named after the pinned
-npm versions, and `index.html`'s import map is rewritten to it at build time,
-so a version bump changes every vendored URL and `/vendor/` can be immutable.
-The flake output carries the Nix-built root image but no repository image: the
-repo image needs the git history, which a flake source does not have, so a
-deployment overrides `repoImage` with an image built by
-`scripts/build-repo.sh` (or by CI).
+### Cost
 
-### The NixOS module
+Requests to static assets are free and unlimited on the Workers Free plan,
+with no storage or egress charge; no Worker code runs because the script
+has none and `run_worker_first = false`. Free limits are 20,000 files per
+version and 25 MiB per file; the site is ~10^3 files, the largest the 13 MB
+`unkernel.wasm`. Do not set `cache_options` (Workers Caching) on the
+script: it bills every request, static ones included.
 
-`nixos-modules/nvim-web-demo.nix` adds `my.nvimWebDemo`. The module scanner
-imports it into every NixOS system, but it configures nothing until enabled:
+### Repository image
 
-```nix
-my.nvimWebDemo = {
-  enable = true;
-  # package = ...;                  # default: self.packages.<system>.nvim-web-demo-site
-  ingress.enable = true;
-  # ingress.subdomain = "nvim.williscloud.org";  # default: nvim-web-demo-<host>
-};
-```
+A flake source has no `.git`, so the deployed history comes from
+`nix/repo.nix`: a `fetchgit` (full clone, `.git` kept) at the revision in
+`nix/repo-pin.json`, packed into the `kwrepo` erofs with a fixed timestamp
+and UUID so the chunks are reproducible. The pin lags main by design;
+`.github/workflows/nvim-web-demo-repo-pin.yml` bumps it weekly (and on
+dispatch) and pushes the bump to main, which triggers the apply.
 
-Enabling `ingress.enable` on teeny publishes the demo at
-`https://nvim-web-demo-teeny.williscloud.org` (the ingress default is the route
-name plus the host name). It is **not enabled in this branch**: enabling it and
-merging publishes it on the next deploy, which is the repository owner's call.
-Two steps have to happen before the first request works:
-
-1. `nix run .#cloudflare.plan` / `.apply` creates the tunnel ingress rule and
-   the proxied CNAME for the new subdomain. Terranix owns those, not NixOS.
-2. The host is deployed, which starts nginx serving the route.
-
-Serving policy for the route:
+### Serving policy
 
 | path                                | `Cache-Control`                       | why                                                  |
 | ----------------------------------- | ------------------------------------- | ---------------------------------------------------- |
 | `/` and other unhashed entry points | `no-cache`                            | stable name across deploys; revalidate with the ETag |
-| `/img/*.chunks.json`                | `no-cache`                            | stable name; revalidate so a new image is picked up  |
+| `/img/*` (the manifests)            | `no-cache`                            | stable name; revalidate so a new image is picked up  |
 | `/chunks/`                          | `public, max-age=31536000, immutable` | file names are content hashes                        |
 | `/vendor/`                          | `public, max-age=31536000, immutable` | the path carries the pinned npm versions             |
-| `/fonts/`                           | `no-cache` (the `/` policy)           | stable file name; revalidated with the ETag          |
-
-On Cloudflare this table is the `_headers` file `nix/site.nix` emits; a
-tunnel/nginx deployment would encode the same policy in its route config.
+| `/fonts/`                           | `no-cache`                            | stable file name; revalidated with the ETag          |
 
 Every response also carries `Cross-Origin-Opener-Policy: same-origin`,
 `Cross-Origin-Embedder-Policy: require-corp` and
 `Cross-Origin-Resource-Policy: same-origin`. Without the first two the page is
 not cross-origin isolated: `navigator.keyboard.lock()` and the `shared` keyboard
-transport do not work, and `cpus > 1` fails. `my.ingress` emits the header set
-in every location rather than only at server level, because nginx drops
-inherited `add_header` directives as soon as a nested block declares one of its
-own.
-
-`my.ingress.routes.<name>.headers` and `.staticLocations` are the generic
-options behind that policy; any other static route can use them.
-
-### Range requests and compression
-
-unkernel's HTTP disk layer requires `206 Partial Content` with an exact
-`Content-Range`; a plain `200` is a hard error (`HttpBase.open` throws
-"server does not support Range requests", and `rangeSize` rejects any range
-whose `Content-Range` does not match the request exactly). The chunked site
-gets its 206s from the page's service worker, which intercepts the virtual
-`/img/*.erofs` URLs and assembles each requested range from `chunks/` files,
-so the serving host never sees a Range request for an image at all. (Serving
-the raw, unchunked layout, nginx would answer ranges itself; the module
-leaves compression off — NixOS enables gzip only when a host sets
-`services.nginx.recommendedGzipSettings`, and this repository does not.
-Compression would break a `.erofs` range contract anyway: do not add
-`recommendedGzipSettings` to a host serving this route, and do not add a
-Cloudflare compression rule for `/img/` or `/chunks/`.)
-
-The VM test (`tests/ingress.nix`) covers that contract: it boots nginx with the
-module, a fake site and a fake 5 MiB image, then asserts the headers, the cache
-policies, the MIME types (`application/wasm`, `text/javascript`,
-`font/woff2`, `application/octet-stream` for `.erofs`) and two exact Range
-responses.
-
-```sh
-nix build -L --impure --expr 'let f = builtins.getFlake "'"$PWD"'";
-  in (import f.inputs.nixpkgs { system = "x86_64-linux"; })
-       .callPackage ./packages/neovim/web-demo/tests/ingress.nix { }'
-```
-
-### Cloudflare specifics
-
-From the Cloudflare docs (checked 2026-12) for a free-plan zone behind a named
-tunnel:
-
-- **Cacheable file size on Free is 512 MB** (Pro/Business 512 MB, Enterprise
-  5 GB). The distro image is ~160 MiB, so it fits.
-- **`.erofs`, `.wasm` and `.mjs` are not in the default cached-extensions
-  list** (`js`, `woff2`, `css` are; `html` and `json` are never cached by
-  extension). Without a Cache Rule, every visitor pulls the full image from
-  teeny through the tunnel. A Cache Rule for `/img/*` with "Eligible for cache"
-  moves repeat visits to the edge; that is a dashboard change, not part of this
-  module.
-- **Range requests survive the proxy.** For a cache miss or a non-cacheable
-  response, Cloudflare forwards the client's `Range` to the origin and passes
-  the `bytes` `206` through unchanged, and it never compresses a `206`. For a
-  cached file Cloudflare serves ranges itself and requires the origin `206` to
-  have a matching `Content-Range`, a numeric `Content-Length`, no
-  `Content-Encoding` and no `Transfer-Encoding` — exactly what nginx emits.
-- **Headers are not stripped**: COOP/COEP/CORP reach the browser, and custom
-  headers are stored with a cached response.
-- Upload limits (100 MB on Free) do not apply; the demo never uploads.
-
-Unverified: nothing has been requested through the real tunnel or a free-plan
-zone yet, so the cache-status details above come from the documentation rather
-than from measurement. `cloudflared` itself adds no Range handling — it proxies
-`Range` and `206` like any other header/status pair.
+transport do not work, and `cpus > 1` fails. The rules live in
+`nix/headers.txt`; `page/serve.mjs --headers nix/headers.txt` applies the
+same file locally.
 
 ### Licensing
 

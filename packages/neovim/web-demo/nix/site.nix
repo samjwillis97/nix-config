@@ -8,10 +8,15 @@
 # the output. Cloudflare Workers static assets answer Range requests with
 # 200 + the full body, which unkernel's HttpBase rejects, so the page hands
 # unkernel the virtual URLs img/nvim.erofs and img/repo.erofs and the service
-# worker (page/sw.js, when present) synthesizes the 206 responses from the
-# chunk files. site.json names those virtual URLs; _headers (which Workers
-# static assets applies to asset responses) freezes the chunk and vendor
-# trees immutably and revalidates everything whose name is stable.
+# worker (page/sw.js) synthesizes the 206 responses from the
+# chunk files. site.json names those virtual URLs.
+#
+# The response headers live in nix/headers.txt (Cloudflare `_headers`
+# syntax) and are exposed as passthru.headers rather than written into $out:
+# the OpenTofu cloudflare provider uploads every file in the assets directory
+# as a plain asset and only applies headers passed as the
+# assets.config.headers string (terranix/cloudflare.nix does that). Local
+# previews pass the same file to page/serve.mjs with --headers.
 #
 # There is no bundler: the page is an ES module whose bare imports resolve
 # through the import map in index.html, and each vendored directory holds
@@ -29,8 +34,8 @@
   # site without one, which can only start unkernel's built-in base shell.
   rootfs ? null,
   # Git-history image (erofs, label kwrepo) to attach as the read-only second
-  # disk. Null builds a site with no repository; a deployment overrides this
-  # with an image built by scripts/build-repo.sh, e.g.
+  # disk. Null builds a site with no repository. The flake passes the pinned
+  # nix/repo.nix image; a local preview can pass one from scripts/build-repo.sh:
   #   .override { repoImage = builtins.path { path = ./img/repo.erofs; name = "repo.erofs"; }; }
   repoImage ? null,
   # Chunk size for the image store; see nix/chunk-image.nix. Equal to
@@ -105,15 +110,17 @@ let
       };
 
   # Virtual image URLs handed to unkernel (no such files are deployed): the
-  # service worker intercepts them. site.json carries "distro" as an alias of
-  # "rootfs" until page/main.js reads the contract key alone.
+  # service worker intercepts them.
   rootfsVirtualUrl = "img/nvim.erofs";
   repoVirtualUrl = "img/repo.erofs";
 
-  # The service worker is written by its own track; copy it when it exists so
-  # this file builds before and after that lands. ${../page/sw.js} would fail
-  # evaluation while the file is absent, hence pathExists.
-  hasServiceWorker = builtins.pathExists ../page/sw.js;
+  # Response headers for the deployment, in Cloudflare `_headers` syntax.
+  # Cross-origin isolation applies to every asset response; Cache-Control is
+  # set only on specific rules (a header matched by two rules would be joined
+  # with a comma). Chunk and vendor names carry their content, so they freeze
+  # forever; everything with a stable name revalidates. The rules never apply
+  # to the service worker's synthesized 206s, which set their own headers.
+  headersFile = ./headers.txt;
 in
 runCommand "nvim-web-demo-site"
   {
@@ -129,7 +136,9 @@ runCommand "nvim-web-demo-site"
         chunkSize
         nvimChunks
         repoChunks
+        headersFile
         ;
+      headers = builtins.readFile headersFile;
     };
   }
   ''
@@ -178,7 +187,7 @@ runCommand "nvim-web-demo-site"
     install -m644 ${../page/index.html} $out/index.html
     substituteInPlace $out/index.html --replace-fail "./vendor/" "./vendor/${vendorKey}/"
     install -m644 ${../page/main.js} $out/main.js
-    ${lib.optionalString hasServiceWorker "install -m644 ${../page/sw.js} $out/sw.js"}
+    install -m644 ${../page/sw.js} $out/sw.js
 
     # The image chunk store: one shared chunks/ tree (identical chunk files
     # from the two derivations overwrite with identical bytes) and one
@@ -218,48 +227,8 @@ runCommand "nvim-web-demo-site"
     cat > $out/site.json <<EOF
     {
       "rootfs": $(json_string "$distro_rel"),
-      "distro": $(json_string "$distro_rel"),
       "repo": $(json_string "$repo_rel")
     }
-    EOF
-
-    # Workers static assets headers. Cross-origin isolation applies to every
-    # asset response; Cache-Control is set only on the specific rules below
-    # (a header matched by two rules would be joined with a comma). Chunk and
-    # vendor names carry their content, so they freeze forever; everything
-    # with a stable name revalidates. Note _headers never applies to responses
-    # a Worker generates — the service worker sets its own headers on the
-    # synthesized 206s, which no _headers rule could match anyway (the .erofs
-    # URLs are virtual).
-    cat > $out/_headers <<'EOF'
-    /*
-      Cross-Origin-Opener-Policy: same-origin
-      Cross-Origin-Embedder-Policy: require-corp
-      Cross-Origin-Resource-Policy: same-origin
-
-    /index.html
-      Cache-Control: no-cache
-
-    /main.js
-      Cache-Control: no-cache
-
-    /site.json
-      Cache-Control: no-cache
-
-    /sw.js
-      Cache-Control: no-cache
-
-    /fonts/*
-      Cache-Control: no-cache
-
-    /img/*.chunks.json
-      Cache-Control: no-cache
-
-    /chunks/*
-      Cache-Control: public, max-age=31536000, immutable
-
-    /vendor/*
-      Cache-Control: public, max-age=31536000, immutable
     EOF
 
     # A manifest of what went into the site, useful when debugging a deploy.
