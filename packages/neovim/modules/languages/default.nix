@@ -19,8 +19,8 @@ in
     dap = lib.mkEnableOption "Enable debug adapter protocol support";
     formatter = lib.mkEnableOption "Enable code formatter support";
 
-    # Format-on-save budget in milliseconds: the conform formatter gets this
-    # long before the save falls back to LSP formatting or times out.
+    # How long a save waits for the formatter. Past this limit conform kills
+    # the formatter and the file is saved unformatted.
     formatOnSaveTimeoutMs = lib.mkOption {
       type = lib.types.ints.positive;
       default = 200;

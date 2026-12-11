@@ -47,9 +47,9 @@
       lsp = true;
       formatter = true;
       nix.enable = true;
-      # The browser VM is slow and the formatter is cold on first use
-      # (nixfmt on flake.nix takes ~1 s there), so the 200 ms default would
-      # time out every format-on-save.
+      # The browser VM runs on an emulated CPU: nixfmt takes 1-2.5 s on
+      # flake.nix, and its first run also has to download it. The 200 ms
+      # default left those saves unformatted.
       formatOnSaveTimeoutMs = 5000;
     };
 
@@ -60,9 +60,8 @@
     theme.indents.enable = true;
     completions = {
       engine = "blink-cmp";
-      # nixd attaches seconds after the first .nix file opens in the slow
-      # browser VM, so blink.cmp gets longer than its 2000 ms default to
-      # wait for the LSP provider before treating it as asynchronous.
+      # Let nixd be slow on that CPU. A reply after blink.cmp's 2000 ms
+      # default is dropped as soon as the visitor types another character.
       lspTimeoutMs = 10000;
     };
 
