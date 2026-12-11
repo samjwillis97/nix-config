@@ -161,7 +161,7 @@ the ordered chunk hashes; the last chunk may be short). Chunk size is
 262144 bytes — unkernel's `HttpBase` default — so every Range the SDK issues
 starts and ends on a chunk boundary. `site.json` names the _virtual_ image
 URLs (`{"rootfs": "img/nvim.erofs", "repo": "img/repo.erofs"}`, or null when
-an image was not built in); the service worker intercepts those URLs, and no
+an image was not built in) and lists the chunks to download up front; the service worker intercepts those URLs, and no
 `.erofs` file exists in the output. `rootfs` may be a store path or a plain
 file path, and `repoImage` likewise. The flake output passes the
 repository image (`nix/repo.nix`, see [Hosting](#hosting)); a local preview
@@ -400,6 +400,25 @@ answers with a synthesized `206`. The page waits for the service worker to
 control it before booting; unkernel's disk reads run in a blob-URL dedicated
 worker, which inherits the page's controller (checked in Chromium and
 Firefox).
+
+### Downloading ahead of the boot
+
+The guest reads its disk mostly one chunk at a time, and a chunk that is not in
+Cloudflare's nearest cache takes 0.3-0.6 s to start arriving. Those waits added
+up to a first visit of about 40 s. So the page starts downloading the kernel
+and the chunks a boot needs as soon as it loads, 48 at a time (on Launch
+instead, when the browser asks to save data). That is about 57 MiB, whether or
+not the visitor launches.
+
+The chunk list is `boot` in `site.json`. `nix/boot-trace.nix` records it during
+the site build by booting the images in Node (`node/trace-boot.mjs`), so it
+follows every image change by itself, and a site whose guest does not reach
+nvim fails to build. It includes unkernel's read-ahead: one chunk missing from
+a read-ahead batch holds up the whole batch. The list is only a hint: anything
+missing from it is fetched when the guest asks.
+
+With 450 ms added to every response, the README was on screen 5-6 s after
+Launch, against 50 s without the list and 4 s with no added delay.
 
 ### Cost
 

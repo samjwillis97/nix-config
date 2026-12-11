@@ -29,6 +29,7 @@
   woff2,
   python3,
   writeText,
+  nodejs,
   # Root image (erofs, label kwroot) to boot: a derivation, a store path, or
   # a plain file path (CI builds the repo image outside Nix). Null builds a
   # site without one, which can only start unkernel's built-in base shell.
@@ -112,6 +113,21 @@ let
         inherit chunkSize;
       };
 
+  # The chunks a boot reads, for the page to download up front. Only a site
+  # with both images boots to nvim, so any other one has nothing to record.
+  bootTrace =
+    if rootfs == null || repoImage == null then
+      null
+    else
+      import ./boot-trace.nix { inherit runCommand nodejs; } {
+        inherit
+          unkernelSrc
+          rootfs
+          repoImage
+          chunkSize
+          ;
+      };
+
   # Virtual image URLs handed to unkernel (no such files are deployed): the
   # service worker intercepts them.
   rootfsVirtualUrl = "img/nvim.erofs";
@@ -139,6 +155,7 @@ runCommand "nvim-web-demo-site"
         chunkSize
         nvimChunks
         repoChunks
+        bootTrace
         headersFile
         ;
       headers = builtins.readFile headersFile;
@@ -235,10 +252,15 @@ runCommand "nvim-web-demo-site"
     repo_rel=""
     ${lib.optionalString (repoChunks != null) "repo_rel=${repoVirtualUrl}"}
 
+    # The chunks to download ahead of the guest's reads (nix/boot-trace.nix).
+    boot_chunks="[]"
+    ${lib.optionalString (bootTrace != null) "boot_chunks=$(cat ${bootTrace}/boot.json)"}
+
     cat > $out/site.json <<EOF
     {
       "rootfs": $(json_string "$distro_rel"),
-      "repo": $(json_string "$repo_rel")
+      "repo": $(json_string "$repo_rel"),
+      "boot": $boot_chunks
     }
     EOF
 
