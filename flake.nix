@@ -169,6 +169,34 @@
       };
     };
 
+    # Open Private Cloud for Supernote. Pinned to a release tag; see
+    # packages/supernote-opc-image.
+    supernote-opc = {
+      url = "github:allenporter/supernote/0.30.0";
+      flake = false;
+    };
+
+    # Build Python projects from their uv.lock
+    pyproject-nix = {
+      url = "github:pyproject-nix/pyproject.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    uv2nix = {
+      url = "github:pyproject-nix/uv2nix";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        pyproject-nix.follows = "pyproject-nix";
+      };
+    };
+    pyproject-build-systems = {
+      url = "github:pyproject-nix/build-system-pkgs";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        pyproject-nix.follows = "pyproject-nix";
+        uv2nix.follows = "uv2nix";
+      };
+    };
+
     # Apple Music player
     sidra = {
       url = "github:wimpysworld/sidra";
@@ -360,11 +388,10 @@
               gradle = supernoteAndroidPkgs.gradle_8;
               androidSdk = supernoteAndroid.androidsdk;
             };
-          }
-          // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-            # OPC image with the int64 login-challenge timestamp patch; the
-            # pinned upstream digest is amd64-only.
-            supernote-opc-image = pkgs.callPackage ./packages/supernote-opc-image { };
+            supernote-opc-image = pkgs.callPackage ./packages/supernote-opc-image {
+              inherit (inputs) pyproject-build-systems pyproject-nix uv2nix;
+              src = inputs.supernote-opc;
+            };
           };
 
           checks = {
@@ -383,12 +410,16 @@
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
             supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
-            supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix { inherit pkgs; };
+            supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix {
+              inherit pkgs;
+              opcImage = config.packages.supernote-opc-image;
+            };
             supernote-bridge-caldav = import ./nixos-modules/supernote-bridge/tests-caldav.nix {
               inherit pkgs;
             };
             supernote-bridge-e2e = import ./nixos-modules/supernote-bridge/tests-e2e.nix {
               inherit pkgs;
+              opcImage = config.packages.supernote-opc-image;
             };
             opencode-server = import ./nixos-modules/opencode/tests.nix { inherit pkgs; };
           };

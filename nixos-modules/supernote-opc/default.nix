@@ -21,16 +21,6 @@ let
       path
       str
     ];
-
-  # The patched Open Private Cloud image is pinned upstream v0.30.0 plus one
-  # layer that patches supernote/models/auth.py. Upstream serializes the
-  # login challenge `timestamp` as a JSON string, but the API spec says
-  # int64, and the "Send to Supernote" browser extension rejects strings, so
-  # the extension cannot log in against the unpatched image. Drop the patched
-  # image once upstream ships a release that serializes `timestamp` as an
-  # integer: set imageFile to null and image to that registry ref (and delete
-  # packages/supernote-opc-image).
-  defaultImage = pkgs.callPackage ../../packages/supernote-opc-image { };
 in
 {
   options.my.supernoteOpc = {
@@ -114,27 +104,11 @@ in
       description = "Directory for Open Private Cloud persistent data (mapped to /data in the container).";
     };
 
-    imageFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.package;
-      default = defaultImage;
-      description = ''
-        Container image tarball loaded with `podman load` before the
-        container starts, or null to pull `image` from a registry instead.
-        Defaults to the patched image (see the `defaultImage` comment at the
-        top of this module); set imageFile to null and image to a registry
-        ref to go back to a registry pull.
-      '';
-    };
-
     image = lib.mkOption {
-      type = lib.types.str;
-      default = defaultImage.passthru.ref;
-      description = ''
-        Open Private Cloud container image ref (name:tag). Defaults to the
-        ref of the default imageFile. When imageFile is set, image must
-        match imageFile's imageName:imageTag, or podman would try to pull
-        the local-only patched tag from a registry.
-      '';
+      type = lib.types.package;
+      default = pkgs.supernote-opc-image;
+      defaultText = lib.literalExpression "pkgs.supernote-opc-image";
+      description = "Open Private Cloud container image, built by dockerTools.";
     };
 
     httpPort = lib.mkOption {
@@ -375,30 +349,6 @@ in
           message = "my.supernoteOpc.mcpPort must differ from my.supernoteOpc.httpPort.";
         }
         {
-          assertion =
-            cfg.imageFile == null
-            || (
-              cfg.imageFile ? imageName
-              && cfg.imageFile ? imageTag
-              && "${cfg.imageFile.imageName}:${cfg.imageFile.imageTag}" == cfg.image
-            );
-          message =
-            "my.supernoteOpc.image (\"${cfg.image}\") must match"
-            + " my.supernoteOpc.imageFile's imageName:imageTag"
-            + lib.optionalString (
-              cfg.imageFile != null && cfg.imageFile ? imageName && cfg.imageFile ? imageTag
-            ) " (\"${cfg.imageFile.imageName}:${cfg.imageFile.imageTag}\")"
-            + ", or podman would try to pull the local-only imageFile tag from a registry."
-            + " Set my.supernoteOpc.image to the imageFile ref, or set"
-            + " my.supernoteOpc.imageFile to null to pull my.supernoteOpc.image from a registry.";
-        }
-        {
-          assertion = cfg.imageFile != null || cfg.image != defaultImage.passthru.ref;
-          message =
-            "my.supernoteOpc.imageFile is null, but my.supernoteOpc.image is still the local-only"
-            + " patched ref \"${cfg.image}\". Set my.supernoteOpc.image to a registry ref.";
-        }
-        {
           assertion = cfg.mcpDomain == null || (cfg.mcp.enable && cfg.ingress.enable);
           message = "my.supernoteOpc.mcpDomain requires my.supernoteOpc.mcp.enable and my.supernoteOpc.ingress.enable.";
         }
@@ -491,14 +441,10 @@ in
       };
 
       virtualisation.oci-containers.containers.supernote-opc = {
-        inherit (cfg) image imageFile;
-        # The oci-containers module loads imageFile with `podman load` in its
-        # pre-start script (ExecStartPre), which merges with the config.yaml
-        # refresh in systemd.services.supernote-opc.preStart above instead of
-        # replacing the refresh. Never pull when imageFile is set: the
-        # patched tag exists only locally, and `podman load` in ExecStartPre
-        # makes the image present before `podman run` starts the container.
-        pull = lib.mkIf (cfg.imageFile != null) "never";
+        image = "${cfg.image.imageName}:${cfg.image.imageTag}";
+        imageFile = cfg.image;
+        # The image only exists locally, so never look for it in a registry.
+        pull = "never";
         serviceName = "supernote-opc";
         environmentFiles =
           lib.optional cfg.ai.gemini.enable

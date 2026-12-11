@@ -1,9 +1,8 @@
-{ pkgs, ... }:
+{ pkgs, opcImage, ... }:
 
 # End-to-end check for the Open Private Cloud -> supernote-bridge webhook path.
 #
-# This test runs the patched ghcr.io/allenporter/supernote image from
-# packages/supernote-opc-image (the image teeny deploys) and the real
+# This test runs the Open Private Cloud image teeny deploys and the real
 # packages/supernote-bridge binary in one VM. It declares the OPC container
 # directly instead of importing nixos-modules/supernote-opc: that module needs
 # SOPS secrets, and its own config.yaml rendering is covered by evaluation
@@ -21,16 +20,11 @@
 #   (d) OPC resolves the endpoint's user at server startup. If the user does
 #       not exist yet, it logs a warning and leaves the endpoint inactive until
 #       the server restarts; a restart after registration activates it.
-#   (e) The patched image serializes the login challenge timestamp as a JSON
+#   (e) OPC serializes the login challenge timestamp as a JSON
 #       int (int64 per the API spec), and logins echoing it as an int or as a
 #       string both succeed.
 
 let
-  # The patched image teeny deploys: pinned upstream v0.30.0 plus the layer
-  # that serializes the login challenge timestamp as an int64.
-  opcImage = pkgs.callPackage ../../packages/supernote-opc-image { };
-  opcImageRef = opcImage.passthru.ref;
-
   dataDir = "/var/lib/supernote-opc";
   adminEmail = "admin@example.invalid";
   adminPassword = "bridge-test-password";
@@ -209,7 +203,7 @@ pkgs.testers.runNixOSTest {
       # ports, the uid 1000 data directory at /data, and config.yaml at
       # /data/config/config.yaml (SUPERNOTE_CONFIG_DIR in the image).
       oci-containers.containers.supernote-opc = {
-        image = opcImageRef;
+        image = "${opcImage.imageName}:${opcImage.imageTag}";
         imageFile = opcImage;
         serviceName = "supernote-opc";
         ports = [
@@ -328,24 +322,12 @@ pkgs.testers.runNixOSTest {
         timeout=30,
     )
 
-    # The container must run the patched image ref from
-    # packages/supernote-opc-image (the ref my.supernoteOpc deploys by
-    # default) as uid 1000: read the image name Podman recorded for the
-    # container and the host uid of the container's main process.
-    expected_image_ref = "${opcImageRef}"
-    container_image = machine.succeed(
-        "podman inspect --format '{{.Config.Image}}' supernote-opc"
-    ).strip()
-    assert container_image == expected_image_ref, (
-        f"container image is {container_image}, expected {expected_image_ref}"
-    )
+    # The image keeps upstream's uid, which owns the data directory on the host.
     container_pid = machine.succeed(
         "podman inspect --format '{{.State.Pid}}' supernote-opc"
     ).strip()
-    process_uid = machine.succeed("ps -o uid= -p " + container_pid).strip()
-    assert process_uid == "1000", (
-        f"container process uid is {process_uid}, expected 1000"
-    )
+    process_uid = machine.succeed(f"ps -o uid= -p {container_pid}").strip()
+    assert process_uid == "1000", f"container runs as uid {process_uid}, expected 1000"
 
     # (a) config.yaml points the webhook at the Podman gateway. Fail with the
     # actual address if Podman picked a different subnet, because the module

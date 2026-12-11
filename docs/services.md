@@ -233,27 +233,21 @@ data directory with that owner. A backup is one
 `sqlite3 /var/lib/supernote-opc/system/supernote.db '.backup ...'` snapshot
 taken together with the user-data directory.
 
-### Patched container image
+### Container image
 
-`teeny` runs a locally built image, not the registry image directly.
-Upstream Open Private Cloud `0.30.0` returns the login challenge
-`timestamp` as a JSON string, but the API spec defines it as `int64`;
-the "Send to Supernote" browser extension rejects strings and cannot
-log in. [`packages/supernote-opc-image`](../packages/supernote-opc-image/default.nix)
-builds one layer on the pinned upstream image that applies
-[`random-code-int64-timestamp.patch`](../packages/supernote-opc-image/random-code-int64-timestamp.patch):
-`supernote/models/auth.py` serializes `RandomCodeVO.timestamp` as an
-int. `my.supernoteOpc.imageFile` defaults to that image
-(`ghcr.io/allenporter/supernote:v0.30.0-int64-timestamp`); build it with
-`nix build .#supernote-opc-image`.
+[`packages/supernote-opc-image`](../packages/supernote-opc-image/default.nix)
+builds the image from upstream's tagged source, the `supernote-opc` flake input.
+Python dependencies come from upstream's `uv.lock` through `uv2nix`. Local fixes
+are patch files in the `patches` list.
 
-To bump upstream, update `upstreamTag`, `upstreamDigest`, `upstreamHash`
-and the release labels in `upstreamConfig` in the image derivation, then
-rebuild. The build fails if the patch no longer applies or if
-`upstreamConfig` differs from the upstream image's config. Once upstream ships
-the fix, drop the patch: set `my.supernoteOpc.imageFile = null` and
-`my.supernoteOpc.image = "ghcr.io/allenporter/supernote:<new-tag>"`
-to pull from the registry again.
+The one current patch makes the login challenge `timestamp` an integer, as
+the API spec says. Without it the "Send to Supernote" browser extension cannot
+log in.
+
+To upgrade, change the tag in the `supernote-opc` input URL in `flake.nix`, run
+`nix flake lock`, and compare upstream's `Dockerfile` with the image settings.
+A patch that no longer applies fails the build; delete a patch once the new
+release includes the fix.
 
 ### Admin bootstrap
 
