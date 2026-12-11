@@ -55,6 +55,9 @@ const SW_CONTROL_TIMEOUT_LEGACY_MS = 2000;
 /** Message type that asks sw.js for its counters (see `swStats` below). */
 const SW_STATS_MESSAGE_TYPE = "nwd:stats";
 
+/** Message type that hands sw.js the chunks to download ahead of the boot. */
+const SW_PREFETCH_MESSAGE_TYPE = "nwd:prefetch";
+
 /** How long to wait for one stats reply from the service worker. */
 const SW_STATS_TIMEOUT_MS = 2000;
 
@@ -171,6 +174,7 @@ const state = {
   bootStage: "",
   bootPromise: null,
   unloadGuardArmed: false,
+  prefetchStarted: false,
 };
 
 // ---------------------------------------------------------------------------
@@ -426,6 +430,39 @@ async function ensureServiceWorkerControl() {
 }
 
 /**
+ * Starts downloading what a boot needs: the kernel, and the image chunks the
+ * build recorded a boot reading (`boot` in site.json). The guest reads its
+ * disk mostly one chunk at a time, so without this every chunk adds a full
+ * round trip to the first visit.
+ */
+function prefetchBoot() {
+  if (state.prefetchStarted) {
+    return;
+  }
+
+  state.prefetchStarted = true;
+
+  // Fills the HTTP cache; createKernel() downloads the same immutable URL.
+  fetch(bundledKernelUrl)
+    .then((response) => response.arrayBuffer())
+    .catch((err) => log("kernel prefetch failed:", err));
+
+  // The recorded chunks only describe the images this site was built with.
+  if (distroOverride || repoOverride) {
+    return;
+  }
+
+  const chunks = (state.site.boot ?? []).map(([image, index]) => ({
+    url: new URL(state.site[image], location.href).href,
+    index,
+  }));
+  navigator.serviceWorker?.controller?.postMessage({
+    type: SW_PREFETCH_MESSAGE_TYPE,
+    chunks,
+  });
+}
+
+/**
  * Asks the controlling worker for its counters (chunk fetches, cache hits,
  * bytes served), for headless tests and the console. Null when unavailable.
  */
@@ -602,6 +639,7 @@ async function boot() {
     return state.bootPromise;
   }
 
+  prefetchBoot();
   state.phase = BOOTING;
   state.bootStartedAt = performance.now();
   dom.launch.disabled = true;
@@ -942,6 +980,12 @@ async function main() {
         "Try reloading the page in a current Chrome or Edge over HTTPS (or localhost).",
     );
     return;
+  }
+
+  // Start downloading while the visitor reads the page, unless the browser
+  // asks to save data; boot() then starts the download instead.
+  if (!navigator.connection?.saveData) {
+    prefetchBoot();
   }
 
   dom.support.classList.add("ok");

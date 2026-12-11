@@ -68,11 +68,21 @@ const DECIMAL_RE = /^\d+$/;
 /** Message type the page sends to ask for the counters below. */
 const STATS_MESSAGE_TYPE = "nwd:stats";
 
+/** Message type that lists the chunks to download ahead of the guest. */
+const PREFETCH_MESSAGE_TYPE = "nwd:prefetch";
+
 /** Message type that asks a waiting worker to take over immediately. */
 const SKIP_WAITING_MESSAGE_TYPE = "SKIP_WAITING";
 
 /** How many chunk loads may run at once while assembling one range. */
 const FETCH_CONCURRENCY = 6;
+
+/**
+ * How many prefetch downloads may run at once. A chunk missing from the edge
+ * cache waits 0.3-0.6 s for its first byte, so the prefetch has to overlap
+ * those waits; HTTP/2 carries all of them on one connection.
+ */
+const PREFETCH_CONCURRENCY = 48;
 
 /** Network attempts per chunk before giving up (force-cache, then reload). */
 const MAX_CHUNK_ATTEMPTS = 2;
@@ -159,10 +169,15 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-/** Answers SKIP_WAITING and the page's stats requests. */
+/** Answers SKIP_WAITING, the page's prefetch list and its stats requests. */
 self.addEventListener("message", (event) => {
   if (event.data?.type === SKIP_WAITING_MESSAGE_TYPE) {
     self.skipWaiting();
+    return;
+  }
+
+  if (event.data?.type === PREFETCH_MESSAGE_TYPE) {
+    event.waitUntil(prefetchChunks(event.data.chunks ?? []));
     return;
   }
 
@@ -456,11 +471,65 @@ function getChunk(manifest, imageUrl, index) {
 }
 
 /**
- * Runs `runOne` over `items` with at most FETCH_CONCURRENCY calls in flight,
+ * Puts one chunk of an image into the chunk cache unless it is there already.
+ * The cached bytes are not read back here: loadChunk() verifies them when the
+ * guest asks.
+ */
+async function prefetchChunk(imageUrl, index) {
+  const imageName = IMAGE_PATH_RE.exec(imageUrl.pathname)?.[1];
+  const manifest = imageName ? await loadManifest(imageUrl, imageName) : null;
+  const hex = manifest?.chunks[index];
+
+  if (!hex) {
+    throw new Error(`${imageUrl.href} has no chunk ${index}`);
+  }
+
+  const cache = await openChunkCache();
+
+  if (await cache.match(chunkUrlFor(imageUrl, hex).href)) {
+    return;
+  }
+
+  await getChunk(manifest, imageUrl, index);
+}
+
+/**
+ * Downloads the chunks the page expects a boot to read, in the given order.
+ * Guest reads do not queue behind this: they start their own load, or join
+ * the one already in flight. Failures are only logged, because the guest's
+ * read of the same chunk retries and reports for real.
+ */
+async function prefetchChunks(chunks) {
+  let failed = 0;
+
+  await mapWithConcurrency(
+    chunks,
+    async ({ url, index }) => {
+      try {
+        await prefetchChunk(new URL(url), index);
+      } catch (err) {
+        failed += 1;
+        console.warn("[sw] prefetch failed:", err);
+      }
+    },
+    PREFETCH_CONCURRENCY,
+  );
+
+  if (failed > 0) {
+    console.warn(`[sw] ${failed} of ${chunks.length} prefetches failed`);
+  }
+}
+
+/**
+ * Runs `runOne` over `items` with at most `concurrency` calls in flight,
  * preserving order. Settles every item first so one failure does not orphan
  * the sibling loads (which still populate the cache for the retry).
  */
-async function mapWithConcurrency(items, runOne) {
+async function mapWithConcurrency(
+  items,
+  runOne,
+  concurrency = FETCH_CONCURRENCY,
+) {
   const results = Array.from({ length: items.length });
   let nextIndex = 0;
 
@@ -477,7 +546,7 @@ async function mapWithConcurrency(items, runOne) {
     }
   }
 
-  const workerCount = Math.min(FETCH_CONCURRENCY, items.length);
+  const workerCount = Math.min(concurrency, items.length);
   const workers = Array.from({ length: workerCount }, () => worker());
   const settled = await Promise.allSettled(workers);
 

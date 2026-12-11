@@ -32,6 +32,7 @@ const CHUNK_CACHE_NAME = "nvim-web-demo-chunks-v1";
 
 /** Message types shared with sw.js (contract constants, mirrored here). */
 const STATS_MESSAGE_TYPE = "nwd:stats";
+const PREFETCH_MESSAGE_TYPE = "nwd:prefetch";
 
 /** Deterministic synthetic image bytes: every byte depends on its offset. */
 function makeImageBytes(size) {
@@ -630,6 +631,70 @@ await check(
     assert.deepEqual(await bodyBytes(response), imageBytes.slice(5, 15));
   },
 );
+
+/** Sends the page's prefetch message and waits for the worker to finish. */
+async function prefetch(indexes) {
+  let finished = null;
+  handlers.message({
+    data: {
+      type: PREFETCH_MESSAGE_TYPE,
+      chunks: indexes.map((index) => ({
+        url: `${TEST_ORIGIN}/img/${IMAGE_NAME}.erofs`,
+        index,
+      })),
+    },
+    ports: [],
+    waitUntil(promise) {
+      finished = promise;
+    },
+  });
+  assert.ok(finished, "worker did not keep itself alive for the prefetch");
+  await finished;
+}
+
+// The page lists the chunks a boot reads: each must be in the cache before
+// the guest asks, so the guest's own read costs no network fetch.
+await check("prefetched chunks are served without the network", async () => {
+  await loadServiceWorker();
+  await prefetch([0, 2]);
+  assert.equal(networkFetchesFor(chunkHexes[0]), 1);
+  assert.equal(networkFetchesFor(chunkHexes[1]), 0);
+  assert.equal(networkFetchesFor(chunkHexes[2]), 1);
+
+  const response = await dispatchFetch(imageRequest({ range: "bytes=0-99" }));
+  assert.deepEqual(await bodyBytes(response), imageBytes.slice(0, 100));
+  assert.equal(networkFetchesFor(chunkHexes[0]), 1);
+
+  // A repeat visit finds everything cached.
+  await prefetch([0, 2]);
+  assert.equal(networkFetchesFor(chunkHexes[0]), 1);
+});
+
+// A guest read that arrives during the prefetch shares its download.
+await check("a read during the prefetch fetches each chunk once", async () => {
+  await loadServiceWorker();
+  const [, response] = await Promise.all([
+    prefetch([0, 1, 2]),
+    dispatchFetch(imageRequest({ range: `bytes=0-${IMAGE_SIZE - 1}` })),
+  ]);
+  assert.deepEqual(await bodyBytes(response), imageBytes);
+
+  for (const hex of chunkHexes) {
+    assert.equal(networkFetchesFor(hex), 1);
+  }
+});
+
+// The prefetch is a hint: one bad chunk neither rejects nor stops the rest.
+await check("a failing prefetch leaves the other chunks cached", async () => {
+  await loadServiceWorker();
+  stub.corruptHexes.add(chunkHexes[0]);
+  await prefetch([0, 1]);
+  stub.corruptHexes.clear();
+
+  const response = await dispatchFetch(imageRequest({ range: "bytes=0-99" }));
+  assert.deepEqual(await bodyBytes(response), imageBytes.slice(0, 100));
+  assert.equal(networkFetchesFor(chunkHexes[1]), 1);
+});
 
 // install takes over immediately; activate claims clients and deletes chunk
 // caches from older worker versions while keeping the current one.
