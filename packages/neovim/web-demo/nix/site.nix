@@ -34,7 +34,7 @@
   # site without one, which can only start unkernel's built-in base shell.
   rootfs ? null,
   # Git-history image (erofs, label kwrepo) to attach as the read-only second
-  # disk. Null builds a site with no repository. The flake passes the pinned
+  # disk. Null builds a site with no repository. The flake passes the
   # nix/repo.nix image; a local preview can pass one from scripts/build-repo.sh:
   #   .override { repoImage = builtins.path { path = ./img/repo.erofs; name = "repo.erofs"; }; }
   repoImage ? null,
@@ -50,6 +50,9 @@ let
   unkernelVersion = "0.3.0-261208-e33fa0c";
   xtermVersion = "6.0.0";
   addonFitVersion = "0.11.0";
+
+  # Source of the pinned unkernel.wasm, which index.html has to link.
+  unkernelSourceUrl = "https://github.com/pithings/unkernel/tree/v${unkernelVersion}";
 
   # These hashes are the `dist.integrity` values npm publishes, which are SRI
   # digests (`npm view <pkg>@<version> dist.integrity`).
@@ -186,6 +189,14 @@ runCommand "nvim-web-demo-site"
     # points at the directories above.
     install -m644 ${../page/index.html} $out/index.html
     substituteInPlace $out/index.html --replace-fail "./vendor/" "./vendor/${vendorKey}/"
+
+    # The page offers the GPL source of exactly the kernel it ships; a version
+    # bump that forgets the link must not build.
+    if ! grep -qF "${unkernelSourceUrl}" $out/index.html; then
+      echo "index.html does not link ${unkernelSourceUrl}" >&2
+      exit 1
+    fi
+
     install -m644 ${../page/main.js} $out/main.js
     install -m644 ${../page/sw.js} $out/sw.js
 

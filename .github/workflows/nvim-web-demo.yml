@@ -84,14 +84,9 @@ jobs:
             echo "digest mismatch: $expected != $actual" >&2
             exit 1
           fi
+      # The same derivation the deployed site ships (nix/repo.nix).
       - name: Build the repo image
         run: packages/neovim/web-demo/scripts/build-repo.sh
-      # The deployed site ships the repository at the pinned revision
-      # (nix/repo.nix), not this checkout. Building that derivation here
-      # proves the pin still resolves and puts both the fetched history and
-      # the image in the cache for the site job and the tofu deployment.
-      - name: Build the pinned repository image
-        run: nix build -L --no-link .#nvim-web-demo-repo-image
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # unkernel requires Node 24; the runner image carries an older one.
@@ -195,9 +190,9 @@ jobs:
     name: Build the static site (x86_64)
     # The site embeds the real root image, whose aarch64 nvim closure an x64
     # runner cannot build. The image job pushes that closure to the cache, so
-    # this job runs after it and only substitutes it. The site it builds is
-    # the same store path the Cloudflare deployment uploads (the tofu jobs
-    # build it on an arm runner, where the closure also builds natively).
+    # this job runs after it and only substitutes it. The Cloudflare deployment
+    # does not use this artefact: the tofu jobs build the site themselves on an
+    # arm runner, where the closure also builds natively.
     # It is not a gate: a site that fails here should not hide the image
     # measurements above.
     needs: image
@@ -207,6 +202,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The demo ships the full git log.
+          fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
         with:
@@ -218,8 +215,16 @@ jobs:
         with:
           name: samjwillis97
           skipPush: true
+      # The demo ships the history of the commit checked out above. A flake
+      # source has no .git, so extract the history here; flake.nix reads the
+      # variable, which is why the build below is --impure.
+      - name: Extract the repository history
+        run: |
+          set -euo pipefail
+          history="$(packages/neovim/web-demo/scripts/repo-history.sh "$RUNNER_TEMP/repo-history")"
+          echo "NVIM_WEB_DEMO_REPO_HISTORY=$history" >> "$GITHUB_ENV"
       - name: Build the site
-        run: nix build -L .#nvim-web-demo-site
+        run: nix build --impure -L .#nvim-web-demo-site
       # The deployed artefact is this directory: Workers static assets cap a
       # version at 20,000 files, so the file count is the number to watch as
       # the images are chunked. Dereference the result symlink into a plain

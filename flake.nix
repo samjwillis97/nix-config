@@ -332,18 +332,24 @@
                 nvimGuestPkgs.vimPlugins.nvim-treesitter.builtGrammars.nix
               ];
             };
-            # The repository image: this repository's full git history at the
-            # revision pinned in web-demo/nix/repo-pin.json, fetched as a
-            # fixed-output derivation (nix/repo.nix). A flake source has no
-            # .git, so the pin is how a deployment ships the history while
-            # the Terranix configuration stays reproducible; the
-            # nvim-web-demo-repo-pin workflow bumps the pin.
-            nvim-web-demo-repo-image = pkgs.callPackage ./packages/neovim/web-demo/nix/repo.nix { };
-            # The fetched history the image above was built from. The pin
-            # workflow builds this output to learn a new pin's hash.
-            nvim-web-demo-repo-src = config.packages.nvim-web-demo-repo-image.src;
-            # The static site with the real root image and the pinned
-            # repository image.
+            # The repository image: this repository with its full git history.
+            # A flake source has no .git, so scripts/repo-history.sh extracts
+            # the history from a checkout and names it in this variable, which
+            # needs --impure. Pure evaluation sees an empty string and gets a
+            # derivation that fails to build.
+            nvim-web-demo-repo-image = pkgs.callPackage ./packages/neovim/web-demo/nix/repo.nix (
+              let
+                historyPath = builtins.getEnv "NVIM_WEB_DEMO_REPO_HISTORY";
+              in
+              pkgs.lib.optionalAttrs (historyPath != "") {
+                history = builtins.path {
+                  path = /. + historyPath;
+                  name = "nvim-web-demo-repo-history";
+                };
+              }
+            );
+            # The static site with the real root image and the repository
+            # image.
             nvim-web-demo-site = pkgs.callPackage ./packages/neovim/web-demo/nix/site.nix {
               rootfs = "${config.packages.nvim-web-demo-rootfs}/nvim.erofs";
               repoImage = "${config.packages.nvim-web-demo-repo-image}/repo.erofs";

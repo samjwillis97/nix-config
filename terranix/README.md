@@ -59,6 +59,14 @@ nix run .#aws-state.plan
 nix run .#aws-state.apply         # apply with AWS admin credentials; see below
 ```
 
+The `cloudflare` commands build the Neovim web demo, which packs this
+repository's git history. Extract the history first and add `--impure`:
+
+```sh
+export NVIM_WEB_DEMO_REPO_HISTORY=$(packages/neovim/web-demo/scripts/repo-history.sh "$(mktemp -d)/history")
+nix run --impure .#cloudflare.plan
+```
+
 The generated scripts have fixed commands. They are useful for the normal
 workflow, but they do not turn an arbitrary OpenTofu argument into a reviewed
 plan. For direct OpenTofu invocations, enter the matching shell:
@@ -130,10 +138,10 @@ still may be present in state.
 Two workflows drive this configuration; both work against the same S3 state
 object:
 
-| Workflow                                     | Trigger                                                          | Command and role                                                                                                                                                                                 |
-| -------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Plan](../.github/workflows/tofu-plan.yml)   | Pull request touching the Terranix, host, module or flake inputs | `nix run .#cloudflare.init -- -input=false` then `nix run .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                |
-| [Apply](../.github/workflows/tofu-apply.yml) | Push to main, or a manual dispatch                               | `nix run .#cloudflare.init -- -input=false` then `nix run .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment. |
+| Workflow                                     | Trigger                                                          | Command and role                                                                                                                                                                                                   |
+| -------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Plan](../.github/workflows/tofu-plan.yml)   | Pull request touching the Terranix, host, module or flake inputs | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                |
+| [Apply](../.github/workflows/tofu-apply.yml) | Push to main, or a manual dispatch                               | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment. |
 
 The plan role may read and list the state bucket but not write to it, so the
 plan passes `-lock=false` and never contends for the lock with an apply. The
@@ -371,8 +379,9 @@ AWS account and the GitHub repository.
   `cloudflare_tunnel_tokens` output, and give the plan environment a read-only
   token instead of a write-scoped one. Until then, a plan needs write scope
   because that data source is a write-class API call.
-- Break-glass: `nix run .#cloudflare.apply` still works from a workstation with
-  AWS credentials and the age identity, and it takes the same S3 lock as CI.
+- Break-glass: `nix run --impure .#cloudflare.apply` still works from a
+  workstation with AWS credentials and the age identity, and it takes the same
+  S3 lock as CI. Export `NVIM_WEB_DEMO_REPO_HISTORY` first, as below.
   Do not run it while an apply job is in flight.
 
 ## What the Cloudflare module generates
@@ -512,14 +521,12 @@ Two inputs differ from the run planner's purely local site directory:
   substitutes from the `samjwillis97` cache (the `cachix-action` step in
   both workflows registers that substituter read-only), so neither job
   races the image workflow's cache push.
-- The repository history is pinned in
-  `packages/neovim/web-demo/nix/repo-pin.json` and fetched as a
-  fixed-output derivation (`nix/repo.nix`), because a flake source has no
-  `.git`. The `nvim-web-demo-repo-pin` workflow bumps the pin weekly,
-  pushes the commit to main and dispatches `tofu-apply` (a push made with
-  `GITHUB_TOKEN` starts no workflow by itself), so the apply carries the
-  refreshed history. Until a bump lands, the deployed history is the pinned
-  revision, unchanged.
+- The demo ships this repository's git history, which a flake source does
+  not carry. Both jobs extract it from their checkout with
+  `packages/neovim/web-demo/scripts/repo-history.sh`, export
+  `NVIM_WEB_DEMO_REPO_HISTORY` and run the Nix commands with `--impure`.
+  The history changes with every commit, so every plan shows
+  `cloudflare_workers_script.nvim_web_demo` as an in-place update.
 
 The first deployment follows the run planner's: confirm no DNS record
 exists for the hostname, plan (the demo site packages must build; on an

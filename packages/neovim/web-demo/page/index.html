@@ -148,6 +148,10 @@
         color: var(--muted);
       }
 
+      .fine a {
+        color: var(--fg);
+      }
+
       #support.ok {
         color: #9ece6a;
       }
@@ -409,6 +413,19 @@
           and captures the keyboard so <kbd>Ctrl</kbd> keys reach Neovim;
           <kbd>Esc</kbd> held briefly leaves full screen. The <b>Keys</b>
           button in the corner lists shortcuts worth trying.
+        </p>
+        <p class="fine">
+          The VM is
+          <a
+            href="https://github.com/pithings/unkernel/tree/v0.3.0-261208-e33fa0c"
+            >unkernel</a
+          >, a Linux kernel licensed under the GPL-2.0: that link is the source
+          of the exact version running here, and
+          <a
+            href="https://github.com/pithings/unkernel/blob/v0.3.0-261208-e33fa0c/THIRD-PARTY.md"
+            >its notices</a
+          >
+          cover the bundled components.
         </p>
       </main>
     </div>

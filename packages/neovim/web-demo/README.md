@@ -85,7 +85,7 @@ has pushed the aarch64 `neovim-demo` closure to the `samjwillis97` cache
 Then the repository image:
 
 ```sh
-./scripts/build-repo.sh    # img/repo.erofs, ~14 MiB, clones the current checkout
+./scripts/build-repo.sh    # img/repo.erofs, ~14 MiB, the current commit's full history
 ```
 
 The repo image's files belong to uid/gid 1000, the visitor: the guest writes
@@ -133,9 +133,11 @@ hint ~0.07-0.12 s, `nvim --headless +qa` ~0.22 s, `nvim --headless -u NONE +qa`
 arguments, so the same file builds a complete site or a page-only one:
 
 ```sh
-# The flake output: the real root image, no repository image (a flake source
-# has no git history). Same x86_64 caveat as .#nvim-web-demo-rootfs.
-nix build .#nvim-web-demo-site
+# The flake output: the real root image and the repository image. Same x86_64
+# caveat as .#nvim-web-demo-rootfs; --impure lets the flake read the history
+# directory, because a flake source has no git history.
+export NVIM_WEB_DEMO_REPO_HISTORY=$(./scripts/repo-history.sh "$(mktemp -d)/history")
+nix build --impure .#nvim-web-demo-site
 
 # Local testing: the stock root image plus the repository image built above.
 nix build --impure --print-out-paths --expr '
@@ -161,7 +163,7 @@ starts and ends on a chunk boundary. `site.json` names the _virtual_ image
 URLs (`{"rootfs": "img/nvim.erofs", "repo": "img/repo.erofs"}`, or null when
 an image was not built in); the service worker intercepts those URLs, and no
 `.erofs` file exists in the output. `rootfs` may be a store path or a plain
-file path, and `repoImage` likewise. The flake output passes the pinned
+file path, and `repoImage` likewise. The flake output passes the
 repository image (`nix/repo.nix`, see [Hosting](#hosting)); a local preview
 can override it with e.g. `.override { repoImage = builtins.path { path =
 ./img/repo.erofs; name = "repo.erofs"; }; }`. Nothing else in the site
@@ -340,12 +342,10 @@ free because this repository is public).
 - The measurement tables are written to the run summary, and both images,
   `results.json` and the harness logs are uploaded as the `nvim-web-demo`
   artifact for 7 days.
-- The job also builds `.#nvim-web-demo-repo-image` (the pinned repository
-  image the deployed site ships).
 - Built paths are pushed to the `samjwillis97` cachix cache, so a later run,
   the site job and the tofu jobs substitute the nixvim wrappers and the image
   instead of rebuilding them.
-- Job `site` builds `.#nvim-web-demo-site` on `ubuntu-latest`, writes file,
+- Job `site` builds the same site on `ubuntu-latest`, writes file,
   byte and chunk counts to the run summary and uploads the site as the
   `nvim-web-demo-site` artifact. It is not a gate: its failure must not hide
   the measurements.
@@ -371,8 +371,6 @@ still checked by hand (section 4).
   fast terminal; the guest is a wasm VM.
 - **Hosting.** Cloudflare Workers static assets, declared in Terranix and
   applied by `tofu-apply.yml` after merge to main; see [Hosting](#hosting).
-- **Licensing.** `unkernel.wasm` is GPL-2.0; a public deployment needs a source
-  page for the pinned unkernel commit.
 
 ## Hosting
 
@@ -414,12 +412,16 @@ script: it bills every request, static ones included.
 
 ### Repository image
 
-A flake source has no `.git`, so the deployed history comes from
-`nix/repo.nix`: a fixed-output git fetch (full history, `.git` kept) at the revision in
-`nix/repo-pin.json`, packed into the `kwrepo` erofs with a fixed timestamp
-and UUID so the chunks are reproducible. The pin lags main by design;
-`.github/workflows/nvim-web-demo-repo-pin.yml` bumps it weekly (and on
-dispatch) and pushes the bump to main, which triggers the apply.
+The demo ships the history of the commit being deployed. A flake source has
+no `.git`, so `scripts/repo-history.sh` extracts a clean clone from a checkout
+and names it in `NVIM_WEB_DEMO_REPO_HISTORY`; the flake reads that variable
+(hence `--impure`) and `nix/repo.nix` packs the clone into the `kwrepo` erofs
+with a fixed timestamp and UUID, so one commit always gives the same chunks.
+Without the variable the site still evaluates but refuses to build.
+
+The tofu jobs do this from their own checkout. A merge outside
+`tofu-apply.yml`'s path filter shows up in the demo with the next apply, or
+after dispatching that workflow by hand.
 
 ### Serving policy
 
@@ -441,6 +443,7 @@ same file locally.
 
 ### Licensing
 
-`unkernel.wasm` is GPL-2.0. Before the URL is advertised, ship the pinned
-source (the `unkernel` version in `page/package.json`,
-`0.3.0-261208-e33fa0c`) — for example a page linking the upstream commit.
+`unkernel.wasm` is GPL-2.0, and serving it is distribution. The landing page
+links the upstream source at the exact pinned version, plus its third-party
+notices; `nix/site.nix` fails the build if that link and the pinned version
+disagree. The licence files also ship under `vendor/`.

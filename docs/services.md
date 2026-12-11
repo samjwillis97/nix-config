@@ -894,19 +894,14 @@ the site ships the images split into content-addressed chunk files and the
 page's browser service worker synthesises the `206` responses unkernel
 requires; see the [web demo README](../packages/neovim/web-demo/README.md).
 
-The repository history inside the demo is pinned, not live: a flake source
-carries no `.git`, so `packages/neovim/web-demo/nix/repo.nix` fetches the
-full history at the revision in `nix/repo-pin.json` as a fixed-output
-derivation, which keeps the Terranix configuration reproducible on any
-host. The `nvim-web-demo-repo-pin` workflow bumps that pin weekly (or on
-manual dispatch) in a single commit touching only the pin file, pushes it
-to main and then dispatches `tofu-apply` (a `GITHUB_TOKEN` push starts no
-workflow by itself), so the next apply carries the refreshed history.
-The deployed demo's `git log` therefore lags `main` by at most a week and
-never includes a bump commit. The root image needs no pin: it is a normal
-derivation of the current flake, and the tofu plan/apply jobs run on the
-arm runner so its aarch64 closure builds natively instead of racing the
-image job's cachix push.
+The demo ships the git history of the commit being deployed. A flake source
+carries no `.git`, so the tofu jobs extract the history from their own
+checkout with `packages/neovim/web-demo/scripts/repo-history.sh` and evaluate
+with `--impure`; nothing is pinned or committed. The deployed `git log` ends
+at the last `main` commit that ran `tofu-apply`: a merge outside that
+workflow's path filter appears with the next apply, or with a manual
+dispatch. The tofu plan/apply jobs run on the arm runner so the root image's
+aarch64 closure builds natively instead of racing the image job's cachix push.
 
 ## Actual and media state
 

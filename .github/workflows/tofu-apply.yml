@@ -29,9 +29,9 @@ on:
     # Same derivation as tofu-plan.yml: host and module ingress routes feed
     # cloudflareHosts, and the configuration hashes the built run planner
     # and Neovim web demo assets. A merge that misses all of these changes
-    # nothing infrastructure related, so it does not apply. The demo pin
-    # bump is pushed with GITHUB_TOKEN, which triggers no push run; the pin
-    # workflow dispatches this workflow instead.
+    # nothing infrastructure related, so it does not apply. The demo ships
+    # main's history as of the apply; a merge that skips the apply shows up in
+    # the demo with the next one.
     paths:
       - terranix/**
       - packages/neovim/**
@@ -74,6 +74,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The demo ships the full git log.
+          fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
         with:
@@ -92,12 +94,21 @@ jobs:
           role-to-assume: ${{ vars.AWS_TOFU_ROLE_ARN }}
           aws-region: ap-southeast-2
           role-session-name: tofu-apply-cloudflare
+      # The demo ships the history of the commit checked out above. A flake
+      # source has no .git, so extract the history here; flake.nix reads the
+      # variable, which is why the demo and cloudflare commands below are
+      # --impure.
+      - name: Extract the repository history
+        run: |
+          set -euo pipefail
+          history="$(packages/neovim/web-demo/scripts/repo-history.sh "$RUNNER_TEMP/repo-history")"
+          echo "NVIM_WEB_DEMO_REPO_HISTORY=$history" >> "$GITHUB_ENV"
       # The apply uploads assets.directory from the store, so build the sites
       # before OpenTofu runs.
       - name: Build the run planner site
         run: nix build --no-link -L .#run-planner
       - name: Build the Neovim web demo site
-        run: nix build --no-link -L .#nvim-web-demo-site
+        run: nix build --impure --no-link -L .#nvim-web-demo-site
       # A separate init step keeps backend and provider failures out of the
       # diff, and makes the failure obvious in the job log.
       - name: Initialise the state backend
@@ -105,7 +116,7 @@ jobs:
           # The wrapper must skip sops when the token is already exported.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TF_INPUT: "0"
-        run: nix run .#cloudflare.init -- -input=false -no-color
+        run: nix run --impure .#cloudflare.init -- -input=false -no-color
       - name: Apply
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -114,4 +125,4 @@ jobs:
           TF_INPUT: "0"
         # The generated script runs `tofu init` and then `tofu apply`. Do not
         # pass -lock=false here: the apply must hold the state lock.
-        run: nix run .#cloudflare.apply -- -input=false -auto-approve -no-color
+        run: nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color
