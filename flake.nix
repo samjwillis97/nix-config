@@ -169,13 +169,6 @@
       };
     };
 
-    # Open Private Cloud for Supernote. Pinned to a release tag; see
-    # packages/supernote-opc-image.
-    supernote-opc = {
-      url = "github:allenporter/supernote/0.30.0";
-      flake = false;
-    };
-
     # Build Python projects from their uv.lock
     pyproject-nix = {
       url = "github:pyproject-nix/pyproject.nix";
@@ -390,7 +383,6 @@
             };
             supernote-opc-image = pkgs.callPackage ./packages/supernote-opc-image {
               inherit (inputs) pyproject-build-systems pyproject-nix uv2nix;
-              src = inputs.supernote-opc;
             };
           };
 

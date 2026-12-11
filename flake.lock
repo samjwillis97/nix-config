@@ -803,7 +803,6 @@
         "sidra": "sidra",
         "sops-nix": "sops-nix",
         "stylix": "stylix",
-        "supernote-opc": "supernote-opc",
         "systems": "systems_3",
         "terranix": "terranix",
         "treefmt-nix": "treefmt-nix",
@@ -907,23 +906,6 @@
         "owner": "nix-community",
         "ref": "release-26.05",
         "repo": "stylix",
-        "type": "github"
-      }
-    },
-    "supernote-opc": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796018313,
-        "narHash": "sha256-BC2Md2hcQdDvAWIn5LOf5S8sDo5PhHD8sK6WDG6vPUk=",
-        "owner": "allenporter",
-        "repo": "supernote",
-        "rev": "76e79b793c96c11dcc317ba6099dd58c0f179245",
-        "type": "github"
-      },
-      "original": {
-        "owner": "allenporter",
-        "ref": "0.30.0",
-        "repo": "supernote",
         "type": "github"
       }
     },

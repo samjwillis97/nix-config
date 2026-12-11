@@ -236,18 +236,27 @@ taken together with the user-data directory.
 ### Container image
 
 [`packages/supernote-opc-image`](../packages/supernote-opc-image/default.nix)
-builds the image from upstream's tagged source, the `supernote-opc` flake input.
-Python dependencies come from upstream's `uv.lock` through `uv2nix`. Local fixes
-are patch files in the `patches` list.
+builds the image from the release and dependencies locked in its `uv.lock`,
+through `uv2nix`. Local fixes are patch files in the `patches` list.
+
+The lock file is ours. Do not swap in upstream's `uv.lock`: upstream neither
+tests nor ships it, and its `google-genai` version breaks Gemini requests.
 
 The one current patch makes the login challenge `timestamp` an integer, as
 the API spec says. Without it the "Send to Supernote" browser extension cannot
 log in.
 
-To upgrade, change the tag in the `supernote-opc` input URL in `flake.nix`, run
-`nix flake lock`, and compare upstream's `Dockerfile` with the image settings.
-A patch that no longer applies fails the build; delete a patch once the new
-release includes the fix.
+To upgrade, change both versions in `pyproject.toml`, refresh the lock file, and
+compare upstream's `Dockerfile` with the image settings:
+
+```sh
+cd packages/supernote-opc-image
+nix shell nixpkgs#uv nixpkgs#python313 -c uv lock --upgrade
+```
+
+Run the same command without changing versions to pick up dependency security
+fixes; nothing updates this lock file automatically. A patch that no longer
+applies fails the build; delete a patch once the new release includes the fix.
 
 ### Admin bootstrap
 

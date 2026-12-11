@@ -1,5 +1,5 @@
-# Container image for Open Private Cloud for Supernote, built from the tagged
-# upstream source with upstream's own uv.lock plus the patches listed below.
+# Container image for Open Private Cloud for Supernote, built from the release
+# and dependencies locked in ./uv.lock plus the patches listed below.
 {
   bashInteractive,
   cacert,
@@ -13,11 +13,10 @@
   # Flake inputs
   pyproject-build-systems,
   pyproject-nix,
-  src,
   uv2nix,
 }:
 let
-  inherit (lib.importTOML "${src}/pyproject.toml") project;
+  inherit (lib.importTOML ./pyproject.toml) project;
 
   # The Dockerfile's `supernote` user. /data on the host is owned by this uid.
   uid = 1000;
@@ -26,10 +25,20 @@ let
   dataDir = "/data";
   httpPort = 8080;
 
-  workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = src; };
+  workspace = uv2nix.lib.workspace.loadWorkspace {
+    workspaceRoot = lib.fileset.toSource {
+      root = ./.;
+      fileset = lib.fileset.unions [
+        ./pyproject.toml
+        ./uv.lock
+      ];
+    };
+  };
 
-  patchSupernote = _final: prev: {
+  patchSupernote = final: prev: {
     supernote = prev.supernote.overrideAttrs (old: {
+      # uv.lock does not record the build system of an sdist.
+      nativeBuildInputs = old.nativeBuildInputs ++ final.resolveBuildSystem { setuptools = [ ]; };
       patches = (old.patches or [ ]) ++ [
         # The API spec says the login challenge timestamp is an int64. Upstream
         # sends a string, which the Send to Supernote extension rejects.
@@ -46,7 +55,7 @@ let
     ]
   );
 
-  # The extra the Dockerfile installs: pip install ".[server]".
+  # The extra upstream's Dockerfile installs: pip install ".[server]".
   environment = pythonSet.mkVirtualEnv "supernote-opc-${project.version}" {
     supernote = [ "server" ];
   };

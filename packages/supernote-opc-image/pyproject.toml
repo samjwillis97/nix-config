@@ -1,0 +1,13 @@
+# Locks Open Private Cloud and its dependencies for the container image.
+# Upstream's own uv.lock is not used: upstream neither tests nor ships it, and
+# the google-genai version it locks is too old for the server's Gemini client.
+[project]
+name = "supernote-opc"
+version = "0.30.0"
+requires-python = "==3.13.*"
+dependencies = ["supernote[server]==0.30.0"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux'"]
+# Build from source so the patches in default.nix apply.
+no-binary-package = ["supernote"]
