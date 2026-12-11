@@ -113,6 +113,12 @@ jobs:
           set -euo pipefail
           mkdir -p logs
           timeout "$HARNESS_TIMEOUT" node node/session.mjs 2>&1 | tee logs/session.log
+      - name: Check nixd and nixfmt through the configured nvim
+        working-directory: packages/neovim/web-demo
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          timeout "$HARNESS_TIMEOUT" node node/lsp.mjs 2>&1 | tee logs/lsp.log
       - name: Measure the demo
         working-directory: packages/neovim/web-demo
         run: |

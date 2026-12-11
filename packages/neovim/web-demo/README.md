@@ -103,12 +103,13 @@ previewing the raw `page/` tree with a local npm install.
 (cd node && nix shell nixpkgs#nodejs -c npm ci)
 nix shell nixpkgs#nodejs -c node node/smoke.mjs     # escape-hatch shell: boot, git log, tool versions, poweroff
 nix shell nixpkgs#nodejs -c node node/session.mjs   # the real session: nvim as uid 1000, quit, relaunch, poweroff
+nix shell nixpkgs#nodejs -c node node/lsp.mjs       # nixd + format-on-save through the configured nvim; JSON to stdout
 nix shell nixpkgs#nodejs -c node node/measure.mjs   # timings -> results.json
 ```
 
-`DISTRO=` and `REPO=` point all three at other images
+`DISTRO=` and `REPO=` point all of them at other images
 (`DISTRO=/nix/store/…-nvim-web-demo-rootfs/nvim.erofs`), and `session.mjs`
-exits non-zero if a check fails.
+and `lsp.mjs` exit non-zero if a check fails.
 
 `smoke.mjs` and `measure.mjs` boot with `kwdemo.shell=1` on the kernel command
 line, which `kw-session` honours by running a root shell with the old
@@ -120,6 +121,25 @@ bundled line (`console=hvc0 rdinit=/init`) rather than appending, so
 marker. `session.mjs` boots without it and asserts nvim comes up by itself
 (`\x1b[?1049h`) with the repository's README open, that `:!id -u` is 1000 in `/home/user/nix-config`, that a file
 in the repo can be written, and that quitting nvim offers the relaunch hint.
+
+`lsp.mjs` boots the same images and spawns the configured nvim headless
+as uid 1000 in `/home/user/nix-config`, under the environment `kw-session`
+exports, and runs `node/lsp-test.lua` inside it (`-c luafile`, after
+startup with the user config loaded; `nvim -l` would skip the config).
+Nothing in the test starts nixd or sets conform up: opening a `.nix` file
+must attach nixd by itself, and a plain `:w` must format by itself. The
+checks, each reported by name and each polling with a named timeout
+instead of sleeping, are: nixd attaches to `flake.nix`; an undefined
+variable in a new file gets a nixd diagnostic; go-to-definition on a local
+`let` binding lands on the binding's line; completion at a prefix offers
+the binding; `:w` of a small badly formatted new file writes formatted
+text; and `:w` of `flake.nix` after a trailing-whitespace-only change
+restores the original bytes (the small file's save runs first, so the
+cold formatter start counts there). Timings (attach, first diagnostic,
+both saves, boot, total) and per-check details ride in the JSON report on
+stdout; on failure the harness prints nvim's `:messages` and the tail of
+the LSP log to stderr as well. `measure.mjs` covers neither job: it
+starts its own nixd with `-u NONE` and never formats on save.
 
 Spike numbers (Node 24, x86_64 host, stock image): boot to the shell prompt
 ~0.46-0.51 s, boot to nvim's alt screen ~0.40-0.46 s, nvim relaunch after the
@@ -339,7 +359,13 @@ free because this repository is public).
   be made a required check without blocking unrelated pull requests.
 - Job `image`: checks out with `fetch-depth: 0` (the repo image packs the whole
   history), builds `.#nvim-web-demo-rootfs`, runs `scripts/build-repo.sh`, then
-  runs `node/sw-range.test.mjs`, `node/smoke.mjs`, `node/session.mjs` and `node/measure.mjs`.
+  runs `node/sw-range.test.mjs`, `node/smoke.mjs`, `node/session.mjs`,
+  `node/lsp.mjs` and `node/measure.mjs`. `lsp.mjs` (after `session.mjs`, log in
+  `logs/lsp.log`) checks nixd and format-on-save through the configured nvim —
+  attach, diagnostics, go-to-definition, completion, and plain `:w` formatting
+  of a small file and of `flake.nix` — and fails the job if any check fails,
+  which is what stops a format-on-save timeout too short for the guest from
+  shipping again.
 - The measurement tables are written to the run summary, and both images,
   `results.json` and the harness logs are uploaded as the `nvim-web-demo`
   artifact for 7 days.
