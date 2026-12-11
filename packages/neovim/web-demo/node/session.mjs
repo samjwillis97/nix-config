@@ -78,6 +78,17 @@ report.checks.nvimStarted = true;
 await wait(2000);
 report.checks.e1568Warned = out.includes(E1568);
 
+// The first buffer is the repository's README. The name is computed by nvim,
+// so the needle cannot match the echo of the typed command.
+out = "";
+vm.write(':echo "BUFFER=" . expand("%:p")\r');
+await waitFor(
+  "BUFFER=/home/user/nix-config/README.md",
+  10000,
+  "README is the first buffer",
+);
+report.checks.opensReadme = true;
+
 // Who is running, and where? A file write proves the overlay really is
 // writable by that uid, which the repo image's ownership decides.
 out = "";

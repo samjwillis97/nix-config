@@ -7,6 +7,8 @@
 
 USER_NAME=user
 REPO_DIR=/home/user/nix-config
+# What nvim opens first, relative to REPO_DIR: the repository's own overview.
+START_FILE=README.md
 # The escape hatch: the harnesses boot with this on the kernel command line to
 # get the plain root shell (and the 'kwdemo:' prompt) instead of nvim.
 SHELL_MARKER=kwdemo.shell=1
@@ -35,7 +37,7 @@ fi
 cd "$REPO_DIR" || cd "$HOME" || exit 1
 
 while :; do
-  /bin/setuidgid "$USER_NAME" /usr/bin/nvim
+  /bin/setuidgid "$USER_NAME" /usr/bin/nvim "$START_FILE"
 
   # nvim left the terminal; offer it again rather than dropping out to a
   # respawn loop with no explanation.
