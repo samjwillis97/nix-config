@@ -880,6 +880,29 @@ directory, rebuild and apply the Terranix configuration after changing the site.
 See the [Terranix operations guide](../terranix/README.md) for the apply
 workflow and the current resource definitions.
 
+The Neovim browser demo is the second Workers static-assets site:
+`cloudflare_workers_script.nvim_web_demo` uploads
+`packages.<system>.nvim-web-demo-site` (passed to the Terranix configuration
+as `nvimWebDemoSite`) and `cloudflare_workers_custom_domain.nvim_web_demo`
+attaches `nvim.williscloud.org` -- the single `nvimWebDemo.hostname`
+constant in [`terranix/cloudflare.nix`](../terranix/cloudflare.nix). Like the
+run planner it is assets-only with `run_worker_first = false`, so no Worker
+code runs and requests stay on the free, unmetered static-assets path. The
+demo's two disk images exceed the 25 MiB per-file asset limit and Workers
+answers Range requests with `200` and the full body rather than `206`, so
+the site ships the images split into content-addressed chunk files and the
+page's browser service worker synthesises the `206` responses unkernel
+requires; see the [web demo README](../packages/neovim/web-demo/README.md).
+
+The demo ships the git history of the commit being deployed. A flake source
+carries no `.git`, so the tofu jobs extract the history from their own
+checkout with `packages/neovim/web-demo/scripts/repo-history.sh` and evaluate
+with `--impure`; nothing is pinned or committed. The deployed `git log` ends
+at the last `main` commit that ran `tofu-apply`: a merge outside that
+workflow's path filter appears with the next apply, or with a manual
+dispatch. The tofu plan/apply jobs run on the arm runner so the root image's
+aarch64 closure builds natively instead of racing the image job's cachix push.
+
 ## Actual and media state
 
 The Actual wrapper is [`nixos-modules/actual.nix`](../nixos-modules/actual.nix).

@@ -1,0 +1,13 @@
+# What the demo image's /etc/inittab does, in busybox init's syntax:
+#
+# - sysinit runs the base layer's rc (network, welcome banner, /run state);
+# - hvc0, the kernel console, runs the session script: nvim as the visitor,
+#   or a root shell when the kernel command line says kwdemo.shell=1;
+# - a kwbox tty server, so the host can attach ptys (the Node harness and the
+#   page's console both use it);
+# - the rest is what a busybox init does on Ctrl-Alt-Del and shutdown.
+::sysinit:/usr/lib/kw/rc
+hvc0::respawn:/usr/local/bin/kw-session
+::respawn:/usr/bin/kwbox tty serve
+::ctrlaltdel:/bin/reboot
+::shutdown:/bin/sync

@@ -1,0 +1,283 @@
+name: Neovim web demo
+
+# Builds the browser demo's two disk images on a native arm64 runner, boots
+# them with the Node harness and records timings for the real nixvim config.
+# The arm runner is what makes this possible: the guest is aarch64, and
+# unkernel runs its wasm kernel on any host architecture, so one job can both
+# build the image natively and measure it.
+on:
+  push:
+    branches:
+      - main
+      - nvim-web-demo
+    paths:
+      - packages/neovim/**
+      - flake.lock
+      - flake.nix
+      - .github/workflows/nvim-web-demo.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Harness input paths, absolute so a script that resolves them against its
+  # own directory still finds the images. The job also copies them to img/,
+  # the harness default, for a script that ignores these variables.
+  DISTRO: ${{ github.workspace }}/packages/neovim/web-demo/img/nvim.erofs
+  REPO: ${{ github.workspace }}/packages/neovim/web-demo/img/repo.erofs
+
+jobs:
+  image:
+    name: Build and boot the images (aarch64)
+    # The cache push reads a secret, and zizmor's secrets-outside-env audit
+    # wants every job that does so to name an environment. This one has no
+    # protection rules; it exists so the cache token is not a bare secret.
+    environment: ci
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      # A VM that hangs would otherwise burn the whole job timeout.
+      HARNESS_TIMEOUT: 20m
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # build-repo.sh packs this clone's history, and the demo promises the
+          # full git log to the visitor, so a shallow clone is not enough.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      # Pushing is worth it even off main: almost the whole aarch64 closure is
+      # substituted from the binary caches, and this cache carries the nixvim
+      # wrappers and the erofs image that the next run, the x86_64 site job
+      # below and the Cloudflare deployment would otherwise rebuild. Store
+      # paths are content addressed, so branch pushes cannot shadow anything
+      # on main.
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          pushFilter: "(-source$|nixpkgs\\.tar\\.gz$)"
+      - name: Build the rootfs image
+        run: |
+          set -euo pipefail
+          nix build -L --out-link result-rootfs .#nvim-web-demo-rootfs
+          install -d packages/neovim/web-demo/img
+          cp result-rootfs/nvim.erofs result-rootfs/nvim.erofs.sha256 packages/neovim/web-demo/img/
+      # The harness reads the image and its digest separately, so a digest that
+      # names the store path instead of the copy has to be caught here.
+      - name: Check the rootfs image digest
+        working-directory: packages/neovim/web-demo/img
+        run: |
+          set -euo pipefail
+          expected="$(cut -d' ' -f1 nvim.erofs.sha256)"
+          actual="$(sha256sum nvim.erofs | cut -d' ' -f1)"
+          if [ "$expected" != "$actual" ]; then
+            echo "digest mismatch: $expected != $actual" >&2
+            exit 1
+          fi
+      # The same derivation the deployed site ships (nix/repo.nix).
+      - name: Build the repo image
+        run: packages/neovim/web-demo/scripts/build-repo.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # unkernel requires Node 24; the runner image carries an older one.
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: packages/neovim/web-demo/node/package-lock.json
+      - name: Install the harness dependencies
+        working-directory: packages/neovim/web-demo/node
+        run: npm ci
+      - name: Boot the images and check the tools
+        working-directory: packages/neovim/web-demo
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          timeout "$HARNESS_TIMEOUT" node node/smoke.mjs 2>&1 | tee logs/smoke.log
+      - name: Check that nvim starts for the visitor
+        working-directory: packages/neovim/web-demo
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          timeout "$HARNESS_TIMEOUT" node node/session.mjs 2>&1 | tee logs/session.log
+      - name: Measure the demo
+        working-directory: packages/neovim/web-demo
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          timeout "$HARNESS_TIMEOUT" node node/measure.mjs 2>&1 | tee logs/measure.log
+      # The numbers are the point of this job, so they land in the run summary
+      # as tables instead of only in an artifact nobody opens.
+      - name: Summarise the measurements
+        if: always()
+        working-directory: packages/neovim/web-demo
+        run: |
+          set -euo pipefail
+
+          # A boot that never reached the harness leaves no results file; the
+          # step logs above carry the failure instead.
+          if [ ! -s results.json ]; then
+            echo "measure.mjs wrote no results.json; see the job log." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          jq --raw-output '
+            def escape: gsub("\\|"; "\\|");
+            def row: "| \(.[0]) | \(.[1]) |";
+            def table($title; $head; $rows):
+              "### \($title)", "",
+              "| \($head[0]) | \($head[1]) |",
+              "| --- | --- |",
+              ($rows[] | [.[0], (.[1] // "n/a" | tostring | escape)] | row),
+              "";
+
+            table("Boot";
+              ["metric", "value"];
+              [ ["boot to prompt (ms)", .boot.toPromptMs],
+                ["createKernel (ms)", .boot.createKernelMs],
+                ["wasm compile (ms)", .boot.compileMs] ]),
+
+            table("Commands (warm median, ms)";
+              ["command", "warm median"];
+              [ ["nvim --headless +qa (u NONE)", .commands["nvim-headless-quit-uNONE"].warmMedianMs],
+                ["nvim --headless +qa (config)", .commands["nvim-headless-quit"].warmMedianMs],
+                ["nixd attach + diagnostics", .commands["nixd-lsp-flake"].warmMedianMs],
+                ["nixd diagnostics on a syntax error", .commands["nixd-lsp-syntax-error"].coldMs],
+                ["git log (all commits)", .commands["git-log-count"].coldMs],
+                ["git log -p -50", .commands["git-log-p-50"].warmMedianMs],
+                ["rg --files", .commands["rg-nix-files"].warmMedianMs],
+                ["fd -e nix", .commands["fd-nix"].warmMedianMs] ]),
+
+            table("Terminal (nvim TUI in a pty)";
+              ["metric", "value"];
+              [ ["alternate screen (ms)", .pty.default.altScreenMs],
+                ["quit back to the prompt (ms)", .pty.default.quitMs],
+                ["background=dark", .pty["background-dark"].altScreenMs],
+                ["host peak RSS (KiB)", .memory.hostPeakRssKb] ]),
+
+            "### Images", "",
+            "| image | bytes | sha256 |",
+            "| --- | --- | --- |",
+            "| nvim.erofs | \(.images.distro.bytes // "n/a") | \(.images.distro.sha256 // "n/a" | .[0:12]) |",
+            "| repo.erofs | \(.images.repo.bytes // "n/a") | \(.images.repo.sha256 // "n/a" | .[0:12]) |"
+          ' results.json >> "$GITHUB_STEP_SUMMARY"
+      # Images are lz4hc-compressed already, so the artifact stores them
+      # as-is; part of a failed boot is useful too, hence always().
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: nvim-web-demo
+          path: |
+            packages/neovim/web-demo/img/nvim.erofs
+            packages/neovim/web-demo/img/nvim.erofs.sha256
+            packages/neovim/web-demo/img/repo.erofs
+            packages/neovim/web-demo/img/repo.erofs.sha256
+            packages/neovim/web-demo/results.json
+            packages/neovim/web-demo/logs/*.log
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
+  site:
+    name: Build the static site (x86_64)
+    # The site embeds the real root image, whose aarch64 nvim closure an x64
+    # runner cannot build. The image job pushes that closure to the cache, so
+    # this job runs after it and only substitutes it. The Cloudflare deployment
+    # does not use this artefact: the tofu jobs build the site themselves on an
+    # arm runner, where the closure also builds natively.
+    # It is not a gate: a site that fails here should not hide the image
+    # measurements above.
+    needs: image
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The demo ships the full git log.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      # Read-only: the image job already pushed everything this job needs.
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          skipPush: true
+      # The demo ships the history of the commit checked out above. A flake
+      # source has no .git, so extract the history here; flake.nix reads the
+      # variable, which is why the build below is --impure.
+      - name: Extract the repository history
+        run: |
+          set -euo pipefail
+          history="$(packages/neovim/web-demo/scripts/repo-history.sh "$RUNNER_TEMP/repo-history")"
+          echo "NVIM_WEB_DEMO_REPO_HISTORY=$history" >> "$GITHUB_ENV"
+      - name: Build the site
+        run: nix build --impure -L .#nvim-web-demo-site
+      # The deployed artefact is this directory: Workers static assets cap a
+      # version at 20,000 files, so the file count is the number to watch as
+      # the images are chunked. Dereference the result symlink into a plain
+      # directory first, because the upload action does not follow a
+      # symlinked root.
+      - name: Stage the site artefact
+        if: success()
+        run: |
+          set -euo pipefail
+          cp -rL result "$RUNNER_TEMP/nvim-web-demo-site"
+      - name: Summarise the site contents
+        if: always()
+        run: |
+          set -euo pipefail
+          site_dir="$RUNNER_TEMP/nvim-web-demo-site"
+
+          # The staging step only runs after a successful build; a failed
+          # build leaves the job log as the record.
+          if [ ! -d "$site_dir" ]; then
+            echo "site build did not stage a directory; see the job log." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          {
+            echo "### Static site"
+            echo
+            echo "| metric | value |"
+            echo "| --- | --- |"
+            printf '| files | %s |\n' "$(find "$site_dir" -type f | wc -l)"
+            printf '| total bytes | %s |\n' "$(du -sb "$site_dir" | cut -f1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Chunk counts are the deploy-relevant detail once the site splits
+          # its images; the directory is absent in a pre-chunking build.
+          if [ -d "$site_dir/chunks" ]; then
+            {
+              printf '| chunk files | %s |\n' "$(find "$site_dir/chunks" -type f | wc -l)"
+              printf '| chunk bytes | %s |\n' "$(du -sb "$site_dir/chunks" | cut -f1)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          for manifest in "$site_dir"/img/*.chunks.json; do
+            if [ -e "$manifest" ]; then
+              printf '| %s manifest bytes | %s |\n' "$(basename "$manifest")" "$(wc -c <"$manifest")" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      # Images and chunks are already compressed or incompressible, so the
+      # artefact stores them as-is.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: nvim-web-demo-site
+          path: ${{ runner.temp }}/nvim-web-demo-site
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

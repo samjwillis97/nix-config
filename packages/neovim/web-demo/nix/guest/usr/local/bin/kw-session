@@ -1,0 +1,49 @@
+#!/bin/busybox sh
+# The hvc0 session: nvim as the visitor (uid 1000) in the repository, or a
+# root shell when the kernel command line carries the escape hatch.
+#
+# busybox init respawns this script when it exits, so the loop below only
+# covers "the visitor quit nvim but wants it back".
+
+USER_NAME=user
+REPO_DIR=/home/user/nix-config
+# The escape hatch: the harnesses boot with this on the kernel command line to
+# get the plain root shell (and the 'kwdemo:' prompt) instead of nvim.
+SHELL_MARKER=kwdemo.shell=1
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/bin
+export TERM=xterm-256color
+export TERMINFO_DIRS=/usr/share/terminfo
+# nvim 0.12 asks the terminal for its background colour before --cmd and the
+# user config run, and warns E1568 when nothing answers; the wasm console
+# never answers. $NVIM_NOTTYFAST turns the wait off (:help 'ttyfast'), which
+# is the only guest-side knob: the query happens too early for --cmd or
+# 'background' to matter.
+export NVIM_NOTTYFAST=1
+export PAGER=cat
+export HOME=/home/user
+export XDG_CONFIG_HOME=$HOME/.config
+export XDG_DATA_HOME=$HOME/.local/share
+export XDG_STATE_HOME=$HOME/.local/state
+export XDG_CACHE_HOME=$HOME/.cache
+
+# Escape hatch first: a root shell in the repository, as the spike had it.
+if grep -q -- "$SHELL_MARKER" /proc/cmdline 2>/dev/null; then
+  exec /bin/sh -l
+fi
+
+cd "$REPO_DIR" || cd "$HOME" || exit 1
+
+while :; do
+  /bin/setuidgid "$USER_NAME" /usr/bin/nvim
+
+  # nvim left the terminal; offer it again rather than dropping out to a
+  # respawn loop with no explanation.
+  printf '\n[nvim exited] Enter to start it again, or type "shell" for a root shell: '
+  if ! read -r answer; then
+    exit 0
+  fi
+  if [ "$answer" = shell ]; then
+    exec /bin/sh -l
+  fi
+done

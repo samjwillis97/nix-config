@@ -2,6 +2,7 @@
   cloudflareHosts,
   cloudflareSettings,
   lib,
+  nvimWebDemoSite,
   runPlannerSite,
   stateSettings,
   ...
@@ -18,6 +19,23 @@ let
   # Fixed Workers runtime compatibility date. The site is static, so this only
   # needs to move when the platform deprecates the current date.
   runPlannerCompatibilityDate = "2026-11-01";
+
+  # The Neovim browser demo, like the run planner, is a static site served by
+  # a Workers static-assets script rather than by a tunnel. The hostname is
+  # this single constant: the script name forms the service the custom
+  # domain routes to, and nothing else in the configuration names the host.
+  # The site's disk images are split into content-addressed chunks and a
+  # browser service worker synthesises the Range responses unkernel needs
+  # from them (Workers static assets answer Range with 200), so no Worker
+  # code ever runs: `run_worker_first = false` below keeps every request on
+  # the free, unmetered static-assets path.
+  nvimWebDemo = {
+    scriptName = "nvim-web-demo";
+    hostname = "nvim.${cloudflareSettings.zoneName}";
+  };
+
+  # Same platform-deprecation cadence as the run planner's date above.
+  nvimWebDemoCompatibilityDate = "2026-11-01";
 
   hosts = lib.mapAttrs (
     _hostName: host:
@@ -153,6 +171,45 @@ in
       zone_id = cloudflareSettings.zoneId;
       inherit (runPlanner) hostname;
       service = lib.tf.ref "cloudflare_workers_script.run_planner.script_name";
+    };
+
+    # Workers static-assets script for the Neovim web demo. Assets-only like
+    # the run planner: the provider uploads the chunked site directory
+    # during apply, and `run_worker_first = false` means matching requests
+    # are served from assets without invoking a Worker.
+    cloudflare_workers_script.nvim_web_demo = {
+      account_id = cloudflareSettings.accountId;
+      script_name = nvimWebDemo.scriptName;
+
+      assets = {
+        # OpenTofu hashes this directory's manifest at plan time, so a
+        # changed site package (new image chunks are content-addressed
+        # files) is planned as an update even if the path is unchanged.
+        directory = "${nvimWebDemoSite}";
+
+        config = {
+          html_handling = "auto-trailing-slash";
+          not_found_handling = "404-page";
+          run_worker_first = false;
+
+          # Cross-origin isolation and cache policy. The provider uploads a
+          # `_headers` file in the directory as an ordinary asset and only
+          # applies this string, so the site keeps the rules in
+          # nix/headers.txt and exposes them as passthru.
+          inherit (nvimWebDemoSite) headers;
+        };
+      };
+
+      compatibility_date = nvimWebDemoCompatibilityDate;
+    };
+
+    # Cloudflare creates the DNS record and certificate for a Workers custom
+    # domain; a separately declared CNAME for the hostname would block this.
+    cloudflare_workers_custom_domain.nvim_web_demo = {
+      account_id = cloudflareSettings.accountId;
+      zone_id = cloudflareSettings.zoneId;
+      inherit (nvimWebDemo) hostname;
+      service = lib.tf.ref "cloudflare_workers_script.nvim_web_demo.script_name";
     };
   };
 
