@@ -61,7 +61,7 @@ The root image is a Nix derivation, `nix/rootfs.nix`. It copies the runtime
 closure of the guest (aarch64) packages into an erofs image (label `kwroot`,
 lz4hc, one fixed timestamp, every file root-owned) and adds `/etc`, a busybox
 `/bin`, the terminfo database, `kw-init` (PID 1: mounts the repo disk) and
-`kw-session` (drops to uid 1000 and runs nvim). The derivation itself builds on
+`kw-session` (drops to uid 1000 and opens the repository's README in nvim). The derivation itself builds on
 the host; only its _inputs_ are aarch64 store paths, so they must be
 substitutable — a host without an aarch64 builder still produces the image. The
 output keeps no references to that closure (`unsafeDiscardReferences`), and two
@@ -118,7 +118,7 @@ commit count, the paths of nvim/nixd/git/rg/fd, and exit with
 bundled line (`console=hvc0 rdinit=/init`) rather than appending, so
 `node/kernel-args.mjs` reads the bundled line out of the kernel and appends the
 marker. `session.mjs` boots without it and asserts nvim comes up by itself
-(`\x1b[?1049h`), that `:!id -u` is 1000 in `/home/user/nix-config`, that a file
+(`\x1b[?1049h`) with the repository's README open, that `:!id -u` is 1000 in `/home/user/nix-config`, that a file
 in the repo can be written, and that quitting nvim offers the relaunch hint.
 
 Spike numbers (Node 24, x86_64 host, stock image): boot to the shell prompt
