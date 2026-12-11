@@ -333,22 +333,21 @@ Actions and boots it there. It runs on `ubuntu-24.04-arm`, the one runner that
 can build the aarch64 `neovim-demo` closure natively (a 4-core standard runner,
 free because this repository is public).
 
-- Triggers: pushes to `main` and `nvim-web-demo` touching
-  `packages/neovim/**`, `flake.nix`, `flake.lock` or the workflow itself, plus
-  `workflow_dispatch`.
+- Triggers: every pull request, plus `workflow_dispatch`. It does not run on
+  `main`: `tofu-apply.yml` deploys on merge without waiting for it, so a
+  failure only helps before the merge. It has no paths filter, so that it can
+  be made a required check without blocking unrelated pull requests.
 - Job `image`: checks out with `fetch-depth: 0` (the repo image packs the whole
   history), builds `.#nvim-web-demo-rootfs`, runs `scripts/build-repo.sh`, then
-  runs `node/smoke.mjs`, `node/session.mjs` and `node/measure.mjs`.
+  runs `node/sw-range.test.mjs`, `node/smoke.mjs`, `node/session.mjs` and `node/measure.mjs`.
 - The measurement tables are written to the run summary, and both images,
   `results.json` and the harness logs are uploaded as the `nvim-web-demo`
   artifact for 7 days.
 - Built paths are pushed to the `samjwillis97` cachix cache, so a later run,
-  the site job and the tofu jobs substitute the nixvim wrappers and the image
-  instead of rebuilding them.
-- Job `site` builds the same site on `ubuntu-latest`, writes file,
-  byte and chunk counts to the run summary and uploads the site as the
-  `nvim-web-demo-site` artifact. It is not a gate: its failure must not hide
-  the measurements.
+  and the tofu apply after the merge, substitute the nixvim wrappers and the
+  image instead of rebuilding them.
+- The site itself is built by `tofu-plan.yml` on the same pull request, which
+  also boots it once to record its boot chunks.
 
 CI boots the guest and measures it; the browser page and the keyboard lock are
 still checked by hand (section 4).

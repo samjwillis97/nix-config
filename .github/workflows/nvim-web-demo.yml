@@ -5,16 +5,14 @@ name: Neovim web demo
 # The arm runner is what makes this possible: the guest is aarch64, and
 # unkernel runs its wasm kernel on any host architecture, so one job can both
 # build the image natively and measure it.
+#
+# This runs before a merge, not after: tofu-apply.yml deploys on merge without
+# looking at any other workflow, so only a pull request check can stop a broken
+# demo. There is deliberately no paths filter. A filtered workflow reports
+# nothing on other pull requests, which would block them forever once this
+# check is required; with a warm cache the job takes a couple of minutes.
 on:
-  push:
-    branches:
-      - main
-      - nvim-web-demo
-    paths:
-      - packages/neovim/**
-      - flake.lock
-      - flake.nix
-      - .github/workflows/nvim-web-demo.yml
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -34,6 +32,8 @@ env:
 jobs:
   image:
     name: Build and boot the images (aarch64)
+    # Fork pull requests get no secrets, so they cannot push to the cache.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # The cache push reads a secret, and zizmor's secrets-outside-env audit
     # wants every job that does so to name an environment. This one has no
     # protection rules; it exists so the cache token is not a bare secret.
@@ -46,6 +46,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The pull request revision, not the merge commit, as in
+          # tofu-plan.yml. Empty on a manual run, which means the chosen ref.
+          ref: ${{ github.event.pull_request.head.sha }}
           # build-repo.sh packs this clone's history, and the demo promises the
           # full git log to the visitor, so a shallow clone is not enough.
           fetch-depth: 0
@@ -55,12 +58,11 @@ jobs:
           extra_nix_config: |
             extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
             extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
-      # Pushing is worth it even off main: almost the whole aarch64 closure is
-      # substituted from the binary caches, and this cache carries the nixvim
-      # wrappers and the erofs image that the next run, the x86_64 site job
-      # below and the Cloudflare deployment would otherwise rebuild. Store
-      # paths are content addressed, so branch pushes cannot shadow anything
-      # on main.
+      # Push from pull requests: almost the whole aarch64 closure is substituted
+      # from the binary caches, and this cache carries the nixvim wrappers and
+      # the root image, which the next run and the Cloudflare deployment after
+      # the merge would otherwise rebuild. Store paths are content addressed,
+      # so a branch cannot shadow anything on main.
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: samjwillis97
@@ -96,6 +98,9 @@ jobs:
       - name: Install the harness dependencies
         working-directory: packages/neovim/web-demo/node
         run: npm ci
+      - name: Test the service worker
+        working-directory: packages/neovim/web-demo
+        run: node node/sw-range.test.mjs
       - name: Boot the images and check the tools
         working-directory: packages/neovim/web-demo
         run: |
@@ -183,101 +188,5 @@ jobs:
             packages/neovim/web-demo/results.json
             packages/neovim/web-demo/logs/*.log
           if-no-files-found: warn
-          retention-days: 7
-          compression-level: 0
-
-  site:
-    name: Build the static site (x86_64)
-    # The site embeds the real root image, whose aarch64 nvim closure an x64
-    # runner cannot build. The image job pushes that closure to the cache, so
-    # this job runs after it and only substitutes it. The Cloudflare deployment
-    # does not use this artefact: the tofu jobs build the site themselves on an
-    # arm runner, where the closure also builds natively.
-    # It is not a gate: a site that fails here should not hide the image
-    # measurements above.
-    needs: image
-    continue-on-error: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The demo ships the full git log.
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
-        with:
-          extra_nix_config: |
-            extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
-            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
-      # Read-only: the image job already pushed everything this job needs.
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
-        with:
-          name: samjwillis97
-          skipPush: true
-      # The demo ships the history of the commit checked out above. A flake
-      # source has no .git, so extract the history here; flake.nix reads the
-      # variable, which is why the build below is --impure.
-      - name: Extract the repository history
-        run: |
-          set -euo pipefail
-          history="$(packages/neovim/web-demo/scripts/repo-history.sh "$RUNNER_TEMP/repo-history")"
-          echo "NVIM_WEB_DEMO_REPO_HISTORY=$history" >> "$GITHUB_ENV"
-      - name: Build the site
-        run: nix build --impure -L .#nvim-web-demo-site
-      # The deployed artefact is this directory: Workers static assets cap a
-      # version at 20,000 files, so the file count is the number to watch as
-      # the images are chunked. Dereference the result symlink into a plain
-      # directory first, because the upload action does not follow a
-      # symlinked root.
-      - name: Stage the site artefact
-        if: success()
-        run: |
-          set -euo pipefail
-          cp -rL result "$RUNNER_TEMP/nvim-web-demo-site"
-      - name: Summarise the site contents
-        if: always()
-        run: |
-          set -euo pipefail
-          site_dir="$RUNNER_TEMP/nvim-web-demo-site"
-
-          # The staging step only runs after a successful build; a failed
-          # build leaves the job log as the record.
-          if [ ! -d "$site_dir" ]; then
-            echo "site build did not stage a directory; see the job log." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          {
-            echo "### Static site"
-            echo
-            echo "| metric | value |"
-            echo "| --- | --- |"
-            printf '| files | %s |\n' "$(find "$site_dir" -type f | wc -l)"
-            printf '| total bytes | %s |\n' "$(du -sb "$site_dir" | cut -f1)"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # Chunk counts are the deploy-relevant detail once the site splits
-          # its images; the directory is absent in a pre-chunking build.
-          if [ -d "$site_dir/chunks" ]; then
-            {
-              printf '| chunk files | %s |\n' "$(find "$site_dir/chunks" -type f | wc -l)"
-              printf '| chunk bytes | %s |\n' "$(du -sb "$site_dir/chunks" | cut -f1)"
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          for manifest in "$site_dir"/img/*.chunks.json; do
-            if [ -e "$manifest" ]; then
-              printf '| %s manifest bytes | %s |\n' "$(basename "$manifest")" "$(wc -c <"$manifest")" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-      # Images and chunks are already compressed or incompressible, so the
-      # artefact stores them as-is.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: success()
-        with:
-          name: nvim-web-demo-site
-          path: ${{ runner.temp }}/nvim-web-demo-site
-          if-no-files-found: error
           retention-days: 7
           compression-level: 0
