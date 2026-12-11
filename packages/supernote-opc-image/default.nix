@@ -25,15 +25,9 @@ let
   dataDir = "/data";
   httpPort = 8080;
 
-  workspace = uv2nix.lib.workspace.loadWorkspace {
-    workspaceRoot = lib.fileset.toSource {
-      root = ./.;
-      fileset = lib.fileset.unions [
-        ./pyproject.toml
-        ./uv.lock
-      ];
-    };
-  };
+  # Keep workspaceRoot a plain path: uv2nix reads uv.lock during evaluation, and
+  # a filtered copy would not exist in the store under `nix flake check --no-build`.
+  workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
 
   patchSupernote = final: prev: {
     supernote = prev.supernote.overrideAttrs (old: {
