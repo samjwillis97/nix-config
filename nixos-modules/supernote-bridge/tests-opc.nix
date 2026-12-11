@@ -2,7 +2,8 @@
 
 # End-to-end check for the Open Private Cloud -> supernote-bridge webhook path.
 #
-# This test runs the real ghcr.io/allenporter/supernote image and the real
+# This test runs the patched ghcr.io/allenporter/supernote image from
+# packages/supernote-opc-image (the image teeny deploys) and the real
 # packages/supernote-bridge binary in one VM. It declares the OPC container
 # directly instead of importing nixos-modules/supernote-opc: that module needs
 # SOPS secrets, and its own config.yaml rendering is covered by evaluation
@@ -20,15 +21,15 @@
 #   (d) OPC resolves the endpoint's user at server startup. If the user does
 #       not exist yet, it logs a warning and leaves the endpoint inactive until
 #       the server restarts; a restart after registration activates it.
+#   (e) The patched image serializes the login challenge timestamp as a JSON
+#       int (int64 per the API spec), and logins echoing it as an int or as a
+#       string both succeed.
 
 let
-  opcImage = pkgs.dockerTools.pullImage {
-    imageName = "ghcr.io/allenporter/supernote";
-    imageDigest = "sha256:1df31d2c08e1f6c2db6e6508f2b80c16c7d844277fea96ab7cc6bdb77f112c99";
-    hash = "sha256-mS2ngfZHUwnQ2MtS18ap4j1XBGy9jYNJXf3LdCMyqs8=";
-    finalImageName = "ghcr.io/allenporter/supernote";
-    finalImageTag = "v0.30.0";
-  };
+  # The patched image teeny deploys: pinned upstream v0.30.0 plus the layer
+  # that serializes the login challenge timestamp as an int64.
+  opcImage = pkgs.callPackage ../../packages/supernote-opc-image { };
+  opcImageRef = opcImage.passthru.ref;
 
   dataDir = "/var/lib/supernote-opc";
   adminEmail = "admin@example.invalid";
@@ -99,24 +100,54 @@ let
         )
 
 
-    def login():
+    def login_with_timestamp_form(form):
+        # form is "int" or "str": the shape login() uses to echo the challenge
+        # timestamp back to /api/official/user/account/login/new.
         post("/api/user/query/token", {})
         challenge = post("/api/official/user/query/random/code", {"account": EMAIL})
         digest = hashlib.sha256(
             (hashlib.md5(PASSWORD.encode()).hexdigest() + challenge["randomCode"]).encode()
         ).hexdigest()
+        timestamp = challenge["timestamp"]
+        if form == "str":
+            timestamp = str(timestamp)
+        elif form != "int":
+            raise SystemExit(f"unknown timestamp form: {form}")
         response = post(
             "/api/official/user/account/login/new",
             {
                 "account": EMAIL,
                 "password": digest,
-                "timestamp": challenge["timestamp"],
+                "timestamp": timestamp,
                 "loginMethod": "2",
             },
         )
         if not response.get("token"):
             raise SystemExit(f"login failed: {response}")
         return response["token"]
+
+
+    def login():
+        return login_with_timestamp_form("int")
+
+
+    def check_timestamp():
+        # Regression for the int64 timestamp patch: fetch a fresh challenge
+        # straight from POST /api/official/user/query/random/code and assert
+        # its timestamp is a JSON int (`type(...) is int` excludes bool, which
+        # subclasses int in Python, and excludes str); then log in echoing the
+        # timestamp as an int and as a string (the existing clients), and
+        # require a token from both.
+        post("/api/user/query/token", {})
+        challenge = post("/api/official/user/query/random/code", {"account": EMAIL})
+        timestamp = challenge["timestamp"]
+        if type(timestamp) is not int:
+            raise SystemExit(
+                f"challenge timestamp is {type(timestamp).__name__} {timestamp!r}, expected int"
+            )
+        login_with_timestamp_form("int")
+        login_with_timestamp_form("str")
+        return {"timestamp_type": "int", "int_login": True, "str_login": True}
 
 
     def upload(name):
@@ -137,9 +168,11 @@ let
 
 
     if len(sys.argv) < 2:
-        raise SystemExit("usage: opc-client.py register|upload <name>")
+        raise SystemExit("usage: opc-client.py register|check-timestamp|upload <name>")
     if sys.argv[1] == "register":
         print(json.dumps(register()))
+    elif sys.argv[1] == "check-timestamp":
+        print(json.dumps(check_timestamp()))
     elif sys.argv[1] == "upload":
         print(json.dumps(upload(sys.argv[2])))
     else:
@@ -176,7 +209,7 @@ pkgs.testers.runNixOSTest {
       # ports, the uid 1000 data directory at /data, and config.yaml at
       # /data/config/config.yaml (SUPERNOTE_CONFIG_DIR in the image).
       oci-containers.containers.supernote-opc = {
-        image = "ghcr.io/allenporter/supernote:v0.30.0";
+        image = opcImageRef;
         imageFile = opcImage;
         serviceName = "supernote-opc";
         ports = [
@@ -295,6 +328,25 @@ pkgs.testers.runNixOSTest {
         timeout=30,
     )
 
+    # The container must run the patched image ref from
+    # packages/supernote-opc-image (the ref my.supernoteOpc deploys by
+    # default) as uid 1000: read the image name Podman recorded for the
+    # container and the host uid of the container's main process.
+    expected_image_ref = "${opcImageRef}"
+    container_image = machine.succeed(
+        "podman inspect --format '{{.Config.Image}}' supernote-opc"
+    ).strip()
+    assert container_image == expected_image_ref, (
+        f"container image is {container_image}, expected {expected_image_ref}"
+    )
+    container_pid = machine.succeed(
+        "podman inspect --format '{{.State.Pid}}' supernote-opc"
+    ).strip()
+    process_uid = machine.succeed("ps -o uid= -p " + container_pid).strip()
+    assert process_uid == "1000", (
+        f"container process uid is {process_uid}, expected 1000"
+    )
+
     # (a) config.yaml points the webhook at the Podman gateway. Fail with the
     # actual address if Podman picked a different subnet, because the module
     # documents and hard-codes 10.88.0.1.
@@ -334,6 +386,13 @@ pkgs.testers.runNixOSTest {
     # Register the admin account (the password is the md5 hex OPC expects) and
     # upload one file before restarting OPC.
     machine.succeed("${opcClient}/bin/opc-client register")
+
+    # (e) Regression: check-timestamp calls POST
+    # /api/official/user/query/random/code directly, asserts the JSON
+    # timestamp is an int (not a bool or str), then logs in echoing that
+    # timestamp as an int and as a string; both logins must return a token.
+    machine.succeed("${opcClient}/bin/opc-client check-timestamp")
+
     machine.succeed("${opcClient}/bin/opc-client upload before-restart.txt")
 
     # The endpoint was skipped at startup, so this event must not reach the

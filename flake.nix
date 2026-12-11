@@ -360,6 +360,11 @@
               gradle = supernoteAndroidPkgs.gradle_8;
               androidSdk = supernoteAndroid.androidsdk;
             };
+          }
+          // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+            # OPC image with the int64 login-challenge timestamp patch; the
+            # pinned upstream digest is amd64-only.
+            supernote-opc-image = pkgs.callPackage ./packages/supernote-opc-image { };
           };
 
           checks = {

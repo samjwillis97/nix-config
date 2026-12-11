@@ -5,8 +5,9 @@
 
 # End-to-end check for supernote-bridge against the real stack.
 #
-# One VM runs a real Open Private Cloud container (the pinned v0.30.0 image)
-# with its real OCR/summary/embedding pipeline, the packaged bridge through the
+# One VM runs a real Open Private Cloud container (the patched image from
+# packages/supernote-opc-image, which pins upstream v0.30.0) with its real
+# OCR/summary/embedding pipeline, the packaged bridge through the
 # real my.supernoteBridge module, and a real Radicale CalDAV server. The only
 # stubs are the OpenAI-compatible endpoints (OCR/summary/embedding and the
 # bridge's own extraction model) and the fake SOPS module that supplies plain
@@ -37,7 +38,10 @@ let
       };
     };
 
-  opcImage = import ./e2e/opc-image.nix { inherit pkgs; };
+  # The patched image teeny deploys: pinned upstream v0.30.0 plus the layer
+  # that serializes the login challenge timestamp as an int64.
+  opcImage = pkgs.callPackage ../../packages/supernote-opc-image { };
+  opcImageRef = opcImage.passthru.ref;
 
   dataDir = "/var/lib/supernote-opc";
   adminEmail = "admin@example.invalid";
@@ -104,7 +108,7 @@ pkgs.testers.runNixOSTest {
         };
         oci-containers.backend = "podman";
         oci-containers.containers.supernote-opc = {
-          image = "ghcr.io/allenporter/supernote:v0.30.0";
+          image = opcImageRef;
           imageFile = opcImage;
           serviceName = "supernote-opc";
           ports = [
@@ -495,6 +499,25 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("supernote-opc.service", timeout=120)
     machine.wait_until_succeeds(
         "curl -fsS http://127.0.0.1:19081/api/health", timeout=180
+    )
+
+    # The container must run the patched image ref from
+    # packages/supernote-opc-image (the ref my.supernoteOpc deploys by
+    # default) as uid 1000: read the image name Podman recorded for the
+    # container and the host uid of the container's main process.
+    expected_image_ref = "${opcImageRef}"
+    container_image = machine.succeed(
+        "podman inspect --format '{{.Config.Image}}' supernote-opc"
+    ).strip()
+    assert container_image == expected_image_ref, (
+        f"container image is {container_image}, expected {expected_image_ref}"
+    )
+    container_pid = machine.succeed(
+        "podman inspect --format '{{.State.Pid}}' supernote-opc"
+    ).strip()
+    process_uid = machine.succeed("ps -o uid= -p " + container_pid).strip()
+    assert process_uid == "1000", (
+        f"container process uid is {process_uid}, expected 1000"
     )
 
     # --- Bootstrap OPC -----------------------------------------------------

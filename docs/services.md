@@ -233,6 +233,28 @@ data directory with that owner. A backup is one
 `sqlite3 /var/lib/supernote-opc/system/supernote.db '.backup ...'` snapshot
 taken together with the user-data directory.
 
+### Patched container image
+
+`teeny` runs a locally built image, not the registry image directly.
+Upstream Open Private Cloud `0.30.0` returns the login challenge
+`timestamp` as a JSON string, but the API spec defines it as `int64`;
+the "Send to Supernote" browser extension rejects strings and cannot
+log in. [`packages/supernote-opc-image`](../packages/supernote-opc-image/default.nix)
+builds one layer on the pinned upstream image that applies
+[`random-code-int64-timestamp.patch`](../packages/supernote-opc-image/random-code-int64-timestamp.patch):
+`supernote/models/auth.py` serializes `RandomCodeVO.timestamp` as an
+int. `my.supernoteOpc.imageFile` defaults to that image
+(`ghcr.io/allenporter/supernote:v0.30.0-int64-timestamp`); build it with
+`nix build .#supernote-opc-image`.
+
+To bump upstream, update `upstreamTag`, `upstreamDigest`, `upstreamHash`
+and the release labels in `upstreamConfig` in the image derivation, then
+rebuild. The build fails if the patch no longer applies or if
+`upstreamConfig` differs from the upstream image's config. Once upstream ships
+the fix, drop the patch: set `my.supernoteOpc.imageFile = null` and
+`my.supernoteOpc.image = "ghcr.io/allenporter/supernote:<new-tag>"`
+to pull from the registry again.
+
 ### Admin bootstrap
 
 `bootstrap.enable` (default) registers the first account through the
