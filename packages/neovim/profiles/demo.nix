@@ -47,6 +47,10 @@
       lsp = true;
       formatter = true;
       nix.enable = true;
+      # The browser VM runs on an emulated CPU: nixfmt takes 1-2.5 s on
+      # flake.nix, and its first run also has to download it. The 200 ms
+      # default left those saves unformatted.
+      formatOnSaveTimeoutMs = 5000;
     };
 
     # Editor UI, matching profiles/full.nix so the demo looks like the daily
@@ -54,7 +58,12 @@
     # explorer, mini statusline and ufo folding.
     icons.enable = true;
     theme.indents.enable = true;
-    completions.engine = "blink-cmp";
+    completions = {
+      engine = "blink-cmp";
+      # Let nixd be slow on that CPU. A reply after blink.cmp's 2000 ms
+      # default is dropped as soon as the visitor types another character.
+      lspTimeoutMs = 10000;
+    };
 
     picker = {
       enable = true;

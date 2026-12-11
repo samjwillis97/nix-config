@@ -90,6 +90,14 @@ and `formatter`). A new language file belongs there when it follows that
 aggregate contract. It does not need to be added to the top-level module
 imports separately.
 
+Two timeout options carry their defaults in their definitions so a plain
+import stays unchanged: `my.languages.formatOnSaveTimeoutMs` (positive int,
+default 200) is the conform format-on-save budget, and
+`my.completions.lspTimeoutMs` (positive int or null, default null) is passed
+to blink.cmp as `sources.providers.lsp.timeout_ms` only when set; null emits
+nothing and keeps blink.cmp's own default. `profiles/demo.nix` raises both
+(5000 ms and 10000 ms) because the browser VM is slow.
+
 Profiles belong in `profiles/` so they remain explicit compositions. Import a
 profile in `mkNeovim { modules = [ ... ]; }` or in a consumer's Nixvim module
 list. Do not place a profile in `modules/` unless it is intended to be enabled
