@@ -38,6 +38,15 @@ in
       description = "The completion engine to use.";
     };
 
+    # How long blink.cmp waits for the LSP provider before showing completions
+    # and treating the LSP provider as asynchronous. Null emits no
+    # sources.providers.lsp.timeout_ms, so blink.cmp keeps its own default.
+    lspTimeoutMs = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      description = "Timeout in milliseconds for the blink.cmp LSP completion provider; null keeps the blink.cmp default.";
+    };
+
     copilot = {
       suggestion = {
         enabled = lib.mkEnableOption "Copilot suggestions";
@@ -181,24 +190,34 @@ in
               ]
               ++ lib.optional copilotSuggestionsEnabled "copilot";
 
-              providers = lib.optionalAttrs copilotSuggestionsEnabled {
-                copilot = {
-                  async = true;
-                  module = "blink-copilot";
-                  name = "copilot";
-                  score_offset = 100;
-                  opts = {
-                    max_completions = 3;
-                    max_attempts = 4;
-                    kind_name = "Copilot";
-                    debounce = 750;
-                    auto_refresh = {
-                      backward = true;
-                      forward = true;
+              # The copilot provider and the optional LSP timeout are
+              # independent: each contributes its own entry only when its
+              # option is set, so the copilot behaviour stays unchanged and
+              # a null LSP timeout emits nothing.
+              providers =
+                lib.optionalAttrs copilotSuggestionsEnabled {
+                  copilot = {
+                    async = true;
+                    module = "blink-copilot";
+                    name = "copilot";
+                    score_offset = 100;
+                    opts = {
+                      max_completions = 3;
+                      max_attempts = 4;
+                      kind_name = "Copilot";
+                      debounce = 750;
+                      auto_refresh = {
+                        backward = true;
+                        forward = true;
+                      };
                     };
                   };
+                }
+                // lib.optionalAttrs (cfg.lspTimeoutMs != null) {
+                  lsp = {
+                    timeout_ms = cfg.lspTimeoutMs;
+                  };
                 };
-              };
             };
 
             keymap = {

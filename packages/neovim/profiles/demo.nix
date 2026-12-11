@@ -47,6 +47,10 @@
       lsp = true;
       formatter = true;
       nix.enable = true;
+      # The browser VM is slow and the formatter is cold on first use
+      # (nixfmt on flake.nix takes ~1 s there), so the 200 ms default would
+      # time out every format-on-save.
+      formatOnSaveTimeoutMs = 5000;
     };
 
     # Editor UI, matching profiles/full.nix so the demo looks like the daily
@@ -54,7 +58,13 @@
     # explorer, mini statusline and ufo folding.
     icons.enable = true;
     theme.indents.enable = true;
-    completions.engine = "blink-cmp";
+    completions = {
+      engine = "blink-cmp";
+      # nixd attaches seconds after the first .nix file opens in the slow
+      # browser VM, so blink.cmp gets longer than its 2000 ms default to
+      # wait for the LSP provider before treating it as asynchronous.
+      lspTimeoutMs = 10000;
+    };
 
     picker = {
       enable = true;

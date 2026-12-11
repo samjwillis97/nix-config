@@ -18,6 +18,14 @@ in
     lsp = lib.mkEnableOption "Enable language server protocol support";
     dap = lib.mkEnableOption "Enable debug adapter protocol support";
     formatter = lib.mkEnableOption "Enable code formatter support";
+
+    # Format-on-save budget in milliseconds: the conform formatter gets this
+    # long before the save falls back to LSP formatting or times out.
+    formatOnSaveTimeoutMs = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 200;
+      description = "Timeout in milliseconds for format-on-save.";
+    };
   };
 
   config = lib.mkMerge [
@@ -43,7 +51,7 @@ in
                 return
               end
 
-              return { timeout_ms = 200, lsp_fallback = true }
+              return { timeout_ms = ${toString config.my.languages.formatOnSaveTimeoutMs}, lsp_fallback = true }
             end
           '';
         };
