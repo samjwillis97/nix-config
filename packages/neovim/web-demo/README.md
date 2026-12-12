@@ -412,9 +412,17 @@ still checked by hand (section 4).
   image there is the real config.
 - **nixd completion needs the pkgs disk.** The demo profile evaluates
   `import /mnt/pkgs/source { }` from the third disk; a site built without
-  that image (and every pre-pkgs deployment) leaves nixd diagnostics-only,
-  and the first completion in a `.nix` file pays a cold nixpkgs evaluation
-  plus the chunk downloads it reads.
+  that image (and every pre-pkgs deployment) leaves nixd diagnostics-only.
+- **Early nixd costs every session.** nixd and its nixpkgs evaluation start
+  whether or not the visitor opens a `.nix` file: about 2 s of the guest's
+  one CPU after the first paint, ~26 MB plus the evaluation helpers'
+  memory, and the warm list's download.
+- **Still slow, not yet done:** README paint is mostly nvim's own startup in
+  wasm. Next steps, measured as prototypes but not shipped: a build-time
+  snapshot restored on Launch; lazy-loading plugins (`my.lazyLoading`
+  currently fails to evaluate: `modules/git.nix` uses `list.map`);
+  shipping catppuccin's compiled cache; and an `lzma` + 256 KiB-cluster
+  root image, which reads fewer chunks at high latency.
 - **`E1568` is gone** in Node as well as in the browser (where xterm.js
   answers the DSR itself, see section 4) for the session and for the shell: `kw-session` and
   `/etc/profile` export `NVIM_NOTTYFAST=1`, which skips the background-colour
@@ -459,7 +467,7 @@ The guest reads its disk mostly one chunk at a time, and a chunk that is not in
 Cloudflare's nearest cache takes 0.3-0.6 s to start arriving. Those waits added
 up to a first visit of about 40 s. So the page starts downloading the kernel
 and the chunks a boot needs as soon as it loads, 48 at a time (on Launch
-instead, when the browser asks to save data). That is about 57 MiB, whether or
+instead, when the browser asks to save data). That is about 49 MiB, whether or
 not the visitor launches.
 
 The chunk list is `boot` in `site.json`. `nix/boot-trace.nix` records it during
@@ -472,14 +480,46 @@ missing from it is fetched when the guest asks.
 With 450 ms added to every response, the README was on screen 5-6 s after
 Launch, against 50 s without the list and 4 s with no added delay.
 
-The same trace continues into a second phase: once the boot list settles it
-opens `flake.nix` in the guest, waits for nixd to attach and the disks to go
-quiet (and, when a `pkgs` image is supplied, issues one `pkgs.` completion),
-and records the extra chunks as `warm` in `site.json`. The page downloads
-those in the background at lower concurrency (16 at a time) once the guest is
-running — the service worker queues the warm phase behind the boot phase, so
-the two never compete — unless the connection asks to save data. Opening a
-first `.nix` file then costs no chunk round trips.
+The same trace continues into a second phase: once the boot settles it
+opens `flake.nix` in the guest, waits for nixd to attach (an `LspAttach`
+autocmd prints a marker; nothing else is typed, because input delays the
+attach) and the disks to go quiet, and, when a `pkgs` image is attached,
+issues one `pkgs.` completion. Every chunk first read after nixd started (or
+after the second phase began, whichever is earlier) is `warm` in
+`site.json`; a guest-side watcher reports nixd's start time from
+`/proc/<pid>/stat`. The demo profile starts nixd in the background after the
+first paint (below), so without that split nixd's startup and the nixpkgs
+evaluation would land in the boot list every visitor downloads on page load:
+406 chunks instead of 196. The page downloads the warm list in the
+background at lower concurrency (16 at a time) once the guest is running —
+the service worker queues it behind the boot phase, so the two never
+compete — unless the connection asks to save data or `?nowarm=1` is set.
+
+### Starting the guest's nvim faster
+
+The demo profile, and only it, sets two things that the everyday `neovim` and
+`neovim-full` packages do not (their store paths are unchanged):
+
+- `performance.byteCompileLua` (init, plugins, nvim's runtime): the guest has
+  no persistent `vim.loader` cache, so every visitor's nvim parsed all of its
+  Lua from source.
+- `my.languages.nix.startEarly`: 1.5 s after `VimEnter`, the configured nixd
+  client starts without attaching a buffer, rooted where `vim.lsp.enable`
+  would root a file in the working directory, so the first `.nix` buffer
+  reuses it (one nixd process) instead of waiting for nixd's own startup.
+  With the nixpkgs setting, nixd evaluates nixpkgs during that start too.
+
+Measured in headless Chromium against a local HTTP/2 server, patched
+real-config image, two or three fresh sessions each (origin/main before):
+
+|                                                   | 0 ms added                 | 450 ms added         |
+| ------------------------------------------------- | -------------------------- | -------------------- |
+| Launch → README                                   | 4.3–4.5 s → 3.7 s          | 4.7–4.8 s → 4.1 s    |
+| `:e flake.nix` → nixd attached, 10 s after README | 3.9–4.0 s → 0.94–0.96 s    | 26.6 s → 0.93–0.96 s |
+| Ctrl-Space at `pkgs.hel` → `hello` listed         | none (no nixpkgs) → 0.40 s | none → 0.40–0.42 s   |
+
+Echoing a command at the console took up to 0.1 s while nixd starts and
+evaluates, against 0.03 s otherwise.
 
 ### Cost
 

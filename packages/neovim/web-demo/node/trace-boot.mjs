@@ -4,11 +4,10 @@
 // ships with.
 //
 // Boots the real session (nvim on the README, no shell escape hatch) with the
-// images served over HTTP, as in the browser, and stops the first phase once
-// nvim is up and the requests have stopped. Going through HTTP matters:
-// unkernel reads ahead in batches, and one chunk missing from a batch holds up
-// the whole batch, so the list has to contain the read-ahead too and not only
-// the guest's reads.
+// images served over HTTP, as in the browser, and lets nvim come up until the
+// requests have stopped. Going through HTTP matters: unkernel reads ahead in
+// batches, and one chunk missing from a batch holds up the whole batch, so the
+// lists have to contain the read-ahead too and not only the guest's reads.
 //
 // The second phase then opens a `.nix` file inside the guest (`:e flake.nix`
 // on the hvc0 console), waits for nixd to attach to that buffer, and waits for
@@ -19,9 +18,19 @@
 // trace still settles on the quiet wait after it, because the recorded
 // chunks are a prefetch hint, never a correctness list.
 //
+// The boot list ends where nixd starts. A config that starts nixd in the
+// background shortly after the first paint (the demo profile's
+// my.languages.nix.startEarly) reads nixd and the nixpkgs evaluation while
+// the first phase is still settling; those reads are not needed for the
+// first paint, so they belong in the warm list, which the page downloads
+// after the guest runs, and not in the boot list every visitor downloads on
+// page load. A watcher in the guest reports when the first nixd process
+// started, and every chunk first read after that moment (or after the second
+// phase began, whichever is earlier) is a warm chunk.
+//
 // Writes two JSON arrays of [image, chunkIndex] in first-request order, where
 // image is the site.json key ("rootfs", "repo", or "pkgs"): the boot list,
-// and the warm list (chunks only the second phase read).
+// and the warm list (chunks first read after the boundary above).
 //
 // Usage: DISTRO=... REPO=... [PKGS=...] CHUNK_SIZE=... node trace-boot.mjs BOOT_OUT WARM_OUT
 import fs from "node:fs";
@@ -59,7 +68,6 @@ const WARM_FILE = "flake.nix";
 // Bounds for the warm phase. nixd attaches in a few seconds once its chunks
 // are local; these ceilings only fire on a broken guest or a hung server.
 const ATTACH_TIMEOUT_MS = 120000;
-const ATTACH_POLL_MS = 1000;
 const COMPLETION_TIMEOUT_MS = 120000;
 const COMPLETION_QUIET_TIMEOUT_MS = 180000;
 
@@ -67,9 +75,42 @@ const COMPLETION_QUIET_TIMEOUT_MS = 180000;
 // the guest from two string fragments, so the marker text itself never
 // appears in the echoed typed command and cannot match itself.
 const NIXD_ATTACHED_MARKER = "KWNIXDATTACHED";
-const NIXD_COUNT_RE = /KWNIXD=([1-9]\d*)/;
 const PKGS_COMPLETION_RE = /KWPKGS=(\d+)/;
 
+// The guest-side nixd watcher. It runs as root over the SDK's exec channel,
+// not on the console, so it types nothing into nvim. It scans /proc for the
+// first nixd process (the guest's busybox has no pidof) and prints the
+// guest's uptime and that process's start time (field 22 of /proc/PID/stat,
+// in clock ticks since boot); the host turns the difference into the moment
+// nixd started. The scan uses shell builtins only, so polling costs one
+// sleep per interval of the one guest CPU; the start time is exact either
+// way.
+const NIXD_PROCESS_NAME = "nixd";
+const NIXD_WATCH_INTERVAL_S = "0.2";
+const NIXD_WATCH_SCRIPT = `
+while :; do
+  for dir in /proc/[0-9]*; do
+    read -r stat < "$dir/stat" 2>/dev/null || continue
+    case "$stat" in
+      *" (${NIXD_PROCESS_NAME}) "*)
+        set -- $stat
+        read uptime idle < /proc/uptime
+        echo "$uptime \${22}"
+        exit 0
+        ;;
+    esac
+  done
+  sleep ${NIXD_WATCH_INTERVAL_S}
+done
+`;
+const NIXD_WATCH_OUTPUT_RE = /^(\d+(?:\.\d+)?) (\d+)$/m;
+
+// /proc/PID/stat counts start time in USER_HZ ticks, fixed at 100 on arm64.
+const GUEST_USER_HZ = 100;
+const MS_PER_SECOND = 1000;
+
+// Every chunk at its first request: site.json image key, chunk index, and
+// the host time of that request.
 const trace = [];
 const seen = new Set();
 let lastReadAt = performance.now();
@@ -85,10 +126,12 @@ function record(image, start, end) {
   ) {
     const key = `${image}:${index}`;
 
-    if (!seen.has(key)) {
-      seen.add(key);
-      trace.push([image, index]);
+    if (seen.has(key)) {
+      continue;
     }
+
+    seen.add(key);
+    trace.push({ image, index, at: lastReadAt });
   }
 }
 
@@ -150,10 +193,7 @@ let output = "";
 const decoder = new TextDecoder();
 const vm = await createKernel({
   distro: httpDisk("rootfs"),
-  disks: imageEntries
-    .slice(1)
-    .map(([image]) => httpDisk(image))
-    .filter(Boolean),
+  disks: imageEntries.slice(1).map(([image]) => httpDisk(image)),
   memoryMiB: 2048,
   consoleSize: { cols: 120, rows: 40 },
   cmdline: await bundledCmdline(),
@@ -177,6 +217,41 @@ function disksQuiet() {
   return performance.now() - lastReadAt >= QUIET_MS;
 }
 
+// Start the nixd watcher alongside the boot. It resolves with the host time
+// at which the first nixd process started, or null when the watcher could
+// not run or its output did not parse (then only the phase boundary splits
+// the lists). The exec is never awaited by the phases themselves: without
+// an early start it only answers in phase 2, and the trace may finish first.
+let nixdStartedAt = null;
+
+const nixdWatch = vm
+  .exec("/bin/sh", ["-c", NIXD_WATCH_SCRIPT], {
+    user: "root",
+    timeout: BOOT_TIMEOUT_MS,
+  })
+  .then((result) => {
+    const receivedAt = performance.now();
+    const match = NIXD_WATCH_OUTPUT_RE.exec(result.stdout);
+
+    if (!match) {
+      console.error(
+        `trace-boot: nixd watcher gave no start time (exit ${result.exitCode}): ` +
+          `${result.stdout}${result.stderr}`,
+      );
+      return;
+    }
+
+    // Seconds between nixd's start and the watcher reading the uptime,
+    // mapped back onto the host clock the chunk times use.
+    const uptimeS = Number(match[1]);
+    const startedS = Number(match[2]) / GUEST_USER_HZ;
+    nixdStartedAt = receivedAt - (uptimeS - startedS) * MS_PER_SECOND;
+  })
+  .catch((err) => {
+    console.error(`trace-boot: nixd watcher failed: ${err?.message ?? err}`);
+  });
+void nixdWatch;
+
 // Phase 1: boot to nvim on the README, then let the requests stop.
 const bootDeadline = performance.now() + BOOT_TIMEOUT_MS;
 
@@ -188,14 +263,14 @@ while (!output.includes(ALT_SCREEN_ON) || !disksQuiet()) {
   await sleep(POLL_MS);
 }
 
-const bootTrace = trace.slice();
-
 // Phase 2: open a .nix file in the running guest and record what nixd reads.
 // The attach autocmd is installed before the `:edit`, so a fast attach
-// cannot be missed; the periodic echo poll is the fallback if the echo
-// itself is ever swallowed. Both markers are fragment-assembled in the
-// guest, so the host searches only output produced after each command.
-lastReadAt = performance.now();
+// cannot be missed. Nothing else is typed while waiting: input the guest
+// has to process delays nixd's attach by tens of seconds. The marker is
+// fragment-assembled in the guest, so the host searches only output
+// produced after the command.
+const phase2StartedAt = performance.now();
+lastReadAt = phase2StartedAt;
 const attachSearchFrom = output.length;
 
 vm.write(
@@ -208,35 +283,26 @@ vm.write(
 vm.write(`:e ${WARM_FILE}\r`);
 
 const attachDeadline = performance.now() + ATTACH_TIMEOUT_MS;
-let lastAttachPollAt = 0;
-let nixdAttached = false;
 
-while (performance.now() < attachDeadline) {
-  const sinceEdit = output.slice(attachSearchFrom);
-
-  if (
-    sinceEdit.includes(NIXD_ATTACHED_MARKER) ||
-    NIXD_COUNT_RE.test(sinceEdit)
-  ) {
-    nixdAttached = true;
-    break;
-  }
-
-  if (performance.now() - lastAttachPollAt >= ATTACH_POLL_MS) {
-    // A lua echo, not :echo: vim.* is a lua namespace, not Vimscript. The
-    // count is by buffer (any client), because nixd is the only server the
-    // config attaches to a .nix buffer.
-    vm.write(
-      `:lua vim.api.nvim_echo({{"KW".."NIXD="..#vim.lsp.get_clients({bufnr=0})}},false,{})\r`,
-    );
-    lastAttachPollAt = performance.now();
+while (!output.slice(attachSearchFrom).includes(NIXD_ATTACHED_MARKER)) {
+  if (performance.now() > attachDeadline) {
+    fail(`nixd did not attach to ${WARM_FILE} after ${ATTACH_TIMEOUT_MS} ms`);
   }
 
   await sleep(POLL_MS);
 }
 
-if (!nixdAttached) {
-  fail(`nixd did not attach to ${WARM_FILE} after ${ATTACH_TIMEOUT_MS} ms`);
+/** Waits for QUIET_MS without disk reads, failing after `timeoutMs`. */
+async function settle(timeoutMs, what) {
+  const quietDeadline = performance.now() + timeoutMs;
+
+  while (!disksQuiet()) {
+    if (performance.now() > quietDeadline) {
+      fail(`disks never went quiet after ${what} within ${timeoutMs} ms`);
+    }
+
+    await sleep(POLL_MS);
+  }
 }
 
 // With a pkgs disk attached, issue one direct completion request at the
@@ -284,34 +350,21 @@ if (images.has("pkgs")) {
 
   // The completion reply (or its timeout) is not the end of the reads: nixd
   // may still be fetching for documentation or folding. Settle on quiet.
-  const quietDeadline = completionStartedAt + COMPLETION_QUIET_TIMEOUT_MS;
-
-  while (!disksQuiet()) {
-    if (performance.now() > quietDeadline) {
-      fail(
-        `disks never went quiet after pkgs completion within ${COMPLETION_QUIET_TIMEOUT_MS} ms`,
-      );
-    }
-
-    await sleep(POLL_MS);
-  }
+  await settle(COMPLETION_QUIET_TIMEOUT_MS, "the pkgs completion");
 } else {
   // No pkgs disk: settling on quiet after the attach (and its diagnostics)
-  // is the whole warm phase; a fresh quiet window starts now.
-  const quietDeadline = performance.now() + COMPLETION_QUIET_TIMEOUT_MS;
-
-  while (!disksQuiet()) {
-    if (performance.now() > quietDeadline) {
-      fail(
-        `disks never went quiet after nixd attach within ${COMPLETION_QUIET_TIMEOUT_MS} ms`,
-      );
-    }
-
-    await sleep(POLL_MS);
-  }
+  // is the whole warm phase.
+  await settle(COMPLETION_QUIET_TIMEOUT_MS, "nixd attach");
 }
 
-const warmTrace = trace.slice(bootTrace.length);
+// Split at the earlier of nixd's start and the second phase's start.
+const boundaryAt =
+  nixdStartedAt === null
+    ? phase2StartedAt
+    : Math.min(nixdStartedAt, phase2StartedAt);
+const toEntry = ({ image, index }) => [image, index];
+const bootTrace = trace.filter(({ at }) => at < boundaryAt).map(toEntry);
+const warmTrace = trace.filter(({ at }) => at >= boundaryAt).map(toEntry);
 
 fs.writeFileSync(BOOT_OUT, JSON.stringify(bootTrace));
 fs.writeFileSync(WARM_OUT, JSON.stringify(warmTrace));
@@ -321,9 +374,16 @@ function listMiB(list) {
   return ((list.length * CHUNK_SIZE) / 1024 / 1024).toFixed(1);
 }
 
+// Where the boundary came from, for the build log.
+const boundarySource =
+  boundaryAt === phase2StartedAt
+    ? "the .nix file opening"
+    : `nixd's start, ${Math.round(phase2StartedAt - boundaryAt)} ms before the .nix file opened`;
+
 console.log(
   `trace-boot: boot ${bootTrace.length} chunks, at most ${listMiB(bootTrace)} MiB; ` +
-    `warm ${warmTrace.length} chunks, at most ${listMiB(warmTrace)} MiB`,
+    `warm ${warmTrace.length} chunks, at most ${listMiB(warmTrace)} MiB; ` +
+    `split at ${boundarySource}`,
 );
 
 // The guest is still running nvim; there is nothing in it worth a shutdown.

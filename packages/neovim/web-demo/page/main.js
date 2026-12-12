@@ -455,6 +455,15 @@ async function ensureServiceWorkerControl() {
 }
 
 /**
+ * True when a URL parameter swaps in an image site.json does not name. The
+ * recorded chunk lists only describe the site's own images, so neither
+ * prefetch phase runs then.
+ */
+function hasImageOverride() {
+  return Boolean(distroOverride || repoOverride || pkgsOverride);
+}
+
+/**
  * Maps one recorded chunk list (`boot` or `warm` in site.json) to the
  * {url, index} shape sw.js expects. Entries naming an image the site does
  * not carry are skipped, so a list recorded against other images degrades
@@ -532,7 +541,7 @@ function prefetchBoot() {
     .catch((err) => log("kernel prefetch failed:", err));
 
   // The recorded chunks only describe the images this site was built with.
-  if (distroOverride || repoOverride) {
+  if (hasImageOverride()) {
     return;
   }
 
@@ -578,7 +587,7 @@ function prefetchWarm() {
   }
 
   // The recorded chunks only describe the images this site was built with.
-  if (distroOverride || repoOverride) {
+  if (hasImageOverride()) {
     return;
   }
 

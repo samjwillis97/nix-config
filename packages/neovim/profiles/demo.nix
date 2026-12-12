@@ -15,6 +15,17 @@
   dependencies.git.package = pkgs.gitMinimal;
   waylandSupport = false;
 
+  # Every visitor's nvim starts cold in a wasm VM, where parsing Lua source
+  # is a large share of startup and there is no persistent vim.loader cache.
+  # Shipping bytecode for the init file, the plugins and nvim's own runtime
+  # cut the guest's README-first startup from ~2.6 s to ~1.8 s when
+  # prototyped on the real image.
+  performance.byteCompileLua = {
+    enable = true;
+    plugins = true;
+    nvimRuntime = true;
+  };
+
   my = {
     # gitsigns and diffview: the demo ships the repository's full history.
     git.enable = true;
@@ -52,6 +63,10 @@
       nix = {
         enable = true;
         nixpkgsExpr = "import /mnt/pkgs/source { }";
+        # nixd needs ~2-3 s to start in the guest; starting it in the
+        # background after the README paints makes the first .nix file
+        # attach in about half a second instead.
+        startEarly = true;
       };
       # The browser VM runs on an emulated CPU: nixfmt takes 1-2.5 s on
       # flake.nix, and its first run also has to download it. The 200 ms
