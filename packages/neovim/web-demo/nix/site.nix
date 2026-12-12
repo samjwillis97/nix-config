@@ -42,7 +42,8 @@
   # Nixpkgs source image (erofs, label kwpkgs) to attach as the read-only
   # third disk, so the guest's nixd can complete and hover packages. Null
   # builds a site whose nixd stays diagnostics-only. The flake passes the
-  # nix/pkgs.nix image.
+  # nix/pkgs.nix image. The boot trace attaches it too, so the nixpkgs
+  # evaluation's chunks land in the warm list.
   pkgsImage ? null,
   # Chunk size for the image store; see nix/chunk-image.nix. Equal to
   # unkernel's HttpBase default so SDK ranges land on chunk boundaries.
@@ -128,8 +129,10 @@ let
         inherit chunkSize;
       };
 
-  # The chunks a boot reads, for the page to download up front. Only a site
-  # with both images boots to nvim, so any other one has nothing to record.
+  # The chunks a boot reads, and the extra chunks opening a first .nix file
+  # reads, for the page to download up front (boot immediately, warm in the
+  # background once the guest runs). Only a site with both images boots to
+  # nvim, so any other one has nothing to record.
   bootTrace =
     if rootfs == null || repoImage == null then
       null
@@ -140,6 +143,7 @@ let
           rootfs
           repoImage
           chunkSize
+          pkgsImage
           ;
       };
 
@@ -277,16 +281,23 @@ runCommand "nvim-web-demo-site"
     pkgs_rel=""
     ${lib.optionalString (pkgsChunks != null) "pkgs_rel=${pkgsVirtualUrl}"}
 
-    # The chunks to download ahead of the guest's reads (nix/boot-trace.nix).
+    # The chunks to download ahead of the guest's reads (nix/boot-trace.nix):
+    # the boot list up front, then the warm list (a first .nix file's extra
+    # chunks, disjoint from boot) in the background once the guest runs.
     boot_chunks="[]"
-    ${lib.optionalString (bootTrace != null) "boot_chunks=$(cat ${bootTrace}/boot.json)"}
+    warm_chunks="[]"
+    ${lib.optionalString (bootTrace != null) ''
+      boot_chunks=$(cat ${bootTrace}/boot.json)
+      warm_chunks=$(cat ${bootTrace}/warm.json)
+    ''}
 
     cat > $out/site.json <<EOF
     {
       "rootfs": $(json_string "$distro_rel"),
       "repo": $(json_string "$repo_rel"),
       "pkgs": $(json_string "$pkgs_rel"),
-      "boot": $boot_chunks
+      "boot": $boot_chunks,
+      "warm": $warm_chunks
     }
     EOF
 

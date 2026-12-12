@@ -326,6 +326,7 @@ URL parameters, all optional and mainly for testing:
 | `?shell=1`      | append `kwdemo.shell=1` to the kernel command line (the guest's escape hatch to a plain shell) |
 | `?mem=<MiB>`    | guest memory, default 2048                                                                     |
 | `?worker=0`     | run the kernel on the page thread instead of a Worker                                          |
+| `?nowarm=1`     | skip the background warm prefetch of a first `.nix` file's chunks                              |
 | `?autoboot=1`   | skip the launch click (tests; no full screen or key lock)                                      |
 
 `?shell=1` works by reading the command line out of the bundled kernel and
@@ -470,6 +471,15 @@ missing from it is fetched when the guest asks.
 
 With 450 ms added to every response, the README was on screen 5-6 s after
 Launch, against 50 s without the list and 4 s with no added delay.
+
+The same trace continues into a second phase: once the boot list settles it
+opens `flake.nix` in the guest, waits for nixd to attach and the disks to go
+quiet (and, when a `pkgs` image is supplied, issues one `pkgs.` completion),
+and records the extra chunks as `warm` in `site.json`. The page downloads
+those in the background at lower concurrency (16 at a time) once the guest is
+running — the service worker queues the warm phase behind the boot phase, so
+the two never compete — unless the connection asks to save data. Opening a
+first `.nix` file then costs no chunk round trips.
 
 ### Cost
 
