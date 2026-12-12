@@ -1,11 +1,12 @@
 {
   pkgs,
+  opcImage,
   ...
 }:
 
 # End-to-end check for supernote-bridge against the real stack.
 #
-# One VM runs a real Open Private Cloud container (the pinned v0.30.0 image)
+# One VM runs a real Open Private Cloud container (the image teeny deploys)
 # with its real OCR/summary/embedding pipeline, the packaged bridge through the
 # real my.supernoteBridge module, and a real Radicale CalDAV server. The only
 # stubs are the OpenAI-compatible endpoints (OCR/summary/embedding and the
@@ -36,8 +37,6 @@ let
         );
       };
     };
-
-  opcImage = import ./e2e/opc-image.nix { inherit pkgs; };
 
   dataDir = "/var/lib/supernote-opc";
   adminEmail = "admin@example.invalid";
@@ -104,7 +103,7 @@ pkgs.testers.runNixOSTest {
         };
         oci-containers.backend = "podman";
         oci-containers.containers.supernote-opc = {
-          image = "ghcr.io/allenporter/supernote:v0.30.0";
+          image = "${opcImage.imageName}:${opcImage.imageTag}";
           imageFile = opcImage;
           serviceName = "supernote-opc";
           ports = [

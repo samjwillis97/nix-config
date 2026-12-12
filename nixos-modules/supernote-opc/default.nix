@@ -105,9 +105,10 @@ in
     };
 
     image = lib.mkOption {
-      type = lib.types.str;
-      default = "ghcr.io/allenporter/supernote:v0.30.0";
-      description = "Open Private Cloud container image.";
+      type = lib.types.package;
+      default = pkgs.supernote-opc-image;
+      defaultText = lib.literalExpression "pkgs.supernote-opc-image";
+      description = "Open Private Cloud container image, built by dockerTools.";
     };
 
     httpPort = lib.mkOption {
@@ -440,7 +441,10 @@ in
       };
 
       virtualisation.oci-containers.containers.supernote-opc = {
-        inherit (cfg) image;
+        image = "${cfg.image.imageName}:${cfg.image.imageTag}";
+        imageFile = cfg.image;
+        # The image only exists locally, so never look for it in a registry.
+        pull = "never";
         serviceName = "supernote-opc";
         environmentFiles =
           lib.optional cfg.ai.gemini.enable

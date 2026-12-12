@@ -1,0 +1,15 @@
+diff --git a/supernote/models/auth.py b/supernote/models/auth.py
+index bd9593f5..f27a00ba 100644
+--- a/supernote/models/auth.py
++++ b/supernote/models/auth.py
+@@ -159,8 +159,8 @@ class RandomCodeVO(BaseResponse):
+     random_code: str = field(metadata=field_options(alias="randomCode"), default="")
+     """Server-side nonce (salt) used for password hashing."""
+ 
+-    timestamp: str = ""
+-    """Client timestamp in milliseconds."""
++    timestamp: str = field(metadata=field_options(serialize=int), default="")
++    """Server timestamp in milliseconds, serialized as an int64 per the API spec."""
+ 
+ 
+ @dataclass

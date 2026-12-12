@@ -35,6 +35,7 @@ in
       }
       // prev.lib.optionalAttrs prev.stdenv.hostPlatform.isLinux {
         decypharr = self.packages.${system}.decypharr;
+        supernote-opc-image = self.packages.${system}.supernote-opc-image;
       }
     )
   ];
