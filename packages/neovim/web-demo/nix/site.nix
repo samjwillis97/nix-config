@@ -7,8 +7,8 @@
 # an img/<name>.chunks.json manifest per image. There is no .erofs file in
 # the output. Cloudflare Workers static assets answer Range requests with
 # 200 + the full body, which unkernel's HttpBase rejects, so the page hands
-# unkernel the virtual URLs img/nvim.erofs and img/repo.erofs and the service
-# worker (page/sw.js) synthesizes the 206 responses from the
+# unkernel the virtual URLs img/nvim.erofs, img/repo.erofs and img/pkgs.erofs
+# and the service worker (page/sw.js) synthesizes the 206 responses from the
 # chunk files. site.json names those virtual URLs.
 #
 # The response headers live in nix/headers.txt (Cloudflare `_headers`
@@ -39,6 +39,12 @@
   # nix/repo.nix image; a local preview can pass one from scripts/build-repo.sh:
   #   .override { repoImage = builtins.path { path = ./img/repo.erofs; name = "repo.erofs"; }; }
   repoImage ? null,
+  # Nixpkgs source image (erofs, label kwpkgs) to attach as the read-only
+  # third disk, so the guest's nixd can complete and hover packages. Null
+  # builds a site whose nixd stays diagnostics-only. The flake passes the
+  # nix/pkgs.nix image. The boot trace attaches it too, so the nixpkgs
+  # evaluation's chunks land in the warm list.
+  pkgsImage ? null,
   # Chunk size for the image store; see nix/chunk-image.nix. Equal to
   # unkernel's HttpBase default so SDK ranges land on chunk boundaries.
   chunkSize ? 262144,
@@ -83,9 +89,10 @@ let
   vendorKey = "unkernel-${unkernelVersion}_xterm-${xtermVersion}_addon-fit-${addonFitVersion}";
   vendorDir = "$out/vendor/${vendorKey}";
 
-  # Chunk each image in its own derivation (nix/chunk-image.nix): the two
-  # images chunk in parallel, and an unchanged image stays cached. Names are
-  # the contract names: "nvim" for the root image, "repo" for the repo image.
+  # Chunk each image in its own derivation (nix/chunk-image.nix): the images
+  # chunk in parallel, and an unchanged image stays cached. Names are the
+  # contract names: "nvim" for the root image, "repo" for the repo image and
+  # "pkgs" for the nixpkgs source image.
   chunkImage = import ./chunk-image.nix {
     inherit
       lib
@@ -112,9 +119,20 @@ let
         src = repoImage;
         inherit chunkSize;
       };
+  pkgsChunks =
+    if pkgsImage == null then
+      null
+    else
+      chunkImage {
+        name = "pkgs";
+        src = pkgsImage;
+        inherit chunkSize;
+      };
 
-  # The chunks a boot reads, for the page to download up front. Only a site
-  # with both images boots to nvim, so any other one has nothing to record.
+  # The chunks a boot reads, and the extra chunks opening a first .nix file
+  # reads, for the page to download up front (boot immediately, warm in the
+  # background once the guest runs). Only a site with both images boots to
+  # nvim, so any other one has nothing to record.
   bootTrace =
     if rootfs == null || repoImage == null then
       null
@@ -125,6 +143,7 @@ let
           rootfs
           repoImage
           chunkSize
+          pkgsImage
           ;
       };
 
@@ -132,6 +151,7 @@ let
   # service worker intercepts them.
   rootfsVirtualUrl = "img/nvim.erofs";
   repoVirtualUrl = "img/repo.erofs";
+  pkgsVirtualUrl = "img/pkgs.erofs";
 
   # Response headers for the deployment, in Cloudflare `_headers` syntax.
   # Cross-origin isolation applies to every asset response; Cache-Control is
@@ -152,9 +172,11 @@ runCommand "nvim-web-demo-site"
       inherit
         rootfs
         repoImage
+        pkgsImage
         chunkSize
         nvimChunks
         repoChunks
+        pkgsChunks
         bootTrace
         headersFile
         ;
@@ -232,6 +254,10 @@ runCommand "nvim-web-demo-site"
       cp -r ${repoChunks}/chunks/. $out/chunks/
       install -m644 ${repoChunks}/img/repo.chunks.json $out/img/repo.chunks.json
     ''}
+    ${lib.optionalString (pkgsChunks != null) ''
+      cp -r ${pkgsChunks}/chunks/. $out/chunks/
+      install -m644 ${pkgsChunks}/img/pkgs.chunks.json $out/img/pkgs.chunks.json
+    ''}
 
     # Quotes a value for JSON, or writes null for the empty string.
     json_string() {
@@ -252,15 +278,26 @@ runCommand "nvim-web-demo-site"
     repo_rel=""
     ${lib.optionalString (repoChunks != null) "repo_rel=${repoVirtualUrl}"}
 
-    # The chunks to download ahead of the guest's reads (nix/boot-trace.nix).
+    pkgs_rel=""
+    ${lib.optionalString (pkgsChunks != null) "pkgs_rel=${pkgsVirtualUrl}"}
+
+    # The chunks to download ahead of the guest's reads (nix/boot-trace.nix):
+    # the boot list up front, then the warm list (a first .nix file's extra
+    # chunks, disjoint from boot) in the background once the guest runs.
     boot_chunks="[]"
-    ${lib.optionalString (bootTrace != null) "boot_chunks=$(cat ${bootTrace}/boot.json)"}
+    warm_chunks="[]"
+    ${lib.optionalString (bootTrace != null) ''
+      boot_chunks=$(cat ${bootTrace}/boot.json)
+      warm_chunks=$(cat ${bootTrace}/warm.json)
+    ''}
 
     cat > $out/site.json <<EOF
     {
       "rootfs": $(json_string "$distro_rel"),
       "repo": $(json_string "$repo_rel"),
-      "boot": $boot_chunks
+      "pkgs": $(json_string "$pkgs_rel"),
+      "boot": $boot_chunks,
+      "warm": $warm_chunks
     }
     EOF
 

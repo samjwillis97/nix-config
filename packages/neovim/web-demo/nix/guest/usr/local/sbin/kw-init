@@ -1,8 +1,8 @@
 #!/bin/busybox sh
 # PID 1 of the demo image. unkernel's base initramfs mounted /dev /proc /sys
 # /run /tmp and pivot_root'ed into the root overlay before exec'ing this file;
-# this script mounts the repository disk and hands PID 1 to busybox init
-# (/etc/inittab), which runs the console session.
+# this script mounts the repository and nixpkgs disks and hands PID 1 to
+# busybox init (/etc/inittab), which runs the console session.
 export PATH=/bin:/usr/bin
 export TERM=xterm-256color
 export TERMINFO_DIRS=/usr/share/terminfo
@@ -26,6 +26,17 @@ if [ -b /dev/wdb ]; then
   mount --bind /mnt/merged "$REPO_MOUNT"
 else
   echo "kw-init: no /dev/wdb (repo disk); $REPO_MOUNT stays empty"
+fi
+
+# The nixpkgs source disk (/dev/wdc, second of the disks after the root
+# image): read-only erofs at /mnt/pkgs, source tree at /mnt/pkgs/source.
+# Absent disks are fine: boot-trace and legacy sites boot without it, and
+# nixd then degrades to diagnostics-only as before.
+mkdir -p /mnt/pkgs
+if [ -b /dev/wdc ]; then
+  mount -t erofs -o ro /dev/wdc /mnt/pkgs || echo "kw-init: mounting /dev/wdc at /mnt/pkgs failed"
+else
+  echo "kw-init: no /dev/wdc (nixpkgs disk); nixd nixpkgs completion unavailable"
 fi
 
 # The visitor owns its home and its XDG directories, so nvim can write state
