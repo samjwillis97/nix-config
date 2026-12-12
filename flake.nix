@@ -348,11 +348,19 @@
                 };
               }
             );
+            # The nixpkgs source image: the `unstable` input tree -- the
+            # source nvimGuestPkgs is imported from in nvimPkgsFor above --
+            # packed at /source so the guest's nixd can evaluate it for
+            # package completion and hover.
+            nvim-web-demo-pkgs-image = pkgs.callPackage ./packages/neovim/web-demo/nix/pkgs.nix {
+              nixpkgsSource = inputs.unstable.outPath;
+            };
             # The static site with the real root image and the repository
             # image.
             nvim-web-demo-site = pkgs.callPackage ./packages/neovim/web-demo/nix/site.nix {
               rootfs = "${config.packages.nvim-web-demo-rootfs}/nvim.erofs";
               repoImage = "${config.packages.nvim-web-demo-repo-image}/repo.erofs";
+              pkgsImage = "${config.packages.nvim-web-demo-pkgs-image}/pkgs.erofs";
             };
             supernote-plugin = pkgs.callPackage ./packages/supernote-plugin {
               nodejs = supernoteAndroidPkgs.nodejs_22;

@@ -65,7 +65,7 @@ const SW_STATS_TIMEOUT_MS = 2000;
  * The virtual image URLs of a chunked deployment. Only these names are ever
  * synthesized by sw.js; any other `img/*.erofs` URL is a real deployed file.
  */
-const CHUNKED_IMAGE_RE = /(?:^|\/)img\/(?:nvim|repo)\.erofs$/;
+const CHUNKED_IMAGE_RE = /(?:^|\/)img\/(?:nvim|repo|pkgs)\.erofs$/;
 
 /** Kernel command line escape hatch: boot the guest's plain shell instead. */
 const SHELL_CMDLINE = "kwdemo.shell=1";
@@ -131,6 +131,8 @@ const params = new URLSearchParams(location.search);
 const distroOverride = params.get("distro") ?? "";
 /** `?repo=<url>` overrides the repository image named in site.json. */
 const repoOverride = params.get("repo") ?? "";
+/** `?pkgs=<url>` overrides the nixpkgs source image named in site.json. */
+const pkgsOverride = params.get("pkgs") ?? "";
 /** `?worker=0` runs the kernel on the page thread; default is a Web Worker. */
 const useWorker = params.get("worker") !== "0";
 /** `?mem=<MiB>` overrides the guest memory. */
@@ -317,16 +319,21 @@ function isChunkedImageUrl(value) {
 
 /**
  * True when this deployment serves its images as chunks: site.json names the
- * virtual `img/nvim.erofs` / `img/repo.erofs` URLs, which no server hosts, so
- * the service worker is the only thing that can answer unkernel's reads.
- * `rootfs` is the chunked contract key; `distro` is the pre-chunk site.json
- * key for the same image, and either spelling is honored.
+ * virtual `img/nvim.erofs` / `img/repo.erofs` / `img/pkgs.erofs` URLs, which
+ * no server hosts, so the service worker is the only thing that can answer
+ * unkernel's reads. `rootfs` is the chunked contract key; `distro` is the
+ * pre-chunk site.json key for the same image, and either spelling is honored.
  */
 function isChunkedSite() {
   const distroUrl =
     distroOverride || state.site.rootfs || state.site.distro || "";
   const repoUrl = repoOverride || state.site.repo || "";
-  return isChunkedImageUrl(distroUrl) || isChunkedImageUrl(repoUrl);
+  const pkgsUrl = pkgsOverride || state.site.pkgs || "";
+  return (
+    isChunkedImageUrl(distroUrl) ||
+    isChunkedImageUrl(repoUrl) ||
+    isChunkedImageUrl(pkgsUrl)
+  );
 }
 
 /**
@@ -701,17 +708,33 @@ async function boot() {
       options.distro = new URL(distroUrl, location.href).href;
     }
 
-    // The repo image is read-only; the guest's kw-init overlays a tmpfs on it so
-    // visitors can still edit and commit. A worker needs an absolute URL.
+    // The additional disks, in guest device order: the repo image first
+    // (/dev/wdb) and the nixpkgs source image second (/dev/wdc). Both are
+    // read-only; kw-init overlays a tmpfs on the repo so visitors can still
+    // edit and commit, and mounts the nixpkgs tree at /mnt/pkgs for nixd.
+    // A worker needs absolute URLs.
     const repoUrl = repoOverride || state.site.repo || "";
+    const pkgsUrl = pkgsOverride || state.site.pkgs || "";
+    const disks = [];
+
     if (repoUrl) {
-      options.disks = [
-        {
-          kind: "http",
-          url: new URL(repoUrl, location.href).href,
-          readOnly: true,
-        },
-      ];
+      disks.push({
+        kind: "http",
+        url: new URL(repoUrl, location.href).href,
+        readOnly: true,
+      });
+    }
+
+    if (pkgsUrl) {
+      disks.push({
+        kind: "http",
+        url: new URL(pkgsUrl, location.href).href,
+        readOnly: true,
+      });
+    }
+
+    if (disks.length > 0) {
+      options.disks = disks;
     }
 
     if (useWorker) {

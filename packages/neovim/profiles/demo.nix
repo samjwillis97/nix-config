@@ -43,10 +43,16 @@
     };
 
     # Only the Nix language module: nixd for LSP and nixfmt for formatting.
+    # nixd evaluates the nixpkgs tree the guest's third disk carries at
+    # /mnt/pkgs/source, so pkgs. completion and hover work in the browser;
+    # a site built without that disk leaves nixd diagnostics-only.
     languages = {
       lsp = true;
       formatter = true;
-      nix.enable = true;
+      nix = {
+        enable = true;
+        nixpkgsExpr = "import /mnt/pkgs/source { }";
+      };
       # The browser VM runs on an emulated CPU: nixfmt takes 1-2.5 s on
       # flake.nix, and its first run also has to download it. The 200 ms
       # default left those saves unformatted.
