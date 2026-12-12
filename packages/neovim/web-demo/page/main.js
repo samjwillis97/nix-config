@@ -58,6 +58,19 @@ const SW_STATS_MESSAGE_TYPE = "nwd:stats";
 /** Message type that hands sw.js the chunks to download ahead of the boot. */
 const SW_PREFETCH_MESSAGE_TYPE = "nwd:prefetch";
 
+/** Message type that hands sw.js the background (warm) chunks to download. */
+const SW_WARM_MESSAGE_TYPE = "nwd:warm-prefetch";
+
+/** Message type that asks sw.js to stop a prefetch phase's remaining chunks. */
+const SW_PREFETCH_CANCEL_MESSAGE_TYPE = "nwd:prefetch-cancel";
+
+/** Message type of sw.js's reply that one prefetch phase has settled. */
+const SW_PREFETCH_DONE_MESSAGE_TYPE = "nwd:prefetch-done";
+
+/** Prefetch phases, as named in messages to and replies from sw.js. */
+const PREFETCH_PHASE_BOOT = "boot";
+const PREFETCH_PHASE_WARM = "warm";
+
 /** How long to wait for one stats reply from the service worker. */
 const SW_STATS_TIMEOUT_MS = 2000;
 
@@ -65,7 +78,7 @@ const SW_STATS_TIMEOUT_MS = 2000;
  * The virtual image URLs of a chunked deployment. Only these names are ever
  * synthesized by sw.js; any other `img/*.erofs` URL is a real deployed file.
  */
-const CHUNKED_IMAGE_RE = /(?:^|\/)img\/(?:nvim|repo)\.erofs$/;
+const CHUNKED_IMAGE_RE = /(?:^|\/)img\/(?:nvim|repo|pkgs)\.erofs$/;
 
 /** Kernel command line escape hatch: boot the guest's plain shell instead. */
 const SHELL_CMDLINE = "kwdemo.shell=1";
@@ -139,6 +152,8 @@ const memoryMiB = Number(params.get("mem")) || DEFAULT_MEMORY_MIB;
 const autoBoot = params.get("autoboot") === "1";
 /** `?shell=1` boots with `kwdemo.shell=1` instead of the guest's autostart. */
 const bootShell = params.get("shell") === "1";
+/** `?nowarm=1` skips the background warm prefetch (tests and A/B timing). */
+const noWarmPrefetch = params.get("nowarm") === "1";
 
 // ---------------------------------------------------------------------------
 // Page state, exposed for headless tests
@@ -175,6 +190,9 @@ const state = {
   bootPromise: null,
   unloadGuardArmed: false,
   prefetchStarted: false,
+  warmPrefetchStarted: false,
+  bootPrefetchDone: false,
+  warmPrefetchDone: false,
 };
 
 // ---------------------------------------------------------------------------
@@ -326,7 +344,12 @@ function isChunkedSite() {
   const distroUrl =
     distroOverride || state.site.rootfs || state.site.distro || "";
   const repoUrl = repoOverride || state.site.repo || "";
-  return isChunkedImageUrl(distroUrl) || isChunkedImageUrl(repoUrl);
+  const pkgsUrl = state.site.pkgs || "";
+  return (
+    isChunkedImageUrl(distroUrl) ||
+    isChunkedImageUrl(repoUrl) ||
+    isChunkedImageUrl(pkgsUrl)
+  );
 }
 
 /**
@@ -430,6 +453,65 @@ async function ensureServiceWorkerControl() {
 }
 
 /**
+ * Maps one recorded chunk list (`boot` or `warm` in site.json) to the
+ * {url, index} shape sw.js expects. Entries naming an image the site does
+ * not carry are skipped, so a list recorded against other images degrades
+ * to downloading nothing instead of fetching virtual 404s.
+ */
+function siteChunkList(list) {
+  const chunks = [];
+
+  for (const [image, index] of list ?? []) {
+    const imageUrl = state.site[image];
+
+    if (!imageUrl) {
+      continue;
+    }
+
+    chunks.push({ url: new URL(imageUrl, location.href).href, index });
+  }
+
+  return chunks;
+}
+
+/**
+ * Hands one prefetch phase to sw.js and resolves when the worker reports
+ * the phase settled (landed, failed, or skipped chunks all settle it).
+ * Resolves immediately when no worker is controlling the page, because a
+ * legacy deployment has no chunk store to prefetch into.
+ */
+function postPrefetch(messageType, phase, chunks, onSettled) {
+  const controller = navigator.serviceWorker?.controller;
+
+  if (!controller) {
+    onSettled();
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+
+    channel.port1.onmessage = (event) => {
+      if (event.data?.type === SW_PREFETCH_DONE_MESSAGE_TYPE) {
+        channel.port1.close();
+        onSettled();
+        resolve();
+        return;
+      }
+    };
+
+    try {
+      controller.postMessage({ type: messageType, chunks }, [channel.port2]);
+    } catch (err) {
+      log(`${phase} prefetch handoff failed:`, err);
+      channel.port1.close();
+      onSettled();
+      resolve();
+    }
+  });
+}
+
+/**
  * Starts downloading what a boot needs: the kernel, and the image chunks the
  * build recorded a boot reading (`boot` in site.json). The guest reads its
  * disk mostly one chunk at a time, so without this every chunk adds a full
@@ -452,13 +534,75 @@ function prefetchBoot() {
     return;
   }
 
-  const chunks = (state.site.boot ?? []).map(([image, index]) => ({
-    url: new URL(state.site[image], location.href).href,
-    index,
-  }));
+  void postPrefetch(
+    SW_PREFETCH_MESSAGE_TYPE,
+    PREFETCH_PHASE_BOOT,
+    siteChunkList(state.site.boot),
+    () => {
+      state.bootPrefetchDone = true;
+      log("boot prefetch settled");
+    },
+  );
+}
+
+/**
+ * Starts the background download of what opening a first `.nix` file reads
+ * (`warm` in site.json, disjoint from `boot`).
+ *
+ * Called only once the guest is running; sw.js additionally queues the warm
+ * phase behind the boot phase, so the two downloads never compete and the
+ * guest's own reads (which join in-flight loads) always win. Skipped on
+ * data-saver connections and by `?nowarm=1`; failures are the worker's to
+ * log, because the guest's read of a missed chunk retries for real.
+ */
+function prefetchWarm() {
+  if (state.warmPrefetchStarted) {
+    return;
+  }
+
+  if (state.phase !== RUNNING) {
+    log("warm prefetch deferred: guest is not running");
+    return;
+  }
+
+  if (navigator.connection?.saveData) {
+    log("warm prefetch skipped: connection saveData");
+    return;
+  }
+
+  if (noWarmPrefetch) {
+    log("warm prefetch skipped: ?nowarm=1");
+    return;
+  }
+
+  // The recorded chunks only describe the images this site was built with.
+  if (distroOverride || repoOverride) {
+    return;
+  }
+
+  const chunks = siteChunkList(state.site.warm);
+
+  if (chunks.length === 0) {
+    return;
+  }
+
+  state.warmPrefetchStarted = true;
+  log(`warm prefetch starting: ${chunks.length} chunks`);
+
+  void postPrefetch(SW_WARM_MESSAGE_TYPE, PREFETCH_PHASE_WARM, chunks, () => {
+    state.warmPrefetchDone = true;
+    log("warm prefetch settled");
+  });
+}
+
+/**
+ * Asks sw.js to stop starting new warm downloads. In-flight chunks still
+ * land in the cache; called when the guest exits, and exposed for tests.
+ */
+function cancelWarmPrefetch() {
   navigator.serviceWorker?.controller?.postMessage({
-    type: SW_PREFETCH_MESSAGE_TYPE,
-    chunks,
+    type: SW_PREFETCH_CANCEL_MESSAGE_TYPE,
+    phase: PREFETCH_PHASE_WARM,
   });
 }
 
@@ -765,8 +909,14 @@ async function boot() {
 
     armUnloadGuard();
 
+    // The guest runs from here on: start the background warm download. The
+    // service worker queues it behind the boot prefetch, so this never
+    // competes with the chunks the boot itself still needs.
+    prefetchWarm();
+
     vm.exited.then((result) => {
       log("vm exited", result);
+      cancelWarmPrefetch();
       state.phase = STOPPED;
       disarmUnloadGuard();
       setStatus([
@@ -1029,6 +1179,8 @@ window.demo = {
   state,
   boot,
   enterDemo,
+  prefetchWarm,
+  cancelWarmPrefetch,
   ensureServiceWorkerControl,
   /** Counters from sw.js (chunk fetches, cache hits, bytes), or null. */
   swStats: requestServiceWorkerStats,

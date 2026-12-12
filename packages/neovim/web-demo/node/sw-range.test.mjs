@@ -33,6 +33,9 @@ const CHUNK_CACHE_NAME = "nvim-web-demo-chunks-v1";
 /** Message types shared with sw.js (contract constants, mirrored here). */
 const STATS_MESSAGE_TYPE = "nwd:stats";
 const PREFETCH_MESSAGE_TYPE = "nwd:prefetch";
+const WARM_PREFETCH_MESSAGE_TYPE = "nwd:warm-prefetch";
+const PREFETCH_CANCEL_MESSAGE_TYPE = "nwd:prefetch-cancel";
+const PREFETCH_DONE_MESSAGE_TYPE = "nwd:prefetch-done";
 
 /** Deterministic synthetic image bytes: every byte depends on its offset. */
 function makeImageBytes(size) {
@@ -155,6 +158,9 @@ const stub = {
   chunkFetches: new Map(),
   manifestFetches: 0,
   proxyResponder: null,
+  // When set, chunk fetches wait on this promise after being counted, so a
+  // test can hold a prefetch in flight and observe what must not start yet.
+  chunkGate: null,
 };
 
 /** Restores every stub flag and counter to its initial state. */
@@ -164,6 +170,7 @@ function resetStub() {
   stub.chunkFetches.clear();
   stub.manifestFetches = 0;
   stub.proxyResponder = null;
+  stub.chunkGate = null;
 }
 
 /** How many times the network was asked for one chunk hex. */
@@ -193,10 +200,15 @@ async function fakeFetch(input, init) {
     });
   }
 
-  // Chunk loads, optionally corrupted by the test.
+  // Chunk loads, optionally corrupted or gated by the test.
   if (url.pathname.includes("/chunks/")) {
     const hex = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
     stub.chunkFetches.set(hex, networkFetchesFor(hex) + 1);
+
+    if (stub.chunkGate) {
+      await stub.chunkGate;
+    }
+
     const stored = chunkBytesByHex.get(hex);
 
     if (!stored) {
@@ -632,24 +644,42 @@ await check(
   },
 );
 
-/** Sends the page's prefetch message and waits for the worker to finish. */
-async function prefetch(indexes) {
+/**
+ * Sends one prefetch-phase message and returns the worker's finish promise
+ * (the promise it kept itself alive with), so a test can hold several
+ * phases in flight at once instead of awaiting each in turn.
+ */
+function sendPrefetch(type, indexes, ports = []) {
   let finished = null;
   handlers.message({
     data: {
-      type: PREFETCH_MESSAGE_TYPE,
+      type,
       chunks: indexes.map((index) => ({
         url: `${TEST_ORIGIN}/img/${IMAGE_NAME}.erofs`,
         index,
       })),
     },
-    ports: [],
+    ports,
     waitUntil(promise) {
       finished = promise;
     },
   });
   assert.ok(finished, "worker did not keep itself alive for the prefetch");
-  await finished;
+  return finished;
+}
+
+/** Sends the page's boot prefetch message and waits for the worker to finish. */
+async function prefetch(indexes) {
+  await sendPrefetch(PREFETCH_MESSAGE_TYPE, indexes);
+}
+
+/** Sends a prefetch-cancel message for one phase. */
+function cancelPrefetch(phase) {
+  handlers.message({
+    data: { type: PREFETCH_CANCEL_MESSAGE_TYPE, phase },
+    ports: [],
+    waitUntil() {},
+  });
 }
 
 // The page lists the chunks a boot reads: each must be in the cache before
@@ -694,6 +724,112 @@ await check("a failing prefetch leaves the other chunks cached", async () => {
   const response = await dispatchFetch(imageRequest({ range: "bytes=0-99" }));
   assert.deepEqual(await bodyBytes(response), imageBytes.slice(0, 100));
   assert.equal(networkFetchesFor(chunkHexes[1]), 1);
+});
+
+// The warm phase must not start a single download while the boot phase is
+// still running: the gated boot chunk proves the boot phase is in flight,
+// and the warm counters must still read zero until the gate opens.
+await check("warm prefetch waits for the boot prefetch", async () => {
+  await loadServiceWorker();
+  let releaseChunks = null;
+  stub.chunkGate = new Promise((resolve) => {
+    releaseChunks = resolve;
+  });
+
+  const bootDone = sendPrefetch(PREFETCH_MESSAGE_TYPE, [0]);
+  const warmDone = sendPrefetch(WARM_PREFETCH_MESSAGE_TYPE, [1, 2]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(networkFetchesFor(chunkHexes[0]), 1);
+  assert.equal(networkFetchesFor(chunkHexes[1]), 0);
+  assert.equal(networkFetchesFor(chunkHexes[2]), 0);
+  assert.equal((await workerStats()).warmPrefetchChunks, 0);
+
+  stub.chunkGate = null;
+  releaseChunks();
+  await Promise.all([bootDone, warmDone]);
+
+  const stats = await workerStats();
+  assert.equal(stats.bootPrefetchedChunks, 1);
+  assert.equal(stats.warmPrefetchChunks, 2);
+  assert.equal(stats.warmPrefetchedChunks, 2);
+  assert.equal(stats.warmPrefetchFailedChunks, 0);
+  assert.equal(networkFetchesFor(chunkHexes[1]), 1);
+  assert.equal(networkFetchesFor(chunkHexes[2]), 1);
+});
+
+// The warm phase is a hint like the boot phase: one bad chunk neither
+// rejects the phase nor stops the rest, and the counters say which failed.
+await check("a failing warm chunk is counted and skipped over", async () => {
+  await loadServiceWorker();
+  stub.corruptHexes.add(chunkHexes[0]);
+  await sendPrefetch(WARM_PREFETCH_MESSAGE_TYPE, [0, 1]);
+  stub.corruptHexes.clear();
+
+  const stats = await workerStats();
+  assert.equal(stats.warmPrefetchChunks, 2);
+  assert.equal(stats.warmPrefetchedChunks, 1);
+  assert.equal(stats.warmPrefetchFailedChunks, 1);
+  assert.equal(networkFetchesFor(chunkHexes[1]), 1);
+
+  const response = await dispatchFetch(imageRequest({ range: "bytes=0-99" }));
+  assert.deepEqual(await bodyBytes(response), imageBytes.slice(0, 100));
+});
+
+// Cancelling the warm phase while it still waits on the boot phase means
+// it never touches the network: every warm chunk is counted as skipped.
+await check(
+  "a warm phase cancelled before starting fetches nothing",
+  async () => {
+    await loadServiceWorker();
+    let releaseChunks = null;
+    stub.chunkGate = new Promise((resolve) => {
+      releaseChunks = resolve;
+    });
+
+    const bootDone = sendPrefetch(PREFETCH_MESSAGE_TYPE, [0]);
+    const warmDone = sendPrefetch(WARM_PREFETCH_MESSAGE_TYPE, [1, 2]);
+    cancelPrefetch("warm");
+
+    stub.chunkGate = null;
+    releaseChunks();
+    await Promise.all([bootDone, warmDone]);
+
+    assert.equal(networkFetchesFor(chunkHexes[1]), 0);
+    assert.equal(networkFetchesFor(chunkHexes[2]), 0);
+
+    const stats = await workerStats();
+    assert.equal(stats.bootPrefetchedChunks, 1);
+    assert.equal(stats.warmPrefetchChunks, 0);
+    assert.equal(stats.warmPrefetchedChunks, 0);
+    assert.equal(stats.warmPrefetchSkippedChunks, 2);
+  },
+);
+
+// The page lends a reply port with each phase message; the worker answers
+// on it with the phase name and a counters snapshot once the phase settles.
+await check("a settled phase replies on the lent port", async () => {
+  await loadServiceWorker();
+  let reply = null;
+  let resolveReply = null;
+  const replyPromise = new Promise((resolve) => {
+    resolveReply = resolve;
+  });
+  const port = {
+    postMessage(data) {
+      reply = data;
+      resolveReply(data);
+    },
+    close() {},
+  };
+
+  const finished = sendPrefetch(WARM_PREFETCH_MESSAGE_TYPE, [2], [port]);
+  await finished;
+  await replyPromise;
+
+  assert.equal(reply.type, PREFETCH_DONE_MESSAGE_TYPE);
+  assert.equal(reply.phase, "warm");
+  assert.equal(reply.counters.warmPrefetchedChunks, 1);
 });
 
 // install takes over immediately; activate claims clients and deletes chunk

@@ -39,6 +39,11 @@
   # nix/repo.nix image; a local preview can pass one from scripts/build-repo.sh:
   #   .override { repoImage = builtins.path { path = ./img/repo.erofs; name = "repo.erofs"; }; }
   repoImage ? null,
+  # Optional nixpkgs source image, passed only to the boot trace so the
+  # `warm` chunk list in site.json includes one pkgs completion's reads.
+  # Chunking and deploying this image itself is a separate concern; the
+  # trace tolerates its absence, as sites without it do.
+  pkgsImage ? null,
   # Chunk size for the image store; see nix/chunk-image.nix. Equal to
   # unkernel's HttpBase default so SDK ranges land on chunk boundaries.
   chunkSize ? 262144,
@@ -113,8 +118,10 @@ let
         inherit chunkSize;
       };
 
-  # The chunks a boot reads, for the page to download up front. Only a site
-  # with both images boots to nvim, so any other one has nothing to record.
+  # The chunks a boot reads, and the extra chunks opening a first .nix file
+  # reads, for the page to download up front (boot immediately, warm in the
+  # background once the guest runs). Only a site with both images boots to
+  # nvim, so any other one has nothing to record.
   bootTrace =
     if rootfs == null || repoImage == null then
       null
@@ -125,6 +132,7 @@ let
           rootfs
           repoImage
           chunkSize
+          pkgsImage
           ;
       };
 
@@ -152,6 +160,7 @@ runCommand "nvim-web-demo-site"
       inherit
         rootfs
         repoImage
+        pkgsImage
         chunkSize
         nvimChunks
         repoChunks
@@ -252,15 +261,22 @@ runCommand "nvim-web-demo-site"
     repo_rel=""
     ${lib.optionalString (repoChunks != null) "repo_rel=${repoVirtualUrl}"}
 
-    # The chunks to download ahead of the guest's reads (nix/boot-trace.nix).
+    # The chunks to download ahead of the guest's reads (nix/boot-trace.nix):
+    # the boot list up front, then the warm list (a first .nix file's extra
+    # chunks, disjoint from boot) in the background once the guest runs.
     boot_chunks="[]"
-    ${lib.optionalString (bootTrace != null) "boot_chunks=$(cat ${bootTrace}/boot.json)"}
+    warm_chunks="[]"
+    ${lib.optionalString (bootTrace != null) ''
+      boot_chunks=$(cat ${bootTrace}/boot.json)
+      warm_chunks=$(cat ${bootTrace}/warm.json)
+    ''}
 
     cat > $out/site.json <<EOF
     {
       "rootfs": $(json_string "$distro_rel"),
       "repo": $(json_string "$repo_rel"),
-      "boot": $boot_chunks
+      "boot": $boot_chunks,
+      "warm": $warm_chunks
     }
     EOF
 
