@@ -12,7 +12,7 @@
 // vm.exec, which is how the visitor's nvim gets spawned.
 import { createKernel } from "unkernel/node";
 import fs from "node:fs";
-import { DISTRO, REPO, disks, shellCmdline } from "./kernel-args.mjs";
+import { DISTRO, PKGS, REPO, disks, shellCmdline } from "./kernel-args.mjs";
 
 // The visitor and the repository: the same uid and working directory
 // kw-session uses, asserted from inside nvim by the Lua script.
@@ -54,6 +54,10 @@ const VISITOR_ENV = {
   TERM: "xterm-256color",
   TERMINFO_DIRS: "/usr/share/terminfo",
   NVIM_NOTTYFAST: "1",
+  // kw-session exports this too: nixd evaluates the mounted nixpkgs tree
+  // with no local store behind it, and the default local-store remote
+  // deadlocks that evaluation.
+  NIX_REMOTE: "dummy://",
   PAGER: "cat",
   HOME: "/home/user",
   XDG_CONFIG_HOME: "/home/user/.config",
@@ -62,9 +66,9 @@ const VISITOR_ENV = {
   XDG_CACHE_HOME: "/home/user/.cache",
 };
 
-// Every check the exit code turns on, in the order the Lua script runs
-// the six config checks, with the visitor environment the host grades.
-const CHECK_NAMES = [
+// The checks the Lua script always runs, in the order it runs them, with
+// the visitor environment the host grades last.
+const BASE_CHECK_NAMES = [
   "nixdAttachesToFlake",
   "undefinedVariableDiagnostic",
   "goToDefinitionFindsLetBinding",
@@ -73,6 +77,26 @@ const CHECK_NAMES = [
   "formatOnSaveFlake",
   "runsAsVisitorInRepo",
 ];
+
+// The nixpkgs checks, run (and expected) only when a pkgs disk is attached
+// (PKGS in kernel-args.mjs): nixd completing and hovering the mounted tree.
+const PKGS_CHECK_NAMES = [
+  "pkgsCompletionOffersHello",
+  "hoverOnPkgsHello",
+  "libCompletionOffersMkIf",
+];
+
+// Every check the exit code turns on: the pkgs checks sit where the Lua
+// script runs them (after the let-binding completion, before the saves),
+// and drop out entirely when no pkgs disk is attached.
+const CHECK_NAMES =
+  PKGS === null
+    ? BASE_CHECK_NAMES
+    : [
+        ...BASE_CHECK_NAMES.slice(0, 4),
+        ...PKGS_CHECK_NAMES,
+        ...BASE_CHECK_NAMES.slice(4),
+      ];
 
 // The Lua checks, as opposed to the environment check the host derives.
 const LUA_CHECK_NAMES = CHECK_NAMES.filter(
@@ -121,10 +145,14 @@ function emptyReport() {
   return {
     distro: DISTRO,
     repo: REPO,
+    pkgs: PKGS,
     checks: Object.fromEntries(CHECK_NAMES.map((name) => [name, false])),
     timings: {
       attachMs: null,
       firstDiagnosticMs: null,
+      pkgsCompletionMs: null,
+      pkgsHoverMs: null,
+      libCompletionMs: null,
       formatSmallSaveMs: null,
       formatFlakeSaveMs: null,
       bootMs: null,

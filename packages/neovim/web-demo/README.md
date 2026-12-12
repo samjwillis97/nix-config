@@ -19,13 +19,20 @@ This directory is a spike, not the finished demo. What works today:
   as a second erofs disk, mounted read-only with a tmpfs overlay at
   `/home/user/nix-config`, so visitors can edit and commit; everything resets
   on reload.
+- **Nixpkgs image** (`nix/pkgs.nix`): the flake's `unstable` nixpkgs source
+  tree (the same source the guest packages are imported from) as a third
+  erofs disk (label `kwpkgs`, tree at `/source`), mounted read-only at
+  `/mnt/pkgs` so the demo profile's nixd can complete and hover packages
+  against `import /mnt/pkgs/source { }`. Sites built without it leave nixd
+  diagnostics-only, as before.
 - **Site** (`nix/site.nix`): the static page as a derivation: the page files,
   the pinned npm packages unpacked from their registry tarballs, the Nerd Font
-  as woff2, and the two images split into a content-addressed chunk store
+  as woff2, and the images split into a content-addressed chunk store
   (`chunks/<sha256>` plus an `img/<name>.chunks.json` manifest per image, via
   `nix/chunk-image.nix`) with a `site.json` manifest the page reads. No
   `.erofs` file is deployed: the page's service worker answers unkernel's
-  Range requests for the virtual `img/nvim.erofs` / `img/repo.erofs` URLs
+  Range requests for the virtual `img/nvim.erofs` / `img/repo.erofs` /
+  `img/pkgs.erofs` URLs
   with synthesized 206 responses assembled from chunks (Cloudflare Workers
   static assets answer Range with 200 + the full body, which unkernel
   rejects). Its response headers (immutable chunks/vendor, no-cache entry
@@ -33,7 +40,7 @@ This directory is a spike, not the finished demo. What works today:
   configuration, not as a file in the site.
 - **Page** (`page/`): xterm.js + unkernel, no bundler, with a launch screen,
   boot progress, keyboard capture and a key cheatsheet.
-- **Node harness** (`node/`): boots both images headless and measures them.
+- **Node harness** (`node/`): boots the images headless and measures them.
 
 ## Prerequisites
 
@@ -88,6 +95,12 @@ Then the repository image:
 ./scripts/build-repo.sh    # img/repo.erofs, ~14 MiB, the current commit's full history
 ```
 
+And the nixpkgs source image (label `kwpkgs`, ~120 MB lzma-compressed):
+
+```sh
+nix build .#nvim-web-demo-pkgs-image   # result/pkgs.erofs; copy it to img/ for the harnesses
+```
+
 The repo image's files belong to uid/gid 1000, the visitor: the guest writes
 through an overlay, and overlayfs refuses a write when the lower file's owner is
 somebody else, so a root-owned image would make every edit of an existing file
@@ -135,8 +148,13 @@ variable in a new file gets a nixd diagnostic; go-to-definition on a local
 the binding; `:w` of a small badly formatted new file writes formatted
 text; and `:w` of `flake.nix` after a trailing-whitespace-only change
 restores the original bytes (the small file's save runs first, so the
-cold formatter start counts there). Timings (attach, first diagnostic,
-both saves, boot, total) and per-check details ride in the JSON report on
+cold formatter start counts there). When a nixpkgs disk is attached
+(`PKGS=`, or `img/pkgs.erofs` when present) three more checks run against
+the mounted tree at `/mnt/pkgs/source`: completion at `pkgs.hel` offers
+`hello` (the cold nixpkgs evaluation), hover on `pkgs.hello` mentions
+`hello-<version>`, and completion at `lib.mkI` offers `mkIf`. Timings
+(attach, first diagnostic, the pkgs requests, both saves, boot, total)
+and per-check details ride in the JSON report on
 stdout; on failure the harness prints nvim's `:messages` and the tail of
 the LSP log to stderr as well. `measure.mjs` covers neither job: it
 starts its own nixd with `-u NONE` and never formats on save.
@@ -175,12 +193,13 @@ nix build --impure --print-out-paths --expr '
 unkernel's base shell.
 
 The images land in the output as a chunk store: `chunks/<sha256>` files
-(shared across both images) and `img/nvim.chunks.json` / `img/repo.chunks.json`
+(shared across all images) and `img/nvim.chunks.json` / `img/repo.chunks.json`
+/ `img/pkgs.chunks.json`
 manifests (`version`, `name`, `size`, `chunkSize`, whole-image `sha256`, and
 the ordered chunk hashes; the last chunk may be short). Chunk size is
 262144 bytes — unkernel's `HttpBase` default — so every Range the SDK issues
 starts and ends on a chunk boundary. `site.json` names the _virtual_ image
-URLs (`{"rootfs": "img/nvim.erofs", "repo": "img/repo.erofs"}`, or null when
+URLs (`{"rootfs": "img/nvim.erofs", "repo": "img/repo.erofs", "pkgs": "img/pkgs.erofs"}`, or null when
 an image was not built in) and lists the chunks to download up front; the service worker intercepts those URLs, and no
 `.erofs` file exists in the output. `rootfs` may be a store path or a plain
 file path, and `repoImage` likewise. The flake output passes the
@@ -233,11 +252,11 @@ static assets answer Range requests with `200` plus the full body, and
 unkernel's HTTP disk layer throws unless every range comes back `206` with an
 exact `Content-Range`. The deployed layout is therefore chunked:
 
-| Path                               | Content                                                                         |
-| ---------------------------------- | ------------------------------------------------------------------------------- |
-| `img/nvim.erofs`, `img/repo.erofs` | _virtual_ — never deployed; these are the URLs handed to unkernel               |
-| `img/<name>.chunks.json`           | `{"version":1,"name":…,"size":…,"chunkSize":…,"sha256":…,"chunks":["<hex>",…]}` |
-| `chunks/<sha256hex>`               | raw chunk bytes, content-addressed and shared across images                     |
+| Path                                                 | Content                                                                         |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `img/nvim.erofs`, `img/repo.erofs`, `img/pkgs.erofs` | _virtual_ — never deployed; these are the URLs handed to unkernel               |
+| `img/<name>.chunks.json`                             | `{"version":1,"name":…,"size":…,"chunkSize":…,"sha256":…,"chunks":["<hex>",…]}` |
+| `chunks/<sha256hex>`                                 | raw chunk bytes, content-addressed and shared across images                     |
 
 `page/sw.js` is registered by `main.js` at page load, before anything can
 boot. The page waits for `navigator.serviceWorker.ready` and for control
@@ -269,7 +288,7 @@ no-store` (the chunk cache below is the real cache);
   sites serving a real `.erofs` file keep working with the worker registered.
 
 If the browser has no service worker (or registration/control fails) and
-`site.json` names the virtual chunked images (`rootfs`/`distro` or `repo`),
+`site.json` names the virtual chunked images (`rootfs`/`distro`, `repo` or `pkgs`),
 the page shows an error and disables Launch rather than booting into
 certain `404`/`200`-instead-of-`206` failures. There is no non-worker
 fallback. On a legacy deployment the worker is best-effort only.
@@ -303,6 +322,7 @@ URL parameters, all optional and mainly for testing:
 | --------------- | ---------------------------------------------------------------------------------------------- |
 | `?distro=<url>` | boot this image instead of the one in `site.json`                                              |
 | `?repo=<url>`   | attach this repository image instead of the one in `site.json`                                 |
+| `?pkgs=<url>`   | attach this nixpkgs source image instead of the one in `site.json`                             |
 | `?shell=1`      | append `kwdemo.shell=1` to the kernel command line (the guest's escape hatch to a plain shell) |
 | `?mem=<MiB>`    | guest memory, default 2048                                                                     |
 | `?worker=0`     | run the kernel on the page thread instead of a Worker                                          |
@@ -358,15 +378,18 @@ free because this repository is public).
   failure only helps before the merge. It has no paths filter, so that it can
   be made a required check without blocking unrelated pull requests.
 - Job `image`: checks out with `fetch-depth: 0` (the repo image packs the whole
-  history), builds `.#nvim-web-demo-rootfs`, runs `scripts/build-repo.sh`, then
+  history), builds `.#nvim-web-demo-rootfs`, runs `scripts/build-repo.sh`,
+  builds `.#nvim-web-demo-pkgs-image`, then
   runs `node/sw-range.test.mjs`, `node/smoke.mjs`, `node/session.mjs`,
   `node/lsp.mjs` and `node/measure.mjs`. `lsp.mjs` (after `session.mjs`, log in
   `logs/lsp.log`) checks nixd and format-on-save through the configured nvim —
-  attach, diagnostics, go-to-definition, completion, and plain `:w` formatting
+  attach, diagnostics, go-to-definition, completion, the nixpkgs completion
+  and hover checks (the job attaches the pkgs image via `PKGS=`), and plain
+  `:w` formatting
   of a small file and of `flake.nix` — and fails the job if any check fails,
   which is what stops a format-on-save timeout too short for the guest from
   shipping again.
-- The measurement tables are written to the run summary, and both images,
+- The measurement tables are written to the run summary, and all the images,
   `results.json` and the harness logs are uploaded as the `nvim-web-demo`
   artifact for 7 days.
 - Built paths are pushed to the `samjwillis97` cachix cache, so a later run,
@@ -386,8 +409,11 @@ still checked by hand (section 4).
   `.#nvim-web-demo-rootfs-stock` builds. The CI job above builds
   `.#nvim-web-demo-rootfs` on an `ubuntu-24.04-arm` runner, so the measured
   image there is the real config.
-- **nixd is diagnostics-only.** Hover/completion need an evaluation target
-  (nixpkgs + flake inputs in the image).
+- **nixd completion needs the pkgs disk.** The demo profile evaluates
+  `import /mnt/pkgs/source { }` from the third disk; a site built without
+  that image (and every pre-pkgs deployment) leaves nixd diagnostics-only,
+  and the first completion in a `.nix` file pays a cold nixpkgs evaluation
+  plus the chunk downloads it reads.
 - **`E1568` is gone** in Node as well as in the browser (where xterm.js
   answers the DSR itself, see section 4) for the session and for the shell: `kw-session` and
   `/etc/profile` export `NVIM_NOTTYFAST=1`, which skips the background-colour
