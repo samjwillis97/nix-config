@@ -883,10 +883,13 @@ pkgs.testers.runNixOSTest {
     assert processed_seqs() == ["4", "5", "6", "7"], processed_seqs()
     calls = stub_calls("list_events")
     assert calls[-1]["sync_token"] == "v1:5", calls
-    machine.succeed(
+    # The bridge logs each event before handling it and stores the cursor only
+    # after the whole page, so wait for the stored cursor to catch up.
+    machine.wait_until_succeeds(
         "test \"$(${pkgs.sqlite}/bin/sqlite3"
         " /var/lib/supernote-bridge/state.db"
-        " \"select value from meta where key = 'opc_sync_token'\")\" = v1:7"
+        " \"select value from meta where key = 'opc_sync_token'\")\" = v1:7",
+        timeout=30,
     )
 
     # 7. An expired cursor logs a warning, fast-forwards past the two new
@@ -940,10 +943,13 @@ pkgs.testers.runNixOSTest {
     assert processed_seqs() == ["4", "5", "6", "7", "10", "11"], processed_seqs()
     calls = stub_calls("list_events")
     assert calls[-1]["sync_token"] == "v1:9", calls
-    machine.succeed(
+    # The bridge logs each event before handling it and stores the cursor only
+    # after the whole page, so wait for the stored cursor to catch up.
+    machine.wait_until_succeeds(
         "test \"$(${pkgs.sqlite}/bin/sqlite3"
         " /var/lib/supernote-bridge/state.db"
-        " \"select value from meta where key = 'opc_sync_token'\")\" = v1:11"
+        " \"select value from meta where key = 'opc_sync_token'\")\" = v1:11",
+        timeout=30,
     )
 
     # 9. Folder filters: a nested notebook under /NOTE is processed, while the
