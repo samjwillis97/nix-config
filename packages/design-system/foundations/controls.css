@@ -1,0 +1,313 @@
+/* Load after the colour, geometry and type foundations. */
+/* Recessed displays: the top lip casts a shadow and the lower edge catches light. */
+.sh-inset {
+  background-color: var(--sh-surface-recessed);
+  border-radius: var(--sh-panel-radius);
+  box-shadow: var(--sh-shadow-recessed);
+}
+output.sh-inset {
+  border-radius: var(--sh-key-radius);
+  color: var(--sh-text-primary);
+  box-shadow: var(--sh-shadow-slot);
+}
+:where(.sh-button, .sh-text, .sh-range, .sh-switch, .sh-segments) {
+  --key-edge: var(--sh-shadow-key);
+  --hover-edge: var(--sh-shadow-hover);
+  --slot-edge: var(--sh-shadow-slot);
+  box-sizing: border-box;
+  font: var(--sh-type-control);
+  color: var(--sh-text-primary);
+  text-transform: none;
+  letter-spacing: normal;
+}
+[data-relief="flat"]
+  :where(.sh-button, .sh-text, .sh-range, .sh-switch, .sh-segments) {
+  --key-edge: none;
+  --hover-edge: none;
+  --slot-edge: none;
+}
+.sh-field,
+.sh-segments legend {
+  display: block;
+  width: 100%;
+  color: var(--sh-text-secondary);
+  padding: 0;
+  font: var(--sh-type-label);
+  text-transform: uppercase;
+  letter-spacing: var(--sh-label-tracking);
+}
+.sh-button,
+.sh-text,
+.sh-segments span {
+  box-sizing: border-box;
+  min-height: var(--sh-key-size);
+  padding: var(--sh-space-2) var(--sh-inset-key);
+  border: var(--sh-rule-width) solid var(--sh-border-default);
+  border-radius: var(--sh-key-radius);
+  font: var(--sh-type-control);
+  color: var(--sh-text-primary);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.sh-button,
+.sh-segments span {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--sh-space-inline);
+  cursor: pointer;
+  background: var(--sh-surface-panel);
+  box-shadow: var(--key-edge);
+}
+.sh-button.sh-primary {
+  color: var(--sh-text-on-action);
+  background: var(--sh-action);
+  border-color: var(--sh-action);
+}
+.sh-button:is(:enabled, a[href]):active:not([aria-disabled="true"]),
+.sh-segments label:active input:enabled + span {
+  transform: translateY(var(--sh-travel));
+  box-shadow: none;
+}
+.sh-button:is(:disabled, [aria-disabled="true"]),
+.sh-text:disabled,
+.sh-segments input:disabled + span {
+  color: var(--sh-text-disabled);
+  background: var(--sh-surface-disabled);
+  border-color: var(--sh-border-subtle);
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+.sh-segments input:disabled:checked + span {
+  border-bottom: 3px solid var(--sh-border-default);
+}
+.sh-switch input:disabled + span {
+  color: var(--sh-text-disabled);
+}
+.sh-switch input:disabled + span::before {
+  background: var(--sh-surface-disabled);
+  border-color: var(--sh-border-subtle);
+}
+.sh-switch input:disabled + span::after {
+  background: var(--sh-text-disabled);
+  box-shadow: none;
+}
+.sh-switch input:disabled,
+.sh-segments input:disabled,
+.sh-range:disabled {
+  cursor: not-allowed;
+}
+.sh-text {
+  display: block;
+  width: 100%;
+  margin: var(--sh-space-1) 0 0;
+  background: var(--sh-surface-page);
+  cursor: text;
+  box-shadow: var(--slot-edge);
+  caret-color: var(--sh-action);
+}
+.sh-text::placeholder {
+  color: var(--sh-text-secondary);
+  opacity: 1;
+}
+.sh-text[aria-invalid="true"] {
+  border-style: dashed;
+  border-color: var(--sh-error);
+}
+.sh-segments {
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.sh-segments legend {
+  margin-bottom: 6px;
+}
+.sh-segments label {
+  position: relative;
+  flex: 1;
+  min-width: var(--sh-key-size);
+  display: block;
+}
+.sh-segments input,
+.sh-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.sh-segments span {
+  width: 100%;
+  border-radius: 0;
+}
+.sh-segments label:first-of-type span {
+  border-radius: var(--sh-key-radius) 0 0 var(--sh-key-radius);
+}
+.sh-segments label:last-of-type span {
+  border-radius: 0 var(--sh-key-radius) var(--sh-key-radius) 0;
+}
+.sh-segments label + label {
+  margin-left: -1px;
+}
+.sh-segments input:checked + span {
+  color: var(--sh-text-selected);
+  background: var(--sh-surface-selected);
+  border-color: var(--sh-surface-selected);
+  font-weight: 650;
+  box-shadow: var(--slot-edge);
+}
+.sh-switch {
+  display: flex;
+  position: relative;
+  min-height: var(--sh-key-size);
+  align-items: center;
+  cursor: pointer;
+  font: var(--sh-type-control);
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--sh-text-primary);
+}
+.sh-switch span {
+  display: flex;
+  align-items: center;
+  gap: var(--sh-space-control);
+  width: 100%;
+}
+.sh-switch span::before {
+  content: "";
+  flex: none;
+  width: 46px;
+  height: 24px;
+  border-radius: 5px;
+  border: var(--sh-rule-width) solid var(--sh-border-default);
+  background: var(--sh-surface-panel);
+  box-shadow: var(--slot-edge);
+}
+.sh-switch span::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 4px;
+  width: 18px;
+  height: 18px;
+  background: var(--sh-ink);
+  border-radius: 2px;
+  box-shadow: var(--key-edge);
+}
+.sh-switch input:enabled:checked + span::before {
+  background: var(--sh-action);
+  border-color: var(--sh-action);
+}
+.sh-switch input:checked + span::after {
+  transform: translateX(22px);
+}
+.sh-switch input:enabled:checked + span::after {
+  background: var(--sh-text-on-action);
+}
+.sh-switch:dir(rtl) input:checked + span::after {
+  transform: translateX(-22px);
+}
+.sh-range {
+  --grip: linear-gradient(var(--sh-text-on-action), var(--sh-text-on-action))
+    center/2px 12px no-repeat var(--sh-action);
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: var(--sh-key-size);
+  cursor: pointer;
+  margin: 0;
+  background: linear-gradient(
+      var(--sh-border-default),
+      var(--sh-border-default)
+    )
+    center/100% 3px no-repeat;
+}
+.sh-range:disabled {
+  --grip: var(--sh-text-disabled);
+  --key-edge: none;
+}
+.sh-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 28px;
+  border-radius: var(--sh-key-radius);
+  background: var(--grip);
+  border: 2px solid var(--sh-paper);
+  box-shadow: var(--key-edge);
+}
+.sh-range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 22px;
+  height: 28px;
+  border-radius: var(--sh-key-radius);
+  background: var(--grip);
+  border: 2px solid var(--sh-paper);
+  box-shadow: var(--key-edge);
+}
+:is(.sh-button, .sh-text, .sh-range):focus-visible,
+.sh-switch input:focus-visible + span,
+.sh-segments input:focus-visible + span {
+  position: relative;
+  outline: var(--sh-emphasis-width) solid var(--sh-focus);
+  outline-offset: var(--sh-focus-offset);
+  z-index: 1;
+}
+@media (hover: hover) {
+  /* Light the key face without moving the target or releasing a latched key. */
+  .sh-button:is(:enabled, a[href]):hover:not(:active, [aria-disabled="true"]),
+  .sh-segments label:hover:not(:active) input:enabled:not(:checked) + span {
+    position: relative;
+    z-index: 1;
+    background-color: var(--sh-hover);
+    border-color: var(--sh-action);
+    box-shadow: var(--hover-edge);
+  }
+  .sh-button.sh-primary:is(:enabled, a[href]):hover:not(
+      :active,
+      [aria-disabled="true"]
+    ) {
+    background-color: var(--sh-action-hover);
+    border-color: var(--sh-border-strong);
+  }
+  .sh-switch:hover input:enabled + span::before,
+  .sh-text:enabled:hover:not([aria-invalid="true"]) {
+    border-color: var(--sh-action);
+  }
+  .sh-switch:hover input:enabled + span::after,
+  .sh-range:enabled:hover {
+    --key-edge: var(--hover-edge);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sh-button:not(:focus-visible),
+  .sh-segments input:not(:focus-visible) + span {
+    transition: transform var(--sh-press, 100ms) var(--sh-ease-out, ease-out);
+  }
+  .sh-switch input:not(:focus-visible) + span::after {
+    transition: transform var(--sh-switch, 160ms) var(--sh-ease-out, ease-out);
+  }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .sh-button:not(:focus-visible),
+  .sh-segments label:hover input:not(:checked):not(:focus-visible) + span {
+    transition:
+      transform var(--sh-press, 100ms) var(--sh-ease-out, ease-out),
+      background-color var(--sh-press, 100ms) ease;
+  }
+}
+@media (forced-colors: active) {
+  .sh-range {
+    appearance: auto;
+  }
+  .sh-segments input:checked + span {
+    outline: 2px solid Highlight;
+    outline-offset: -5px;
+  }
+  .sh-switch span::after {
+    background: ButtonText !important;
+  }
+}

@@ -75,6 +75,10 @@ For the application-specific HttpCraft configuration and command reference,
 use [the HttpCraft documentation](httpcraft/docs/README.md) rather than
 duplicating that material here.
 
+For a static asset dependency, see [Design System](design-system/README.md).
+Its default output can be consumed from a build; the interactive manual is a
+separate output.
+
 ## Package arguments and package sets
 
 `perSystem` receives `pkgs` from the flake's `nixpkgs` input. A package

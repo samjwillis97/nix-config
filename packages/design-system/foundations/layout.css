@@ -1,0 +1,256 @@
+/* The specimen's own width determines its composition, including in a split pane. */
+.sh-page {
+  --rule: var(--sh-rule-width) solid var(--sh-border-subtle);
+  container: page / inline-size;
+  max-width: 100%;
+  margin-inline: auto;
+  color: var(--sh-text-primary);
+  background: var(--sh-surface-page);
+  font: var(--sh-type-body);
+}
+.sh-page > article {
+  --gutter: var(--sh-gutter);
+  --tracks: var(--sh-tracks);
+  position: relative;
+  padding: var(--gutter);
+}
+/* Explicit text roles take precedence over the editorial element defaults. */
+:where(.sh-page) h2 {
+  font: var(--sh-type-display);
+  letter-spacing: var(--sh-display-tracking);
+  margin: var(--sh-space-control) 0;
+}
+.sh-page h2 span,
+:where(.sh-page) a {
+  color: var(--sh-action);
+}
+:where(.sh-page) h3 {
+  font: var(--sh-type-heading);
+  letter-spacing: var(--sh-heading-tracking);
+  margin: 0;
+}
+:where(.sh-page) p {
+  font: var(--sh-type-prose);
+  margin: var(--sh-space-4) 0;
+}
+.sh-page svg {
+  display: block;
+  width: 100%;
+}
+:where(.sh-page)
+  :is(small, figcaption, output):where(:not(.sh-data, .sh-caption, .sh-body)) {
+  color: var(--sh-text-secondary);
+  font: var(--sh-type-label);
+  text-transform: uppercase;
+}
+
+/* The intro splits at the halfway line. Section labels take three tracks. */
+.sh-intro,
+.sh-directory {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+}
+.sh-intro {
+  margin-bottom: var(--gutter);
+}
+.sh-intro p {
+  max-width: 40ch;
+  padding-right: 24px;
+}
+.sh-directory {
+  grid-template-columns: 1fr 3fr;
+  align-items: start;
+  border-top: 2px solid;
+  padding-bottom: 20px;
+}
+.sh-directory h3 {
+  margin: 14px 0;
+}
+.sh-directory :is(div > a, summary) {
+  min-height: 52px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  cursor: pointer;
+  text-decoration: none;
+}
+.sh-directory div > a {
+  grid-template-columns: 1fr 2fr auto;
+}
+.sh-directory div > a span {
+  color: var(--sh-ink);
+}
+.sh-directory div > a::after {
+  content: "↗";
+  font-size: 20px;
+}
+.sh-directory div > a[data-source]::after {
+  content: "→";
+}
+.sh-directory :is(div > a, details) + * {
+  border-top: 1px solid var(--sh-line);
+}
+.sh-directory details summary {
+  grid-template-columns: auto 1fr auto;
+  font-weight: 500;
+}
+.sh-directory small {
+  white-space: nowrap;
+}
+.sh-directory summary::before {
+  content: "+";
+  color: var(--sh-signal);
+  font: 20px var(--sh-label);
+}
+.sh-directory details[open] summary::before {
+  content: "−";
+}
+.sh-directory details p {
+  margin: 0 0 16px;
+  max-width: 65ch;
+}
+.sh-directory :is(a:hover b, summary:hover) {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* Give diagrams more room than the reading column. */
+.sh-reading {
+  font: var(--sh-type-prose);
+  display: grid;
+  grid-template-columns: 1fr min(100%, var(--sh-measure)) 1fr;
+}
+.sh-reading > * {
+  grid-column: 2;
+  min-width: 0;
+}
+.sh-reading h2 {
+  font-size: clamp(34px, 5cqi, 54px);
+  margin-block: 16px 0;
+}
+.sh-reading h3 {
+  margin-top: 32px;
+}
+.sh-reading figure {
+  grid-column: 1/-1;
+  width: min(100%, 80ch);
+  margin: 16px auto;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  align-items: center;
+}
+.sh-reading svg {
+  grid-column: 1/-1;
+  border-block: 1px solid var(--sh-line);
+  aspect-ratio: 16/9;
+}
+.sh-reading pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 16px;
+  background: var(--sh-rail);
+  font: 16px/1.5 var(--sh-data);
+}
+.sh-reading code {
+  font: inherit;
+}
+
+/* Anchor the task name to a flexible column and keep states in one scan line. */
+.sh-register h2 {
+  font: var(--sh-type-title);
+}
+.register-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sh-space-control);
+  margin: var(--sh-space-group) 0 var(--sh-space-4);
+}
+.register-tools input {
+  flex: 1 1 18rem;
+  max-width: 32rem;
+  min-width: 0;
+}
+.register-tools output {
+  margin-left: auto;
+}
+.sh-register select {
+  height: 44px;
+  min-width: 112px;
+  width: auto;
+  margin: 0;
+  font-size: 16px;
+}
+.sh-register input {
+  margin: 0;
+  cursor: text;
+}
+.sh-register input::placeholder {
+  color: var(--sh-muted);
+  opacity: 1;
+}
+.sh-task {
+  display: grid;
+  grid-template-columns: 1fr 2fr 5fr 112px;
+  gap: var(--sh-space-control);
+  align-items: center;
+  padding: var(--sh-inset-row) 0;
+  border-top: var(--rule);
+}
+.sh-task:first-child {
+  border-top: 2px solid;
+}
+.sh-task b {
+  font-weight: 500;
+}
+.sh-task select {
+  box-shadow: none;
+  background: var(--sh-paper);
+  border-color: var(--sh-muted);
+}
+.sh-task select:has(option:checked[value="Active"]) {
+  color: var(--sh-signal);
+  background: var(--sh-rail);
+}
+
+@container page (max-width:720px) {
+  .sh-page > article {
+    --tracks: var(--sh-tracks-narrow);
+  }
+  .sh-intro,
+  .sh-directory {
+    grid-template-columns: 1fr;
+  }
+  .sh-intro p {
+    padding: 0;
+  }
+  .sh-directory div > a {
+    grid-template-columns: 1fr auto;
+    gap: 2px;
+  }
+  .sh-directory div > a span {
+    grid-column: 1;
+  }
+  .sh-directory div > a::after {
+    grid-column: 2;
+    grid-row: 1/3;
+  }
+  .sh-task {
+    grid-template-columns: auto 1fr 112px;
+    gap: 4px 8px;
+  }
+  .sh-task b {
+    grid-column: 1/3;
+  }
+  .sh-task select {
+    grid-column: 3;
+    grid-row: 1/3;
+  }
+  .sh-task span {
+    font-size: 14px;
+  }
+}

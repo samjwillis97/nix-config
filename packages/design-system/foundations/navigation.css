@@ -1,0 +1,303 @@
+/* Personal site: an index and two destinations. Keep the current branch underlined. */
+.sh-site {
+  margin: auto;
+  max-width: var(--sh-width-site);
+}
+.sh-page .sh-site {
+  padding-top: 12px;
+}
+.sh-site a,
+.sh-workspace a {
+  text-decoration: none;
+}
+.sh-mast,
+.sh-filters {
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 3cqi, 36px);
+  border-bottom: var(--rule);
+}
+.sh-mast a,
+.sh-filters a,
+.sh-up {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--sh-key-size);
+  font: var(--sh-type-control);
+}
+.sh-mast a,
+.sh-filters a {
+  color: var(--sh-ink);
+}
+.sh-filters {
+  flex-wrap: wrap;
+}
+.sh-filters a {
+  min-width: var(--sh-key-size);
+  justify-content: center;
+}
+.sh-mast [aria-current],
+.sh-filters [aria-current] {
+  color: var(--sh-signal);
+  box-shadow: inset 0 -3px;
+  font-weight: 650;
+}
+.sh-mast .sh-brand {
+  margin-right: auto;
+  font: 750 28px/1 var(--sh-display);
+  letter-spacing: var(--sh-display-tracking);
+}
+.sh-brand span,
+.sh-rail .sh-heading span {
+  color: var(--sh-signal);
+}
+.sh-mast {
+  margin-bottom: clamp(16px, 3cqi, 36px);
+}
+.sh-site .sh-directory {
+  display: block;
+  margin-top: 24px;
+  border-top: var(--rule);
+}
+.sh-site .sh-reading {
+  padding: 0;
+}
+.sh-site h3 {
+  margin: 24px 0 12px;
+}
+.project-file {
+  margin: 28px 0 40px;
+}
+.project-file p {
+  max-width: 64ch;
+}
+.sh-flow {
+  display: flex;
+  gap: 36px;
+  padding: 0;
+  margin: 24px 0;
+  max-width: 660px;
+  list-style: none;
+}
+.sh-flow li {
+  flex: 1;
+  position: relative;
+  border: 1px solid;
+  padding: 12px 4px;
+  text-align: center;
+  font: 16px/1.3 var(--sh-label);
+}
+.sh-flow li:nth-child(2) {
+  box-shadow: inset 0 -3px var(--sun);
+  font-weight: 700;
+}
+.sh-flow li + li::before {
+  content: "→";
+  position: absolute;
+  width: 36px;
+  left: -37px;
+}
+@container page (max-width:540px) {
+  .sh-flow {
+    flex-direction: column;
+    gap: 28px;
+  }
+  .sh-flow li + li::before {
+    content: "↓";
+    inset: -25px 0 auto;
+    margin: auto;
+  }
+}
+.project-file a,
+.sh-workspace p a {
+  text-decoration: underline;
+}
+.sh-route {
+  display: grid;
+  grid-template-columns: 1fr 2fr auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 56px;
+  padding: 12px 0;
+  border-top: var(--rule);
+}
+.sh-route span:not([aria-hidden]) {
+  color: var(--sh-ink);
+}
+.sh-route [aria-hidden] {
+  grid-column: -2;
+  font: 22px/1 var(--sh-label);
+}
+.sh-route b {
+  font-weight: 550;
+}
+@media (hover: hover) {
+  .sh-route:hover b,
+  .sh-up:hover {
+    text-decoration: underline;
+  }
+  .sh-mast a:hover,
+  .sh-filters a:hover {
+    color: var(--sh-signal);
+  }
+}
+
+/* Workbench: a project selector on the housing, scoped navigation inside the display. */
+.sh-page .sh-workspace {
+  display: grid;
+  grid-template-columns: clamp(200px, 24cqi, 272px) minmax(0, 1fr);
+  gap: min(4cqi, var(--sh-space-group));
+  padding: min(4cqi, var(--sh-inset-panel));
+  background: var(--sh-surface-panel);
+}
+.sh-rail .sh-heading {
+  margin: var(--sh-space-control) 0 var(--sh-space-group);
+}
+.sh-rail a {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  align-items: center;
+  min-height: var(--sh-key-size);
+  padding: var(--sh-inset-row) var(--sh-space-control);
+  border-bottom: var(--rule);
+  color: var(--sh-text-primary);
+}
+.sh-rail a span {
+  font: 15px var(--sh-data);
+}
+@media (hover: hover) {
+  .sh-rail a:hover {
+    background: var(--sh-paper);
+  }
+}
+.sh-rail a[aria-current] {
+  background: var(--sh-surface-selected);
+  color: var(--sh-text-selected);
+  font-weight: 600;
+  border-radius: var(--sh-key-radius);
+  box-shadow: var(--sh-shadow-slot);
+}
+.sh-rail a[aria-current] span::before {
+  content: "› ";
+  font-weight: 700;
+}
+.sh-rail small {
+  display: block;
+  margin-top: 24px;
+}
+.sh-workspace-body {
+  background: var(--sh-surface-page);
+  padding: min(var(--sh-gutter), var(--sh-inset-panel));
+  min-height: 360px;
+  box-shadow: var(--sh-shadow-recessed);
+  border-radius: var(--sh-panel-radius);
+}
+.sh-workspace h2 {
+  font: var(--sh-type-title);
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+.sh-workspace .sh-route {
+  grid-template-columns: 28px minmax(0, 1fr) 94px 60px auto;
+  border: 0;
+  border-bottom: var(--rule);
+}
+.sh-workspace .sh-route span:not([aria-hidden]) {
+  font: 14px var(--sh-data);
+}
+.sh-workspace .sh-route b {
+  color: var(--sh-ink);
+}
+.task-file {
+  margin-top: 24px;
+}
+.task-file h2 {
+  margin: 8px 0 28px;
+}
+.task-file fieldset {
+  max-width: 400px;
+}
+.task-file label span {
+  padding-inline: 4px;
+}
+.sh-page #task-feedback {
+  font: 16px var(--sh-interface);
+}
+
+@container page (max-width:760px) {
+  .sh-page .sh-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sh-rail .sh-heading {
+    margin: 0 0 var(--sh-space-control);
+  }
+  .sh-rail [role="navigation"] {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+  .sh-rail a {
+    padding: 6px;
+    font-size: 15px;
+  }
+  .sh-rail small {
+    margin-top: 8px;
+    font-size: 12px;
+  }
+  .sh-workspace .sh-route {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    gap: 4px 8px;
+  }
+  .sh-workspace .sh-route span:nth-child(3) {
+    grid-column: 2;
+    color: var(--sh-muted);
+  }
+  .sh-workspace .sh-route span:last-child {
+    grid-row: 1;
+  }
+  .sh-workspace-body {
+    min-height: 260px;
+  }
+}
+@container page (max-width:540px) {
+  .sh-mast,
+  .sh-filters {
+    gap: 8px;
+    justify-content: space-between;
+  }
+  .sh-mast a,
+  .sh-filters a {
+    font-size: 15px;
+  }
+  .sh-mast .sh-brand {
+    margin: 0;
+    font-size: 22px;
+  }
+  .sh-site .sh-route {
+    grid-template-columns: 1fr auto;
+    gap: 4px;
+  }
+  .sh-site .sh-route [aria-hidden] {
+    grid-row: 1;
+  }
+  .sh-site .sh-route > :nth-child(2):not([aria-hidden]) {
+    grid-column: 1;
+  }
+}
+@container page (max-width:340px) {
+  .sh-rail a span {
+    display: none;
+  }
+  .sh-mast {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 0;
+  }
+  .sh-mast .sh-brand {
+    grid-column: 1/-1;
+  }
+  .sh-mast a {
+    justify-self: start;
+  }
+}

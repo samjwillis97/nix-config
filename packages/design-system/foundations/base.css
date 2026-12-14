@@ -1,0 +1,7 @@
+/* Minimal foundation stack for the standalone instrument. */
+@import url("typography.css?v=7");
+@import url("colours.css?v=2");
+@import url("geometry.css?v=2");
+@import url("motion.css?v=3");
+@import url("roles.css?v=2");
+@import url("controls.css?v=7");

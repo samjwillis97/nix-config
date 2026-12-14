@@ -1,0 +1,143 @@
+/* Frame adapter: preserve the original surface when the study is bypassed. */
+html {
+  color-scheme: light dark;
+  background: transparent;
+}
+body {
+  background: transparent !important;
+  display: flow-root;
+}
+body nav {
+  display: none;
+}
+body.instrument:not([data-plain]) main {
+  margin: 12px auto;
+}
+body[data-type] #article p {
+  text-wrap: pretty;
+}
+body[data-type] #article figcaption {
+  text-wrap: balance;
+}
+/* The live study uses the manual's hit areas, including the sort keys. */
+body[data-type] :is(button, input, select) {
+  min-height: 44px;
+  min-width: 44px;
+}
+body[data-type] #tracker :is(td, th) {
+  padding-block: 2px;
+}
+body[data-type] #tracker :is(td, th) button {
+  width: 100%;
+}
+body[data-type] #tracker :is(input, select),
+body[data-type] #site #mechanism {
+  font-size: 16px;
+}
+body[data-type] #site #mechanism {
+  font-family: var(--sh-interface);
+  text-transform: none;
+}
+body[data-type] #site :is(#redraw, #relief-toggle) {
+  font-size: 14px;
+  text-decoration: none;
+}
+body[data-type] #site #relief-toggle {
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+body[data-type] #site summary small {
+  white-space: nowrap;
+}
+body[data-type] #site figure {
+  container: specimen / inline-size;
+}
+@container specimen (max-width:330px) {
+  /* Keep the three controls together below the figure number. */
+  body[data-type] #site figcaption {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  body[data-type] #site figcaption :is(select, button) {
+    grid-row: 2;
+  }
+  body[data-type] #site #mechanism {
+    width: 100%;
+  }
+}
+body[data-type] button:hover {
+  text-decoration: none;
+}
+@media (hover: hover) {
+  body[data-type] button:enabled:hover {
+    background: color-mix(in srgb, var(--spot) 10%, var(--ground));
+  }
+}
+body[data-type] :focus-visible {
+  outline: 2px solid var(--spot);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  body[data-type].instrument :is(header, small, #article header b) {
+    font-size: 12px;
+  }
+}
+header .finish {
+  display: none;
+}
+
+body[data-type].instrument:not([data-plain]) {
+  --mono: var(--sh-data);
+  --ground: var(--sh-paper);
+  --ink: var(--sh-ink);
+  --muted: var(--sh-muted);
+  --spot: var(--sh-signal);
+  --rail: var(--sh-rail);
+  --rule: var(--sh-line);
+  --key: var(--sh-rail);
+  --lamp: var(--sh-sun);
+  font-family: var(--sh-interface);
+}
+body[data-type] :is(#tracker, select, input, .key) {
+  font-family: var(--sh-interface);
+}
+body[data-type]
+  :is(
+    header,
+    footer,
+    th,
+    aside label,
+    #site #redraw,
+    #site #mechanism,
+    #article label
+  ) {
+  font-family: var(--sh-label);
+}
+body[data-type] :is(output, small, figcaption, td:first-child, td:last-child) {
+  font-family: var(--sh-data);
+  font-variant-numeric: tabular-nums;
+}
+body[data-type].instrument:not([data-plain]) :is(main, #tracker) h1 {
+  font-family: var(--sh-display);
+  font-style: normal;
+  font-weight: var(--sh-display-weight);
+  letter-spacing: var(--sh-display-tracking);
+}
+body[data-type].instrument:not([data-plain]) :is(#site, #article, #tracker) h2 {
+  font-family: var(--sh-display);
+  font-weight: var(--sh-display-weight);
+}
+body[data-type].instrument:not([data-plain]) #site section p,
+body[data-type] #article article p:not(.lede) {
+  font: var(--sh-reading-size)/var(--sh-leading) var(--sh-editorial);
+}
+body[data-type] #article .lede,
+body[data-type].instrument:not([data-plain]) #tracker textarea {
+  font-family: var(--sh-editorial);
+  font-style: normal;
+}
+@media (max-width: 680px) {
+  body.instrument:not([data-plain]) main {
+    margin: 10px auto;
+  }
+}

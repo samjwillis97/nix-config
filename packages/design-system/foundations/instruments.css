@@ -1,0 +1,152 @@
+/* A lamp reinforces the written state. The meter counts verified units. */
+.sh-readout {
+  padding: var(--sh-inset-key);
+  color: var(--sh-text-primary);
+  font: var(--sh-type-data);
+  font-variant-numeric: tabular-nums;
+}
+.sh-indicator {
+  display: flex;
+  align-items: center;
+  gap: var(--sh-space-inline);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sh-indicator::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--sh-paper);
+  border: 2px solid var(--sh-muted);
+  box-shadow:
+    inset 0 2px 2px #0004,
+    0 1px #fff6;
+}
+[data-state="working"] .sh-indicator::before {
+  background: var(--sh-action);
+}
+[data-state="ready"] .sh-indicator::before {
+  background: var(--sh-success);
+}
+[data-state="error"] .sh-indicator::before {
+  background: var(--sh-error);
+  border-radius: 0;
+}
+[data-state="paused"] .sh-indicator::before {
+  background: var(--sh-warning);
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+.sh-meter {
+  display: flex;
+  gap: 4px;
+  margin: 16px 0 8px;
+}
+.sh-meter > i {
+  flex: 1;
+  height: 18px;
+  border: 1px solid var(--sh-muted);
+  border-radius: 1px;
+}
+.sh-meter > .filled {
+  background: var(--sh-signal);
+  border-color: var(--sh-signal);
+}
+.sh-error {
+  margin: var(--sh-space-2) 0 0;
+  color: var(--sh-error);
+  border-inline-start: 3px solid;
+  padding-inline-start: var(--sh-space-control);
+  font: var(--sh-type-body);
+}
+
+/* Keep numerical data aligned independently of the length of its label. */
+.sh-bars {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--sh-type-body);
+}
+.sh-bars :is(th, td) {
+  text-align: left;
+  padding: var(--sh-inset-row) var(--sh-space-control);
+  border-bottom: var(--sh-rule-width) solid var(--sh-border-subtle);
+}
+.sh-bars :is(th, td):last-child {
+  text-align: right;
+  font-family: var(--sh-data);
+  font-variant-numeric: tabular-nums;
+}
+.sh-bars caption,
+.sh-bars thead th {
+  text-align: left;
+  font: var(--sh-type-label);
+  text-transform: uppercase;
+  color: var(--sh-text-secondary);
+  padding: var(--sh-space-control);
+}
+.sh-bars thead th {
+  border-bottom: var(--sh-emphasis-width) solid var(--sh-border-strong);
+}
+.sh-bars th:nth-child(3) {
+  width: 52%;
+}
+.sh-bars td:nth-child(3) {
+  border-left: 1px solid var(--sh-line);
+  padding-left: 0;
+}
+.sh-bars tbody tr:focus-within {
+  background: var(--sh-surface-panel);
+}
+@media (hover: hover) {
+  .sh-bars tbody tr:hover {
+    background: var(--sh-hover);
+  }
+}
+.sh-bar {
+  display: block;
+  height: 12px;
+  background: var(--sh-signal);
+}
+.sh-bars tr[data-max] .sh-bar {
+  border-right: 4px solid var(--sh-sun);
+}
+
+/* Local help and modal inspection have distinct elevation. */
+.sh-popover,
+.sh-dialog {
+  background: var(--sh-surface-overlay);
+  color: var(--sh-text-primary);
+  border: var(--sh-rule-width) solid var(--sh-border-default);
+  border-radius: var(--sh-panel-radius);
+  padding: var(--sh-inset-panel);
+  box-shadow: var(--sh-shadow-overlay);
+}
+.sh-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 4;
+  width: min(36ch, 80vw);
+  padding: 16px;
+}
+.sh-dialog {
+  max-width: min(90vw, 740px);
+  max-height: 90dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sh-dialog::backdrop {
+  background: var(--sh-scrim);
+}
+body:has(.sh-dialog[open]) {
+  overflow: hidden;
+}
+@media (forced-colors: active) {
+  .sh-bar,
+  .sh-meter > .filled {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Plate studio / Design System</title>
+    <link rel="icon" href="foundations/mark.svg" />
+    <link rel="stylesheet" href="foundations/base.css?v=3" />
+    <link rel="stylesheet" href="components/plate-studio.css?v=2" />
+    <script type="module" src="components/plate-studio.js"></script>
+    <style>
+      body {
+        margin: 0 auto;
+        max-width: 1040px;
+        padding: clamp(16px, 4vw, 48px);
+        background: var(--sh-paper);
+        color: var(--sh-ink);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        font: 16px var(--sh-label);
+        border-bottom: 1px solid var(--sh-line);
+        padding-bottom: 16px;
+      }
+      h1 {
+        font: var(--sh-type-display);
+        letter-spacing: var(--sh-display-tracking);
+        margin: var(--sh-space-8) 0 var(--sh-space-group);
+      }
+      h1 span {
+        color: var(--sh-signal);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      Design System<button type="button" class="sh-button">Dark finish</button>
+    </header>
+    <main>
+      <h1>Plate studio<span>.</span></h1>
+      <sh-plate-studio></sh-plate-studio>
+    </main>
+    <script>
+      const finish = document.querySelector("header button");
+      finish.onclick = () => {
+        const root = document.documentElement;
+        const dark = root.dataset.finish !== "dark";
+        root.dataset.finish = dark ? "dark" : "light";
+        finish.textContent = dark ? "Light finish" : "Dark finish";
+      };
+    </script>
+  </body>
+</html>

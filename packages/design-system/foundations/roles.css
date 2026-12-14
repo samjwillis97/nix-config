@@ -1,0 +1,162 @@
+/* Bind aliases where the palette changes, including nested finish previews.
+   Use .sh-theme to rebind after overriding primitives on a local container. */
+:root,
+[data-finish],
+.sh-theme {
+  --sh-surface-page: var(--sh-paper);
+  --sh-surface-panel: var(--sh-rail);
+  --sh-surface-recessed: var(--sh-field);
+  --sh-surface-overlay: var(--sh-paper);
+  --sh-surface-selected: var(--sh-ink);
+  --sh-surface-disabled: var(--sh-rail);
+  --sh-text-primary: var(--sh-ink);
+  --sh-text-secondary: var(--sh-muted);
+  --sh-text-disabled: var(--sh-muted);
+  --sh-text-selected: var(--sh-paper);
+  --sh-action: var(--sh-signal);
+  --sh-text-on-action: var(--sh-paper);
+  --sh-focus: var(--sh-signal);
+  --sh-success: var(--sh-pine);
+  --sh-warning: var(--sh-ochre);
+  --sh-error: var(--sh-crimson);
+  --sh-illustration: var(--sh-sun);
+  --sh-border-subtle: var(--sh-line);
+  --sh-border-default: var(--sh-muted);
+  --sh-border-strong: var(--sh-ink);
+  --sh-scrim: rgb(5 21 36 / 0.58);
+  --sh-hover: color-mix(in srgb, var(--sh-action) 12%, var(--sh-surface-panel));
+  --sh-action-hover: color-mix(
+    in srgb,
+    var(--sh-action) 80%,
+    var(--sh-text-primary)
+  );
+
+  /* Type recipes are font shorthands; the classes below include tracking. */
+  --sh-type-display: var(--sh-display-weight)
+    clamp(2.125rem, 6cqi, var(--sh-size-68))/1.06 var(--sh-display);
+  --sh-type-title: var(--sh-display-weight)
+    clamp(var(--sh-size-32), 4cqi, var(--sh-size-44))/1.1 var(--sh-display);
+  --sh-type-heading: var(--sh-display-weight) var(--sh-size-24)/1.15
+    var(--sh-display);
+  --sh-type-subheading: 600 var(--sh-size-20)/1.3 var(--sh-interface);
+  --sh-type-prose: 400 var(--sh-reading-size)/var(--sh-leading)
+    var(--sh-editorial);
+  --sh-type-body: 400 var(--sh-size-16)/1.5 var(--sh-interface);
+  --sh-type-control: 500 var(--sh-size-16)/1.25 var(--sh-interface);
+  --sh-type-caption: 400 var(--sh-size-14)/1.4 var(--sh-interface);
+  --sh-type-label: 400 var(--sh-size-14)/1.4 var(--sh-label);
+  --sh-type-data: 400 var(--sh-size-16)/1.4 var(--sh-data);
+  --sh-heading-tracking: -0.025em;
+  --sh-label-tracking: 0.035em;
+
+  /* Use one recess for the entire working surface, not a shadow per row. */
+  --sh-shadow-key:
+    inset 0 2px 0 #fff3,
+    0 2px 0 color-mix(in srgb, var(--sh-muted) 65%, transparent),
+    0 4px 4px #0002;
+  --sh-shadow-hover:
+    inset 0 2px 0 #fff6,
+    0 2px 0 color-mix(in srgb, var(--sh-action) 75%, var(--sh-muted)),
+    0 4px 5px #0003;
+  --sh-shadow-slot: inset 0 2px 3px #0004;
+  --sh-shadow-recessed:
+    inset 0 0 0 1px color-mix(in srgb, var(--sh-muted) 75%, black),
+    inset 0 3px 0 #0004, inset 0 6px 9px #0004, inset 0 -2px 1px #fff3,
+    0 1px 0 #fff5;
+  --sh-shadow-panel: 0 3px 0 #0002, 0 9px 18px #0001;
+  --sh-shadow-overlay: 0 2px 0 #0002, 0 16px 40px #0003;
+  --sh-focus-offset: 3px;
+  --sh-travel: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-finish],
+  .sh-theme {
+    --sh-travel: 0px;
+  }
+}
+
+/* Density changes whitespace, never text size, key height or reading measure. */
+:root,
+[data-density="regular"] {
+  --sh-space-inline: var(--sh-space-2);
+  --sh-space-control: var(--sh-space-3);
+  --sh-space-group: var(--sh-space-6);
+  --sh-space-section: var(--sh-space-12);
+  --sh-inset-panel: var(--sh-space-6);
+  --sh-inset-key: var(--sh-space-4);
+  --sh-inset-row: var(--sh-space-2);
+}
+[data-density="compact"] {
+  --sh-space-inline: var(--sh-space-1);
+  --sh-space-control: var(--sh-space-2);
+  --sh-space-group: var(--sh-space-4);
+  --sh-space-section: var(--sh-space-8);
+  --sh-inset-panel: var(--sh-space-4);
+  --sh-inset-key: var(--sh-space-3);
+  --sh-inset-row: var(--sh-space-1);
+}
+:root {
+  --sh-gutter: clamp(var(--sh-space-4), 4cqi, var(--sh-space-12));
+  --sh-measure: 60ch;
+  --sh-width-site: 980px;
+  --sh-width-app: 1200px;
+  --sh-tracks: 12;
+  --sh-tracks-narrow: 4;
+}
+.sh-display,
+.sh-title {
+  letter-spacing: var(--sh-display-tracking);
+  text-wrap: balance;
+}
+.sh-display {
+  font: var(--sh-type-display);
+}
+.sh-title {
+  font: var(--sh-type-title);
+}
+.sh-heading {
+  font: var(--sh-type-heading);
+  letter-spacing: var(--sh-heading-tracking);
+  text-wrap: balance;
+}
+.sh-subheading {
+  font: var(--sh-type-subheading);
+}
+.sh-prose {
+  font: var(--sh-type-prose);
+  max-width: var(--sh-measure);
+  text-wrap: pretty;
+}
+.sh-body {
+  font: var(--sh-type-body);
+}
+.sh-control {
+  font: var(--sh-type-control);
+}
+.sh-caption {
+  font: var(--sh-type-caption);
+}
+.sh-label {
+  font: var(--sh-type-label);
+  text-transform: uppercase;
+  letter-spacing: var(--sh-label-tracking);
+}
+.sh-data {
+  font: var(--sh-type-data);
+  font-variant-numeric: tabular-nums;
+}
+.sh-panel {
+  background: var(--sh-surface-panel);
+  color: var(--sh-text-primary);
+  padding: var(--sh-inset-panel);
+  border-radius: var(--sh-panel-radius);
+}
+.sh-overlay {
+  background: var(--sh-surface-overlay);
+  color: var(--sh-text-primary);
+  box-shadow: var(--sh-shadow-overlay);
+  border: var(--sh-rule-width) solid var(--sh-border-default);
+  border-radius: var(--sh-panel-radius);
+  padding: var(--sh-inset-panel);
+}

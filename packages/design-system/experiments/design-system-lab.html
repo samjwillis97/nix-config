@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Design System / Press experiments</title>
+  <style>
+    body {
+      margin: 0;
+    }
+    iframe {
+      display: block;
+      width: 100%;
+      height: 100dvh;
+      border: 0;
+    }
+  </style>
+  <template id="press">
+    <style>
+      /* The lab controls remain stable while the page below changes stock. */
+      body.instrument:not([data-plain]) nav {
+        background: #1c1c1d;
+        color: #eee;
+        border-color: #454548;
+      }
+      body.instrument:not([data-plain]) nav button[aria-pressed="true"] {
+        background: #eee;
+        color: #18181a;
+      }
+      nav strong {
+        letter-spacing: -0.04em;
+      }
+      nav button {
+        border-radius: 2px;
+      }
+      [data-press] {
+        --rail: var(--ground);
+        --key: var(--ground);
+        --lamp: var(--spot);
+      }
+      [data-press] :is(.key, select, input, textarea) {
+        color: var(--ink);
+      }
+      [data-press] #site figure {
+        max-width: none;
+      }
+      [data-press] #site .display {
+        border: 0;
+        outline: 0;
+        border-radius: 0;
+      }
+      [data-press] #site .display::after {
+        content: none;
+      }
+      [data-press] #site header {
+        margin: 0;
+        padding: 12px 0;
+      }
+      [data-press] #site footer {
+        margin-top: 4px;
+      }
+      [data-press] #site h1 {
+        text-wrap: balance;
+      }
+      [data-press] #site figcaption {
+        font-weight: bold;
+      }
+      [data-press] #tracker tr.selected {
+        background: color-mix(in srgb, var(--spot) 17%, var(--ground));
+      }
+
+      /* 01 — pin-fed stationery, alternate rows of ink and a tear-off edge. */
+      body[data-press="feed"].instrument:not([data-plain]) {
+        --ground: #192722;
+        --ink: #e4eac4;
+        --spot: #fc9267;
+        --rule: #607469;
+        --muted: #b0c4b2;
+        --field: #0c110f;
+        --stripe: #22352c;
+        --grid: transparent;
+        --rail: var(--ground);
+      }
+      body[data-press="feed"].instrument[data-light]:not([data-plain]) {
+        --ground: #faf6e1;
+        --ink: #193f33;
+        --spot: #b43216;
+        --rule: #8eac95;
+        --muted: #416354;
+        --field: #aaa99e;
+        --stripe: #e0ebd6;
+      }
+      body[data-press="feed"] :is(main, #tracker) {
+        --edge: 32px;
+        position: relative;
+        max-width: 850px;
+        padding: 0 calc(var(--edge) + 22px);
+        border: 0;
+        border-radius: 0;
+        border-block: 2px dashed var(--field);
+        box-shadow: 1px 7px 12px #0002;
+        background:
+          repeating-linear-gradient(
+            transparent 0 26px,
+            var(--stripe) 26px 52px
+          ),
+          var(--ground);
+      }
+      body[data-press="feed"] #tracker {
+        max-width: 1210px;
+      }
+      [data-press="feed"] main::before,
+      [data-press="feed"] main::after {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: var(--edge);
+        background: radial-gradient(circle, var(--field) 26%, transparent 30%)
+          center top/100% 26px;
+        border-right: 1px dashed var(--rule);
+      }
+      [data-press="feed"] main::after {
+        left: auto;
+        right: 0;
+        transform: scaleX(-1);
+      }
+      body[data-press="feed"] :is(main, #tracker) header {
+        margin: 0;
+        background: none;
+        padding-inline: 0;
+        border-bottom: 2px dashed;
+      }
+      body[data-press="feed"] #site section {
+        grid-template-columns: 1.2fr 1fr;
+      }
+      body[data-press="feed"] #site h1 {
+        font: bold clamp(48px, 6vw, 72px)/0.88 var(--mono);
+        letter-spacing: -0.1em;
+        text-transform: uppercase;
+        background: radial-gradient(
+            circle,
+            currentColor 1.55px,
+            transparent 1.8px
+          )
+          0 0/4px 4px;
+        background-clip: text;
+        -webkit-text-fill-color: transparent;
+      }
+      body[data-press="feed"] #site h1 span {
+        -webkit-text-fill-color: var(--spot);
+      }
+      body.instrument[data-press="feed"] #site section p {
+        font: 16px/1.45 var(--mono);
+      }
+      body[data-press="feed"] :is(#article, #tracker) h1 {
+        font: bold clamp(32px, 5vw, 54px)/1 var(--mono);
+        letter-spacing: -0.08em;
+      }
+      body.instrument[data-press="feed"] #site h2 {
+        font: bold 15px var(--mono);
+        text-transform: uppercase;
+        background: var(--ink);
+        color: var(--ground);
+        display: inline-block;
+        padding: 4px 7px;
+      }
+      [data-press="feed"] :is(.project, summary, td) {
+        font-family: var(--mono);
+      }
+      [data-press="feed"] :is(.project, details) {
+        border-top-style: dashed;
+      }
+      [data-press="feed"] footer:after {
+        width: 110px;
+        height: 22px;
+        background: repeating-linear-gradient(
+          90deg,
+          var(--ink) 0 2px,
+          transparent 2px 6px,
+          var(--ink) 6px 7px,
+          transparent 7px 8px,
+          var(--ink) 8px 12px,
+          transparent 12px 14px
+        );
+      }
+
+      /* 02 — drafting table with a live isometric relief. */
+      body[data-press="plot"].instrument:not([data-plain]) {
+        --ground: #092d52;
+        --ink: #dfefee;
+        --spot: #feeb54;
+        --rule: #497091;
+        --muted: #abcdde;
+        --field: #061e38;
+        --grid: #28445b;
+        --rail: #072542;
+        --key: #17476f;
+      }
+      body[data-press="plot"].instrument[data-light]:not([data-plain]) {
+        --ground: #edf0de;
+        --ink: #0b3670;
+        --spot: #c2320b;
+        --rule: #94adbc;
+        --muted: #355b7a;
+        --field: #c7d0ca;
+        --grid: #94adbc;
+        --rail: #e0e8d8;
+        --key: #d2e0db;
+      }
+      body[data-press="plot"] #site {
+        max-width: 1060px;
+        border-radius: 0;
+        outline: 1px solid var(--rule);
+        outline-offset: 6px;
+      }
+      body[data-press="plot"] #site header {
+        background: none;
+      }
+      body[data-press="plot"] #site section {
+        grid-template-columns: 32% 64%;
+        gap: 4%;
+        padding: 20px 0;
+      }
+      body[data-press="plot"] #site h1 {
+        font:
+          bold clamp(58px, 7vw, 88px)/0.9 Arial,
+          sans-serif;
+        letter-spacing: -0.09em;
+      }
+      body.instrument[data-press="plot"] #site section p {
+        font: 15px/1.5 var(--mono);
+        max-width: 34ch;
+      }
+      body.instrument[data-press="plot"] #site h2 {
+        font: 14px var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }
+      body[data-press="plot"] :is(#tracker, #article) h1 {
+        font-family: Arial, sans-serif;
+        font-style: normal;
+      }
+      [data-press="plot"] #site canvas {
+        cursor: crosshair;
+        image-rendering: auto;
+      }
+      #azimuth {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font: 11px var(--mono);
+        text-transform: uppercase;
+        margin-top: 10px;
+      }
+      #azimuth input {
+        flex: 1;
+        accent-color: var(--spot);
+        padding: 0;
+        box-shadow: none;
+      }
+      #azimuth output {
+        min-width: 4ch;
+        text-align: right;
+      }
+      [data-press="plot"] #tracker aside {
+        background-image: radial-gradient(var(--rule) 0.65px, transparent 1px);
+        background-size: 12px 12px;
+      }
+
+      /* 03 — two screens of ink, a billboard headline and numbered index. */
+      body[data-press="offset"].instrument:not([data-plain]) {
+        --ground: #251533;
+        --ink: #ffdbab;
+        --spot: #ff7759;
+        --rule: #895577;
+        --muted: #dfbcd4;
+        --field: #130e18;
+        --grid: transparent;
+        --rail: var(--ground);
+      }
+      body[data-press="offset"].instrument[data-light]:not([data-plain]) {
+        --ground: #ffe5b9;
+        --ink: #371779;
+        --spot: #c7280b;
+        --rule: #b48a92;
+        --muted: #65446e;
+        --field: #fd623d;
+      }
+      body[data-press="offset"] #site {
+        max-width: 1000px;
+        border: 0;
+        border-radius: 0;
+        box-shadow: 9px 9px var(--ink);
+        counter-reset: project;
+      }
+      body[data-press="offset"] #site header {
+        border-bottom: 5px solid;
+      }
+      body[data-press="offset"] #site section {
+        display: block;
+        position: relative;
+        padding: 16px 0 30px;
+      }
+      body[data-press="offset"] #site section div:first-child:not(.display) {
+        display: grid;
+        grid-template-columns: 1.8fr 1fr;
+        align-items: end;
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      body[data-press="offset"] #site h1 {
+        font:
+          italic bold clamp(68px, 10vw, 126px)/0.95 Georgia,
+          serif;
+        letter-spacing: -0.09em;
+        text-shadow: 3px 3px var(--spot);
+      }
+      body.instrument[data-press="offset"] #site section p {
+        margin: 0;
+        font:
+          bold 16px/1.3 Arial,
+          sans-serif;
+        letter-spacing: -0.025em;
+      }
+      body.instrument[data-press="offset"] #site h2 {
+        font:
+          italic bold 35px/1 Georgia,
+          serif;
+        letter-spacing: -0.055em;
+      }
+      body.instrument[data-press="offset"] #site article {
+        border-top: 5px solid;
+      }
+      [data-press="offset"] .project {
+        grid-template-columns: auto 1fr 2fr auto;
+        counter-increment: project;
+      }
+      [data-press="offset"] .project::before {
+        content: counter(project, decimal-leading-zero);
+        color: var(--spot);
+        font: bold 20px var(--mono);
+      }
+      [data-press="offset"] #article h1 {
+        text-shadow: 2px 2px var(--spot);
+      }
+      [data-press="offset"] #tracker th {
+        background: var(--ink);
+        color: var(--ground);
+      }
+      @media (max-width: 760px) {
+        body[data-press="feed"] :is(main, #tracker) {
+          --edge: 14px;
+          padding-inline: 22px;
+        }
+        body[data-press] #site section,
+        body[data-press="offset"] #site section div:first-child:not(.display) {
+          display: block;
+        }
+        body.instrument[data-press="offset"] #site section p {
+          margin-top: 14px;
+        }
+        [data-press="offset"] .project {
+          grid-template-columns: auto 1fr auto;
+        }
+        [data-press="offset"] .project span {
+          grid-column: 2;
+        }
+        [data-press="offset"] .project::after {
+          grid-column: 3;
+          grid-row: 1;
+        }
+        body[data-press] #site figure {
+          margin-top: 18px;
+        }
+        body[data-press="feed"] #tracker td {
+          font:
+            12px Arial,
+            sans-serif;
+        }
+        body[data-press="feed"] #tracker header span {
+          display: none;
+        }
+      }
+    </style>
+  </template>
+  <iframe title="Design experiments" src="design-system.html"></iframe>
+  <script>
+    // Use the original document as a live specimen; never copy its state between designs.
+    const frame = document.querySelector("iframe");
+    frame.addEventListener("load", mount);
+    function mount() {
+      const page = frame.contentDocument;
+      const base = frame.contentWindow;
+      const find = (selector) => page.querySelector(selector);
+      find('[data-style="editorial"]').click();
+      const body = page.body;
+      const canvas = find("#site canvas");
+      const context = canvas.getContext("2d");
+      const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const caption = find("#site figcaption").firstChild;
+      const switchboard = find("nav div:last-child");
+      const choices = {
+        baseline: "Baseline",
+        feed: "01 Fanfold",
+        plot: "02 Plotter",
+        offset: "03 Offset",
+      };
+      page.head.append(
+        document.querySelector("#press").content.cloneNode(true),
+      );
+      find("nav strong").textContent = "Design System / Lab";
+      switchboard.replaceChildren();
+
+      // Provide a keyboard equivalent for the plotter's horizontal pointer control.
+      const control = page.createElement("label");
+      control.id = "azimuth";
+      control.innerHTML =
+        'Rotation <input type="range" min="-60" max="60" value="18"><output></output>';
+      find("#site figure").append(control);
+      const angle = control.querySelector("input");
+      const readout = control.querySelector("output");
+      angle.oninput = drawPlot;
+      canvas.onpointermove = (event) => {
+        if (
+          body.dataset.press !== "plot" ||
+          !motion ||
+          event.pointerType !== "mouse"
+        ) {
+          return;
+        }
+        const fraction = event.offsetX / canvas.clientWidth;
+        angle.value = Number(angle.min) + (angle.max - angle.min) * fraction;
+        drawPlot();
+      };
+
+      // Fit a wireframe to the canvas and cover distant lines with each nearer strip.
+      function drawPlot() {
+        const width = (canvas.width = 1200);
+        const height = (canvas.height = 640);
+        const css = base.getComputedStyle(body);
+        const colour = (name) => css.getPropertyValue(`--${name}`).trim();
+        const paper = colour("ground");
+        const signal = colour("spot");
+        const radians = (Number(angle.value) * Math.PI) / 180;
+        readout.value = `${angle.value}°`;
+        context.fillStyle = paper;
+        context.fillRect(0, 0, width, height);
+        context.fillStyle = colour("rule");
+        for (let x = 0; x < width; x += 40) {
+          for (let y = 0; y < height; y += 40) {
+            context.fillRect(x, y, 3, 3);
+          }
+        }
+        context.fillStyle = signal;
+        context.beginPath();
+        context.arc(840, 145, 93, 0, Math.PI * 2);
+        context.fill();
+        const rows = 46;
+        const cols = 64;
+        let previous;
+        for (let row = 0; row <= rows; row++) {
+          const strip = [];
+          const v = (row / rows) * 2 - 1;
+          for (let col = 0; col <= cols; col++) {
+            const u = (col / cols) * 2 - 1;
+            const x = u * Math.cos(radians) - v * Math.sin(radians);
+            const y = v * Math.cos(radians) + u * Math.sin(radians);
+            const peaks =
+              Math.exp(-8 * (x * x + y * y)) +
+              0.66 * Math.exp(-16 * ((x + 0.55) ** 2 + (y - 0.18) ** 2)) +
+              0.42 * Math.exp(-22 * ((x - 0.5) ** 2 + (y + 0.2) ** 2));
+            const folds =
+              0.08 * Math.sin(14 * x + 4 * y) * Math.cos(8 * y) +
+              0.035 * Math.cos(28 * x - 7 * y);
+            const elevation = (peaks + folds) * (1 - u * u) * (1 - v * v);
+            strip.push([
+              600 + u * (430 + 95 * v) - v * 48,
+              400 + v * 195 - elevation * 320,
+            ]);
+          }
+          if (previous) {
+            context.beginPath();
+            for (const point of previous) {
+              context.lineTo(...point);
+            }
+            for (let i = cols; i >= 0; i--) {
+              context.lineTo(...strip[i]);
+            }
+            context.fillStyle = paper;
+            context.fill();
+            context.strokeStyle = colour("ink");
+            context.lineWidth = 1.5;
+            context.stroke();
+            context.beginPath();
+            for (let i = 0; i <= cols; i += 2) {
+              context.moveTo(...previous[i]);
+              context.lineTo(...strip[i]);
+            }
+            context.stroke();
+          }
+          previous = strip;
+        }
+      }
+
+      // Print the same four ridges through a second, slightly displaced colour plate.
+      function drawPrint(press) {
+        const offset = press === "offset";
+        const source = context.getImageData(0, 0, canvas.width, canvas.height);
+        const width = (canvas.width = offset ? 720 : 240);
+        const height = (canvas.height = offset ? 192 : 134);
+        const css = base.getComputedStyle(body);
+        const paper = css.getPropertyValue("--ground");
+        const ink = css.getPropertyValue("--ink");
+        const accent = offset ? "#ff5732" : css.getPropertyValue("--spot");
+        const light = body.hasAttribute("data-light");
+        context.fillStyle = paper;
+        context.fillRect(0, 0, width, height);
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const i =
+              4 *
+              (Math.floor((y * source.height) / height) * source.width +
+                Math.floor((x * source.width) / width));
+            const red = source.data[i];
+            const green = source.data[i + 1];
+            const originalSun = red - green > 60;
+            const shadow = light ? red < 120 : red > 128;
+            const sun = offset
+              ? Math.hypot(x - width * 0.69, y - height * 0.36) < height * 0.55
+              : originalSun;
+            if (sun) {
+              context.fillStyle = accent;
+              context.fillRect(x, y, 1, 1);
+            }
+            if (shadow && !originalSun) {
+              if (offset && !sun) {
+                context.fillStyle = accent;
+                context.fillRect(x + 3, y + 2, 1, 1);
+              }
+              context.fillStyle = ink;
+              context.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+      }
+
+      // Reuse the baseline renderer for the article's quantitative illustration.
+      function refresh() {
+        const press = body.dataset.press;
+        control.hidden = press !== "plot";
+        if (find("#site").hidden || !press) {
+          return;
+        }
+        if (press === "plot") {
+          caption.data = "Fig. 01 / Relief study ";
+          canvas.setAttribute(
+            "aria-label",
+            "Rotatable wireframe mountain range",
+          );
+          drawPlot();
+          return;
+        }
+        drawPrint(press);
+      }
+
+      function select(press) {
+        if (press === "baseline") {
+          delete body.dataset.press;
+        } else {
+          body.dataset.press = press;
+        }
+        for (const button of switchboard.children) {
+          button.setAttribute(
+            "aria-pressed",
+            String(button.dataset.experiment === press),
+          );
+        }
+        base.printLandscape();
+        refresh();
+        base.scan();
+        if (motion && press === "feed") {
+          find("main:not([hidden])").animate(
+            { transform: ["translateY(-38px)", "translateY(0)"] },
+            { duration: 320, easing: "steps(8)" },
+          );
+        }
+      }
+      for (const [press, label] of Object.entries(choices)) {
+        const button = page.createElement("button");
+        button.textContent = label;
+        button.dataset.experiment = press;
+        button.onclick = () => select(press);
+        switchboard.append(button);
+      }
+      page.addEventListener("click", (event) => {
+        if (event.target.closest("[data-finish],[data-view]")) {
+          refresh();
+        }
+      });
+      find('#site [data-finish="light"]').click();
+      select("feed");
+    }
+  </script>
+</html>

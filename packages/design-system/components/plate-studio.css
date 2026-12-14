@@ -1,0 +1,56 @@
+sh-plate-studio {
+  --paper: var(--sh-paper);
+  --ink: var(--sh-ink);
+  --sun: var(--sh-sun);
+  display: block;
+  container: studio / inline-size;
+  max-width: 100%;
+  margin-inline: auto;
+  color: var(--sh-text-primary);
+  font: var(--sh-type-body);
+}
+sh-plate-studio * {
+  box-sizing: border-box;
+}
+.sh-studio-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(272px, 30%);
+  align-items: center;
+  gap: var(--sh-space-group);
+  padding: clamp(var(--sh-space-3), 4cqi, var(--sh-inset-panel));
+  background: var(--sh-surface-panel);
+  border-radius: var(--sh-panel-radius);
+}
+.sh-studio-art {
+  padding: var(--sh-space-control);
+}
+.sh-studio-art svg {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/9;
+}
+.sh-studio-keys {
+  display: grid;
+  gap: var(--sh-space-control);
+  min-width: 0;
+}
+.sh-studio-keys .sh-segments span {
+  padding-inline: 4px;
+}
+.sh-studio-keys .sh-segments label {
+  margin-block: 0;
+}
+.sh-studio-keys .sh-switch {
+  justify-self: start;
+}
+@container studio (max-width:720px) {
+  .sh-studio-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sh-studio-keys {
+    gap: 12px;
+  }
+  .sh-studio-art {
+    padding: 8px;
+  }
+}

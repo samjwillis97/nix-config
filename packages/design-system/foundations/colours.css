@@ -1,0 +1,31 @@
+/* Plotter: drafting ink for interaction, coral for illustration. */
+:root,
+[data-finish="light"] {
+  --sh-paper: #eff5fa;
+  --sh-ink: #112f4e;
+  --sh-signal: #134bbb;
+  --sh-muted: #405d78;
+  --sh-line: #99b1c9;
+  --sh-rail: #dce8f1;
+  --sh-field: #bdcfdd;
+  --sh-dot: #8ea9bf;
+  --sh-sun: #ce2449;
+  --sh-pine: #095540;
+  --sh-ochre: #673d05;
+  --sh-crimson: #91102d;
+}
+
+[data-finish="dark"] {
+  --sh-paper: #102c47;
+  --sh-ink: #f0f8ff;
+  --sh-signal: #74e7f5;
+  --sh-muted: #b2ccde;
+  --sh-line: #476782;
+  --sh-rail: #0a2138;
+  --sh-field: #061728;
+  --sh-dot: #27405b;
+  --sh-sun: #ff6c89;
+  --sh-pine: #81e4bf;
+  --sh-ochre: #ffd080;
+  --sh-crimson: #ffa6b6;
+}
