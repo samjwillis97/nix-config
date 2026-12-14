@@ -491,7 +491,10 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("stub-llm.service")
     machine.wait_for_unit("radicale.service")
     machine.wait_for_open_port(5232)
-    machine.wait_for_unit("supernote-opc.service", timeout=120)
+    # The unit starts only after `podman load` copies the image's ~100 layers,
+    # which takes minutes on a busy runner (the deploy job builds every VM
+    # check at once).
+    machine.wait_for_unit("supernote-opc.service", timeout=420)
     machine.wait_until_succeeds(
         "curl -fsS http://127.0.0.1:19081/api/health", timeout=180
     )
