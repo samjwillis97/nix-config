@@ -310,7 +310,10 @@ pkgs.testers.runNixOSTest {
     import time
 
     machine.start()
-    machine.wait_for_unit("supernote-opc.service", timeout=120)
+    # The unit starts only after `podman load` copies the image's ~100 layers,
+    # which takes minutes on a busy runner (the deploy job builds every VM
+    # check at once).
+    machine.wait_for_unit("supernote-opc.service", timeout=420)
     machine.wait_for_unit("supernote-bridge.service", timeout=30)
 
     machine.wait_until_succeeds(
