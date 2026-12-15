@@ -47,30 +47,26 @@ body {
 
 .masthead {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--sh-space-3);
-  padding-bottom: var(--sh-space-3);
+  container-type: inline-size;
   border-bottom: var(--sh-rule-width) solid var(--sh-border-subtle);
 }
 
 .masthead .sh-title {
   margin: 0;
-  font-size: var(--sh-size-32);
+  grid-area: 1 / 1;
+  font-size: min(10cqi, var(--sh-size-32));
   line-height: 1.05;
   white-space: nowrap;
 }
 
-.trainer {
+.terrain {
+  --ink: var(--sh-text-primary);
+  grid-area: 1 / 1;
   display: block;
-  justify-self: end;
   width: 100%;
-  max-width: 150px;
+  max-width: 380px;
   height: auto;
-  aspect-ratio: 16 / 9;
-  color: var(--sh-text-primary);
-  background: transparent;
-  border: 0;
+  place-self: end;
 }
 
 .start-field {
@@ -269,6 +265,13 @@ body {
     order: 8;
     margin: var(--sh-space-4) var(--sh-space-4) 0;
     padding-bottom: var(--sh-space-5);
+  }
+}
+
+/* On a wide single-column layout, set the title beside the print. */
+@media (min-width: 620px) and (max-width: 760px) {
+  .masthead .sh-title {
+    align-self: center;
   }
 }
 

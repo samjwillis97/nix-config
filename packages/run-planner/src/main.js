@@ -9,6 +9,7 @@ import { initConfig } from "./config.js";
 import { initStart } from "./start.js";
 import { initResults } from "./ui.js";
 import { plot } from "./plot.js";
+import { drawTerrain } from "./terrain.js";
 
 const MISSING_LEAFLET =
   "The map library did not load. Open this page from a web address, not a preview or file viewer.";
@@ -21,6 +22,7 @@ let plotting = false;
 function applyFinish() {
   const dark = Boolean(colourScheme.matches);
   document.documentElement.dataset.finish = dark ? "dark" : "light";
+  $(".terrain").innerHTML = drawTerrain(dark);
 }
 
 // Brings an error message into view even when the submit came from Enter in a
