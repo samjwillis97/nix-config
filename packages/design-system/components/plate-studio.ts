@@ -1,6 +1,17 @@
 import { drawPlate } from "../foundations/graphics.js";
+import type { Subject } from "../foundations/graphics.js";
 
-const subjects = { gears: "Gears", terrain: "Terrain", wave: "Wave" };
+declare global {
+  interface HTMLElementTagNameMap {
+    "sh-plate-studio": PlateStudio;
+  }
+}
+
+const subjects: Record<Subject, string> = {
+  gears: "Gears",
+  terrain: "Terrain",
+  wave: "Wave",
+};
 const tag = "sh-plate-studio";
 let instance = 0;
 
@@ -26,7 +37,7 @@ class PlateStudio extends HTMLElement {
         </div>
       </div>`;
       this.addEventListener("change", () => this.render());
-      this.querySelector("button").onclick = () => this.download();
+      this.querySelector("button")!.onclick = () => this.download();
     }
     this.#observer.observe(document.documentElement, {
       attributes: true,
@@ -39,15 +50,19 @@ class PlateStudio extends HTMLElement {
     this.#observer.disconnect();
   }
 
-  get subject() {
-    return this.querySelector("input[type=radio]:checked").value;
+  get subject(): Subject {
+    return this.querySelector<HTMLInputElement>("input[type=radio]:checked")!
+      .value as Subject;
   }
 
-  render() {
-    const svg = this.querySelector("svg");
-    const guides = this.querySelector("input[type=checkbox]").checked;
+  render(): void {
+    const svg = this.querySelector("svg")!;
+    const guides = this.querySelector<HTMLInputElement>(
+      "input[type=checkbox]",
+    )!.checked;
     const method = this.subject === "wave" ? "line" : "dots";
-    const dark = this.closest("[data-finish]")?.dataset.finish === "dark";
+    const dark =
+      this.closest<HTMLElement>("[data-finish]")?.dataset.finish === "dark";
     const title = `${subjects[this.subject]} ${guides ? "with" : "without"} construction lines`;
     svg.setAttribute("aria-label", title);
     svg.innerHTML =
@@ -55,14 +70,14 @@ class PlateStudio extends HTMLElement {
       drawPlate(this.subject, method, 0, guides, { dark });
   }
 
-  download() {
-    const svg = this.querySelector("svg").cloneNode(true);
+  download(): void {
+    const svg = this.querySelector("svg")!.cloneNode(true) as SVGSVGElement;
     const palette = getComputedStyle(this);
-    svg.setAttribute("width", svg.viewBox.baseVal.width);
-    svg.setAttribute("height", svg.viewBox.baseVal.height);
+    svg.setAttribute("width", svg.viewBox.baseVal.width.toString());
+    svg.setAttribute("height", svg.viewBox.baseVal.height.toString());
     const source = new XMLSerializer()
       .serializeToString(svg)
-      .replace(/var\((--(?:ink|paper|sun))\)/g, (_, key) =>
+      .replace(/var\((--(?:ink|paper|sun))\)/g, (_match: string, key: string) =>
         palette.getPropertyValue(key).trim(),
       );
     const link = document.createElement("a");

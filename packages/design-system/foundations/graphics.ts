@@ -3,7 +3,14 @@ import {
   machinedSurface,
   mountainSurface,
   ribbonSurface,
-} from "./halftone.js?v=3";
+} from "./halftone.js";
+import type { RibbonColumn, Wheel } from "./halftone.js";
+
+export type Method = "dots" | "solid" | "line";
+export type Light = "left" | "right" | "flat";
+export type DrawPlateOptions = { light?: Light; dark?: boolean };
+
+type Lighting = { side: -1 | 1; dark: boolean };
 
 // Vector plates share an 800 × 450 print area. Supply ink through CSS variables.
 const turn = Math.PI * 2;
@@ -12,15 +19,15 @@ const height = 450;
 const paper = "var(--paper)";
 const ink = "var(--ink)";
 const accent = "var(--sun)";
-const point = (x, y) => `${x.toFixed(2)},${y.toFixed(2)}`;
-const polar = (radius, angle) =>
+const point = (x: number, y: number) => `${x.toFixed(2)},${y.toFixed(2)}`;
+const polar = (radius: number, angle: number) =>
   point(radius * Math.cos(angle), radius * Math.sin(angle));
-const sequence = (count, draw) =>
+const sequence = (count: number, draw: (index: number) => string) =>
   Array.from({ length: count }, (_, index) => draw(index)).join("");
 
 // Vary the pin diameter rather than introducing intermediate pigment colours.
 const screens = [1.05, 1.65, 2.2, 2.75];
-function screenDefinitions() {
+function screenDefinitions(): string {
   return screens
     .map(
       (radius, index) => `
@@ -32,7 +39,7 @@ function screenDefinitions() {
     .join("");
 }
 
-function face(method, tone) {
+function face(method: Method, tone: number): string {
   if (method === "dots") {
     return `url(#sh-screen-${tone})`;
   }
@@ -43,15 +50,15 @@ function face(method, tone) {
 const moduleSize = 14;
 const driver = 24;
 const follower = 16;
-const pitch = (count) => (count * moduleSize) / 2;
+const pitch = (count: number) => (count * moduleSize) / 2;
 const separation = pitch(driver) + pitch(follower);
-function profile(count) {
+function profile(count: number): string {
   const pressure = turn / 18;
   const base = pitch(count) * Math.cos(pressure);
   const root = pitch(count) - 1.25 * moduleSize;
   const tip = pitch(count) + moduleSize;
-  const involute = (angle) => Math.tan(angle) - angle;
-  const flank = (radius) =>
+  const involute = (angle: number) => Math.tan(angle) - angle;
+  const flank = (radius: number) =>
     turn / (4 * count) +
     involute(pressure) -
     involute(Math.acos(Math.min(1, base / radius)));
@@ -60,7 +67,7 @@ function profile(count) {
     "M" +
     sequence(count, (index) => {
       const centre = (turn * index) / count;
-      const side = (radius, sign) =>
+      const side = (radius: number, sign: number) =>
         polar(radius, centre + sign * flank(radius));
       const left = radii.map((radius) => side(radius, -1));
       const right = [...radii].reverse().map((radius) => side(radius, 1));
@@ -73,7 +80,12 @@ const profiles = new Map(
   [driver, follower].map((count) => [count, profile(count)]),
 );
 
-function wheel(count, angle, method, guides) {
+function wheel(
+  count: number,
+  angle: number,
+  method: Method,
+  guides: boolean,
+): string {
   const radius = pitch(count);
   const holes = count / 4;
   const ring = radius * 0.34;
@@ -94,14 +106,19 @@ function wheel(count, angle, method, guides) {
   </g>`;
 }
 
-function gears(method, phase, guides, lighting) {
+function gears(
+  method: Method,
+  phase: number,
+  guides: boolean,
+  lighting: Lighting | null,
+): string {
   const centreX = 286;
   const centreY = height / 2;
   const drivenAngle = 180 / follower - (phase * driver) / follower;
   let print = "";
   let pair;
   if (lighting) {
-    const wheels = [
+    const wheels: [Wheel, Wheel] = [
       {
         x: centreX,
         y: centreY,
@@ -152,7 +169,12 @@ function gears(method, phase, guides, lighting) {
 }
 
 // Stack ridges back to front. Each closed silhouette masks the marks behind it.
-function terrain(method, phase, guides, lighting) {
+function terrain(
+  method: Method,
+  phase: number,
+  guides: boolean,
+  lighting: Lighting | null,
+): string {
   const angle = (turn * phase) / 360;
   const sunX = lighting
     ? width / 2 + lighting.side * 185
@@ -207,22 +229,29 @@ function terrain(method, phase, guides, lighting) {
   return `${sun}${ridges}${axes}`;
 }
 
+type WaveColumn = RibbonColumn & { start: number };
+
 // A phase-shifted family of sine curves folds into a printable ribbon.
-function wave(method, phase, guides, lighting) {
+function wave(
+  method: Method,
+  phase: number,
+  guides: boolean,
+  lighting: Lighting | null,
+): string {
   const angle = (phase * turn) / 360;
   const samples = lighting ? width + 1 : 161;
   const baseline = height / 2;
   const sweep = 2.4;
-  const columns = Array.from({ length: samples }, (_, i) => {
+  const columns: WaveColumn[] = Array.from({ length: samples }, (_, i) => {
     const t = i / (samples - 1);
     const x = 44 + t * (width - 88);
     const amplitude = 154 * Math.sin(Math.PI * t) + 24;
     const start = turn * 1.7 * t + angle;
-    const y = (fraction) =>
+    const y = (fraction: number) =>
       baseline + amplitude * Math.sin(start + fraction * sweep);
-    return { x, y, start };
+    return { x, y, start, top: 0, bottom: 0 };
   });
-  const curve = (fraction) =>
+  const curve = (fraction: number) =>
     columns.map(({ x, y }) => point(x, y(fraction))).join(" ");
   const traces = 29;
   let band;
@@ -234,8 +263,8 @@ function wave(method, phase, guides, lighting) {
     );
   } else {
     // Include the turning point inside each column where the ribbon folds back.
-    const top = [];
-    const bottom = [];
+    const top: string[] = [];
+    const bottom: string[] = [];
     for (const column of columns) {
       const { x, y, start } = column;
       const extrema = [y(0), y(1)];
@@ -267,14 +296,15 @@ function wave(method, phase, guides, lighting) {
 }
 
 const renderers = { gears, terrain, wave };
+export type Subject = keyof typeof renderers;
 export function drawPlate(
-  subject,
-  method,
-  phase,
-  guides,
-  { light = "right", dark = false } = {},
-) {
-  const lighting =
+  subject: Subject,
+  method: Method,
+  phase: number,
+  guides: boolean,
+  { light = "right", dark = false }: DrawPlateOptions = {},
+): string {
+  const lighting: Lighting | null =
     method === "dots" && light !== "flat"
       ? { side: light === "left" ? -1 : 1, dark }
       : null;

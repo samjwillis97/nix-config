@@ -1,23 +1,50 @@
 // Each pin samples a lit surface. Group equal diameters into one SVG path
 // so a print with thousands of marks still has a small DOM.
+export type Sampler = (x: number, y: number) => number | null;
+
+export interface Wheel {
+  x: number;
+  y: number;
+  radius: number;
+  teeth: number;
+  angle: number;
+}
+
+export interface RibbonColumn {
+  x: number;
+  y: (fraction: number) => number;
+  top: number;
+  bottom: number;
+}
+
+export interface MountainSurface {
+  sample: Sampler;
+  mask: string;
+}
+
 const tau = Math.PI * 2;
 const pitch = 3.5;
 const rowHeight = (pitch * Math.sqrt(3)) / 2;
 const pinDrift = pitch * 0.22;
 const levels = 22;
-const clamp = (value) => Math.max(0, Math.min(1, value));
-const mix = (a, b, t) => a + (b - a) * t;
-const radians = (degrees) => (degrees * tau) / 360;
-const smooth = (t) => t * t * (3 - 2 * t);
+const clamp = (value: number): number => Math.max(0, Math.min(1, value));
+const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
+const radians = (degrees: number): number => (degrees * tau) / 360;
+const smooth = (t: number): number => t * t * (3 - 2 * t);
 
 // A fixed grain keeps the same print repeatable between renders and exports.
-function grain(x, y) {
+function grain(x: number, y: number): number {
   let seed = Math.imul(x, 374761393) + Math.imul(y, 668265263);
   seed = Math.imul(seed ^ (seed >>> 13), 1274126177);
   return ((seed ^ (seed >>> 16)) >>> 0) / 4294967296;
 }
 
-export function screen(width, height, sample, dark) {
+export function screen(
+  width: number,
+  height: number,
+  sample: Sampler,
+  dark: boolean,
+): string {
   const paths = Array(levels + 1).fill("");
   for (let row = 0; row * rowHeight < height; row++) {
     const y = row * rowHeight;
@@ -57,17 +84,20 @@ export function screen(width, height, sample, dark) {
 }
 
 // Trace a tooth in polar coordinates, then subtract each bore from the face.
-function wheelField({ x, y, radius, teeth, angle }, moduleSize) {
+function wheelField(
+  { x, y, radius, teeth, angle }: Wheel,
+  moduleSize: number,
+): (px: number, py: number) => number {
   const holes = teeth / 4;
   const step = tau / teeth;
   const orientation = radians(angle);
-  const ports = Array.from({ length: holes }, (_, i) => {
+  const ports: [number, number][] = Array.from({ length: holes }, (_, i) => {
     const a = (i * tau) / holes + orientation;
     return [radius * 0.59 * Math.cos(a), radius * 0.59 * Math.sin(a)];
   });
   const bound = radius + moduleSize + 2;
   const hub = radius * 0.34;
-  return (px, py) => {
+  return (px: number, py: number): number => {
     const dx = px - x;
     const dy = py - y;
     if (Math.abs(dx) > bound || Math.abs(dy) > bound) {
@@ -99,11 +129,17 @@ function wheelField({ x, y, radius, teeth, angle }, moduleSize) {
   };
 }
 
-export function machinedSurface(wheels, moduleSize, side, dark) {
+export function machinedSurface(
+  wheels: readonly [Wheel, Wheel],
+  moduleSize: number,
+  side: number,
+  dark: boolean,
+): Sampler {
   const [large, small] = wheels.map((wheel) => wheelField(wheel, moduleSize));
-  const depth = (x, y) => Math.max(large(x, y), small(x, y));
+  const depth = (x: number, y: number): number =>
+    Math.max(large(x, y), small(x, y));
   const relief = 10;
-  return (x, y) => {
+  return (x: number, y: number): number | null => {
     const z = depth(x, y);
     // Project the lower edge towards the viewer, revealing the thickness
     // of the teeth and the inner walls of the holes.
@@ -149,7 +185,7 @@ export function machinedSurface(wheels, moduleSize, side, dark) {
   };
 }
 
-function noise(x, z) {
+function noise(x: number, z: number): number {
   const i = Math.floor(x);
   const j = Math.floor(z);
   const fx = smooth(x - i);
@@ -163,7 +199,16 @@ function noise(x, z) {
 
 // Project a height field back to front. A nearer slope overwrites the distant
 // slope at each visible pin; a running horizon tracks shadows across each row.
-export function mountainSurface(width, height, angle, side, dark) {
+export function mountainSurface(
+  width: number,
+  height: number,
+  angle: number,
+  side: -1 | 1,
+  dark: boolean,
+): MountainSurface {
+  if (side !== -1 && side !== 1) {
+    throw new RangeError("Mountain side must be -1 or 1");
+  }
   const columns = Math.ceil(width / (pitch / 2));
   const rows = Math.ceil(height / rowHeight);
   const tones = new Float32Array(columns * rows).fill(-1);
@@ -182,7 +227,7 @@ export function mountainSurface(width, height, angle, side, dark) {
     for (let i = start; i >= 0 && i < columns; i -= side) {
       const u = (i / columns) * 5 + shift;
       const warp = noise(u * 1.8, v * 1.8) * 0.27;
-      const ridge = (scale, offset) =>
+      const ridge = (scale: number, offset: number): number =>
         1 - Math.abs(2 * noise((u + warp) * scale + offset, v * scale) - 1);
       // Broader ridges separate the near, middle and distant planes. Keep
       // small gullies subordinate to the larger silhouette.
@@ -223,7 +268,7 @@ export function mountainSurface(width, height, angle, side, dark) {
       last = elevation;
     }
   }
-  const sample = (x, y) => {
+  const sample: Sampler = (x: number, y: number): number | null => {
     const tone =
       tones[Math.round(y / rowHeight) * columns + Math.round((x * 2) / pitch)];
     return tone < 0 ? null : tone;
@@ -241,10 +286,13 @@ export function mountainSurface(width, height, angle, side, dark) {
 }
 
 // Use the normal across the curved band to form a narrow reflected highlight.
-export function ribbonSurface(columns, side) {
+export function ribbonSurface(
+  columns: readonly RibbonColumn[],
+  side: number,
+): Sampler {
   const start = columns[0].x;
   const step = columns[1].x - start;
-  return (x, y) => {
+  return (x: number, y: number): number | null => {
     const index = Math.round((x - start) / step);
     const column = columns[index];
     if (!column || y < column.top || y > column.bottom) {

@@ -63,10 +63,16 @@ palette. `base.css` loads the primitives, roles and control recipes together.
 4. Keep blue or cyan for actions, coral for the focal detail or lamp.
    Give state a text or shape cue too. No decorative telemetry. Count
    completed work, retain valid input and put recovery at the fault.
-5. If a drawing earns space, use `drawPlate` in `foundations/graphics.js`
-   with an 800 × 450 viewBox. Set `--paper`, `--ink`, `--sun` from the
-   matching `--sh-*` variables. Use `dots` for gears and terrain and `line`
-   for the wave. Keep construction lines. Use the subject's actual motion:
+5. If a drawing earns space, import `drawPlate` from
+   `foundations/graphics.js` and `screen` from `foundations/halftone.js`.
+   The kit ships compiled ESM with `.d.ts`; import the vendored `.js`
+   files relatively. Use an 800 × 450 viewBox and set `--paper`, `--ink`,
+   `--sun` from `--sh-paper`, `--sh-ink`, `--sh-sun`. Use `drawPlate` for
+   gears, terrain and wave with its own optional guides; use `dots` for
+   gears and terrain and `line` for the wave. For another subject, give
+   `screen` a sampler returning 0–1 coverage or `null` per pin and draw
+   your own construction guides, lighter than the subject. Use the
+   subject's actual motion:
    a detent, moving sun or pulse, never a generic reveal. Offer a static
    state for reduced motion.
 
