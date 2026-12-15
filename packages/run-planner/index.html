@@ -1,76 +1,136 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-finish="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Run Route Planner</title>
+    <title>Run planner</title>
+    <script>
+      // Pick the Plotter finish from the system preference before first paint.
+      document.documentElement.dataset.finish = window.matchMedia("(prefers-color-scheme: dark)")
+        .matches
+        ? "dark"
+        : "light";
+    </script>
     <link
       rel="stylesheet"
       href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"
       integrity="sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb"
       crossorigin="anonymous"
     />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="stylesheet" href="./vendor/design-system/foundations/base.css" />
     <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./src/map.css" />
+    <link rel="stylesheet" href="./src/results.css" />
   </head>
   <body>
-    <aside>
-      <h1>Run <span>Plotter</span></h1>
-      <p class="sub">
-        Pick a start, a distance and the kind of run. It downloads the streets and paths around you,
-        tries dozens of routes, and keeps the best three.
-      </p>
+    <main class="rail">
+      <header class="masthead">
+        <h1 class="sh-title">Run planner</h1>
+        <svg id="landscape" viewBox="0 0 800 450" aria-hidden="true" focusable="false"></svg>
+      </header>
 
-      <label class="l" for="start">Start</label>
-      <div class="row">
-        <input
-          id="start"
-          type="text"
-          autocomplete="street-address"
-          placeholder="Street address, suburb"
-        />
-        <button class="btn" id="loc" title="Use my location">📍</button>
-      </div>
-      <div class="hint">Or tap the map to drop the start.</div>
+      <form id="planner" novalidate>
+        <div class="start-field">
+          <label class="sh-field" for="start">Start</label>
+          <div class="start-row">
+            <input
+              class="sh-text"
+              id="start"
+              type="text"
+              autocomplete="street-address"
+              placeholder="Street address, suburb"
+            />
+            <button
+              class="sh-button locate"
+              id="loc"
+              type="button"
+              title="Use my location"
+              aria-label="Use my location"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <use href="./vendor/design-system/foundations/industrial.svg#centre-24"></use>
+              </svg>
+            </button>
+          </div>
+          <p class="sh-caption hint">Or tap the map to drop the start.</p>
+        </div>
 
-      <label class="l" for="km">Distance (km)</label>
-      <input id="km" type="number" min="0.5" max="50" step="0.5" inputmode="decimal" />
+        <div class="route-fields">
+          <div class="field">
+            <label class="sh-field" for="km">Distance (km)</label>
+            <input
+              class="sh-text"
+              id="km"
+              type="number"
+              min="0.5"
+              max="50"
+              step="0.5"
+              inputmode="decimal"
+            />
+          </div>
 
-      <label class="l">Terrain</label>
-      <div class="seg" id="terrain">
-        <button data-v="flat">Flat</button><button data-v="any">Any</button
-        ><button data-v="hilly">Hilly</button>
-      </div>
+          <fieldset class="sh-segments" id="terrain">
+            <legend class="sh-field">Terrain</legend>
+            <label>
+              <input type="radio" name="terrain" value="flat" checked />
+              <span>Flat</span>
+            </label>
+            <label>
+              <input type="radio" name="terrain" value="any" />
+              <span>Any</span>
+            </label>
+            <label>
+              <input type="radio" name="terrain" value="hilly" />
+              <span>Hilly</span>
+            </label>
+          </fieldset>
 
-      <label class="l">Shape</label>
-      <div class="seg" id="shape">
-        <button data-v="loop">Loop</button><button data-v="out">Out &amp; back</button>
-      </div>
+          <fieldset class="sh-segments" id="shape">
+            <legend class="sh-field">Shape</legend>
+            <label>
+              <input type="radio" name="shape" value="loop" checked />
+              <span>Loop</span>
+            </label>
+            <label>
+              <input type="radio" name="shape" value="out" />
+              <span>Out &amp; back</span>
+            </label>
+          </fieldset>
 
-      <label class="l">Road crossings</label>
-      <div class="seg" id="cross">
-        <button data-v="avoid">Avoid</button><button data-v="ok">Don't mind</button>
-      </div>
+          <fieldset class="sh-segments" id="cross">
+            <legend class="sh-field">Road crossings</legend>
+            <label>
+              <input type="radio" name="cross" value="avoid" checked />
+              <span>Avoid</span>
+            </label>
+            <label>
+              <input type="radio" name="cross" value="ok" />
+              <span>Don't mind</span>
+            </label>
+          </fieldset>
+        </div>
 
-      <button class="go" id="go">PLOT MY RUN</button>
+        <button id="go" class="sh-button sh-primary" type="submit">Plot my run</button>
+      </form>
+
       <div id="status" role="status"></div>
       <div id="results"></div>
 
-      <p class="foot">
-        Street data: <a href="https://overpass-api.de">Overpass API</a>, backup routing:
-        <a href="https://routing.openstreetmap.de">FOSSGIS OSRM / Valhalla</a> · Geocoding:
-        <a href="https://photon.komoot.io">Photon</a> /
-        <a href="https://nominatim.openstreetmap.org">Nominatim</a> · Elevation:
-        <a href="https://open-meteo.com">Open-Meteo</a> · Map ©
-        <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, basemap ©
-        Esri. Elevation is from a ~90 m terrain model, so gains are approximate.
-      </p>
-    </aside>
-    <div id="map"></div>
+      <details class="sources">
+        <summary class="sh-label">Sources &amp; attribution</summary>
+        <p class="sh-caption">
+          Street data: <a href="https://overpass-api.de">Overpass API</a>, backup routing:
+          <a href="https://routing.openstreetmap.de">FOSSGIS OSRM / Valhalla</a> · Geocoding:
+          <a href="https://photon.komoot.io">Photon</a> /
+          <a href="https://nominatim.openstreetmap.org">Nominatim</a> · Elevation:
+          <a href="https://open-meteo.com">Open-Meteo</a> · Map ©
+          <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, basemap
+          © Esri. Elevation is from a ~90 m terrain model, so gains are approximate.
+        </p>
+      </details>
+    </main>
+
+    <div id="map" role="region" aria-label="Route map"></div>
 
     <script
       src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"
