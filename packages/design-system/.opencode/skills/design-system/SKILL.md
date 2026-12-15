@@ -23,8 +23,7 @@ reference component in `components/plate-studio.js` uses native web APIs.
 ## Build from the kit
 
 Use the **Foundation contract** in `DESIGN.md` as the decision table.
-Look up the role in `foundations/catalog.js`, then check the implementation
-in `foundations/roles.css`. Don't resample a screenshot or invent a local
+Look up the role in `foundations/roles.css`. Don't resample a screenshot or invent a local
 palette. `base.css` loads the primitives, roles and control recipes together.
 
 - Choose `.sh-title` for app titles, `.sh-heading` for top-level sections,
@@ -49,7 +48,7 @@ palette. `base.css` loads the primitives, roles and control recipes together.
   `geometry.css` for the focus ring and `--sh-focus-offset` for clearance.
 - Check new work in both finishes at regular and compact density. When
   adapting a theme, set `.sh-theme` on the scope of primitive overrides.
-  When adding a reusable role, update the register, usage rules and tests.
+  When adding a reusable role, update the usage rules and tests.
 
 1. Load `foundations/base.css` or map its CSS variables into the existing
    token layer. Keep the fonts directory relative to `typography.css`.
@@ -59,8 +58,7 @@ palette. `base.css` loads the primitives, roles and control recipes together.
    keys, 3 px radii and the optical sizes in `foundations/industrial.svg`.
 3. Start with native links, buttons, fieldsets, inputs and dialogs.
    Use `.sh-button`, `.sh-primary`, `.sh-segments`, `.sh-switch`,
-   `.sh-text`, `.sh-range` and `.sh-inset`. Study `starter.html` for a
-   working import path. `foundations/instruments.css` contains optional
+   `.sh-text`, `.sh-range` and `.sh-inset`. `foundations/instruments.css` contains optional
    status, chart, error, popover and dialog styles.
 4. Keep blue or cyan for actions, coral for the focal detail or lamp.
    Give state a text or shape cue too. No decorative telemetry. Count

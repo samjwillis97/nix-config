@@ -11,45 +11,19 @@ stdenvNoCC.mkDerivation {
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
-      (lib.fileset.fileFilter (
-        file:
-        builtins.any file.hasExt [
-          "html"
-          "css"
-          "js"
-        ]
-      ) ./.)
+      ./components
       ./foundations
       ./.opencode/skills/design-system/SKILL.md
       ./DESIGN.md
-      ./KIT.md
-      ./build-kit.py
-      ./tests/package.py
     ];
   };
 
-  outputs = [
-    "out"
-    "manual"
-  ];
-  nativeBuildInputs = [ python3 ];
-
-  buildPhase = ''
-    runHook preBuild
-    python3 build-kit.py
-    runHook postBuild
-  '';
+  dontBuild = true;
 
   installPhase = ''
     runHook preInstall
 
-    # The downloadable kit is the single manifest for the dependency.
-    python3 -m zipfile -e design-system-kit.zip "$out"
-
-    # Keep the manual's relative URLs intact, including the hidden skill link.
-    mkdir -p "$manual"
-    cp -R *.html *.css *.js components experiments foundations .opencode \
-      DESIGN.md design-system-kit.zip "$manual/"
+    cp -R "$src" "$out"
 
     runHook postInstall
   '';
@@ -57,12 +31,12 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    python3 tests/package.py "$out" "$manual"
+    ${python3.interpreter} ${./tests/package.py} "$out"
     runHook postInstallCheck
   '';
 
   meta = {
-    description = "Plotter design tokens, web components and interactive design manual";
+    description = "Plotter design tokens, fonts, graphics and web components";
     platforms = lib.platforms.unix;
   };
 }

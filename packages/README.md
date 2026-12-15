@@ -76,8 +76,6 @@ use [the HttpCraft documentation](httpcraft/docs/README.md) rather than
 duplicating that material here.
 
 For a static asset dependency, see [Design System](design-system/README.md).
-Its default output can be consumed from a build; the interactive manual is a
-separate output.
 
 ## Package arguments and package sets
 

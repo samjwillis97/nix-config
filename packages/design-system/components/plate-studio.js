@@ -44,10 +44,6 @@ class PlateStudio extends HTMLElement {
   }
 
   render() {
-    // The manual explicitly defers drawing while another chapter is visible.
-    if (this.hasAttribute("defer-drawing")) {
-      return;
-    }
     const svg = this.querySelector("svg");
     const guides = this.querySelector("input[type=checkbox]").checked;
     const method = this.subject === "wave" ? "line" : "dots";

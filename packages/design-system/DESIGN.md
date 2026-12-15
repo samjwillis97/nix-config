@@ -5,9 +5,6 @@ Aim for precise controls, readable prose and playful engineering graphics.
 
 ## Established
 
-- Use `index.html?study=plotter` as the visual reference. The homepage has
-  a short introduction, a small project index
-  and expandable selected work. Keep the figure at the top, in normal flow.
 - Use Plotter's two drafting finishes. Reserve coral for the illustration
   and instrument indicator. Convey state with text, position or shape as
   well as colour.
@@ -32,28 +29,9 @@ with size, weight and spacing rather than italics.
 | Interface       | IBM Plex Sans | Actions and task names                          |
 | Labels and data | Inconsolata   | Both roles, including metadata and measurements |
 
-## Colours
+## Foundation contract for application work
 
-Use `foundations/colours.css`. Set `data-finish="dark"` on the root for
-dark mode. Signal ink carries readable actions; coral is a drawing pigment.
-
-| Role                   | Light     | Dark      |
-| ---------------------- | --------- | --------- |
-| Page                   | `#eff5fa` | `#102c47` |
-| Primary ink            | `#112f4e` | `#f0f8ff` |
-| Secondary ink          | `#405d78` | `#b2ccde` |
-| Signal                 | `#134bbb` | `#74e7f5` |
-| Coral sun and gear hub | `#ce2449` | `#ff6c89` |
-
-## Evaluation
-
-### Foundation contract for application work
-
-Load `foundations/base.css` before optional layout, navigation and instrument
-styles. Use `#foundations` in the manual for live values, contrast pairs,
-examples and copyable CSS. The same role index ships as
-`foundations/catalog.js`. New application defaults below extend the approved
-Plotter decisions; the comparison studies are not alternative production themes.
+Load `foundations/base.css` before optional layout, navigation and instrument styles.
 
 1. **Primitives** (`colours.css`, `typography.css`, `geometry.css`, `motion.css`)
    define raw inks, faces, the 4 px scale and timing. Change these when
@@ -169,30 +147,7 @@ sizes in `.sh-data`. A selected row uses the selected pair plus a check
 or other persistent marker. A failed operation uses the error role and
 names the file. Keep destructive confirmation in a regular-density dialog.
 
-### Comparing studies
-
-Evaluate one change at a time in the manual:
-
-- Homepage: check the greeting, project names and long résumé entries at
-  narrow widths. A project link should still read as one row.
-- Article: read a whole paragraph and check line length, captions,
-  and the transition between illustrations and prose.
-- Tracker: check title truncation, state labels, dates, selection and focus.
-  Keep the table compact. Use a readable face in the notes editor.
-- Check both finishes and compare with the original before settling a change.
-  Record the chosen values here and in the foundation file together.
-
-Baseline, Toolroom and Field notes remain available for comparison. Reset
-returns to Plotter with Coral. Explicit options in a bookmarked study override
-the defaults.
-
 ## Geometry and iconography
-
-Compare the 4, 8 and 12px gaps in `index.html#geometry`. The test rig uses
-44px keys, 3px radii and a 4px spacing unit from `foundations/geometry.css`.
-The first six icons in `foundations/icons.svg` use a 24-unit square, 2-unit
-strokes, square-cut ends and the surrounding ink colour. Check legibility
-at 16px before using a symbol in a dense control.
 
 Use `foundations/industrial.svg` as the approved icon family. Industrial
 uses clipped corners, registration marks and folded plate profiles. The
@@ -217,8 +172,6 @@ Reserve downward travel for a press.
 Use **Inset** for a preview or readout that should feel recessed into the
 instrument. A shadow under the top lip and a light lower edge define the
 recess. Keep displays **Flush** when they should sit on the page plane.
-The gear-label maker pairs raised keys with an inset work surface and
-rotation readout.
 
 ## Graphics and illustration
 
@@ -245,8 +198,6 @@ Use **Instrument panel** for applications. Depth separates the controls
 from the work: raised keys on the housing, a recessed surface for the
 register. Keep the controls beside the workspace on wide screens and above
 it on narrow screens. Give the whole register one recess, not one per row.
-
-Technical manual remains a comparison study.
 
 ## Project navigation
 
