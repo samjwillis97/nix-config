@@ -9,35 +9,18 @@ import { initConfig } from "./config.js";
 import { initStart } from "./start.js";
 import { initResults } from "./ui.js";
 import { plot } from "./plot.js";
-import { drawPlate } from "../vendor/design-system/foundations/graphics.js";
 
 const MISSING_LEAFLET =
   "The map library did not load. Open this page from a web address, not a preview or file viewer.";
 const DARK_SCHEME = "(prefers-color-scheme: dark)";
-const LANDSCAPE_SUBJECT = "terrain";
-const LANDSCAPE_METHOD = "dots";
-const LANDSCAPE_PHASE = 0;
-const LANDSCAPE_GUIDES = true;
 
 const colourScheme = window.matchMedia(DARK_SCHEME);
 let plotting = false;
 
-// Matches the root finish to the system colour scheme and redraws the
-// landscape with coverage reversed on dark stock.
+// Matches the root finish to the system colour scheme.
 function applyFinish() {
   const dark = Boolean(colourScheme.matches);
   document.documentElement.dataset.finish = dark ? "dark" : "light";
-  const landscape = $("#landscape");
-
-  if (landscape) {
-    landscape.innerHTML = drawPlate(
-      LANDSCAPE_SUBJECT,
-      LANDSCAPE_METHOD,
-      LANDSCAPE_PHASE,
-      LANDSCAPE_GUIDES,
-      { dark },
-    );
-  }
 }
 
 // Brings an error message into view even when the submit came from Enter in a

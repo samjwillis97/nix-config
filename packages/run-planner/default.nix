@@ -53,12 +53,11 @@ stdenvNoCC.mkDerivation {
     cp -R index.html style.css src $out/
 
     # Vendor only the runtime design-system foundation files the page loads:
-    # the stylesheet graph, Plotter fonts, icon sheet and drawing modules.
-    # Declarations, components and kit documentation stay out.
+    # the stylesheet graph, Plotter fonts and icon sheet. Drawing modules,
+    # declarations, components and kit documentation stay out.
     foundations=$out/vendor/design-system/foundations
     mkdir -p "$foundations"
     cp ${design-system}/foundations/{base,typography,colours,geometry,motion,roles,controls}.css \
-      ${design-system}/foundations/{graphics,halftone}.js \
       ${design-system}/foundations/industrial.svg \
       "$foundations/"
     cp -R ${design-system}/foundations/fonts "$foundations/"
@@ -82,8 +81,8 @@ stdenvNoCC.mkDerivation {
     done
 
     foundations=$out/vendor/design-system/foundations
-    if find "$foundations" -name '*.d.ts' | grep -q .; then
-      echo "unexpected TypeScript declarations in vendored design system" >&2
+    if find "$foundations" \( -name '*.js' -o -name '*.d.ts' \) | grep -q .; then
+      echo "unexpected JavaScript or TypeScript declarations in vendored design system" >&2
       exit 1
     fi
 
