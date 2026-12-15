@@ -132,17 +132,20 @@ func serve(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		}
 	}()
 
-	subscriberNames := make([]string, 0, len(cfg.Webhooks.Subscribers))
+	subscriptions := make([]state.WebhookSubscriber, 0, len(cfg.Webhooks.Subscribers))
 	webhookSubscribers := make([]webhook.Subscriber, 0, len(cfg.Webhooks.Subscribers))
 	for _, subscriber := range cfg.Webhooks.Subscribers {
-		subscriberNames = append(subscriberNames, subscriber.Name)
+		subscriptions = append(subscriptions, state.WebhookSubscriber{
+			Name:   subscriber.Name,
+			Events: subscriber.Events,
+		})
 		webhookSubscribers = append(webhookSubscribers, webhook.Subscriber{
 			Name:   subscriber.Name,
 			URL:    subscriber.URL,
 			Secret: subscriber.Secret,
 		})
 	}
-	store.SetWebhookSubscribers(subscriberNames)
+	store.SetWebhookSubscribers(subscriptions)
 
 	var dispatcher *webhook.Dispatcher
 	if len(webhookSubscribers) > 0 {

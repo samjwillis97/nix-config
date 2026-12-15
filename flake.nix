@@ -310,6 +310,7 @@
           packages = {
             f = pkgs.callPackage ./packages/f { };
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
+            supernote-receiver = pkgs.callPackage ./packages/supernote-receiver { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
             run-planner = pkgs.callPackage ./packages/run-planner { };
@@ -388,6 +389,7 @@
 
           checks = {
             supernote-bridge = config.packages.supernote-bridge;
+            supernote-receiver = config.packages.supernote-receiver.tests.unit;
             httpcraft = config.packages.httpcraft.tests.smoke;
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
@@ -412,6 +414,9 @@
             supernote-bridge-e2e = import ./nixos-modules/supernote-bridge/tests-e2e.nix {
               inherit pkgs;
               opcImage = config.packages.supernote-opc-image;
+            };
+            supernote-receiver-module = import ./nixos-modules/supernote-receiver/tests.nix {
+              inherit pkgs;
             };
             opencode-server = import ./nixos-modules/opencode/tests.nix { inherit pkgs; };
           };

@@ -23,7 +23,7 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func createOutboxEvent(t *testing.T, subscribers []string) (*state.Store, state.WebhookDelivery) {
+func createOutboxEvent(t *testing.T, subscribers []state.WebhookSubscriber) (*state.Store, state.WebhookDelivery) {
 	t.Helper()
 	store, err := state.Open(t.TempDir())
 	if err != nil {
@@ -57,7 +57,7 @@ func TestFailedStateChangeDoesNotEnqueueEvent(t *testing.T) {
 		t.Fatalf("open state store: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	store.SetWebhookSubscribers([]string{"test"})
+	store.SetWebhookSubscribers([]state.WebhookSubscriber{{Name: "test"}})
 	ctx := context.Background()
 
 	old, err := store.CreateReview(ctx, state.Review{
@@ -173,7 +173,7 @@ func TestRetryAfter(t *testing.T) {
 // once, then succeeds. It checks the signed string, timestamp and idempotency
 // key on both attempts and requires the retry to carry the same raw body.
 func TestDispatcherRetriesWithSignature(t *testing.T) {
-	store, delivery := createOutboxEvent(t, []string{"test"})
+	store, delivery := createOutboxEvent(t, []state.WebhookSubscriber{{Name: "test"}})
 	secret := []byte("signing-secret")
 	now := time.Now()
 

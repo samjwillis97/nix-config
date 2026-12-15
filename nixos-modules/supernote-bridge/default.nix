@@ -48,6 +48,28 @@ let
 
   llmEnabled = cfg.llm.baseUrl != null;
   caldavEnabled = cfg.caldav.user != null;
+
+  # Event types the outbox can emit, mirroring
+  # packages/supernote-bridge/internal/state/webhooks.go.
+  webhookEventTypes = [
+    "request.created"
+    "request.claimed"
+    "request.completed"
+    "request.failed"
+    "review.created"
+    "review.decided"
+  ];
+  requestCreatedEvent = "request.created";
+
+  # Two agents must never start a session for the same request, so at most one
+  # subscriber may receive request.created.
+  requestCreatedSubscribers = lib.filter (
+    name:
+    let
+      events = cfg.webhooks.subscribers.${name}.events;
+    in
+    events == null || builtins.elem requestCreatedEvent events
+  ) (lib.attrNames cfg.webhooks.subscribers);
 in
 {
   options.my.supernoteBridge = {
@@ -249,11 +271,12 @@ in
       default = true;
       description = ''
         Create a wiki request every Sunday at 19:00 in my.supernoteBridge.timezone
-        and deliver it to the configured webhook subscribers, which start an
-        agent that fixes the OPC wiki in place. The timer is only installed when
-        at least one subscriber exists. A fresh open or claimed request skips
-        the run; a request older than six days is marked failed and replaced, so
-        a dead agent thread cannot block later weeks.
+        and deliver it to the webhook subscribers whose event filter accepts
+        request.created, which start an agent that fixes the OPC wiki in place.
+        The timer is only installed when at least one subscriber exists. A fresh
+        open or claimed request skips the run; a request older than six days is
+        marked failed and replaced, so a dead agent thread cannot block later
+        weeks.
       '';
     };
 
@@ -281,6 +304,20 @@ in
                   type = lib.types.str;
                   default = "supernote-bridge/webhook-${name}-secret";
                   description = "SOPS secret name containing the HMAC signing secret.";
+                };
+
+                events = lib.mkOption {
+                  type = lib.types.nullOr (lib.types.nonEmptyListOf (lib.types.enum webhookEventTypes));
+                  default = null;
+                  description = ''
+                    Event types this subscriber receives: any of
+                    ${lib.concatStringsSep ", " webhookEventTypes}. Null receives
+                    every event type. Filtering happens when the bridge writes
+                    the outbox, so a filtered-out event queues no delivery.
+                    Every subscriber can keep review.decided; only one
+                    subscriber may receive request.created, so two agents never
+                    start sessions for the same request.
+                  '';
                 };
               };
             }
@@ -376,13 +413,16 @@ in
           SUPERNOTE_BRIDGE_WEBHOOK_SUBSCRIBERS = lib.concatStringsSep "," webhookSubscriberNames;
         }
         // lib.concatMapAttrs (
-          name: _:
+          name: subscriber:
           let
             envName = webhookEnvName name;
           in
           {
             "SUPERNOTE_BRIDGE_WEBHOOK_${envName}_URL_FILE" = "%d/webhook-${envName}-url";
             "SUPERNOTE_BRIDGE_WEBHOOK_${envName}_SECRET_FILE" = "%d/webhook-${envName}-secret";
+          }
+          // lib.optionalAttrs (subscriber.events != null) {
+            "SUPERNOTE_BRIDGE_WEBHOOK_${envName}_EVENTS" = lib.concatStringsSep "," subscriber.events;
           }
         ) cfg.webhooks.subscribers;
       webhookCredentials = lib.concatLists (
@@ -547,6 +587,15 @@ in
           message =
             "Each my.supernoteBridge.webhooks.subscribers entry needs declared sops.secrets for its"
             + " urlSecret and secretSecret. Add both values to secrets/supernote-bridge/secrets.yaml.";
+        }
+        {
+          assertion = builtins.length requestCreatedSubscribers <= 1;
+          message =
+            "At most one my.supernoteBridge.webhooks.subscribers entry may receive"
+            + " \"${requestCreatedEvent}\", or two agents start sessions for the same request."
+            + " These subscribers currently receive it: ${lib.concatStringsSep ", " requestCreatedSubscribers}."
+            + " Move \"${requestCreatedEvent}\" to one subscriber's events list (null receives every"
+            + " event); every subscriber may keep review.decided.";
         }
         {
           assertion = builtins.hasAttr cfg.secrets.opcApiKey config.sops.secrets;

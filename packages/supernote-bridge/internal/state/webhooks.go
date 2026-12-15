@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,6 +20,23 @@ const (
 	WebhookReviewDecided    = "review.decided"
 )
 
+// WebhookSubscriber is one configured outbox destination and the event types it
+// receives. An empty Events list receives every event type, which is the
+// unfiltered default.
+type WebhookSubscriber struct {
+	Name   string
+	Events []string
+}
+
+// accepts reports whether the subscriber's event filter includes eventType.
+// An empty filter accepts every event type.
+func (s WebhookSubscriber) accepts(eventType string) bool {
+	if len(s.Events) == 0 {
+		return true
+	}
+	return slices.Contains(s.Events, eventType)
+}
+
 // WebhookDelivery is one pending outbound event for one subscriber.
 type WebhookDelivery struct {
 	EventID        string
@@ -31,7 +49,8 @@ type WebhookDelivery struct {
 	Attempts       int
 }
 
-func validWebhookEventType(eventType string) bool {
+// ValidWebhookEventType reports whether the outbox can emit eventType.
+func ValidWebhookEventType(eventType string) bool {
 	switch eventType {
 	case WebhookRequestCreated, WebhookRequestClaimed, WebhookRequestCompleted,
 		WebhookRequestFailed, WebhookReviewCreated, WebhookReviewDecided:
@@ -42,13 +61,15 @@ func validWebhookEventType(eventType string) bool {
 }
 
 // enqueueWebhook writes one event and one pending delivery per configured
-// subscriber. Callers invoke this inside the same transaction as the state
-// change so an event cannot exist without its change, or the reverse.
+// subscriber whose event filter accepts the event type. The event row is
+// recorded even when every subscriber filters it out. Callers invoke this
+// inside the same transaction as the state change so an event cannot exist
+// without its change, or the reverse.
 func (d *data) enqueueWebhook(ctx context.Context, eventType, itemKind, itemID, itemStatus string) error {
 	if len(d.subscribers) == 0 {
 		return nil
 	}
-	if !validWebhookEventType(eventType) {
+	if !ValidWebhookEventType(eventType) {
 		return fmt.Errorf("invalid webhook event type %q", eventType)
 	}
 	if itemKind != "review" && itemKind != "request" {
@@ -66,7 +87,11 @@ func (d *data) enqueueWebhook(ctx context.Context, eventType, itemKind, itemID, 
 		return fmt.Errorf("insert webhook event %q: %w", eventID, err)
 	}
 	for _, subscriber := range d.subscribers {
-		if strings.TrimSpace(subscriber) == "" {
+		name := strings.TrimSpace(subscriber.Name)
+		if name == "" {
+			continue
+		}
+		if !subscriber.accepts(eventType) {
 			continue
 		}
 		if _, err := d.q.ExecContext(ctx,
@@ -74,8 +99,8 @@ func (d *data) enqueueWebhook(ctx context.Context, eventType, itemKind, itemID, 
 				event_id, subscriber, status, attempts, next_attempt_at,
 				delivered_at, last_error
 			) VALUES (?, ?, 'pending', 0, ?, '', '')`,
-			eventID, subscriber, formatTime(now)); err != nil {
-			return fmt.Errorf("insert webhook delivery for %q: %w", subscriber, err)
+			eventID, name, formatTime(now)); err != nil {
+			return fmt.Errorf("insert webhook delivery for %q: %w", name, err)
 		}
 	}
 	return nil

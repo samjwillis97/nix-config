@@ -49,13 +49,15 @@ type queryer interface {
 type data struct {
 	q           queryer
 	now         func() time.Time
-	subscribers []string
+	subscribers []WebhookSubscriber
 }
 
-// SetWebhookSubscribers sets the subscriber names that receive events. It must
-// be called before the store serves writes; the bridge sets it once at start.
-func (s *Store) SetWebhookSubscribers(names []string) {
-	s.data.subscribers = append([]string(nil), names...)
+// SetWebhookSubscribers sets the subscribers that receive events and each
+// subscriber's event filter; an empty Events list receives every event type. It
+// must be called before the store serves writes; the bridge sets it once at
+// start.
+func (s *Store) SetWebhookSubscribers(subscribers []WebhookSubscriber) {
+	s.data.subscribers = append([]WebhookSubscriber(nil), subscribers...)
 }
 
 // Open creates the state directory when needed and opens state.db.
@@ -365,7 +367,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) error {
 	if err := fn(&Tx{data: &data{
 		q:           tx,
 		now:         s.now,
-		subscribers: append([]string(nil), s.data.subscribers...),
+		subscribers: append([]WebhookSubscriber(nil), s.data.subscribers...),
 	}}); err != nil {
 		return err
 	}
