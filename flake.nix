@@ -313,6 +313,7 @@
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
             run-planner = pkgs.callPackage ./packages/run-planner { };
+            design-system = pkgs.callPackage ./packages/design-system { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
             triage-dispatcher = pkgs.callPackage ./packages/triage-dispatcher { };
@@ -394,6 +395,7 @@
             supernote-epub-css = config.packages.supernote-epub-css.tests;
             run-planner-lint = config.packages.run-planner.tests.lint;
             run-planner-unit = config.packages.run-planner.tests.unit;
+            design-system = config.packages.design-system;
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {

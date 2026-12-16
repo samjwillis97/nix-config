@@ -1,0 +1,19 @@
+/* Plotter spacing study. Keep hit areas independent of glyph size. */
+:root {
+  --sh-space-1: 4px;
+  --sh-space-2: 8px;
+  --sh-space-3: 12px;
+  --sh-space-4: 16px;
+  --sh-space-5: 20px;
+  --sh-space-6: 24px;
+  --sh-space-8: 32px;
+  --sh-space-10: 40px;
+  --sh-space-12: 48px;
+  --sh-space-16: 64px;
+  --sh-space-18: 72px;
+  --sh-key-size: 44px;
+  --sh-key-radius: 3px;
+  --sh-panel-radius: 6px;
+  --sh-rule-width: 1px;
+  --sh-emphasis-width: 2px;
+}

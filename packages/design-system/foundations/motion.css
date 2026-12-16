@@ -1,0 +1,19 @@
+/* Shared interface feedback. Illustration timing belongs to each subject. */
+:root {
+  --sh-press: 100ms;
+  --sh-switch: 160ms;
+  --sh-enter: 180ms;
+  --sh-exit: 120ms;
+  --sh-move: 240ms;
+  --sh-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --sh-ease-move: cubic-bezier(0.77, 0, 0.175, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --sh-press: 0ms;
+    --sh-switch: 0ms;
+    --sh-enter: 0ms;
+    --sh-exit: 0ms;
+    --sh-move: 0ms;
+  }
+}
