@@ -312,7 +312,9 @@
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
-            run-planner = pkgs.callPackage ./packages/run-planner { };
+            run-planner = pkgs.callPackage ./packages/run-planner {
+              design-system = config.packages.design-system;
+            };
             design-system = pkgs.callPackage ./packages/design-system { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
