@@ -12,6 +12,15 @@
 /main.js
   Cache-Control: no-cache
 
+/keycap.js
+  Cache-Control: no-cache
+
+/style.css
+  Cache-Control: no-cache
+
+/design-system/*
+  Cache-Control: no-cache
+
 /site.json
   Cache-Control: no-cache
 

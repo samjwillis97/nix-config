@@ -34,6 +34,7 @@ on:
     # the demo with the next one.
     paths:
       - terranix/**
+      - packages/design-system/**
       - packages/neovim/**
       - packages/run-planner/**
       - nixos-hosts/**

@@ -18,9 +18,10 @@ import { FitAddon } from "@xterm/addon-fit";
 // Configuration
 // ---------------------------------------------------------------------------
 
-/** Font family the terminal opens with. Must match the @font-face in index.html. */
+/** Font family the terminal opens with. Must match the @font-face in style.css. */
 const FONT_FAMILY = '"JetBrainsMono Nerd Font Mono", ui-monospace, monospace';
 const FONT_SIZE = 16;
+const MIN_TEXT_CONTRAST = 4.5;
 
 /** How long to wait for the webfont before opening the terminal anyway. */
 const FONT_TIMEOUT_MS = 3000;
@@ -105,6 +106,7 @@ const FATAL_EXIT_KINDS = new Set(["trap", "panic"]);
 // ---------------------------------------------------------------------------
 
 const dom = {
+  screen: document.getElementById("screen"),
   terminal: document.getElementById("terminal"),
   landing: document.getElementById("landing"),
   launch: document.getElementById("launch"),
@@ -551,6 +553,7 @@ function openTerminal() {
     cursorBlink: true,
     scrollback: 5000,
     theme: THEME,
+    minimumContrastRatio: MIN_TEXT_CONTRAST,
     allowProposedApi: true,
   });
 
@@ -644,6 +647,7 @@ async function boot() {
   state.bootStartedAt = performance.now();
   dom.launch.disabled = true;
   dom.boot.hidden = false;
+  dom.boot.scrollIntoView({ block: "nearest" });
   setError("");
 
   state.bootPromise = (async () => {
@@ -760,6 +764,7 @@ async function boot() {
     setBootProgress("running", BAR_DONE);
     dom.landing.hidden = true;
     dom.hud.hidden = false;
+    dom.screen.inert = false;
     state.fit?.fit();
     state.term.focus();
 
@@ -931,10 +936,13 @@ function onFullscreenChange() {
 // Key cheatsheet
 // ---------------------------------------------------------------------------
 
-/** Shows or hides the key cheatsheet; the guest keeps the keyboard either way. */
+/** Keep keyboard input in the shortcut list until it closes. */
 function setHelpOpen(open) {
-  dom.help.hidden = !open;
-  dom.keys.setAttribute("aria-expanded", String(open));
+  if (open) {
+    dom.help.showModal();
+  } else {
+    dom.help.close();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,10 +1018,12 @@ async function main() {
     `sw=${swControlled ? "on" : "off"}`,
   ]);
 
+  dom.launch.disabled = false;
   dom.launch.addEventListener("click", enterDemo);
   document.addEventListener("fullscreenchange", onFullscreenChange);
-  dom.keys.addEventListener("click", () => setHelpOpen(dom.help.hidden));
+  dom.keys.addEventListener("click", () => setHelpOpen(true));
   dom.helpClose.addEventListener("click", () => setHelpOpen(false));
+  dom.help.addEventListener("close", () => term.focus());
 
   if (autoBoot) {
     dom.landing.hidden = true;

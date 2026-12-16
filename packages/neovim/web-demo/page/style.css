@@ -1,0 +1,276 @@
+/* Keep terminal metrics independent of the surrounding interface. */
+@font-face {
+  font-family: "JetBrainsMono Nerd Font Mono";
+  src: url("./fonts/JetBrainsMonoNerdFontMono-Regular.woff2") format("woff2");
+  font-display: block;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
+  background: var(--sh-surface-page);
+  color: var(--sh-text-primary);
+  font: var(--sh-type-body);
+}
+
+a,
+summary {
+  color: var(--sh-action);
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+:is(a, summary):focus-visible {
+  outline: var(--sh-emphasis-width) solid var(--sh-focus);
+  outline-offset: var(--sh-focus-offset);
+}
+
+#landing {
+  grid-area: 2 / 1;
+  background: var(--sh-surface-page);
+  overflow: auto;
+}
+
+main {
+  margin-inline: auto;
+  padding-inline: var(--sh-gutter);
+  max-width: 1080px;
+  min-height: 100%;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+
+header,
+footer,
+.credits,
+#hud:not([hidden]) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sh-space-group);
+}
+
+header,
+footer {
+  padding-block: var(--sh-space-group);
+}
+
+header {
+  border-bottom: var(--sh-rule-width) solid var(--sh-border-subtle);
+}
+
+.identity span {
+  font: bold var(--sh-size-24) var(--sh-technical);
+  color: var(--sh-action);
+}
+
+section {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  align-items: center;
+  gap: var(--sh-space-group);
+  padding-block: var(--sh-space-section);
+}
+
+#title {
+  margin: 0;
+  font-size: clamp(2.5rem, 5.6vw, 4.25rem);
+}
+
+#title span {
+  color: var(--sh-illustration);
+}
+
+.sh-prose {
+  max-width: 44ch;
+  margin: var(--sh-space-group) 0;
+  text-wrap: pretty;
+}
+
+#launch {
+  padding: var(--sh-space-control) var(--sh-space-group);
+}
+
+.note,
+#boot {
+  max-width: 42ch;
+  margin: var(--sh-space-4) 0 0;
+}
+
+#keycap {
+  --ink: var(--sh-text-primary);
+  width: 100%;
+  display: block;
+}
+
+footer {
+  flex-wrap: wrap;
+  align-items: baseline;
+  border-top: var(--sh-rule-width) solid var(--sh-border-subtle);
+}
+
+.note,
+footer,
+footer a,
+#status,
+#help dd {
+  color: var(--sh-text-secondary);
+}
+
+details {
+  flex: 1;
+  min-width: 16ch;
+}
+
+summary {
+  padding-block: var(--sh-space-control);
+}
+
+.credits {
+  flex-wrap: wrap;
+  gap: var(--sh-space-control) var(--sh-space-group);
+}
+
+#support.ok {
+  color: var(--sh-success);
+}
+
+#boot-track {
+  height: var(--sh-space-2);
+  background: var(--sh-surface-recessed);
+  box-shadow: var(--sh-shadow-slot);
+}
+
+#boot-bar {
+  width: 0;
+  height: 100%;
+  background: var(--sh-action);
+}
+
+/* xterm must be measurable while the launch screen covers it. */
+#screen {
+  grid-area: 2 / 1;
+  min-height: 0;
+  padding: var(--sh-space-2);
+  background: #11131a; /* THEME.background in main.js */
+}
+
+#screen[inert] {
+  visibility: hidden;
+}
+
+#terminal,
+#terminal .xterm {
+  height: 100%;
+}
+
+#hud {
+  grid-row: 1;
+  background: var(--sh-surface-panel);
+  padding: var(--sh-space-1) var(--sh-space-3);
+}
+
+#status {
+  overflow: auto;
+  white-space: pre;
+  text-transform: none;
+}
+
+#help {
+  width: min(28rem, 90%);
+  padding: var(--sh-inset-panel);
+  box-sizing: border-box;
+  color: inherit;
+  background: var(--sh-surface-overlay);
+  border: var(--sh-rule-width) solid var(--sh-border-default);
+  border-radius: var(--sh-panel-radius);
+  box-shadow: var(--sh-shadow-overlay);
+}
+
+#help::backdrop {
+  background: var(--sh-scrim);
+}
+
+#help-close {
+  float: right;
+  font-size: var(--sh-size-24);
+}
+
+#help h2 {
+  margin: 0;
+  line-height: var(--sh-key-size);
+}
+
+#help dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--sh-space-control);
+  margin-block: var(--sh-space-group);
+}
+
+#help dd,
+#help p {
+  margin: 0;
+}
+
+kbd {
+  display: inline-block;
+  padding-inline: var(--sh-space-1);
+  font: var(--sh-type-data);
+  background: var(--sh-surface-panel);
+  border: var(--sh-rule-width) solid var(--sh-border-default);
+  border-bottom-width: var(--sh-emphasis-width);
+  border-radius: var(--sh-key-radius);
+}
+
+#banner,
+#error {
+  grid-row: 3;
+  background: var(--sh-surface-page);
+  color: var(--sh-warning);
+  padding: var(--sh-space-control);
+  margin: 0;
+  max-height: 30dvh;
+  overflow: auto;
+  font: var(--sh-type-caption);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#error {
+  grid-row: 4;
+}
+
+#error,
+#support.bad {
+  color: var(--sh-error);
+}
+
+@media (max-width: 760px) {
+  section {
+    grid-template-columns: 1fr;
+    padding-block: var(--sh-space-group);
+  }
+  #keycap {
+    grid-row: 1;
+    max-height: min(30svh, 260px);
+  }
+  header,
+  footer {
+    padding-block: var(--sh-space-control);
+    gap: var(--sh-space-inline);
+  }
+  #title {
+    font-size: clamp(2rem, 10vw, 3rem);
+  }
+  .sh-prose {
+    margin-block: var(--sh-space-4);
+  }
+}
