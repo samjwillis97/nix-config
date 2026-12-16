@@ -10,11 +10,10 @@
 
     <link rel="stylesheet" href="./design-system/base.css" />
     <link rel="stylesheet" href="./style.css" />
-    <script type="module" src="./keycap.js"></script>
 
     <!--
       No bundler: the npm packages are vendored under ./vendor and resolved
-      through this import map. Web-standard ESM, nothing to build.
+      through this import map. Keep it before every module for Firefox.
     -->
     <script type="importmap">
       {
@@ -149,5 +148,6 @@
     <pre id="error" role="alert" hidden></pre>
 
     <script type="module" src="./main.js"></script>
+    <script type="module" src="./keycap.js"></script>
   </body>
 </html>
