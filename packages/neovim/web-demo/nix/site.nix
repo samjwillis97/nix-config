@@ -214,6 +214,12 @@ runCommand "nvim-web-demo-site"
     install -m644 ${../page/index.html} $out/index.html
     substituteInPlace $out/index.html --replace-fail "./vendor/" "./vendor/${vendorKey}/"
 
+    # Firefox ignores import maps after the first module, leaving Launch disabled.
+    if ! grep -m1 -E 'type="(importmap|module)"' "$out/index.html" | grep -qF 'type="importmap"'; then
+      echo "index.html must declare its import map before any module" >&2
+      exit 1
+    fi
+
     # The page offers the GPL source of exactly the kernel it ships; a version
     # bump that forgets the link must not build.
     if ! grep -qF "${unkernelSourceUrl}" $out/index.html; then
