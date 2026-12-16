@@ -30,6 +30,7 @@
   python3,
   writeText,
   nodejs,
+  design-system,
   # Root image (erofs, label kwroot) to boot: a derivation, a store path, or
   # a plain file path (CI builds the repo image outside Nix). Null builds a
   # site without one, which can only start unkernel's built-in base shell.
@@ -202,6 +203,12 @@ runCommand "nvim-web-demo-site"
     ${woff2}/bin/woff2_compress ${fontName}.ttf >/dev/null
     install -m644 ${fontName}.woff2 $out/fonts/
 
+    # Keep the unversioned foundations outside the immutable npm vendor path.
+    install -d $out/design-system
+    cp ${design-system}/foundations/{base,typography,colours,geometry,motion,roles,controls}.css \
+      ${design-system}/foundations/halftone.js $out/design-system/
+    cp -R ${design-system}/foundations/fonts $out/design-system/
+
     # The page. main.js is served as-is; index.html carries the import map that
     # points at the directories above.
     install -m644 ${../page/index.html} $out/index.html
@@ -215,6 +222,8 @@ runCommand "nvim-web-demo-site"
     fi
 
     install -m644 ${../page/main.js} $out/main.js
+    install -m644 ${../page/keycap.js} $out/keycap.js
+    install -m644 ${../page/style.css} $out/style.css
     install -m644 ${../page/sw.js} $out/sw.js
 
     # The image chunk store: one shared chunks/ tree (identical chunk files

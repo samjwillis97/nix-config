@@ -375,6 +375,7 @@
             # The static site with the real root image and the repository
             # image.
             nvim-web-demo-site = pkgs.callPackage ./packages/neovim/web-demo/nix/site.nix {
+              design-system = config.packages.design-system;
               rootfs = "${config.packages.nvim-web-demo-rootfs}/nvim.erofs";
               repoImage = "${config.packages.nvim-web-demo-repo-image}/repo.erofs";
             };

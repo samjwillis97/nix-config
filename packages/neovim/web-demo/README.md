@@ -149,8 +149,11 @@ hint ~0.07-0.12 s, `nvim --headless +qa` ~0.22 s, `nvim --headless -u NONE +qa`
 
 ## 4. The static site
 
-`nix/site.nix` is `callPackage`-able and takes the images as optional
-arguments, so the same file builds a complete site or a page-only one:
+`nix/site.nix` takes `design-system` from the flake and the images as optional
+arguments. The launch screen and key list share the Plotter styles and fonts.
+`page/keycap.js` uses the halftone sampler to print the Esc switch in the
+system finish. The terminal keeps its own Nerd Font and colour palette.
+Preview the built site so the shared assets are available:
 
 ```sh
 # The flake output: the real root image and the repository image. Same x86_64
@@ -224,7 +227,8 @@ Open `http://localhost:8765/` and click **Launch Neovim**. The page enters
 full screen, locks the keyboard, shows the kernel download and boot stages, and
 hands over to the guest. The top bar keeps a **Keys** button (the cheatsheet:
 `<leader>ff`, `<leader>sf`, `Ctrl-n`, `<leader>gg`, `<leader>dvo`,
-`<leader>fh`, `[g` / `]g`) and the boot diagnostics.
+`<leader>fh`, `[g` / `]g`) and the boot diagnostics. Closing the key list
+returns keyboard focus to the terminal.
 
 ### Chunked images and the service worker
 
@@ -476,6 +480,7 @@ after dispatching that workflow by hand.
 | `/chunks/`                          | `public, max-age=31536000, immutable` | file names are content hashes                        |
 | `/vendor/`                          | `public, max-age=31536000, immutable` | the path carries the pinned npm versions             |
 | `/fonts/`                           | `no-cache`                            | stable file name; revalidated with the ETag          |
+| `/design-system/*`                  | `no-cache`                            | shared styles, fonts and renderer have stable names  |
 
 Every response also carries `Cross-Origin-Opener-Policy: same-origin`,
 `Cross-Origin-Embedder-Policy: require-corp` and

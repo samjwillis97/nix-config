@@ -38,6 +38,7 @@ on:
     # every plan shows its script as an in-place update.
     paths:
       - terranix/**
+      - packages/design-system/**
       - packages/neovim/**
       - packages/run-planner/**
       - nixos-hosts/**
