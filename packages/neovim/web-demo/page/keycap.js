@@ -7,6 +7,10 @@ const centre = width / 2;
 const ink = "var(--ink)";
 const paper = "var(--sh-surface-page)";
 const coral = "var(--sh-illustration)";
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const restingLight = { x: -1, y: 0 };
+const frameInterval = 1000 / 30;
+let light = restingLight;
 
 // Orthographic projection at 45°: each horizontal millimetre moves
 // (±10, 4) on the page. The vertical scale follows from the same tilt.
@@ -36,27 +40,45 @@ const housing = `M145 392 L240 354 L335 392 L382 426 L389 440
 function relief(x, y) {
   const dx = x - centre;
   const side = Math.abs(dx);
-  const bevel = Math.tanh(dx / 10);
   const slope = (side * rise) / run;
+
+  // Skip dots outside the two mouldings before sampling the curved faces.
+  if (
+    side > 182 ||
+    y < 14 + slope ||
+    (y > skirt + 74 - slope && y < deck + separation - 40 + slope) ||
+    y > 566 + separation - slope
+  ) {
+    return null;
+  }
+  const bevel = Math.tanh(dx / 10);
   const edge = crown + 54 - slope;
   if (y < edge) {
     const dish = Math.hypot(dx / 130, (y - crown) / 54);
-    return 0.08 + 0.18 * dish ** 3 - dx / 950;
+    return 0.08 + 0.18 * dish ** 3 + (light.x * dx) / 950 + 0.1 * light.y;
   }
   if (y < skirt + 72) {
     const depth = (y - edge) / (skirt + 72 - slope - edge);
     return (
-      0.46 + 0.24 * bevel + 0.22 * depth ** 2 - 0.25 * Math.exp(-side / 12)
+      0.46 -
+      0.24 * light.x * bevel +
+      0.22 * depth ** 2 -
+      0.25 * Math.exp(-side / 12) -
+      0.2 * light.y * (depth - 0.3)
     );
   }
   y -= separation;
   if (y < deck + 38 - slope) {
-    return 0.38 + 0.45 * Math.exp(-Math.hypot(dx, y - deck) / 45);
+    return (
+      0.38 + 0.45 * Math.exp(-Math.hypot(dx, y - deck) / 45) + 0.1 * light.y
+    );
   }
   if (y < flange + 63 - slope) {
-    return 0.56 + 0.21 * bevel + (y + slope - deck) / 600;
+    return (
+      0.56 - 0.21 * light.x * bevel + (y + slope - deck) / 600 - 0.08 * light.y
+    );
   }
-  return 0.6 + 0.13 * bevel;
+  return 0.6 - 0.13 * light.x * bevel - 0.12 * light.y;
 }
 
 // Extrude the MX cross in millimetres. Only faces pointing towards
@@ -90,7 +112,7 @@ function stem(shadow) {
       return "";
     }
     const face = `M${x} ${y}L${end} ${bottom}v${-lift}L${x} ${y - lift}Z`;
-    return `<path d="${face}"/><path d="${face}" fill="${shadow}" opacity="${bottom > y ? 0.38 : 0.08}"/>`;
+    return `<path d="${face}"/><path d="${face}" fill="${shadow}" opacity="var(--${bottom > y ? "right" : "left"})"/>`;
   });
   return `${walls.join("")}<polygon points="${points.join(" ")}" transform="translate(0 ${-lift})"/>`;
 }
@@ -127,7 +149,7 @@ function print() {
         <use href="#housing"/>
       </g>
       <use href="#cap"/>
-      <g clip-path="url(#surfaces)">${screen(width, height, relief, dark)}</g>
+      <g id="dots" clip-path="url(#surfaces)"></g>
       <path fill="none" d="${rim}"/>
     </g>
     <g transform="translate(0 ${separation})" stroke="${ink}" fill="${paper}" stroke-linejoin="round" stroke-width="2">
@@ -149,7 +171,62 @@ function print() {
     </g>
     <text text-anchor="middle" transform="matrix(1 .4 -1 .4 225 ${crown + 10})"
       fill="${shadow}" font-family="var(--sh-display)" font-weight="750" font-size="52">Esc</text>`;
+  shade();
 }
 
+// Reprint the dot field only. Keep the outlines and type registered.
+function shade() {
+  drawing.style.setProperty("--left", 0.23 + 0.15 * light.x);
+  drawing.style.setProperty("--right", 0.23 - 0.15 * light.x);
+  drawing.querySelector("#dots").innerHTML = screen(
+    width,
+    height,
+    relief,
+    scheme.matches,
+  );
+}
+
+// Coalesce pointer events and stop drawing as soon as the pointer stops.
+const landing = document.querySelector("#landing");
+let frame;
+let lastPrint = 0;
+function update(time) {
+  if (time - lastPrint < frameInterval) {
+    frame = requestAnimationFrame(update);
+    return;
+  }
+  frame = null;
+  if (!landing.hidden) {
+    lastPrint = time;
+    shade();
+  }
+}
+
+function aim(direction) {
+  if (direction.x === light.x && direction.y === light.y) {
+    return;
+  }
+  light = direction;
+  frame ??= requestAnimationFrame(update);
+}
+
+function reset() {
+  aim(restingLight);
+}
+
+landing.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "touch" || reducedMotion.matches) {
+    return;
+  }
+  const box = drawing.getBoundingClientRect();
+  const limit = (value) => Math.max(-1, Math.min(1, value));
+  aim({
+    x: limit(((event.clientX - box.left) / box.width) * 2 - 1),
+    y: limit(((event.clientY - box.top) / box.height) * 2 - 1),
+  });
+});
+landing.addEventListener("pointerleave", reset);
+window.addEventListener("blur", reset);
+reducedMotion.addEventListener("change", reset);
 scheme.addEventListener("change", print);
 print();
