@@ -7,6 +7,7 @@ import { $ } from "./dom.js";
 const STORAGE_KEY = "runplot";
 const DISTANCE_MIN = 0.5;
 const DISTANCE_MAX = 50;
+const SEGMENT_KEYS = ["terrain", "shape", "cross"];
 
 export const defaults = { q: "", km: 3, terrain: "flat", shape: "loop", cross: "avoid" };
 
@@ -28,20 +29,18 @@ export function saveConfig() {
   }
 }
 
-// Wires one segmented control to a cfg key and marks the active button.
-function seg(id, key) {
-  const el = $(id);
-  const set = (v) => {
-    cfg[key] = v;
-    el.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
-  };
+// Wires one native radio fieldset to a cfg key and restores the checked radio.
+function segment(key) {
+  const inputs = $(`#${key}`).querySelectorAll('input[type="radio"]');
 
-  el.addEventListener("click", (e) => {
-    if (e.target.dataset.v) {
-      set(e.target.dataset.v);
-    }
-  });
-  set(cfg[key]);
+  for (const input of inputs) {
+    input.checked = input.value === cfg[key];
+    input.addEventListener("change", () => {
+      if (input.checked) {
+        cfg[key] = input.value;
+      }
+    });
+  }
 }
 
 // Merges the stored settings into cfg and fills the form. Runs once, after the
@@ -50,9 +49,10 @@ export function initConfig() {
   loadConfig();
   $("#start").value = cfg.q;
   $("#km").value = cfg.km;
-  seg("#terrain", "terrain");
-  seg("#shape", "shape");
-  seg("#cross", "cross");
+
+  for (const key of SEGMENT_KEYS) {
+    segment(key);
+  }
 }
 
 export const distanceLimits = { min: DISTANCE_MIN, max: DISTANCE_MAX };

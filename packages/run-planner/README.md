@@ -7,30 +7,36 @@ scores them (distance error, retracing, hills, busy-road crossings) and keeps th
 best three. Each result can be downloaded as GPX or opened in Google Maps.
 
 The page is plain HTML, CSS and native ES modules with no build step. Leaflet is
-loaded from the cdnjs CDN; everything else is served from this package.
+loaded from the cdnjs CDN; the Plotter design-system assets and everything else
+are served from this package. Fonts are vendored, so no Google Fonts request is
+made.
 
 ## Layout
 
-| Path                | Contents                                                                                       |
-| ------------------- | ---------------------------------------------------------------------------------------------- |
-| `index.html`        | Page shell, form, result panel, Leaflet CDN tags (with SRI) and the `file://` fallback notice. |
-| `style.css`         | All styling, including the light/dark palette and the narrow-screen layout.                    |
-| `src/main.js`       | Entry point: checks for Leaflet, then initialises config, map, start controls and results.     |
-| `src/dom.js`        | DOM helpers (`$`, `esc`, `status`).                                                            |
-| `src/config.js`     | Remembered settings in `localStorage` and the segmented controls.                              |
-| `src/geo.js`        | Spherical distance, destination, resampling and turn-point helpers.                            |
-| `src/net.js`        | Fetch wrapper with a 429 retry and the small worker pool.                                      |
-| `src/api.js`        | Photon/Nominatim geocoding, OSRM routing, Valhalla fallback, polyline6 decoding.               |
-| `src/elevation.js`  | Open-Meteo elevation sampling and its cache.                                                   |
-| `src/network.js`    | Overpass download, graph build, Dijkstra, crossing count, local routing.                       |
-| `src/candidates.js` | Online-router candidates and the retrace/elevation-profile measures.                           |
-| `src/score.js`      | Scoring and selection of the best three distinct routes.                                       |
-| `src/mapview.js`    | The only module that touches Leaflet: map, basemap, start pin, route layers.                   |
-| `src/start.js`      | The start point and the typed/geolocation/map-tap ways to set it.                              |
-| `src/gpx.js`        | GPX download and the Google Maps link.                                                         |
-| `src/ui.js`         | Result cards, compass heading, elevation sparkline and the selection handler.                  |
-| `src/plot.js`       | The plot orchestration.                                                                        |
-| `test/`             | `node:test` suites for the pure geometry and street-network logic.                             |
+| Path                                | Contents                                                                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `index.html`                        | Page shell, form, result panel, Leaflet CDN tags with SRI and fallback notice.                 |
+| `style.css`                         | Instrument layout, system finish tokens and narrow-screen styling.                             |
+| `src/terrain.js`                    | Header relief printed with the design system's halftone renderer.                              |
+| `src/map.css`                       | Map surface and Leaflet overlay styling.                                                       |
+| `src/results.css`                   | Result cards, route metrics and elevation profile styling.                                     |
+| `src/main.js`                       | Entry point: checks for Leaflet, applies the system finish, then initialises the app modules.  |
+| `src/dom.js`                        | DOM helpers (`$`, `esc`, `status`).                                                            |
+| `src/config.js`                     | Remembered settings in `localStorage` and the segmented controls.                              |
+| `src/geo.js`                        | Spherical distance, destination, resampling and turn-point helpers.                            |
+| `src/net.js`                        | Fetch wrapper with a 429 retry and the small worker pool.                                      |
+| `src/api.js`                        | Photon/Nominatim geocoding, OSRM routing, Valhalla fallback, polyline6 decoding.               |
+| `src/elevation.js`                  | Open-Meteo elevation sampling and its cache.                                                   |
+| `src/network.js`                    | Overpass download, graph build, Dijkstra, crossing count, local routing.                       |
+| `src/candidates.js`                 | Online-router candidates and the retrace/elevation-profile measures.                           |
+| `src/score.js`                      | Scoring and selection of the best three distinct routes.                                       |
+| `src/mapview.js`                    | The only module that touches Leaflet: map, basemap, start pin, route layers.                   |
+| `src/start.js`                      | The start point and the typed/geolocation/map-tap ways to set it.                              |
+| `src/gpx.js`                        | GPX download and the Google Maps link.                                                         |
+| `src/ui.js`                         | Result cards, compass heading, elevation sparkline and the selection handler.                  |
+| `src/plot.js`                       | The plot orchestration.                                                                        |
+| `test/`                             | `node:test` suites for the pure geometry and street-network logic.                             |
+| `vendor/design-system/foundations/` | Build-time runtime copy: base stylesheet graph, three fonts and licences, and the icon sprite. |
 
 ## Checks and build
 
@@ -49,10 +55,20 @@ nix run nixpkgs#oxfmt -- -c packages/run-planner/.oxfmtrc.json --write packages/
 nix run nixpkgs#oxfmt -- -c packages/run-planner/.oxfmtrc.json --check packages/run-planner
 ```
 
-Build the site directory (it contains `index.html`, `style.css` and `src/` only):
+Build the site directory. The package injects `config.packages.design-system`,
+copies the runtime assets to `vendor/design-system/foundations/` without any
+JavaScript modules, and install-check verifies their paths. The result contains
+`index.html`, `style.css`, `src/` and `vendor/design-system/foundations/` only:
 
 ```sh
 nix build .#run-planner
+```
+
+Preview the built assets over HTTP (serve `result/`, not the source tree, so the
+vendored design-system files are present):
+
+```sh
+nix run nixpkgs#python3 -- -m http.server --directory result 8080
 ```
 
 Run the lint check through the flake:
@@ -83,7 +99,9 @@ location is sent to each service it calls**:
 - `https://api.open-meteo.com` — elevation samples for the hill profile.
 - `https://server.arcgisonline.com` — Esri World Street Map basemap tiles.
 - `https://cdnjs.cloudflare.com` — Leaflet 1.9.4 CSS and JS (pinned, with SRI).
-- `https://fonts.googleapis.com` — Barlow Condensed and Inter web fonts.
+
+The Plotter fonts are bundled from the design system package and served from
+this site; no Google Fonts request is made.
 
 ## Known caveats
 

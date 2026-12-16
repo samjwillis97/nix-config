@@ -1,0 +1,176 @@
+/* Leaflet interior for the Run planner; #map geometry belongs to the shell. */
+#map {
+  /* Light tiles in both finishes: dark stock, light ink. */
+  --rp-stock: var(--sh-ink);
+  --rp-ink: var(--sh-paper);
+}
+[data-finish="dark"] #map {
+  --rp-stock: var(--sh-paper);
+  --rp-ink: var(--sh-ink);
+}
+
+#map.leaflet-container {
+  background: var(--sh-surface-recessed);
+  color: var(--sh-text-primary);
+  font-family: var(--sh-interface);
+}
+#map.leaflet-container:focus-visible {
+  outline: var(--sh-emphasis-width) solid var(--sh-focus);
+  outline-offset: calc(var(--sh-focus-offset) * -1);
+}
+
+/* Route ink. Weight, opacity and dash pattern live in mapview.js options. */
+#map .rp-route-casing,
+#map .rp-route,
+#map .rp-alt {
+  vector-effect: non-scaling-stroke;
+}
+#map .rp-route-casing,
+#map .rp-alt {
+  stroke: var(--rp-stock);
+}
+#map .rp-route {
+  stroke: var(--sh-sun);
+}
+#map .rp-alt:focus-visible {
+  stroke: var(--sh-action);
+  stroke-width: 5;
+  stroke-opacity: 1;
+}
+
+/* Start pin, direction arrow and km labels. */
+#map .rp-start {
+  fill: var(--rp-stock);
+  stroke: var(--rp-ink);
+}
+#map .km {
+  display: block;
+  padding: 2px var(--sh-space-2);
+  border: 2px solid var(--rp-ink);
+  border-radius: var(--sh-key-radius);
+  background: var(--rp-stock);
+  color: var(--rp-ink);
+  font: 600 12px/1.4 var(--sh-data);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--sh-label-tracking);
+  white-space: nowrap;
+}
+#map .rp-arrow,
+#map .rp-arrow svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+#map .rp-arrow {
+  transform: rotate(var(--rp-angle, 0deg));
+}
+#map .rp-arrow path {
+  fill: var(--sh-action);
+  stroke: var(--rp-stock);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+/* Tooltips read as technical map annotations, not browser speech bubbles. */
+#map .leaflet-tooltip {
+  padding: var(--sh-space-1) var(--sh-space-2);
+  border-color: var(--rp-ink);
+  background: var(--rp-stock);
+  color: var(--rp-ink);
+  box-shadow: var(--sh-shadow-overlay);
+}
+#map .leaflet-tooltip-top::before {
+  border-top-color: var(--rp-stock);
+}
+#map .leaflet-tooltip-bottom::before {
+  border-bottom-color: var(--rp-stock);
+}
+#map .leaflet-tooltip-left::before {
+  border-left-color: var(--rp-stock);
+}
+#map .leaflet-tooltip-right::before {
+  border-right-color: var(--rp-stock);
+}
+
+/* Zoom keys: raised keys, 44px targets and token focus rings. */
+#map .leaflet-control-zoom.leaflet-bar {
+  margin: var(--sh-space-3);
+  border: var(--sh-rule-width) solid var(--sh-border-default);
+  border-radius: var(--sh-key-radius);
+  box-shadow: var(--sh-shadow-key);
+}
+#map .leaflet-control-zoom a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: var(--sh-key-size);
+  height: var(--sh-key-size);
+  background: var(--sh-surface-panel);
+  color: var(--sh-text-primary);
+  font: 400 24px/1 var(--sh-interface);
+  cursor: pointer;
+}
+#map .leaflet-control-zoom a:first-child {
+  border-radius: var(--sh-key-radius) var(--sh-key-radius) 0 0;
+}
+#map .leaflet-control-zoom a:not(:last-child) {
+  border-bottom: var(--sh-rule-width) solid var(--sh-border-subtle);
+}
+#map .leaflet-control-zoom a:last-child {
+  border-radius: 0 0 var(--sh-key-radius) var(--sh-key-radius);
+}
+#map .leaflet-control-zoom a.leaflet-disabled {
+  background: var(--sh-surface-disabled);
+  color: var(--sh-text-disabled);
+  cursor: not-allowed;
+}
+#map .rp-alt:focus-visible,
+#map .rp-route:focus-visible,
+#map .leaflet-control-zoom a:focus-visible,
+#map .leaflet-control-attribution a:focus-visible {
+  outline: var(--sh-emphasis-width) solid var(--sh-focus);
+  outline-offset: var(--sh-focus-offset);
+}
+#map .leaflet-control-zoom a:focus-visible,
+#map .leaflet-control-attribution a:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+@media (hover: hover) {
+  #map .rp-alt:hover {
+    stroke-opacity: 0.9;
+  }
+  #map .leaflet-control-zoom a:not(.leaflet-disabled):hover {
+    background: var(--sh-hover);
+    color: var(--sh-action);
+  }
+}
+
+/* Attribution stays readable over light tiles in both finishes. */
+#map .leaflet-control-attribution {
+  max-width: min(100%, 68ch);
+  padding: var(--sh-space-2) var(--sh-space-3);
+  border-top: var(--sh-rule-width) solid var(--sh-border-subtle);
+  border-left: var(--sh-rule-width) solid var(--sh-border-subtle);
+  border-top-left-radius: var(--sh-key-radius);
+  background: color-mix(in srgb, var(--sh-paper) 94%, transparent);
+  color: var(--sh-text-secondary);
+}
+#map .leaflet-control-attribution a {
+  color: var(--sh-text-primary);
+  text-decoration: underline;
+}
+#map .leaflet-control-attribution a:hover {
+  color: var(--sh-action);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #map .leaflet-zoom-anim .leaflet-zoom-animated,
+  #map .leaflet-fade-anim .leaflet-tile,
+  #map .leaflet-fade-anim .leaflet-popup {
+    transition: none !important;
+  }
+}
