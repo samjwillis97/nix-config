@@ -107,6 +107,7 @@ section {
 #keycap {
   --ink: var(--sh-text-primary);
   width: 100%;
+  max-height: min(68svh, 600px);
   display: block;
 }
 
