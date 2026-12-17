@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sam Willis — Willis Cloud</title>
+    <meta
+      name="description"
+      content="Plan a run, try Sam Willis’s Neovim setup in your browser, or explore the Nix configuration behind these sites."
+    />
+    <link rel="stylesheet" href="./design-system/base.css" />
+    <link rel="stylesheet" href="./design-system/layout.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./cloud.js"></script>
+  </head>
+  <body class="sh-page">
+    <main>
+      <header>
+        <span class="sh-data">williscloud.org</span>
+        <a href="https://github.com/samjwillis97">GitHub ↗</a>
+      </header>
+      <div class="sh-intro">
+        <div>
+          <h1 class="sh-display">Sam Willis<span>.</span></h1>
+          <p>
+            I build tools for my own use, from planning a run to configuring my
+            editor. You can try both here in your browser.
+          </p>
+        </div>
+        <svg viewBox="0 0 800 450" aria-hidden="true" hidden></svg>
+      </div>
+      <nav class="sh-directory" aria-labelledby="projects">
+        <h2 id="projects" class="sh-heading">Projects</h2>
+        <div>
+          <a href="https://run-planner.williscloud.org/">
+            Run planner
+            <span>Compare running routes and download a GPX file.</span>
+          </a>
+          <a href="https://nvim.williscloud.org/">
+            Neovim
+            <span>Open my editor in a Linux VM inside this tab.</span>
+          </a>
+          <a href="https://github.com/samjwillis97/nix-config">
+            nix-config
+            <span>Browse the Nix code behind my machines and these sites.</span>
+          </a>
+        </div>
+      </nav>
+    </main>
+  </body>
+</html>

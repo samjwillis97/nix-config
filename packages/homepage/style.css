@@ -1,0 +1,82 @@
+html {
+  background: var(--sh-surface-page);
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: var(--sh-width-site);
+  margin-inline: auto;
+  padding: var(--sh-space-group) var(--sh-gutter);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: var(--sh-space-control);
+  border-bottom: var(--rule);
+}
+
+header a {
+  display: grid;
+  align-items: center;
+  min-height: var(--sh-key-size);
+  text-underline-offset: 0.2em;
+}
+
+.sh-intro {
+  padding-block: var(--sh-space-section);
+  margin: 0;
+}
+
+.sh-intro p {
+  text-wrap: pretty;
+}
+
+h1 {
+  margin: 0;
+}
+
+h1 span {
+  color: var(--sh-illustration);
+}
+
+svg {
+  --ink: var(--sh-text-primary);
+}
+
+svg[hidden] {
+  display: none;
+}
+
+.sh-directory div > a {
+  font-weight: 600;
+  column-gap: var(--sh-space-control);
+}
+
+.sh-directory div > a span {
+  font-weight: 400;
+}
+
+nav a:hover {
+  background: var(--sh-surface-recessed);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+a:focus-visible {
+  outline: var(--sh-emphasis-width) solid var(--sh-focus);
+  outline-offset: var(--sh-focus-offset);
+}
+
+@container page (max-width: 720px) {
+  .sh-intro {
+    padding-block: var(--sh-space-group);
+  }
+  svg {
+    max-height: 24svh;
+  }
+}
