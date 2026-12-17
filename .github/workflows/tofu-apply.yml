@@ -27,7 +27,7 @@ on:
     branches:
       - main
     # Same derivation as tofu-plan.yml: host and module ingress routes feed
-    # cloudflareHosts, and the configuration hashes the built run planner
+    # cloudflareHosts, and the configuration hashes the built homepage, planner
     # and Neovim web demo assets. A merge that misses all of these changes
     # nothing infrastructure related, so it does not apply. The demo ships
     # main's history as of the apply; a merge that skips the apply shows up in
@@ -35,6 +35,7 @@ on:
     paths:
       - terranix/**
       - packages/design-system/**
+      - packages/homepage/**
       - packages/neovim/**
       - packages/run-planner/**
       - nixos-hosts/**
@@ -106,8 +107,8 @@ jobs:
           echo "NVIM_WEB_DEMO_REPO_HISTORY=$history" >> "$GITHUB_ENV"
       # The apply uploads assets.directory from the store, so build the sites
       # before OpenTofu runs.
-      - name: Build the run planner site
-        run: nix build --no-link -L .#run-planner
+      - name: Build the homepage and run planner
+        run: nix build --no-link -L .#homepage .#run-planner
       - name: Build the Neovim web demo site
         run: nix build --impure --no-link -L .#nvim-web-demo-site
       # A separate init step keeps backend and provider failures out of the

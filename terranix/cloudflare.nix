@@ -1,6 +1,7 @@
 {
   cloudflareHosts,
   cloudflareSettings,
+  homepageSite,
   lib,
   nvimWebDemoSite,
   runPlannerSite,
@@ -8,34 +9,49 @@
   ...
 }:
 let
-  # The run route planner is a static site served by a Workers static-assets
-  # script rather than by a tunnel. The script name also forms the service
-  # that the custom domain routes to.
-  runPlanner = {
-    scriptName = "run-planner";
-    hostname = "run-planner.${cloudflareSettings.zoneName}";
+  # Each static site has one Workers script and one custom domain.
+  sites = {
+    homepage = {
+      scriptName = "williscloud-homepage";
+      hostname = cloudflareSettings.zoneName;
+      directory = homepageSite;
+    };
+    run_planner = {
+      scriptName = "run-planner";
+      hostname = "run-planner.${cloudflareSettings.zoneName}";
+      directory = runPlannerSite;
+    };
+    nvim_web_demo = {
+      scriptName = "nvim-web-demo";
+      hostname = "nvim.${cloudflareSettings.zoneName}";
+      directory = nvimWebDemoSite;
+
+      # The provider treats _headers as an ordinary asset. Supply isolation
+      # and cache rules from the Neovim package's passthru instead.
+      config = { inherit (nvimWebDemoSite) headers; };
+    };
   };
 
   # Fixed Workers runtime compatibility date. The site is static, so this only
   # needs to move when the platform deprecates the current date.
-  runPlannerCompatibilityDate = "2026-11-01";
+  staticSiteCompatibilityDate = "2026-11-01";
 
-  # The Neovim browser demo, like the run planner, is a static site served by
-  # a Workers static-assets script rather than by a tunnel. The hostname is
-  # this single constant: the script name forms the service the custom
-  # domain routes to, and nothing else in the configuration names the host.
-  # The site's disk images are split into content-addressed chunks and a
-  # browser service worker synthesises the Range responses unkernel needs
-  # from them (Workers static assets answer Range with 200), so no Worker
-  # code ever runs: `run_worker_first = false` below keeps every request on
-  # the free, unmetered static-assets path.
-  nvimWebDemo = {
-    scriptName = "nvim-web-demo";
-    hostname = "nvim.${cloudflareSettings.zoneName}";
+  # The provider hashes the built directory at plan time and uploads the
+  # files at apply time. Assets-only scripts need no Worker module or body.
+  staticSite = _name: site: {
+    account_id = cloudflareSettings.accountId;
+    script_name = site.scriptName;
+    compatibility_date = staticSiteCompatibilityDate;
+    assets = {
+      directory = "${site.directory}";
+      config = {
+        html_handling = "auto-trailing-slash";
+        not_found_handling = "404-page";
+        run_worker_first = false;
+      }
+      // (site.config or { });
+    };
   };
-
-  # Same platform-deprecation cadence as the run planner's date above.
-  nvimWebDemoCompatibilityDate = "2026-11-01";
 
   hosts = lib.mapAttrs (
     _hostName: host:
@@ -142,75 +158,16 @@ in
       ttl = 1;
     };
 
-    # Workers static-assets script for the run route planner. The provider
-    # uploads the asset files during apply; assets-only scripts are accepted
-    # without main_module or body.
-    cloudflare_workers_script.run_planner = {
-      account_id = cloudflareSettings.accountId;
-      script_name = runPlanner.scriptName;
-
-      assets = {
-        # OpenTofu hashes this directory's manifest at plan time, so a changed
-        # site package is planned as an update even if the path is unchanged.
-        directory = "${runPlannerSite}";
-
-        config = {
-          html_handling = "auto-trailing-slash";
-          not_found_handling = "404-page";
-          run_worker_first = false;
-        };
-      };
-
-      compatibility_date = runPlannerCompatibilityDate;
-    };
+    cloudflare_workers_script = lib.mapAttrs staticSite sites;
 
     # Cloudflare creates the DNS record and certificate for a Workers custom
     # domain; a separately declared CNAME for the hostname would block this.
-    cloudflare_workers_custom_domain.run_planner = {
+    cloudflare_workers_custom_domain = lib.mapAttrs (name: site: {
       account_id = cloudflareSettings.accountId;
       zone_id = cloudflareSettings.zoneId;
-      inherit (runPlanner) hostname;
-      service = lib.tf.ref "cloudflare_workers_script.run_planner.script_name";
-    };
-
-    # Workers static-assets script for the Neovim web demo. Assets-only like
-    # the run planner: the provider uploads the chunked site directory
-    # during apply, and `run_worker_first = false` means matching requests
-    # are served from assets without invoking a Worker.
-    cloudflare_workers_script.nvim_web_demo = {
-      account_id = cloudflareSettings.accountId;
-      script_name = nvimWebDemo.scriptName;
-
-      assets = {
-        # OpenTofu hashes this directory's manifest at plan time, so a
-        # changed site package (new image chunks are content-addressed
-        # files) is planned as an update even if the path is unchanged.
-        directory = "${nvimWebDemoSite}";
-
-        config = {
-          html_handling = "auto-trailing-slash";
-          not_found_handling = "404-page";
-          run_worker_first = false;
-
-          # Cross-origin isolation and cache policy. The provider uploads a
-          # `_headers` file in the directory as an ordinary asset and only
-          # applies this string, so the site keeps the rules in
-          # nix/headers.txt and exposes them as passthru.
-          inherit (nvimWebDemoSite) headers;
-        };
-      };
-
-      compatibility_date = nvimWebDemoCompatibilityDate;
-    };
-
-    # Cloudflare creates the DNS record and certificate for a Workers custom
-    # domain; a separately declared CNAME for the hostname would block this.
-    cloudflare_workers_custom_domain.nvim_web_demo = {
-      account_id = cloudflareSettings.accountId;
-      zone_id = cloudflareSettings.zoneId;
-      inherit (nvimWebDemo) hostname;
-      service = lib.tf.ref "cloudflare_workers_script.nvim_web_demo.script_name";
-    };
+      inherit (site) hostname;
+      service = lib.tf.ref "cloudflare_workers_script.${name}.script_name";
+    }) sites;
   };
 
   data.cloudflare_zero_trust_tunnel_cloudflared_token.host = {

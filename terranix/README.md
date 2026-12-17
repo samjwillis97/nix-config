@@ -387,7 +387,7 @@ AWS account and the GitHub repository.
 ## What the Cloudflare module generates
 
 `cloudflare.nix` receives `cloudflareHosts`, `cloudflareSettings`,
-`runPlannerSite`, `nvimWebDemoSite` and `stateSettings` through Terranix
+`homepageSite`, `runPlannerSite`, `nvimWebDemoSite` and `stateSettings` through Terranix
 `extraArgs`. The
 Cloudflare settings are defined in the `cloudflare` entry in
 [`flake.nix`](../flake.nix):
@@ -448,6 +448,12 @@ migration; it is not a general rollback or rename facility.
 
 ## Static sites on Cloudflare Workers
 
+`cloudflare_workers_script.homepage` publishes `packages/homepage` as static
+assets. `cloudflare_workers_custom_domain.homepage` attaches the zone apex
+(`williscloud.org`) directly to `williscloud-homepage`. Cloudflare manages
+the web record and certificate. Build `.#homepage` alongside `.#run-planner`
+before a local plan or apply.
+
 The run route planner is not served through a tunnel. `cloudflare.nix`
 generates two additional objects for it:
 
@@ -500,8 +506,8 @@ The browser Neovim demo is a second assets-only Workers script.
 uploads the built `nvim-web-demo-site` package (passed in as
 `nvimWebDemoSite`), and `cloudflare_workers_custom_domain.nvim_web_demo`,
 which routes `nvim.${cloudflareSettings.zoneName}` -- for the current zone,
-`nvim.williscloud.org`. The hostname lives in the single `nvimWebDemo`
-constant in `cloudflare.nix`. As with the run planner, `run_worker_first`
+`nvim.williscloud.org`. The hostname lives in `sites.nvim_web_demo`
+in `cloudflare.nix`. As with the run planner, `run_worker_first`
 is false and no Worker module is declared, so serving never invokes a
 Worker and stays within the free static-assets request behaviour
 described above; the page's own browser service worker synthesises the

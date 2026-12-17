@@ -32,13 +32,14 @@ on:
       - main
     # cloudflareHosts is derived from nixos-hosts/** and nixos-modules/**
     # (my.ingress.routes, my.cloudflared.enable), and the configuration hashes
-    # the built run planner and Neovim web demo assets, so every one of these
+    # the built homepage, run planner and Neovim assets, so every one of these
     # inputs changes the plan. An unrelated or workflow-only pull request
     # simply does not plan. The demo ships the repository's git history, so
     # every plan shows its script as an in-place update.
     paths:
       - terranix/**
       - packages/design-system/**
+      - packages/homepage/**
       - packages/neovim/**
       - packages/run-planner/**
       - nixos-hosts/**
@@ -110,8 +111,8 @@ jobs:
           echo "NVIM_WEB_DEMO_REPO_HISTORY=$history" >> "$GITHUB_ENV"
       # The plan hashes assets.directory from the store, so build the sites
       # first and keep a garbage-collected path from failing the plan halfway.
-      - name: Build the run planner site
-        run: nix build --no-link -L .#run-planner
+      - name: Build the homepage and run planner
+        run: nix build --no-link -L .#homepage .#run-planner
       # The demo site embeds the aarch64 rootfs closure, which on
       # this arm runner builds or substitutes without waiting for any other
       # workflow.

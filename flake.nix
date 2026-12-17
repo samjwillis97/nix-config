@@ -312,6 +312,9 @@
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
+            homepage = pkgs.callPackage ./packages/homepage {
+              design-system = config.packages.design-system;
+            };
             run-planner = pkgs.callPackage ./packages/run-planner {
               design-system = config.packages.design-system;
             };
@@ -440,6 +443,7 @@
               # The demo's site only exists on Linux, and the tofu jobs build it on
               # aarch64-linux runners; name that system so other systems still evaluate.
               nvimWebDemoSite = self.packages.aarch64-linux.nvim-web-demo-site;
+              homepageSite = config.packages.homepage;
               runPlannerSite = config.packages.run-planner;
               cloudflareSettings = {
                 accountId = "75eabfce45add00e729e977b056ea024";
