@@ -122,7 +122,7 @@ function statusForError(error: unknown): number {
   if (/^(Missing trip|Unknown trip)/i.test(message)) {
     return HTTP_NOT_FOUND;
   }
-  if (/^Nothing to undo/i.test(message)) {
+  if (/^(Nothing to undo|No agent edits to undo)/i.test(message)) {
     return HTTP_BAD_REQUEST;
   }
   if (
@@ -605,7 +605,7 @@ async function handleRequest(
     const payload = requireBodyObject(await readJsonBody(req));
     const revision = requireBodyRevision(payload);
     const agent = createAgent(store);
-    const trip = await agent.undo(tripId, revision);
+    const trip = await agent.undoLastAgent(tripId, revision);
     const graph = await agent.getHistoryGraph(tripId);
     sendJson(res, HTTP_OK, { ok: true, trip, graph });
     return;

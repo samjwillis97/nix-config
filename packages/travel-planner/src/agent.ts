@@ -53,6 +53,8 @@ const ACTION_DOCS: ActionDoc[] = [
       startDate: "YYYY-MM-DD, or empty string to clear",
       window: "string, or empty string to clear",
       source: "string, or empty string to clear",
+      fxRates:
+        "Record<ISO currency code, { rate: positive number, source: 'manual' | 'live', updatedAt: ISO timestamp }>, or null to clear",
     },
   },
   {
@@ -98,7 +100,7 @@ const ACTION_DOCS: ActionDoc[] = [
     optional: ["beforeId"],
     fields: {
       entry:
-        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, costMinor?, source?, activeOptionId?, durationMin?, softTime? }",
+        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, source?, activeOptionId?, durationMin?, softTime? }",
     },
   },
   {
@@ -113,7 +115,7 @@ const ACTION_DOCS: ActionDoc[] = [
       note: "string",
       placeId: "Place ID, or empty string to clear",
       toPlaceId: "Place ID, or empty string to clear",
-      mode: "walk | drive | train | flight | ferry | bus | other, or empty string to clear",
+      mode: "walk | cycle | drive | train | flight | ferry | bus | other, or empty string to clear",
       date: "YYYY-MM-DD, or empty string to clear",
       time: "HH:mm, or empty string to clear",
       softTime: "flexible time label, or empty string to clear",
@@ -124,7 +126,10 @@ const ACTION_DOCS: ActionDoc[] = [
       number: "string, or empty string to clear",
       booked: "boolean",
       done: "boolean",
+      isIdea: "boolean",
       costMinor: "integer minor units",
+      costCurrency: "ISO currency code, or empty string to clear",
+      fxRateFixed: "positive number, or null to clear",
       durationMin: "integer minutes",
       activeOptionId: "child entry ID, or empty string to clear",
       source: "string, or empty string to clear",
@@ -175,7 +180,7 @@ const ACTION_DOCS: ActionDoc[] = [
 
 const SAMPLE_BATCH: Batch = {
   tripId: "11111111-1111-4111-8111-111111111111",
-  revision: 0,
+  revision: 1,
   actions: [
     { op: "trip.edit", fields: { title: "Kyoto in spring" } },
     {
@@ -240,6 +245,15 @@ const AGENT_AUTHOR: UndoAuthor = "agent";
 const NO_AGENT_EDITS_ERROR = "No agent edits to undo on the current branch";
 const UNDO_LABEL = "Undo";
 const MERGE_LABEL = "Synced edit";
+const RESOLVE_SUBSEQUENCE_LIMIT = 15;
+
+export interface ResolveOptions {
+  subsequenceLimit?: number;
+}
+
+interface StoreWithDeleteGraph extends Store {
+  deleteGraph?(tripId: string): Promise<void>;
+}
 
 // Normalizes display text for case-insensitive, accent-insensitive matching.
 function normalizeSearch(value: string): string {
@@ -250,42 +264,89 @@ function normalizeSearch(value: string): string {
     .trim();
 }
 
-// Matches either a substring, all whitespace-separated words, or an ordered
-// character subsequence so abbreviations such as "kyto" still find "Kyoto".
-function fuzzyMatches(text: string, query: string): boolean {
+// Scores a text match: strong matches (exact/prefix/substring/all-tokens) get
+// >= 40; ordered character subsequence fallback scores in (0, 20].
+function fuzzyMatchScore(text: string, query: string): number {
   const haystack = normalizeSearch(text);
   if (haystack.length === 0) {
-    return false;
+    return 0;
+  }
+  if (haystack === query) {
+    return 100;
+  }
+  if (haystack.startsWith(query)) {
+    return 80;
   }
   if (haystack.includes(query)) {
-    return true;
+    return 60;
   }
   const tokens = query.split(/\s+/).filter((token) => token.length > 0);
   if (tokens.length > 1 && tokens.every((token) => haystack.includes(token))) {
-    return true;
+    return 40;
   }
   let matched = 0;
-  for (const character of haystack) {
-    if (character === query[matched]) {
+  let firstMatch = -1;
+  let lastMatch = -1;
+  for (let index = 0; index < haystack.length; index += 1) {
+    if (haystack[index] === query[matched]) {
+      if (firstMatch === -1) {
+        firstMatch = index;
+      }
+      lastMatch = index;
       matched += 1;
       if (matched === query.length) {
-        return true;
+        const span = lastMatch - firstMatch + 1;
+        const density = query.length / Math.max(span, 1);
+        return Math.max(1, Math.round(density * 20));
       }
     }
   }
-  return matched === query.length;
+  return 0;
 }
 
-function matchesFields(
+function bestFieldScore(
   fields: Array<string | undefined>,
   query: string,
-): boolean {
-  return fields.some((field) => {
+): number {
+  let best = 0;
+  for (const field of fields) {
     if (field === undefined) {
-      return false;
+      continue;
     }
-    return fuzzyMatches(field, query);
-  });
+    const score = fuzzyMatchScore(field, query);
+    if (score > best) {
+      best = score;
+    }
+  }
+  return best;
+}
+
+function rankAndFilter<T>(
+  items: readonly T[],
+  fieldsOf: (item: T) => Array<string | undefined>,
+  query: string,
+  subsequenceLimit: number,
+): T[] {
+  const strong: Array<{ item: T; score: number; index: number }> = [];
+  const weak: Array<{ item: T; score: number; index: number }> = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    const score = bestFieldScore(fieldsOf(item), query);
+    if (score >= 40) {
+      strong.push({ item, score, index });
+    } else if (score > 0) {
+      weak.push({ item, score, index });
+    }
+  }
+  const byScoreThenOrder = (
+    left: { score: number; index: number },
+    right: { score: number; index: number },
+  ) => right.score - left.score || left.index - right.index;
+  strong.sort(byScoreThenOrder);
+  weak.sort(byScoreThenOrder);
+  const keptWeak =
+    subsequenceLimit >= 0 ? weak.slice(0, subsequenceLimit) : weak;
+  return [...strong, ...keptWeak].map((entry) => entry.item);
 }
 
 // Creates the agent API over a repository store. The agent holds undo history
@@ -523,9 +584,22 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     }
 
     const patch = diffTrips(current, next);
+    // Rebase the newest contiguous suffix that still applies cleanly. Dropping
+    // a snapshot on patch failure avoids throwing post-write and causing sync
+    // to mistake an adopted remote edit for a new local change.
+    const rebasedSuffix: Trip[] = [];
+    for (let index = record.stack.length - 1; index >= 0; index -= 1) {
+      try {
+        rebasedSuffix.push(applyPatch(record.stack[index], patch));
+      } catch (error) {
+        console.warn("Dropped un-rebaseable undo snapshot during adopt", error);
+        break;
+      }
+    }
+    rebasedSuffix.reverse();
     const rebased: HistoryRecord = {
       head: next.revision,
-      stack: record.stack.map((snapshot) => applyPatch(snapshot, patch)),
+      stack: rebasedSuffix,
     };
     history.set(next.id, rebased);
     await persistHistory(next.id, rebased);
@@ -601,39 +675,45 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
   async function resolve(
     tripId: Id,
     query: string,
+    resolveOptions?: ResolveOptions,
   ): Promise<{ days: Day[]; places: Place[]; entries: Entry[] }> {
     const trip = await store.get(tripId);
     const normalized = normalizeSearch(query);
     if (normalized.length === 0) {
       return { days: [], places: [], entries: [] };
     }
-    const days = trip.days.filter((day) =>
-      matchesFields(
-        [day.id, day.title, day.date, day.note, day.flex],
-        normalized,
-      ),
+    const subsequenceLimit =
+      resolveOptions?.subsequenceLimit ?? RESOLVE_SUBSEQUENCE_LIMIT;
+    const days = rankAndFilter(
+      trip.days,
+      (day) => [day.id, day.title, day.date, day.note, day.flex],
+      normalized,
+      subsequenceLimit,
     );
-    const places = trip.places.filter((place) =>
-      matchesFields([place.id, place.name, place.address], normalized),
+    const places = rankAndFilter(
+      trip.places,
+      (place) => [place.id, place.name, place.address],
+      normalized,
+      subsequenceLimit,
     );
-    const entries = trip.entries.filter((entry) =>
-      matchesFields(
-        [
-          entry.id,
-          entry.title,
-          entry.note,
-          entry.kind,
-          entry.mode,
-          entry.number,
-          entry.source,
-          entry.date,
-          entry.time,
-          entry.placeId,
-          entry.toPlaceId,
-          entry.softTime,
-        ],
-        normalized,
-      ),
+    const entries = rankAndFilter(
+      trip.entries,
+      (entry) => [
+        entry.id,
+        entry.title,
+        entry.note,
+        entry.kind,
+        entry.mode,
+        entry.number,
+        entry.source,
+        entry.date,
+        entry.time,
+        entry.placeId,
+        entry.toPlaceId,
+        entry.softTime,
+      ],
+      normalized,
+      subsequenceLimit,
     );
     return {
       days: structuredClone(days),
@@ -665,11 +745,17 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
 
     read,
 
-    async create(title?: string): Promise<Trip> {
+    async create(title?: string, meta?: MutationMeta): Promise<Trip> {
       const trip = createTrip(title);
       await store.put(trip, null);
       history.delete(trip.id);
-      const graph = createUndoGraph(trip, "user");
+      const author = resolveAuthor(meta);
+      const authorLabel = resolveAuthorLabel(meta);
+      const graph = createUndoGraph(trip, author);
+      const rootNode = graph.nodes[graph.headId];
+      if (rootNode !== undefined && authorLabel !== undefined) {
+        rootNode.authorLabel = authorLabel;
+      }
       graphs.set(trip.id, graph);
       await persistGraph(trip.id, graph);
       return structuredClone(trip);
@@ -691,24 +777,36 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
 
     resolve,
 
-    async duplicate(id: string): Promise<Trip> {
+    async duplicate(id: string, meta?: MutationMeta): Promise<Trip> {
       const source = await store.get(id);
       const copy = duplicateTrip(source);
       await store.put(copy, null);
       history.delete(copy.id);
-      const graph = createUndoGraph(copy, "user");
+      const author = resolveAuthor(meta);
+      const authorLabel = resolveAuthorLabel(meta);
+      const graph = createUndoGraph(copy, author);
+      const rootNode = graph.nodes[graph.headId];
+      if (rootNode !== undefined && authorLabel !== undefined) {
+        rootNode.authorLabel = authorLabel;
+      }
       graphs.set(copy.id, graph);
       await persistGraph(copy.id, graph);
       return structuredClone(copy);
     },
 
-    async importTrip(json: string): Promise<Trip> {
+    async importTrip(json: string, meta?: MutationMeta): Promise<Trip> {
       const raw = decodeBackup(json);
       const decoded = validateTrip(raw);
       const copy = duplicateTrip(decoded);
       await store.put(copy, null);
       history.delete(copy.id);
-      const graph = createUndoGraph(copy, "user");
+      const author = resolveAuthor(meta);
+      const authorLabel = resolveAuthorLabel(meta);
+      const graph = createUndoGraph(copy, author);
+      const rootNode = graph.nodes[graph.headId];
+      if (rootNode !== undefined && authorLabel !== undefined) {
+        rootNode.authorLabel = authorLabel;
+      }
       graphs.set(copy.id, graph);
       await persistGraph(copy.id, graph);
       return structuredClone(copy);
@@ -724,6 +822,14 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
       history.delete(id);
       graphs.delete(id);
       await persistHistory(id, EMPTY_HISTORY);
+      const storeWithDeleteGraph = store as StoreWithDeleteGraph;
+      if (storeWithDeleteGraph.deleteGraph) {
+        try {
+          await storeWithDeleteGraph.deleteGraph(id);
+        } catch (error) {
+          console.error("Failed to delete undo graph", error);
+        }
+      }
     },
 
     async warnings(id: string): Promise<string[]> {

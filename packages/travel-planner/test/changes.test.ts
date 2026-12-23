@@ -188,3 +188,64 @@ test("describeChanges labels isIdea changes as status transitions", () => {
   assert.ok(plannedEdit);
   assert.match(plannedEdit.summary, /status: idea → planned/);
 });
+
+test("describeChanges formats costMinor with entry.costCurrency and fxRates cleanly", () => {
+  const before = change(createTrip("FX trip"), [
+    { op: "trip.edit", fields: { currency: "JPY" } },
+    { op: "day.add", day: { id: "day-1", title: "Day 1" } },
+    {
+      op: "entry.add",
+      entry: {
+        id: "e1",
+        kind: "visit",
+        title: "Museum",
+        dayId: "day-1",
+        costCurrency: "USD",
+        costMinor: 1500,
+      },
+    },
+  ]);
+
+  const after = change(before, [
+    {
+      op: "trip.edit",
+      fields: {
+        fxRates: {
+          USD: {
+            rate: 150,
+            source: "manual",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        },
+      },
+    },
+    { op: "entry.edit", id: "e1", fields: { costMinor: 2500 } },
+  ]);
+
+  const items = describeChanges(before, after);
+  const costEdit = items.find((item) => item.id === "entry-edit-e1");
+  assert.ok(costEdit);
+  assert.match(costEdit.summary, /cost: \$15 → \$25/);
+
+  const fxEdit = items.find((item) => item.id === "trip-fields");
+  assert.ok(fxEdit);
+  assert.doesNotMatch(fxEdit.summary, /\[object Object\]/);
+  assert.match(fxEdit.summary, /FX rates: \(empty\) → USD: 150 \(manual\)/);
+
+  // Re-setting identical fxRates emits no spurious diff.
+  const sameFx = change(after, [
+    {
+      op: "trip.edit",
+      fields: {
+        fxRates: {
+          USD: {
+            rate: 150,
+            source: "manual",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        },
+      },
+    },
+  ]);
+  assert.deepEqual(describeChanges(after, sameFx), []);
+});

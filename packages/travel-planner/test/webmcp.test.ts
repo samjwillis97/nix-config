@@ -20,7 +20,7 @@ import {
   type WebMcpSurface,
 } from "../src/webmcp.ts";
 
-const EXPECTED_TOOL_COUNT = 22;
+const EXPECTED_TOOL_COUNT = WAYBOOK_TOOLS.length;
 const TRIP_TITLE = "Kyoto in spring";
 const MISSING_TRIP_ID = "00000000-0000-4000-8000-000000000000";
 

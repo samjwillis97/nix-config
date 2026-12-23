@@ -26,6 +26,9 @@ const FIELD_LABELS: Record<string, string> = {
   done: "visited status",
   isIdea: "status",
   costMinor: "cost",
+  costCurrency: "cost currency",
+  fxRateFixed: "fixed FX rate",
+  fxRates: "FX rates",
   source: "source",
   mode: "transport mode",
   placeId: "place",
@@ -139,15 +142,67 @@ function placeLabel(trip: Trip, placeId: string): string {
   return place ? place.name : placeId;
 }
 
-function formatFieldValue(key: string, value: unknown, trip: Trip): string {
+function formatFxRates(value: unknown): string {
+  if (value === undefined || value === null || typeof value !== "object") {
+    return EMPTY_VALUE;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).sort(
+    ([left], [right]) => left.localeCompare(right),
+  );
+  if (entries.length === 0) {
+    return EMPTY_VALUE;
+  }
+  return entries
+    .map(([code, raw]) => {
+      if (raw !== null && typeof raw === "object" && "rate" in raw) {
+        const record = raw as { rate?: unknown; source?: unknown };
+        const rate =
+          typeof record.rate === "number" ? String(record.rate) : "?";
+        const source =
+          typeof record.source === "string" ? ` (${record.source})` : "";
+        return `${code}: ${rate}${source}`;
+      }
+      return `${code}: ${String(raw)}`;
+    })
+    .join(", ");
+}
+
+function valuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (
+    typeof left === "object" &&
+    left !== null &&
+    typeof right === "object" &&
+    right !== null
+  ) {
+    try {
+      return JSON.stringify(left) === JSON.stringify(right);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function formatFieldValue(
+  key: string,
+  value: unknown,
+  trip: Trip,
+  currencyOverride?: string,
+): string {
   if (key === "isIdea") {
     return value === true ? "idea" : "planned";
+  }
+  if (key === "fxRates") {
+    return formatFxRates(value);
   }
   if (value === undefined || value === null || value === "") {
     return EMPTY_VALUE;
   }
   if (key === "costMinor" && typeof value === "number") {
-    return formatCostMinor(value, trip.currency);
+    return formatCostMinor(value, currencyOverride ?? trip.currency);
   }
   if (key === "placeId" || key === "toPlaceId") {
     return typeof value === "string" ? placeLabel(trip, value) : String(value);
@@ -170,10 +225,12 @@ function formatFieldDiff(
   afterValue: unknown,
   beforeTrip: Trip,
   afterTrip: Trip,
+  beforeCurrency?: string,
+  afterCurrency?: string,
 ): string {
   const label = FIELD_LABELS[key] ?? key;
-  const oldText = formatFieldValue(key, beforeValue, beforeTrip);
-  const newText = formatFieldValue(key, afterValue, afterTrip);
+  const oldText = formatFieldValue(key, beforeValue, beforeTrip, beforeCurrency);
+  const newText = formatFieldValue(key, afterValue, afterTrip, afterCurrency);
   return `${label}: ${oldText} → ${newText}`;
 }
 
@@ -186,6 +243,14 @@ function fieldDiffs(
 ): FieldDiff[] {
   const beforeRecord = before as Record<string, unknown>;
   const afterRecord = after as Record<string, unknown>;
+  const beforeCurrency =
+    typeof beforeRecord.costCurrency === "string"
+      ? beforeRecord.costCurrency
+      : undefined;
+  const afterCurrency =
+    typeof afterRecord.costCurrency === "string"
+      ? afterRecord.costCurrency
+      : undefined;
   const keys = new Set([
     ...Object.keys(beforeRecord),
     ...Object.keys(afterRecord),
@@ -197,13 +262,21 @@ function fieldDiffs(
     }
     const oldValue = beforeRecord[key];
     const newValue = afterRecord[key];
-    if (oldValue === newValue) {
+    if (valuesEqual(oldValue, newValue)) {
       continue;
     }
     diffs.push({
       key,
       label: FIELD_LABELS[key] ?? key,
-      text: formatFieldDiff(key, oldValue, newValue, beforeTrip, afterTrip),
+      text: formatFieldDiff(
+        key,
+        oldValue,
+        newValue,
+        beforeTrip,
+        afterTrip,
+        beforeCurrency,
+        afterCurrency,
+      ),
     });
   }
   return diffs;

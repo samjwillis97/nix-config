@@ -277,21 +277,13 @@ test("bridge serves history, checkpoint, fork, checkout, gaps and undo-agent", a
     );
     assert.equal(unknownNode.status, 400);
 
-    const undone = await fetchJson<{ trip: Trip; graph: UndoGraph }>(
+    // No agent edit exists on the root branch, so undo-agent rejects cleanly.
+    const noAgentUndo = await fetchJson<{ error: string }>(
       `${base}/api/trips/${trip.id}/undo-agent`,
-      jsonInit("POST", {
-        revision: 3,
-        author: "agent",
-        authorLabel: "Test agent",
-      }),
+      jsonInit("POST", { revision: 3 }),
     );
-    assert.equal(undone.status, 200);
-    assert.equal(undone.body.trip.revision, 4);
-    assert.equal(undone.body.trip.days.length, 2);
-    assert.equal(
-      undone.body.graph.nodes[undone.body.graph.headId].kind,
-      "restore",
-    );
+    assert.equal(noAgentUndo.status, 400);
+    assert.match(noAgentUndo.body.error, /No agent edits/i);
 
     const missingLabel = await fetchJson<{ error: string }>(
       `${base}/api/trips/${trip.id}/checkpoint`,
@@ -308,6 +300,57 @@ test("bridge serves history, checkpoint, fork, checkout, gaps and undo-agent", a
       `${base}/api/trips/does-not-exist/history`,
     );
     assert.equal(missingTrip.status, 404);
+  } finally {
+    const closed = once(server, "close");
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// Regression test: POST /api/trips/:id/undo-agent calls undoLastAgent(),
+// skipping intervening user edits and restoring the snapshot before the latest
+// agent edit (instead of calling plain undo()).
+test("bridge undo-agent skips user edits and undoes the latest agent edit", async () => {
+  const dataDir = await makeTempDir();
+  const server = createBridgeServer(dataDir, 0);
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const store = new FileStore(dataDir);
+    const { createAgent } = await import("../src/agent.ts");
+    const agent = createAgent(store);
+    const baseTrip = await agent.create("Original");
+    const afterAgent = await agent.apply(
+      {
+        tripId: baseTrip.id,
+        revision: baseTrip.revision,
+        actions: [{ op: "trip.edit", fields: { title: "Agent title" } }],
+      },
+      { author: "agent", authorLabel: "Claude Code" },
+    );
+    const afterUser = await agent.apply(
+      {
+        tripId: baseTrip.id,
+        revision: afterAgent.revision,
+        actions: [{ op: "trip.edit", fields: { title: "User title" } }],
+      },
+      { author: "user", authorLabel: "Sam" },
+    );
+    assert.equal(afterUser.revision, 3);
+
+    const undone = await fetchJson<{ trip: Trip; graph: UndoGraph }>(
+      `${base}/api/trips/${baseTrip.id}/undo-agent`,
+      jsonInit("POST", { revision: afterUser.revision }),
+    );
+    assert.equal(undone.status, 200);
+    assert.equal(undone.body.trip.revision, 4);
+    assert.equal(undone.body.trip.title, "Original");
+    assert.equal(undone.body.graph.headId, "root");
   } finally {
     const closed = once(server, "close");
     server.close();

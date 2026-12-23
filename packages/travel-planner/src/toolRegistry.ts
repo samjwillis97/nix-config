@@ -28,10 +28,17 @@ import {
   validateTrip,
   warnings as tripWarnings,
 } from "./model.ts";
+import {
+  mergeSearchResults,
+  photonAttributionUrl,
+  searchLocalPlaces,
+  searchPhoton,
+} from "./photon.ts";
+import type { PhotonBias, PhotonFetch } from "./photon.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
-import { listUndoTimeline } from "./undoTree.ts";
+import { createUndoGraph, listUndoTimeline } from "./undoTree.ts";
 import type { UndoGraph, UndoNode } from "./undoTree.ts";
-import type { Action, Batch, Entry, Trip } from "./types.ts";
+import type { Action, Batch, Entry, Kind, Trip } from "./types.ts";
 import type { Store } from "./store.ts";
 
 const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
@@ -40,6 +47,33 @@ const DEFAULT_AGENT_NAME = "mcp-agent";
 const AGENT_AUTHOR = "agent" as const;
 const DEFAULT_ROUTE_STOP_NIGHTS = 1;
 const BRANCH_NAME_SUFFIX_START = 2;
+const DEFAULT_ENTRIES_LIMIT = 50;
+const MAX_ENTRIES_LIMIT = 200;
+const DEFAULT_PLACES_LIMIT = 100;
+const MAX_PLACES_LIMIT = 500;
+const DEFAULT_SEARCH_LIMIT = 10;
+const MAX_SEARCH_LIMIT = 20;
+const DIACRITIC_PATTERN = /[\u0300-\u036f]/g;
+const ENTRY_KIND_VALUES: readonly Kind[] = [
+  "note",
+  "visit",
+  "stay",
+  "leg",
+  "meal",
+  "group",
+];
+const ENTRY_KIND_SET: ReadonlySet<string> = new Set<string>(ENTRY_KIND_VALUES);
+const DAY_KIND_VALUES = ["day", "bucket"] as const;
+const TRANSPORT_MODE_VALUES = [
+  "walk",
+  "cycle",
+  "drive",
+  "train",
+  "flight",
+  "ferry",
+  "bus",
+  "other",
+] as const;
 const GAP_FILTER_ALL = "all";
 const GAP_FILTER_GAPS = "gaps";
 const GAP_FILTER_UNBOOKED = "unbooked";
@@ -84,9 +118,37 @@ export interface WaybookToolMutation {
   label?: string;
 }
 
+export interface SyncTripStatusSummary {
+  tripId: string;
+  relayUrl: string;
+  state: string;
+  confirmedSeq: number;
+  pendingCount: number;
+  error?: string;
+}
+
+export interface WaybookSyncApi {
+  getStatus(tripId?: string): SyncTripStatusSummary[];
+  joinTrip(input: {
+    shareLink: string;
+    relayUrl?: string;
+  }): Promise<SyncTripStatusSummary>;
+  enableSync(input: {
+    tripId: string;
+    relayUrl?: string;
+  }): Promise<SyncTripStatusSummary & { shareLink: string }>;
+  disableSync(tripId: string): void;
+  syncNow(tripId?: string): Promise<SyncTripStatusSummary[]>;
+  syncBeforeRead?(tripId?: string): Promise<void>;
+  flushAfterWrite?(tripId?: string): Promise<void>;
+}
+
 export interface WaybookToolApi {
   store: Store;
   dataDir?: string;
+  defaultAgentName?: string;
+  fetchImpl?: PhotonFetch;
+  sync?: WaybookSyncApi;
   onMutation?: (event: WaybookToolMutation) => void;
 }
 
@@ -96,6 +158,7 @@ export interface WaybookToolDefinition {
   inputSchema: Record<string, unknown>;
   readOnlyHint?: boolean;
   consequentialHint?: boolean;
+  destructiveHint?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -193,17 +256,155 @@ function optionalBoolean(
 function optionalAgentName(
   record: Record<string, unknown>,
   fallback?: Record<string, unknown>,
+  sessionDefault?: string,
 ): string {
   const raw =
     optionalString(record, "agentName") ??
     (fallback !== undefined
       ? optionalString(fallback, "agentName")
       : undefined);
-  if (raw === undefined) {
-    return DEFAULT_AGENT_NAME;
+  if (raw !== undefined) {
+    const trimmed = raw.trim();
+    if (trimmed !== "") {
+      return trimmed;
+    }
   }
-  const trimmed = raw.trim();
-  return trimmed === "" ? DEFAULT_AGENT_NAME : trimmed;
+  const fallbackTrimmed = sessionDefault?.trim();
+  return fallbackTrimmed && fallbackTrimmed !== ""
+    ? fallbackTrimmed
+    : DEFAULT_AGENT_NAME;
+}
+
+function optionalNonNegativeInteger(
+  record: Record<string, unknown>,
+  key: string,
+  defaultValue: number,
+): number {
+  const value = record[key];
+  if (value === undefined || value === null) {
+    return defaultValue;
+  }
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Argument "${key}" must be a non-negative integer`);
+  }
+  return value;
+}
+
+function optionalPositiveInteger(
+  record: Record<string, unknown>,
+  key: string,
+  defaultValue: number,
+  maxValue: number,
+): number {
+  const value = record[key];
+  if (value === undefined || value === null) {
+    return defaultValue;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value <= 0
+  ) {
+    throw new Error(`Argument "${key}" must be a positive integer`);
+  }
+  return Math.min(value, maxValue);
+}
+
+function normalizeFold(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(DIACRITIC_PATTERN, "")
+    .toLowerCase()
+    .trim();
+}
+
+function placesReferencedBy(trip: Trip, entries: readonly Entry[]) {
+  const referenced = new Set<string>();
+  for (const entry of entries) {
+    if (entry.placeId !== undefined) {
+      referenced.add(entry.placeId);
+    }
+    if (entry.toPlaceId !== undefined) {
+      referenced.add(entry.toPlaceId);
+    }
+  }
+  return trip.places.filter((place) => referenced.has(place.id));
+}
+
+function compactEntryOutline(entry: Entry): Record<string, unknown> {
+  const outline: Record<string, unknown> = {
+    id: entry.id,
+    kind: entry.kind,
+    title: entry.title,
+  };
+  if (entry.time !== undefined) {
+    outline.time = entry.time;
+  }
+  if (entry.softTime !== undefined) {
+    outline.softTime = entry.softTime;
+  }
+  if (entry.booked === true) {
+    outline.booked = true;
+  }
+  if (entry.isIdea === true) {
+    outline.isIdea = true;
+  }
+  return outline;
+}
+
+function requireSyncApi(api: WaybookToolApi): WaybookSyncApi {
+  if (api.sync === undefined) {
+    throw new Error(
+      "Sync is not configured in this Waybook runtime. Run via the local MCP server (server/mcp.ts) to use sync tools.",
+    );
+  }
+  return api.sync;
+}
+
+async function bestEffortFlushSync(
+  api: WaybookToolApi,
+  tripId: string,
+): Promise<string | undefined> {
+  if (!api.sync?.flushAfterWrite) {
+    return undefined;
+  }
+  try {
+    await api.sync.flushAfterWrite(tripId);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function bestEffortSyncBeforeRead(
+  api: WaybookToolApi,
+  tripId: string,
+): Promise<void> {
+  if (!api.sync?.syncBeforeRead) {
+    return;
+  }
+  try {
+    await api.sync.syncBeforeRead(tripId);
+  } catch {
+    // Offline reads fall back to the local snapshot without failing.
+  }
+}
+
+async function persistAgentRootGraph(
+  api: WaybookToolApi,
+  trip: Trip,
+  agentName: string,
+): Promise<UndoGraph> {
+  const graph = createUndoGraph(trip, AGENT_AUTHOR);
+  const rootNode = graph.nodes[graph.headId];
+  if (rootNode !== undefined) {
+    rootNode.author = AGENT_AUTHOR;
+    rootNode.authorLabel = agentName;
+  }
+  if (api.store.putGraph) {
+    await api.store.putGraph(trip.id, graph);
+  }
+  return graph;
 }
 
 function optionalLabel(
@@ -224,7 +425,7 @@ function optionalLabel(
 function agentFor(api: WaybookToolApi, args: unknown): Agent {
   const record = isRecord(args) ? args : {};
   const source = isRecord(record.batch) ? record.batch : record;
-  const authorLabel = optionalAgentName(record, source);
+  const authorLabel = optionalAgentName(record, source, api.defaultAgentName);
   return createAgent(api.store, {
     defaultAuthor: AGENT_AUTHOR,
     defaultAuthorLabel: authorLabel,
@@ -516,6 +717,239 @@ function summarizeTrip(trip: Trip): Record<string, unknown> {
   return summary;
 }
 
+const FX_RATE_ENTRY_SCHEMA = {
+  type: "object",
+  properties: {
+    rate: { type: "number", exclusiveMinimum: 0 },
+    source: { type: "string", enum: ["manual", "live"] },
+    updatedAt: { type: "string" },
+  },
+  required: ["rate", "source", "updatedAt"],
+  additionalProperties: false,
+};
+
+const DAY_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    title: { type: "string" },
+    date: { type: "string", description: "YYYY-MM-DD" },
+    note: { type: "string" },
+    kind: { type: "string", enum: DAY_KIND_VALUES },
+    flex: { type: "string" },
+  },
+  required: ["id", "title"],
+  additionalProperties: false,
+};
+
+const ENTRY_FIELDS_PROPERTIES = {
+  kind: { type: "string", enum: ENTRY_KIND_VALUES },
+  title: { type: "string" },
+  note: { type: "string" },
+  placeId: { type: "string" },
+  toPlaceId: { type: "string" },
+  mode: { type: "string", enum: [...TRANSPORT_MODE_VALUES, ""] },
+  date: { type: "string", description: "YYYY-MM-DD, or empty string to clear" },
+  time: { type: "string", description: "HH:mm, or empty string to clear" },
+  softTime: { type: "string" },
+  zone: { type: "string" },
+  endDate: { type: "string" },
+  endTime: { type: "string" },
+  endZone: { type: "string" },
+  number: { type: "string" },
+  booked: { type: "boolean" },
+  done: { type: "boolean" },
+  isIdea: { type: "boolean" },
+  costMinor: { type: "integer" },
+  costCurrency: { type: "string" },
+  fxRateFixed: { type: ["number", "null"] },
+  durationMin: { type: "integer" },
+  activeOptionId: { type: "string" },
+  source: { type: "string" },
+};
+
+const PLACE_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    address: { type: "string" },
+    lat: { type: "number" },
+    lon: { type: "number" },
+  },
+  required: ["id", "name"],
+  additionalProperties: false,
+};
+
+const BATCH_ACTION_ITEM_SCHEMA = {
+  oneOf: [
+    {
+      type: "object",
+      properties: {
+        op: { const: "trip.edit" },
+        fields: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            currency: { type: "string" },
+            startDate: { type: "string" },
+            window: { type: "string" },
+            source: { type: "string" },
+            fxRates: {
+              type: ["object", "null"],
+              additionalProperties: FX_RATE_ENTRY_SCHEMA,
+            },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ["op", "fields"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "day.add" },
+        day: DAY_SCHEMA,
+        beforeId: { type: "string" },
+      },
+      required: ["op", "day"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "day.edit" },
+        id: { type: "string" },
+        fields: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            date: { type: "string" },
+            note: { type: "string" },
+            kind: { type: "string", enum: DAY_KIND_VALUES },
+            flex: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ["op", "id", "fields"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "day.move" },
+        id: { type: "string" },
+        beforeId: { type: "string" },
+      },
+      required: ["op", "id"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "day.delete" },
+        id: { type: "string" },
+      },
+      required: ["op", "id"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "entry.add" },
+        entry: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            dayId: { type: "string" },
+            parentId: { type: "string" },
+            ...ENTRY_FIELDS_PROPERTIES,
+          },
+          required: ["id", "kind", "title"],
+          additionalProperties: false,
+        },
+        beforeId: { type: "string" },
+      },
+      required: ["op", "entry"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "entry.edit" },
+        id: { type: "string" },
+        fields: {
+          type: "object",
+          properties: ENTRY_FIELDS_PROPERTIES,
+          additionalProperties: false,
+        },
+      },
+      required: ["op", "id", "fields"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "entry.move" },
+        id: { type: "string" },
+        dayId: { type: "string" },
+        parentId: { type: "string" },
+        beforeId: { type: "string" },
+      },
+      required: ["op", "id"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "entry.delete" },
+        id: { type: "string" },
+      },
+      required: ["op", "id"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "place.add" },
+        place: PLACE_SCHEMA,
+      },
+      required: ["op", "place"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "place.edit" },
+        id: { type: "string" },
+        fields: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            address: { type: "string" },
+            lat: { type: "number" },
+            lon: { type: "number" },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ["op", "id", "fields"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "place.delete" },
+        id: { type: "string" },
+      },
+      required: ["op", "id"],
+      additionalProperties: false,
+    },
+  ],
+};
+
 const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_describe",
@@ -540,13 +974,118 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_get_trip",
     description:
-      "Read the full trip document for a trip ID, including its current revision needed for edits.",
+      "Read the full trip document for a trip ID. Prefer waybook_query_summary, waybook_get_day, waybook_get_entries, or waybook_list_places for smaller token usage.",
     inputSchema: {
       type: "object",
       properties: {
         tripId: { type: "string", description: "Trip ID to read." },
       },
       required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_get_day",
+    description:
+      "Read one day from a trip along with its label, summary, entries and referenced places.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to read." },
+        dayId: { type: "string", description: "Day ID to read." },
+      },
+      required: ["tripId", "dayId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_get_entries",
+    description:
+      "Query a filtered slice of entries from a trip (by dayId, kind, or unscheduled) with pagination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to read." },
+        dayId: { type: "string", description: "Optional day ID filter." },
+        kind: {
+          type: "string",
+          enum: ENTRY_KIND_VALUES,
+          description: "Optional entry kind filter.",
+        },
+        unscheduled: {
+          type: "boolean",
+          description:
+            "When true, return only notebook entries without a dayId; when false, return only entries assigned to a day.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum entries to return (default 50, max 200).",
+        },
+        offset: {
+          type: "integer",
+          description: "Pagination offset (default 0).",
+        },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_list_places",
+    description:
+      "List saved places in a trip, optionally filtered by name, address or ID.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to read." },
+        query: {
+          type: "string",
+          description: "Optional text filter on place name, address or ID.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum places to return (default 100, max 500).",
+        },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_search_places",
+    description:
+      "Search for real-world place coordinates (lat/lon) using saved trip places and Photon geocoding. Use before detour or route-branch previews.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Place name or address query." },
+        tripId: {
+          type: "string",
+          description:
+            "Optional trip ID to search saved places first and deduplicate nearby remote results.",
+        },
+        biasLat: {
+          type: "number",
+          description: "Optional latitude bias for Photon results.",
+        },
+        biasLon: {
+          type: "number",
+          description: "Optional longitude bias for Photon results.",
+        },
+        biasZoom: {
+          type: "number",
+          description: "Optional zoom bias (1-18) for Photon results.",
+        },
+        includeRemote: {
+          type: "boolean",
+          description: "Set false to search local saved places only.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum results to return (default 10, max 20).",
+        },
+      },
+      required: ["query"],
       additionalProperties: false,
     },
   },
@@ -575,9 +1114,52 @@ const TOOLS: WaybookToolDefinition[] = [
     },
   },
   {
+    name: "waybook_duplicate_trip",
+    description:
+      "Duplicate an existing trip into a new trip with fresh IDs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Source trip ID to duplicate." },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description:
+            "Include the full duplicated trip document in the response (default: false).",
+        },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_remove_trip",
+    description:
+      "Permanently delete a trip at the expected revision, along with its undo history and graph.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to remove." },
+        revision: {
+          type: "number",
+          description: "Current trip revision to confirm deletion.",
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+      },
+      required: ["tripId", "revision"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "waybook_resolve",
     description:
-      "Fuzzy-search days, places and entries in a trip by name, note, date, kind or ID.",
+      "Fuzzy-search days, places and entries in a trip by name, note, date, kind or ID. Exact/substring matches are ranked first; subsequence fallback is capped at 15 per category.",
     inputSchema: {
       type: "object",
       properties: {
@@ -594,8 +1176,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_query_summary",
     description:
-      "Summarize a trip's budget, duration, day labels, timeline gaps, history pointer and warnings. Pass displayCurrency " +
-      "and fxRates (units of displayCurrency per one unit of trip currency) to convert totals.",
+      "Summarize a trip's budget, duration, day labels, compact per-day entry outlines, timeline gaps, history pointer, saved FX rates and warnings. Uses trip.fxRates automatically when displayCurrency is set and fxRates is omitted.",
     inputSchema: {
       type: "object",
       properties: {
@@ -627,7 +1208,7 @@ const TOOLS: WaybookToolDefinition[] = [
         revision: { type: "number" },
         actions: {
           type: "array",
-          items: { type: "object" },
+          items: BATCH_ACTION_ITEM_SCHEMA,
         },
       },
       required: ["tripId", "revision", "actions"],
@@ -637,7 +1218,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_apply_batch",
     description:
-      "Atomically apply a revision-checked batch to a trip and return the new revision, attribution and a change summary.",
+      "Atomically apply a revision-checked batch to a trip and return the new revision, attribution and a change summary. Omit full trip unless includeTrip is true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -645,7 +1226,7 @@ const TOOLS: WaybookToolDefinition[] = [
         revision: { type: "number" },
         actions: {
           type: "array",
-          items: { type: "object" },
+          items: BATCH_ACTION_ITEM_SCHEMA,
         },
         agentName: {
           type: "string",
@@ -654,6 +1235,11 @@ const TOOLS: WaybookToolDefinition[] = [
         label: {
           type: "string",
           description: "Optional human-readable history label for this batch.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description:
+            "Include the full updated trip document in the response (default: false).",
         },
       },
       required: ["tripId", "revision", "actions"],
@@ -675,6 +1261,11 @@ const TOOLS: WaybookToolDefinition[] = [
         agentName: {
           type: "string",
           description: "Optional human-readable agent name for attribution.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description:
+            "Include the full restored trip document in the response (default: false).",
         },
       },
       required: ["tripId", "revision"],
@@ -741,7 +1332,17 @@ const TOOLS: WaybookToolDefinition[] = [
       type: "object",
       properties: {
         tripId: { type: "string", description: "Trip ID to check against." },
-        draft: { type: "object", description: "Draft entry fields to test." },
+        draft: {
+          type: "object",
+          description: "Draft entry fields to test.",
+          properties: {
+            id: { type: "string" },
+            dayId: { type: "string" },
+            parentId: { type: "string" },
+            ...ENTRY_FIELDS_PROPERTIES,
+          },
+          additionalProperties: true,
+        },
       },
       required: ["tripId", "draft"],
       additionalProperties: false,
@@ -828,6 +1429,11 @@ const TOOLS: WaybookToolDefinition[] = [
         fromDayId: { type: "string" },
         rejoinDayId: { type: "string" },
         agentName: { type: "string" },
+        includeTrip: {
+          type: "boolean",
+          description:
+            "Include the full updated trip document in the response (default: false).",
+        },
       },
       required: ["tripId", "revision", "mode", "stops"],
       additionalProperties: false,
@@ -891,6 +1497,11 @@ const TOOLS: WaybookToolDefinition[] = [
         revision: { type: "number" },
         nodeId: { type: "string" },
         agentName: { type: "string" },
+        includeTrip: {
+          type: "boolean",
+          description:
+            "Include the full restored trip document in the response (default: false).",
+        },
       },
       required: ["tripId", "revision", "nodeId"],
       additionalProperties: false,
@@ -921,8 +1532,90 @@ const TOOLS: WaybookToolDefinition[] = [
         tripId: { type: "string" },
         revision: { type: "number" },
         agentName: { type: "string" },
+        includeTrip: {
+          type: "boolean",
+          description:
+            "Include the full restored trip document in the response (default: false).",
+        },
       },
       required: ["tripId", "revision"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_join_trip",
+    description:
+      "Pair this Waybook data directory with an E2EE shared trip link and pull it from the relay without a browser tab open.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        shareLink: {
+          type: "string",
+          description:
+            "Full share URL (https://.../#share/<tripId>/<key>) or fragment (#share/<tripId>/<key>).",
+        },
+        relayUrl: {
+          type: "string",
+          description:
+            "Optional relay URL override (derived from shareLink origin when omitted).",
+        },
+      },
+      required: ["shareLink"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_enable_sync",
+    description:
+      "Enable E2EE relay sync for an existing local trip and return its share link.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Local trip ID to share." },
+        relayUrl: {
+          type: "string",
+          description:
+            "Optional relay URL (defaults to WAYBOOK_RELAY_URL environment variable).",
+        },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_sync_status",
+    description:
+      "Inspect sync status for one or all paired trips without exposing share keys.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Optional trip ID filter." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_sync_now",
+    description:
+      "Pull remote edits and flush pending local edits with the sync relay for one or all paired trips.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Optional trip ID to sync." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_disable_sync",
+    description:
+      "Disconnect this device from a synced trip and remove its local sync record (keeps local trip data).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to unsync locally." },
+      },
+      required: ["tripId"],
       additionalProperties: false,
     },
   },
@@ -932,6 +1625,10 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_describe",
   "waybook_list_trips",
   "waybook_get_trip",
+  "waybook_get_day",
+  "waybook_get_entries",
+  "waybook_list_places",
+  "waybook_search_places",
   "waybook_resolve",
   "waybook_query_summary",
   "waybook_preview_batch",
@@ -942,19 +1639,36 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_preview_route_branch",
   "waybook_get_history",
   "waybook_compare_branches",
+  "waybook_sync_status",
 ]);
 
 const CONSEQUENTIAL_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_apply_batch",
   "waybook_undo",
   "waybook_import_trip",
+  "waybook_remove_trip",
   "waybook_apply_route_branch",
   "waybook_checkout",
   "waybook_undo_last_agent",
+  "waybook_join_trip",
+  "waybook_enable_sync",
+  "waybook_disable_sync",
+]);
+
+const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  "waybook_apply_batch",
+  "waybook_undo",
+  "waybook_remove_trip",
+  "waybook_apply_route_branch",
+  "waybook_checkout",
+  "waybook_undo_last_agent",
+  "waybook_disable_sync",
 ]);
 
 export const MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_create_trip",
+  "waybook_duplicate_trip",
+  "waybook_remove_trip",
   "waybook_apply_batch",
   "waybook_undo",
   "waybook_import_trip",
@@ -973,6 +1687,9 @@ export const WAYBOOK_TOOLS: readonly WaybookToolDefinition[] = TOOLS.map(
     }
     if (CONSEQUENTIAL_TOOL_NAMES.has(tool.name)) {
       definition.consequentialHint = true;
+    }
+    if (DESTRUCTIVE_TOOL_NAMES.has(tool.name)) {
+      definition.destructiveHint = true;
     }
     return definition;
   },
@@ -1002,9 +1719,173 @@ async function handleGetTrip(
 ): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
+  await bestEffortSyncBeforeRead(api, tripId);
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
   return { trip };
+}
+
+async function handleGetDay(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const dayId = requireString(record, "dayId");
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const day = trip.days.find((candidate) => candidate.id === dayId);
+  if (day === undefined) {
+    throw new Error(`Unknown day "${dayId}" in trip "${tripId}"`);
+  }
+  const labels = computeDayLabels(trip);
+  const entries = trip.entries.filter((entry) => entry.dayId === dayId);
+  return {
+    tripId: trip.id,
+    revision: trip.revision,
+    day,
+    label: labels.get(dayId) ?? null,
+    summary: daySummary(trip, dayId),
+    entries,
+    places: placesReferencedBy(trip, entries),
+  };
+}
+
+async function handleGetEntries(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const dayId = optionalString(record, "dayId");
+  const kind = optionalString(record, "kind");
+  const unscheduled = optionalBoolean(record, "unscheduled");
+  const offset = optionalNonNegativeInteger(record, "offset", 0);
+  const limit = optionalPositiveInteger(
+    record,
+    "limit",
+    DEFAULT_ENTRIES_LIMIT,
+    MAX_ENTRIES_LIMIT,
+  );
+  if (kind !== undefined && !ENTRY_KIND_SET.has(kind)) {
+    throw new Error(
+      `Argument "kind" must be one of ${ENTRY_KIND_VALUES.join(", ")}`,
+    );
+  }
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const filtered = trip.entries.filter((entry) => {
+    if (dayId !== undefined && entry.dayId !== dayId) {
+      return false;
+    }
+    if (kind !== undefined && entry.kind !== kind) {
+      return false;
+    }
+    if (unscheduled === true && entry.dayId !== undefined) {
+      return false;
+    }
+    if (unscheduled === false && entry.dayId === undefined) {
+      return false;
+    }
+    return true;
+  });
+  const page = filtered.slice(offset, offset + limit);
+  return {
+    tripId: trip.id,
+    revision: trip.revision,
+    total: filtered.length,
+    offset,
+    limit,
+    hasMore: offset + page.length < filtered.length,
+    entries: page,
+    places: placesReferencedBy(trip, page),
+  };
+}
+
+async function handleListPlaces(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const query = optionalString(record, "query");
+  const limit = optionalPositiveInteger(
+    record,
+    "limit",
+    DEFAULT_PLACES_LIMIT,
+    MAX_PLACES_LIMIT,
+  );
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const foldedQuery = query === undefined ? "" : normalizeFold(query);
+  const filtered =
+    foldedQuery === ""
+      ? trip.places
+      : trip.places.filter((place) => {
+          const haystack = normalizeFold(
+            `${place.id} ${place.name} ${place.address ?? ""}`,
+          );
+          return haystack.includes(foldedQuery);
+        });
+  return {
+    tripId: trip.id,
+    revision: trip.revision,
+    total: filtered.length,
+    places: filtered.slice(0, limit),
+  };
+}
+
+async function handleSearchPlaces(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const query = requireString(record, "query");
+  const tripId = optionalString(record, "tripId");
+  const biasLat = optionalNumber(record, "biasLat");
+  const biasLon = optionalNumber(record, "biasLon");
+  const biasZoom = optionalNumber(record, "biasZoom");
+  const includeRemote = optionalBoolean(record, "includeRemote") ?? true;
+  const limit = optionalPositiveInteger(
+    record,
+    "limit",
+    DEFAULT_SEARCH_LIMIT,
+    MAX_SEARCH_LIMIT,
+  );
+
+  let localResults: ReturnType<typeof searchLocalPlaces> = [];
+  if (tripId !== undefined) {
+    const agent = createAgent(api.store);
+    const trip = await agent.read(tripId);
+    localResults = searchLocalPlaces(trip.places, query);
+  }
+
+  let remoteResults: ReturnType<typeof searchLocalPlaces> = [];
+  if (includeRemote) {
+    const bias: PhotonBias | undefined =
+      biasLat !== undefined && biasLon !== undefined
+        ? {
+            lat: biasLat,
+            lon: biasLon,
+            ...(biasZoom === undefined ? {} : { zoom: biasZoom }),
+          }
+        : undefined;
+    remoteResults = await searchPhoton(query, api.fetchImpl, bias);
+  }
+
+  const merged = mergeSearchResults(localResults, remoteResults).slice(
+    0,
+    limit,
+  );
+  return {
+    query,
+    count: merged.length,
+    results: merged,
+    attributionUrl: photonAttributionUrl(),
+  };
 }
 
 async function handleCreateTrip(
@@ -1015,7 +1896,7 @@ async function handleCreateTrip(
   const title = optionalString(record, "title");
   const currency = optionalString(record, "currency");
   const window = optionalString(record, "window");
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
   const base = createTrip(title);
   if (currency !== undefined) {
     base.currency = currency;
@@ -1025,12 +1906,8 @@ async function handleCreateTrip(
   }
   const canonical = validateTrip(base);
   await api.store.put(canonical, null);
-  const agent = agentFor(api, args);
-  const attribution = await attributionAfterMutation(
-    agent,
-    canonical.id,
-    agentName,
-  );
+  const graph = await persistAgentRootGraph(api, canonical, agentName);
+  const attribution = attributionForGraph(graph, agentName);
   notifyMutation(api, {
     toolName: "waybook_create_trip",
     tripId: canonical.id,
@@ -1039,6 +1916,61 @@ async function handleCreateTrip(
     branch: attribution.branch,
   });
   return { trip: canonical, ...attribution };
+}
+
+async function handleDuplicateTrip(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+  const agent = agentFor(api, args);
+  const copy = await agent.duplicate(tripId, mutationMeta(agentName));
+  const attribution = await attributionAfterMutation(agent, copy.id, agentName);
+  notifyMutation(api, {
+    toolName: "waybook_duplicate_trip",
+    tripId: copy.id,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+  });
+  const result: Record<string, unknown> = {
+    sourceTripId: tripId,
+    tripId: copy.id,
+    revision: copy.revision,
+    title: copy.title,
+    ...attribution,
+  };
+  if (includeTrip) {
+    result.trip = copy;
+  }
+  return result;
+}
+
+async function handleRemoveTrip(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agent = agentFor(api, args);
+  await agent.remove(tripId, revision);
+  notifyMutation(api, {
+    toolName: "waybook_remove_trip",
+    tripId,
+    authorLabel: agentName,
+  });
+  return {
+    tripId,
+    revision,
+    removed: true,
+    author: AGENT_AUTHOR,
+    authorLabel: agentName,
+  };
 }
 
 async function handleResolve(
@@ -1082,6 +2014,7 @@ async function handleQuerySummary(
   const tripId = requireString(record, "tripId");
   const displayCurrency = optionalString(record, "displayCurrency");
   const fxRates = optionalRecord(record, "fxRates");
+  await bestEffortSyncBeforeRead(api, tripId);
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
   const budget = tripBudget(trip);
@@ -1092,6 +2025,9 @@ async function handleQuerySummary(
   };
   const days = trip.days.map((day) => {
     const summary = daySummary(trip, day.id);
+    const entries = trip.entries
+      .filter((entry) => entry.dayId === day.id)
+      .map(compactEntryOutline);
     const item: Record<string, unknown> = {
       id: day.id,
       title: day.title,
@@ -1103,6 +2039,7 @@ async function handleQuerySummary(
       plannedMinor: summary.plannedMinor,
       missingCurrencies: summary.missingCurrencies,
       warnings: summary.warnings,
+      entries,
     };
     if (day.date !== undefined) {
       item.date = day.date;
@@ -1128,6 +2065,9 @@ async function handleQuerySummary(
     gaps,
     warnings: tripWarnings(trip),
   };
+  if (trip.fxRates !== undefined) {
+    result.fxRates = trip.fxRates;
+  }
   if (historyGraph !== null) {
     result.history = {
       headId: historyGraph.headId,
@@ -1141,10 +2081,25 @@ async function handleQuerySummary(
         'Argument "displayCurrency" must be a three-letter uppercase currency code',
       );
     }
-    const rate =
-      displayCurrency === trip.currency
-        ? 1
-        : readFxRate(fxRates, trip.currency);
+    let rate: number | undefined;
+    let rateSource: "caller" | "trip" | "identity" = "caller";
+    if (displayCurrency === trip.currency) {
+      rate = 1;
+      rateSource = "identity";
+    } else {
+      const explicitRate = readFxRate(fxRates, trip.currency);
+      if (explicitRate !== undefined) {
+        rate = explicitRate;
+        rateSource = "caller";
+      } else {
+        const saved = trip.fxRates?.[displayCurrency];
+        if (saved !== undefined && Number.isFinite(saved.rate) && saved.rate > 0) {
+          // trip.fxRates stores units of trip.currency per 1 unit of foreign currency.
+          rate = 1 / saved.rate;
+          rateSource = "trip";
+        }
+      }
+    }
     if (rate === undefined) {
       throw new Error(
         `Missing fxRates.${trip.currency} to convert from ${trip.currency} to ${displayCurrency}`,
@@ -1174,6 +2129,7 @@ async function handleQuerySummary(
       fromCurrency: trip.currency,
       displayCurrency,
       rate,
+      rateSource,
       budget: converted,
       formattedBudget: {
         booked: formatMoney(converted.bookedMinor, displayCurrency),
@@ -1209,8 +2165,11 @@ async function handleApplyBatch(
   const batch = parseBatchArguments(args);
   const record = asRecord(args, "Tool arguments");
   const source = isRecord(record.batch) ? record.batch : record;
-  const agentName = optionalAgentName(record, source);
+  const agentName = optionalAgentName(record, source, api.defaultAgentName);
   const label = optionalLabel(record, source);
+  const includeTrip =
+    optionalBoolean(record, "includeTrip") === true ||
+    optionalBoolean(source, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(batch.tripId);
   const applied = await agent.apply(batch, mutationMeta(agentName, label));
@@ -1219,6 +2178,7 @@ async function handleApplyBatch(
     batch.tripId,
     agentName,
   );
+  const syncWarning = await bestEffortFlushSync(api, batch.tripId);
   notifyMutation(api, {
     toolName: "waybook_apply_batch",
     tripId: batch.tripId,
@@ -1227,15 +2187,21 @@ async function handleApplyBatch(
     branch: attribution.branch,
     label,
   });
-  return {
+  const result: Record<string, unknown> = {
     tripId: applied.id,
     previousRevision: before.revision,
     revision: applied.revision,
     changes: describeChanges(before, applied),
     summary: summarizeChanges(before, applied),
-    trip: applied,
     ...attribution,
   };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
 }
 
 async function handleUndo(
@@ -1245,11 +2211,13 @@ async function handleUndo(
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
   const restored = await agent.undo(tripId, revision, mutationMeta(agentName));
   const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
   notifyMutation(api, {
     toolName: "waybook_undo",
     tripId,
@@ -1257,15 +2225,21 @@ async function handleUndo(
     nodeId: attribution.nodeId,
     branch: attribution.branch,
   });
-  return {
+  const result: Record<string, unknown> = {
     tripId: restored.id,
     previousRevision: before.revision,
     revision: restored.revision,
     changes: describeChanges(before, restored),
     summary: summarizeChanges(before, restored),
-    trip: restored,
     ...attribution,
   };
+  if (includeTrip) {
+    result.trip = restored;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
 }
 
 async function handleExportTrip(
@@ -1285,10 +2259,11 @@ async function handleImportTrip(
 ): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const json = requireString(record, "json");
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
   const agent = agentFor(api, args);
-  const trip = await agent.importTrip(json);
-  const attribution = await attributionAfterMutation(agent, trip.id, agentName);
+  const trip = await agent.importTrip(json, mutationMeta(agentName));
+  const graph = await persistAgentRootGraph(api, trip, agentName);
+  const attribution = attributionForGraph(graph, agentName);
   notifyMutation(api, {
     toolName: "waybook_import_trip",
     tripId: trip.id,
@@ -1369,7 +2344,8 @@ async function handleApplyRouteBranch(
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
   const input = parseRouteBranchInput(record);
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
   assertCurrentRevision(before, revision);
@@ -1395,6 +2371,7 @@ async function handleApplyRouteBranch(
   };
   const applied = await agent.apply(batch, mutationMeta(agentName, branchName));
   const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
   notifyMutation(api, {
     toolName: "waybook_apply_route_branch",
     tripId,
@@ -1403,16 +2380,22 @@ async function handleApplyRouteBranch(
     branch: attribution.branch,
     label: branchName,
   });
-  return {
+  const result: Record<string, unknown> = {
     tripId: applied.id,
     previousRevision: before.revision,
     revision: applied.revision,
-    trip: applied,
     branchName,
     ...attribution,
     changes: describeChanges(before, applied),
     summary: summarizeChanges(before, applied),
   };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
 }
 
 async function handleGetHistory(
@@ -1444,7 +2427,7 @@ async function handleCheckpoint(
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const label = requireString(record, "label");
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
   const agent = agentFor(api, args);
   const graph = await agent.checkpoint(tripId, label, mutationMeta(agentName));
   const attribution = attributionForGraph(graph, agentName);
@@ -1467,7 +2450,7 @@ async function handleForkBranch(
   const tripId = requireString(record, "tripId");
   const name = requireString(record, "name");
   const fromNodeId = optionalString(record, "fromNodeId");
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
   const agent = agentFor(api, args);
   const graph = await agent.forkBranch(
     tripId,
@@ -1495,7 +2478,8 @@ async function handleCheckout(
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
   const nodeId = requireString(record, "nodeId");
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
   const restored = await agent.checkout(
@@ -1505,6 +2489,7 @@ async function handleCheckout(
     mutationMeta(agentName),
   );
   const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
   notifyMutation(api, {
     toolName: "waybook_checkout",
     tripId,
@@ -1512,15 +2497,21 @@ async function handleCheckout(
     nodeId: attribution.nodeId,
     branch: attribution.branch,
   });
-  return {
+  const result: Record<string, unknown> = {
     tripId: restored.id,
     previousRevision: before.revision,
     revision: restored.revision,
-    trip: restored,
     changes: describeChanges(before, restored),
     summary: summarizeChanges(before, restored),
     ...attribution,
   };
+  if (includeTrip) {
+    result.trip = restored;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
 }
 
 async function handleCompareBranches(
@@ -1543,7 +2534,8 @@ async function handleUndoLastAgent(
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
-  const agentName = optionalAgentName(record);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
   const restored = await agent.undoLastAgent(
@@ -1552,6 +2544,7 @@ async function handleUndoLastAgent(
     mutationMeta(agentName),
   );
   const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
   notifyMutation(api, {
     toolName: "waybook_undo_last_agent",
     tripId,
@@ -1559,15 +2552,82 @@ async function handleUndoLastAgent(
     nodeId: attribution.nodeId,
     branch: attribution.branch,
   });
-  return {
+  const result: Record<string, unknown> = {
     tripId: restored.id,
     previousRevision: before.revision,
     revision: restored.revision,
-    trip: restored,
     changes: describeChanges(before, restored),
     summary: summarizeChanges(before, restored),
     ...attribution,
   };
+  if (includeTrip) {
+    result.trip = restored;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
+async function handleJoinTrip(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const shareLink = requireString(record, "shareLink");
+  const relayUrl = optionalString(record, "relayUrl");
+  const sync = requireSyncApi(api);
+  return sync.joinTrip({
+    shareLink,
+    ...(relayUrl === undefined ? {} : { relayUrl }),
+  });
+}
+
+async function handleEnableSync(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const relayUrl = optionalString(record, "relayUrl");
+  const sync = requireSyncApi(api);
+  return sync.enableSync({
+    tripId,
+    ...(relayUrl === undefined ? {} : { relayUrl }),
+  });
+}
+
+async function handleSyncStatus(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = optionalString(record, "tripId");
+  const sync = requireSyncApi(api);
+  const trips = sync.getStatus(tripId);
+  return { count: trips.length, trips };
+}
+
+async function handleSyncNow(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = optionalString(record, "tripId");
+  const sync = requireSyncApi(api);
+  const trips = await sync.syncNow(tripId);
+  return { count: trips.length, trips };
+}
+
+async function handleDisableSync(
+  api: WaybookToolApi,
+  args: unknown,
+): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const sync = requireSyncApi(api);
+  sync.disableSync(tripId);
+  return { tripId, disabled: true };
 }
 
 const TOOL_HANDLERS: Record<
@@ -1577,7 +2637,13 @@ const TOOL_HANDLERS: Record<
   waybook_describe: handleDescribe,
   waybook_list_trips: handleListTrips,
   waybook_get_trip: handleGetTrip,
+  waybook_get_day: handleGetDay,
+  waybook_get_entries: handleGetEntries,
+  waybook_list_places: handleListPlaces,
+  waybook_search_places: handleSearchPlaces,
   waybook_create_trip: handleCreateTrip,
+  waybook_duplicate_trip: handleDuplicateTrip,
+  waybook_remove_trip: handleRemoveTrip,
   waybook_resolve: handleResolve,
   waybook_query_summary: handleQuerySummary,
   waybook_preview_batch: handlePreviewBatch,
@@ -1596,6 +2662,11 @@ const TOOL_HANDLERS: Record<
   waybook_checkout: handleCheckout,
   waybook_compare_branches: handleCompareBranches,
   waybook_undo_last_agent: handleUndoLastAgent,
+  waybook_join_trip: handleJoinTrip,
+  waybook_enable_sync: handleEnableSync,
+  waybook_sync_status: handleSyncStatus,
+  waybook_sync_now: handleSyncNow,
+  waybook_disable_sync: handleDisableSync,
 };
 
 // Executes one named Waybook tool against the supplied store API.

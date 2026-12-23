@@ -7,15 +7,20 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { WAYBOOK_TOOLS, executeWaybookTool } from "../src/toolRegistry.ts";
-import type { WaybookToolMutation } from "../src/toolRegistry.ts";
+import type {
+  WaybookSyncApi,
+  WaybookToolDefinition,
+  WaybookToolMutation,
+} from "../src/toolRegistry.ts";
 import type { Store } from "../src/store.ts";
+import type { PhotonFetch } from "../src/photon.ts";
 import { FileStore } from "./fileStore.ts";
+import { createSyncHost } from "./syncHost.ts";
 
 const SERVER_NAME = "waybook-mcp";
 const SERVER_VERSION = "1.0.0";
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 const JSON_RPC_VERSION = "2.0";
-const JSON_INDENT = 2;
 const RPC_PARSE_ERROR = -32700;
 const RPC_INVALID_REQUEST = -32600;
 const RPC_METHOD_NOT_FOUND = -32601;
@@ -50,12 +55,28 @@ interface ToolCallResult {
 export interface McpApi {
   store: Store;
   dataDir?: string;
+  defaultAgentName?: string;
+  fetchImpl?: PhotonFetch;
+  sync?: WaybookSyncApi;
   onMutation?: (event: WaybookToolMutation) => void;
 }
 
 export function createMcpApi(dataDir?: string): McpApi {
   const store = new FileStore(dataDir);
-  return { store, dataDir: store.dataDir };
+  const sync = createSyncHost(store);
+  return { store, dataDir: store.dataDir, sync };
+}
+
+function toMcpToolDescriptor(tool: WaybookToolDefinition) {
+  return {
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    annotations: {
+      readOnlyHint: Boolean(tool.readOnlyHint),
+      destructiveHint: Boolean(tool.destructiveHint ?? tool.consequentialHint),
+    },
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -68,7 +89,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function okResult(value: unknown): ToolCallResult {
   return {
-    content: [{ type: "text", text: JSON.stringify(value, null, JSON_INDENT) }],
+    content: [{ type: "text", text: JSON.stringify(value) }],
   };
 }
 
@@ -175,6 +196,16 @@ export async function handleMcpRequest(
       isRecord(params) && typeof params.protocolVersion === "string"
         ? params.protocolVersion
         : DEFAULT_PROTOCOL_VERSION;
+    if (
+      isRecord(params) &&
+      isRecord(params.clientInfo) &&
+      typeof params.clientInfo.name === "string"
+    ) {
+      const clientName = params.clientInfo.name.trim();
+      if (clientName !== "") {
+        api.defaultAgentName = clientName;
+      }
+    }
     return rpcResult(id, {
       protocolVersion: requestedVersion,
       capabilities: { tools: {} },
@@ -186,7 +217,7 @@ export async function handleMcpRequest(
     return rpcResult(id, {});
   }
   if (method === "tools/list") {
-    return rpcResult(id, { tools: WAYBOOK_TOOLS });
+    return rpcResult(id, { tools: WAYBOOK_TOOLS.map(toMcpToolDescriptor) });
   }
   if (method === "tools/call") {
     try {
@@ -240,10 +271,7 @@ export async function runMcpStdio(api: McpApi = createMcpApi()): Promise<void> {
       } catch (error) {
         const errorMessage =
           error instanceof Error ? error.message : String(error);
-        const requestId =
-          isRecord(message) && typeof message.id === "number"
-            ? message.id
-            : null;
+        const requestId = isRecord(message) ? readRequestId(message) : null;
         writeResponse(rpcError(requestId, RPC_INTERNAL_ERROR, errorMessage));
       }
     });
@@ -267,8 +295,69 @@ function isMainModule(metaUrl: string): boolean {
   }
 }
 
+async function runCliCommand(argv: readonly string[]): Promise<boolean> {
+  const command = argv[0];
+  if (command === undefined) {
+    return false;
+  }
+
+  const store = new FileStore();
+  const host = createSyncHost(store);
+  try {
+    if (command === "pair") {
+      const shareLink = argv[1];
+      if (shareLink === undefined || shareLink.trim().length === 0) {
+        throw new Error(
+          'Usage: waybook-mcp pair "<shareLink>" [--relay <url>]',
+        );
+      }
+      const relayFlagIndex = argv.indexOf("--relay");
+      const relayUrl =
+        relayFlagIndex >= 0 ? argv[relayFlagIndex + 1] : undefined;
+      if (relayFlagIndex >= 0 && (!relayUrl || relayUrl.trim() === "")) {
+        throw new Error("Missing URL after --relay");
+      }
+      const summary = await host.joinTrip({
+        shareLink,
+        ...(relayUrl === undefined ? {} : { relayUrl }),
+      });
+      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+      return true;
+    }
+
+    if (command === "status") {
+      const tripId = argv[1];
+      const trips = host.getStatus(tripId);
+      process.stdout.write(
+        `${JSON.stringify({ count: trips.length, trips }, null, 2)}\n`,
+      );
+      return true;
+    }
+
+    if (command === "sync") {
+      const tripId = argv[1];
+      const trips = await host.syncNow(tripId);
+      process.stdout.write(
+        `${JSON.stringify({ count: trips.length, trips }, null, 2)}\n`,
+      );
+      return true;
+    }
+
+    throw new Error(
+      `Unknown command "${command}". Expected: pair, status, sync, or no arguments for MCP stdio.`,
+    );
+  } finally {
+    host.close();
+  }
+}
+
 if (isMainModule(import.meta.url)) {
-  runMcpStdio().catch((error: unknown) => {
+  const args = process.argv.slice(2);
+  const run =
+    args.length > 0
+      ? runCliCommand(args).then(() => undefined)
+      : runMcpStdio();
+  run.catch((error: unknown) => {
     console.error("Waybook MCP server failed", error);
     process.exitCode = 1;
   });
