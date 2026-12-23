@@ -510,7 +510,7 @@ test("apply, undo, checkpoint and forkBranch attribute author and authorLabel", 
   const agentHead = graph.nodes[graph.headId];
   assert.equal(agentHead.author, "agent");
   assert.equal(agentHead.authorLabel, "Waybook MCP");
-  assert.equal(agentHead.label, "trip.edit");
+  assert.equal(agentHead.label, "Rename trip to “Agent edit”");
 
   const userEdit = await configured.apply(
     batchFor(agentEdit, [{ op: "trip.edit", fields: { title: "User edit" } }]),

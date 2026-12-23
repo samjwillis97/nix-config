@@ -165,6 +165,7 @@ async function createTripWithStop(
 
 async function enableSyncFromUi(page: PlaywrightPage, relayUrl: string): Promise<string> {
   await page.getByRole("button", { name: /^Share$/i }).click();
+  await page.locator("dialog[aria-label='share'] summary").click();
   const relayInput = page.getByLabel("Relay URL");
   await relayInput.waitFor({ state: "visible", timeout: 10_000 });
   const currentRelay = await relayInput.inputValue();
@@ -214,6 +215,7 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
 
     // Verify dedicated Share modal opens cleanly with focus outside mega-settings.
     await page.getByRole("button", { name: /^Share$/i }).click();
+    await page.locator("dialog[aria-label='share'] summary").click();
     await page.getByLabel("Relay URL").waitFor({ state: "visible", timeout: 10_000 });
     const inSettingsDialog = await page.evaluate(
       () => document.querySelector("dialog[aria-label='settings']") !== null,

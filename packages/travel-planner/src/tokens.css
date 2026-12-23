@@ -20,9 +20,17 @@
   --wb-muted: #676b76;
   --wb-faint: #9296a1;
 
+  /* Layout */
+  --wb-doc-width: clamp(430px, 46vw, 640px);
+
   /* Hairlines and dividers */
   --wb-line: #e6e4dc;
   --wb-line-strong: #d4d1c7;
+
+  /* Unified disabled button surfaces */
+  --wb-disabled-bg: #ebe9e2;
+  --wb-disabled-border: #dcd9cf;
+  --wb-disabled-ink: #8f939e;
 
   /* Semantic travel accents */
   --wb-place: #2456a6;
@@ -120,6 +128,11 @@
   /* Obsidian hairlines */
   --wb-line: #272b34;
   --wb-line-strong: #373c48;
+
+  /* Unified disabled button surfaces */
+  --wb-disabled-bg: #20242d;
+  --wb-disabled-border: #2e3340;
+  --wb-disabled-ink: #6f7584;
 
   /* Luminous WCAG-safe semantic accents */
   --wb-place: #75a8ff;

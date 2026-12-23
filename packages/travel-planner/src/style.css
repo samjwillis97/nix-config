@@ -320,6 +320,26 @@ select:focus-visible {
   transform: translateY(1px);
 }
 
+.wb-btn:disabled,
+.wb-btn--primary:disabled {
+  background: var(--wb-disabled-bg);
+  border-color: var(--wb-disabled-border);
+  color: var(--wb-disabled-ink);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.wb-btn--secondary {
+  border-color: var(--wb-line-strong);
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+}
+
+.wb-btn--secondary:hover:not(:disabled) {
+  border-color: var(--wb-ink-2);
+  background: var(--wb-surface);
+}
+
 .wb-btn--primary {
   border-color: var(--wb-ink);
   background: var(--wb-ink);
@@ -473,6 +493,8 @@ select:focus-visible {
 }
 
 .wb-sample-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 4px 8px;
   border-radius: var(--wb-r-sm);
   background: var(--wb-active-soft);
@@ -523,10 +545,11 @@ select:focus-visible {
 
 .wb-lib-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 14px;
   padding-top: 8px;
-  color: var(--wb-faint);
+  color: var(--wb-muted);
   font: 500 11.5px/1.4 var(--wb-font-mono);
 }
 
@@ -535,7 +558,7 @@ select:focus-visible {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: clamp(430px, 46%, 640px) minmax(0, 1fr);
+  grid-template-columns: var(--wb-doc-width) minmax(0, 1fr);
   position: relative;
   background: var(--wb-paper);
 }
@@ -740,6 +763,84 @@ select:focus-visible {
   margin: 0 0 12px;
   font: 700 22px/1.15 var(--wb-font-display);
   letter-spacing: -0.03em;
+}
+
+.wb-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.wb-dialog-head h2 {
+  margin: 0;
+  min-width: 0;
+}
+
+.wb-dialog-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin: -6px -8px -6px 0;
+  border-radius: var(--wb-r-sm);
+  color: var(--wb-muted);
+  transition:
+    background-color var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.wb-dialog-close:hover {
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+}
+
+.wb-dialog-source {
+  overflow-wrap: anywhere;
+}
+
+.wb-sync-advanced {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-paper);
+}
+
+.wb-sync-advanced summary {
+  color: var(--wb-muted);
+  font: 600 12px/1.3 var(--wb-font-sans);
+  user-select: none;
+}
+
+.wb-sync-advanced[open] summary {
+  margin-bottom: 8px;
+  color: var(--wb-ink);
+}
+
+.wb-sync-advanced .wb-sync-relay {
+  margin-bottom: 0;
+}
+
+.wb-danger-zone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--wb-danger) 28%, var(--wb-line));
+  border-radius: var(--wb-r-md);
+  background: var(--wb-danger-soft);
+}
+
+.wb-danger-zone__label {
+  color: var(--wb-danger);
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .wb-dialog-intro {
@@ -1031,6 +1132,12 @@ select:focus-visible {
   background: var(--wb-paper);
 }
 
+.wb-agent-connect h3 {
+  margin: 0 0 6px;
+  color: var(--wb-ink);
+  font: 600 13px/1.3 var(--wb-font-sans);
+}
+
 .wb-agent-connect summary {
   color: var(--wb-ink);
   font: 600 13px/1.3 var(--wb-font-sans);
@@ -1200,6 +1307,24 @@ select:focus-visible {
   color: var(--wb-danger);
 }
 
+/* Narrow laptop <= 1100px: wrap masthead cleanly so trip title isn't crushed beside pills */
+@media (max-width: 1100px) {
+  .wb-trip-mast {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    row-gap: 6px;
+  }
+
+  .wb-trip-mast-main {
+    flex: 1 1 200px;
+  }
+
+  .wb-trip-mast-tools {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+}
+
 /* Mobile <= 800px: persistent map ribbon + bottom-sheet split */
 @media (max-width: 800px) {
   .wb-header {
@@ -1309,12 +1434,12 @@ select:focus-visible {
     align-items: center;
     justify-content: center;
     width: 100%;
-    height: 26px;
+    height: 36px;
     background: var(--wb-paper);
   }
 
   .wb-sheet-grip-bar {
-    width: 40px;
+    width: 44px;
     height: 4px;
     border-radius: 999px;
     background: var(--wb-line-strong);
@@ -1339,20 +1464,71 @@ select:focus-visible {
 
   .wb-trip-mast-tools {
     width: 100%;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .wb-trip-mast-tools::-webkit-scrollbar {
+    display: none;
   }
 
   .wb-trip-mast-tools button {
-    min-height: 40px;
+    min-height: 36px;
+    flex: none;
   }
 
-  .wb-gaps-chip {
-    min-height: 40px;
+  .wb-trip-mast-tools .wb-icon-btn {
+    margin-left: auto;
+    width: 36px;
+    height: 36px;
+  }
+
+  .wb-gaps-chip,
+  .wb-unbooked-chip,
+  .wb-maybe-btn,
+  .wb-share-btn {
+    min-height: 34px;
     height: auto;
-    padding: 0 11px;
+    padding: 0 9px;
     margin-right: 0;
+  }
+
+  .wb-workspace.is-travel-mode .wb-trip-mast {
+    flex-direction: row;
+    align-items: center;
+    padding: 6px 12px;
+  }
+
+  .wb-workspace.is-travel-mode .wb-trip-title {
+    font-size: 16.5px;
+    white-space: nowrap;
+  }
+
+  .wb-workspace.is-travel-mode .wb-trip-mast-meta {
+    display: none;
+  }
+
+  .wb-workspace.is-travel-mode .wb-trip-mast-tools {
+    width: auto;
+    flex: none;
+    overflow: visible;
+  }
+
+  .wb-workspace.is-travel-mode .wb-maybe-btn,
+  .wb-workspace.is-travel-mode .wb-share-btn,
+  .wb-workspace.is-travel-mode .wb-gaps-chip,
+  .wb-workspace.is-travel-mode .wb-unbooked-chip {
+    display: none;
+  }
+
+  .wb-workspace.is-travel-mode .wb-mobile-map-ribbon {
+    min-height: 38px;
+    margin: 0 12px 6px;
+    padding: 0 12px;
+    font-size: 12.5px;
   }
 
   .wb-workspace.is-map-open .wb-trip-mast {
@@ -1489,6 +1665,15 @@ select:focus-visible {
 .wb-commands-btn {
   font-family: var(--wb-font-mono);
   letter-spacing: 0.02em;
+}
+
+.wb-commands-icon {
+  display: none;
+  place-items: center;
+}
+
+.wb-commands-kbd {
+  display: inline;
 }
 
 .wb-history-btn:hover,
@@ -1757,10 +1942,28 @@ select:focus-visible {
   color: var(--wb-ink);
 }
 
+@media (max-width: 800px) {
+  .wb-commands-btn {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .wb-commands-icon {
+    display: inline-grid;
+  }
+
+  .wb-commands-kbd {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .wb-history-btn,
   .wb-commands-btn {
     width: 36px;
+    height: 36px;
     padding: 0;
     justify-content: center;
   }

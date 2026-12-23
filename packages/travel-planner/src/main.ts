@@ -104,8 +104,7 @@ const SYNC_RELAY_REQUIRED_ERROR =
 const SYNC_STATUS_POLL_MS = 750;
 const EMPTY_TRIP_ID = "";
 const SYNC_SETTINGS_FOCUS_SELECTOR = "[data-wb-sync-settings]";
-const SYNC_SETTINGS_FOCUSABLE_SELECTOR =
-  ".wb-sync-link button:not([disabled]), .wb-sync-relay input:not([disabled]), button:not([disabled])";
+const SYNC_SETTINGS_FOCUSABLE_SELECTOR = ".wb-sync-link button:not([disabled])";
 const BERLIN_DETOUR = {
   name: "Berlin",
   lat: 52.52,
@@ -1139,14 +1138,19 @@ function run(store: Store) {
     }
   }
 
-  // Scrolls and focuses the Share & Live Sync section after Trip settings opens.
+  // Scrolls the Share & Live Sync section into view without popping up touch keyboards.
   function focusSyncSettingsSection(): void {
+    const coarse =
+      typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)")?.matches === true;
     const focusTarget = () => {
       const section = container.querySelector<HTMLElement>(SYNC_SETTINGS_FOCUS_SELECTOR);
       if (section === null) {
         return;
       }
       section.scrollIntoView?.({ block: "nearest" });
+      if (coarse) {
+        return;
+      }
       const target = section.querySelector<HTMLElement>(SYNC_SETTINGS_FOCUSABLE_SELECTOR);
       target?.focus({ preventScroll: true });
     };
@@ -2224,7 +2228,11 @@ function run(store: Store) {
         }
         return;
       case "Focus":
-        set({ focus: event, selectedId: "" });
+        set({
+          focus: event,
+          selectedId: "",
+          mapOpen: window.innerWidth <= 800 ? true : state.mapOpen,
+        });
         return;
       case "SetMode":
         closeMapPopups();
@@ -2646,6 +2654,16 @@ function run(store: Store) {
         render = root.setProps;
         window.addEventListener("hashchange", applyLocationHash);
         window.addEventListener("keydown", handleGlobalKeydown);
+        // Opening the mobile map sheet only on explicit @place mention taps avoids hijacking row edits.
+        container.addEventListener("click", (event) => {
+          if (window.innerWidth > 800 || current() === undefined) {
+            return;
+          }
+          const target = event.target;
+          if (target instanceof Element && target.closest(".wb-out__mention") !== null) {
+            set({ mapOpen: true });
+          }
+        });
         window.addEventListener("online", () => {
           set({ online: true });
           if (isSyncLeader) {

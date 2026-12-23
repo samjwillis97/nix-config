@@ -18,6 +18,7 @@ import type { UndoAuthor, UndoGraph, UndoNode } from "./undoTree.ts";
 import { decode as decodeBackup, encode as encodeBackup } from "./store.ts";
 import type { HistoryRecord, Store } from "./store.ts";
 import { applyPatch, diffTrips } from "./tripPatch.ts";
+import { summarizeChanges } from "./changes.ts";
 import type { Batch, Day, Entry, Id, Place, Trip } from "./types.ts";
 
 interface ActionDoc {
@@ -410,11 +411,15 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     }
   }
 
-  function batchLabel(batch: Batch): string {
-    if (batch.actions.length === 1) {
-      return batch.actions[0].op;
+  function batchLabel(before: Trip, after: Trip, batch: Batch): string {
+    const summaries = summarizeChanges(before, after).filter((line) => line !== "No changes");
+    if (summaries.length === 1) {
+      return summaries[0];
     }
-    return `${batch.actions.length} edits`;
+    if (summaries.length > 1) {
+      return `${summaries[0]} (+${summaries.length - 1} more)`;
+    }
+    return batch.actions.length === 1 ? "Updated trip" : `${batch.actions.length} edits`;
   }
 
   async function getHistoryGraph(tripId: string): Promise<UndoGraph> {
@@ -517,7 +522,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     const graph = await hydrateGraph(batch.tripId, current);
     const updatedGraph = appendUndoNode(graph, next, {
       kind: "edit",
-      label: meta?.label ?? batchLabel(batch),
+      label: meta?.label ?? batchLabel(current, next, batch),
       author: resolveAuthor(meta),
       authorLabel: resolveAuthorLabel(meta),
     });

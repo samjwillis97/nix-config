@@ -147,6 +147,11 @@ type TimeField = (typeof TIME_FIELD_VALUES)[number];
 
 const KIND_VALUES = ["note", "visit", "stay", "leg", "meal", "group"] as const;
 const MODE_VALUES = ["walk", "cycle", "train", "drive", "flight", "ferry", "bus", "other"] as const;
+const DRAWER_KIND_LABELS: Partial<Record<Kind, string>> = {
+  leg: "Transit",
+  group: "Options",
+};
+
 const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
   "visit",
   "stay",
@@ -156,7 +161,11 @@ const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
   "group",
 ].map((value) => {
   const kind = value as Kind;
-  return { value: kind, emoji: KIND_EMOJI[kind], label: KIND_LABELS[kind] };
+  return {
+    value: kind,
+    emoji: KIND_EMOJI[kind],
+    label: DRAWER_KIND_LABELS[kind] ?? KIND_LABELS[kind],
+  };
 });
 const MODES: ReadonlyArray<{ value: Mode; emoji: string; label: string }> = [
   "walk",
@@ -572,7 +581,7 @@ function propertyChipLabel(kind: Kind, key: PropertyKey): string {
     case PROPERTY_NOTE:
       return "Notes";
     case PROPERTY_PARENT:
-      return "Parent";
+      return "Sub-item of";
     default:
       return key;
   }
@@ -734,6 +743,23 @@ function normalizeTimeFields(model: DrawerModel): DrawerModel {
     }
   }
   return next;
+}
+
+function nextDayIso(dateIso: string): string | undefined {
+  if (!isValidIsoDate(dateIso)) {
+    return undefined;
+  }
+  const start = Date.parse(`${dateIso}T00:00:00Z`);
+  if (!Number.isFinite(start)) {
+    return undefined;
+  }
+  return new Date(start + MS_PER_DAY).toISOString().slice(0, 10);
+}
+
+function isCoarsePointer(): boolean {
+  return (
+    typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)")?.matches === true
+  );
 }
 
 function nightsBetween(checkIn: string, checkOut: string): number | undefined {
@@ -1308,9 +1334,8 @@ export const DetailsDrawer = Html.component({
 }).make({
   init: ($) => {
     captureFocusBeforeOpen();
-    return $.set(initialModel($.props.trip, $.props.entry)).run(
-      HtmlCommand.focus(TitleInputRef, silent),
-    );
+    const model = $.set(initialModel($.props.trip, $.props.entry));
+    return isCoarsePointer() ? model : model.run(HtmlCommand.focus(TitleInputRef, silent));
   },
   onPropsChange: (props, prev) =>
     props.entry.id !== prev.entry.id || props.trip.id !== prev.trip.id
@@ -1326,8 +1351,19 @@ export const DetailsDrawer = Html.component({
     ]),
   ],
   update: {
-    UpdatedField: ($, { key, value }) =>
-      $.evolve({ [key]: value, errors: dropErrors($.model.errors, [key]) }),
+    UpdatedField: ($, { key, value }) => {
+      if (key === "date" && $.model.kind === "stay" && $.model.endDate.trim() === "") {
+        const nextDay = nextDayIso(value);
+        if (nextDay !== undefined) {
+          return $.evolve({
+            date: value,
+            endDate: nextDay,
+            errors: dropErrors($.model.errors, ["date", "endDate"]),
+          });
+        }
+      }
+      return $.evolve({ [key]: value, errors: dropErrors($.model.errors, [key]) });
+    },
     RevealedProperty: ($, { key }) => {
       if ($.model.revealed.includes(key)) {
         return $.model;
@@ -1558,10 +1594,10 @@ export const DetailsDrawer = Html.component({
       restoreFocusAfterClose();
       return $.set(normalized).emit(DetailsDrawerEvents.Save({ actions }));
     },
-    ResetFromProps: ($) =>
-      $.set(initialModel($.props.trip, $.props.entry)).run(
-        HtmlCommand.focus(TitleInputRef, silent),
-      ),
+    ResetFromProps: ($) => {
+      const model = $.set(initialModel($.props.trip, $.props.entry));
+      return isCoarsePointer() ? model : model.run(HtmlCommand.focus(TitleInputRef, silent));
+    },
   },
   view: (h, model) => {
     const { trip, entry, busy, error } = h.props;
@@ -1773,7 +1809,7 @@ export const DetailsDrawer = Html.component({
             .attr("type", "button")
             .class("wb-drawer__text-btn")
             .on("click", DrawerMessage.ToggledManualPlace({ slot }))
-            .children(d.manualOpen ? "Hide manual" : "Manual coords"),
+            .children(d.manualOpen ? "Hide coordinates" : "Coordinates"),
         ),
         d.selection !== NO_PLACE &&
           h.div
@@ -1814,7 +1850,7 @@ export const DetailsDrawer = Html.component({
             .class("wb-drawer__photon-btn")
             .disabled(busy || loading || trimmed === "")
             .on("click", DrawerMessage.RequestedPhoton({ slot }))
-            .children(loading ? "Searching…" : "Search Photon"),
+            .children(loading ? "Searching…" : "Search online"),
         ),
         urlHit !== null &&
           h.div.class("wb-drawer__url-hint").children(
@@ -2166,7 +2202,7 @@ export const DetailsDrawer = Html.component({
       .key(PROPERTY_PARENT)
       .class("wb-drawer__field")
       .children(
-        h.label.class("wb-drawer__label").attr("for", fid("parentId")).children("Parent"),
+        h.label.class("wb-drawer__label").attr("for", fid("parentId")).children("Sub-item of"),
         h.select
           .class("wb-drawer__select")
           .attr("id", fid("parentId"))
@@ -2365,7 +2401,7 @@ export const DetailsDrawer = Html.component({
                               }),
                             showTime &&
                               textInput("time", "Time", {
-                                placeholder: "e.g. 8:35 AM",
+                                placeholder: "e.g. 14:00",
                                 mono: true,
                               }),
                             showSoftTime && softTimeField,

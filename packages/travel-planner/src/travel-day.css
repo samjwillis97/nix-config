@@ -798,9 +798,11 @@
   box-shadow: var(--wb-focus-ring);
 }
 
-/* Mobile / map-sheet: keep UP NEXT and timeline smoothly scrollable instead of clipping. */
+/* Mobile / map-sheet: keep UP NEXT at natural height and smoothly scrollable with timeline. */
 @media (max-width: 800px) {
   .td-shell {
+    flex: 1 1 0;
+    min-height: 0;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
@@ -816,6 +818,8 @@
   }
 
   .td-upnext {
+    flex: 0 0 auto;
+    flex-shrink: 0;
     padding: 10px 14px;
   }
 }
@@ -916,7 +920,10 @@
 }
 
 .td-impromptu__submit:disabled {
-  opacity: 0.42;
+  background: var(--wb-disabled-bg);
+  border-color: var(--wb-disabled-border);
+  color: var(--wb-disabled-ink);
+  opacity: 1;
   cursor: not-allowed;
 }
 
@@ -941,29 +948,6 @@
 
 [data-finish="dark"] .td-stop.is-selected {
   background: var(--wb-surface);
-}
-
-/* Phone layout: keep the pinned section bounded so the timeline always scrolls */
-@media (max-width: 800px) {
-  .td-shell {
-    flex: 1 1 0;
-    min-height: 0;
-  }
-
-  .td-upnext {
-    flex: 0 1 auto;
-    min-height: 0;
-    max-height: 38dvh;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .td-scroll {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-  }
 }
 
 /* Extra-tight 320px phone guard */

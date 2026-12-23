@@ -555,16 +555,14 @@ export const HistoryPanel = Html.component({
                             `${NODE_KIND_META[node.kind].label} · ${formatTimestamp(node.createdAt)}`,
                           ),
                       ),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-history__restore-btn")
-                      .disabled(busy || isCurrent)
-                      .attr(
-                        "title",
-                        isCurrent ? "Already viewing this version" : "Restore this version",
-                      )
-                      .on("click", HistoryMessage.ClickedRestore({ nodeId: node.id }))
-                      .children(RESTORE_LABEL),
+                    !isCurrent &&
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-history__restore-btn")
+                        .disabled(busy)
+                        .attr("title", "Restore this version")
+                        .on("click", HistoryMessage.ClickedRestore({ nodeId: node.id }))
+                        .children(RESTORE_LABEL),
                   ),
                   h.div.class("wb-history__node-foot").children(
                     h.p.class("wb-history__metrics").children(formatCompactMetrics(trip, node)),
@@ -703,7 +701,7 @@ export const HistoryPanel = Html.component({
               h.h2.class("wb-history__title").children("History"),
               h.p
                 .class("wb-history__subtitle")
-                .children("Checkpoints, branches, and version history — nothing is ever lost."),
+                .children("Checkpoints, branches, and versions — safely kept."),
             ),
           h.button
             .attr("type", "button")
@@ -796,8 +794,9 @@ export const HistoryPanel = Html.component({
                 ),
             ),
           treeSection,
-          compareSection,
+          !compareReady ? compareSection : null,
         ),
+        compareReady ? h.div.class("wb-history__compare-dock").children(compareSection) : null,
       );
   },
 });

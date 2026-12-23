@@ -736,7 +736,7 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
       }),
       "waybook_get_history",
     );
-    assert.equal(afterDefaultHistory.nodes[0].label, "trip.edit");
+    assert.equal(afterDefaultHistory.nodes[0].label, "Rename trip to “Museum rain plan”");
     assert.equal(afterDefaultHistory.nodes[0].authorLabel, "mcp-agent");
 
     const checkpoint = toolData<{
@@ -984,7 +984,9 @@ test("waybook_undo_last_agent restores predecessor of latest agent edit", async 
       true,
     );
     assert.equal(
-      history.nodes.some((node) => node.author === "user" && node.label === "trip.edit"),
+      history.nodes.some(
+        (node) => node.author === "user" && node.label === "Rename trip to “User rename”",
+      ),
       true,
     );
   } finally {
