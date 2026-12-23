@@ -145,6 +145,8 @@ export interface SyncManager {
   reconnectNow(): void;
   // Connects every trip shared from this browser, reloading saved state.
   resumeAll(): Promise<void>;
+  // Checks every connection after the device may have slept or roamed.
+  wake(): void;
   // Disconnects without forgetting shared trips; resumeAll reconnects.
   suspend(): void;
   getStatus(tripId: string): SyncStatus | null;
@@ -1019,6 +1021,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         if (runtime.isActive) {
           await runtime.client.connect();
         }
+      }
+    },
+
+    wake() {
+      for (const runtime of runtimes.values()) {
+        runtime.client.wake();
       }
     },
 

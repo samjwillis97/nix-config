@@ -1066,6 +1066,19 @@ function run(store: Store) {
     };
   }
 
+  // Takes over syncing in the visible tab and replaces dead connections.
+  function wakeSync(): void {
+    if (document.visibilityState !== "visible") {
+      return;
+    }
+
+    if (isSyncLeader) {
+      syncManager.wake();
+    } else {
+      void leadSync(true).catch(() => undefined);
+    }
+  }
+
   // Rewrites the URL bar from a secret share fragment to the plain trip route.
   function replaceShareHash(tripId: string): void {
     const nextHash = tripHash(tripId, "plan", "");
@@ -2636,7 +2649,7 @@ function run(store: Store) {
         window.addEventListener("online", () => {
           set({ online: true });
           if (isSyncLeader) {
-            syncManager.reconnectNow();
+            syncManager.wake();
           } else {
             void leadSync(false).catch(() => undefined);
           }
@@ -2646,25 +2659,12 @@ function run(store: Store) {
           set({ online: false });
           updateSyncStateFromManager();
         });
-        document.addEventListener("visibilitychange", () => {
-          if (document.visibilityState !== "visible") {
-            return;
-          }
-          if (isSyncLeader) {
-            syncManager.reconnectNow();
-          } else {
-            void leadSync(true).catch(() => undefined);
-          }
-        });
+        document.addEventListener("visibilitychange", wakeSync);
         window.addEventListener("pageshow", (event) => {
           if (event.persisted) {
             void refresh().catch(() => undefined);
           }
-          if (isSyncLeader) {
-            syncManager.reconnectNow();
-          } else {
-            void leadSync(false).catch(() => undefined);
-          }
+          wakeSync();
         });
         syncStatusTimer = window.setInterval(updateSyncStateFromManager, SYNC_STATUS_POLL_MS);
         void requestStoragePersistence().then((storagePersisted) => {
@@ -2682,9 +2682,7 @@ function run(store: Store) {
           void refresh().catch(fail);
         }
         void bootBridge();
-        window.addEventListener("focus", () => {
-          void leadSync(true).catch(() => undefined);
-        });
+        window.addEventListener("focus", wakeSync);
         void leadSync(false).catch(() => undefined);
         yield* Effect.never;
       }),

@@ -15,6 +15,13 @@
   config = {
     networking.networkmanager.enable = true;
 
+    # Sam's home.nix is shared by every host, so enable Antigravity here to
+    # keep the app and its remote access on this machine only.
+    home-manager.users.sam.my.antigravity = {
+      enable = true;
+      remoteControl.enable = true;
+    };
+
     my = {
       users = [
         "sam"

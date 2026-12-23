@@ -29,8 +29,11 @@ const SOCKET_CONNECTING_STATE = 0;
 const RECONNECT_INITIAL_DELAY_MS = 1_000;
 const RECONNECT_BACKOFF_FACTOR = 2;
 const RECONNECT_MAX_DELAY_MS = 30_000;
-const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
-const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
+// A dead connection often closes without an event: the device slept or changed
+// network. Pings find out, and a missing reply forces a new connection.
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const REPLY_TIMEOUT_MS = 10_000;
+const WAKE_REPLY_TIMEOUT_MS = 3_000;
 const MAX_BUFFERED_EVENTS = 1_000;
 const EMPTY_ERROR = "";
 const EMPTY_TIMESTAMP = "";
@@ -62,7 +65,14 @@ export interface WebSocketLike {
   onerror: ((event: unknown) => void) | null;
 }
 
+interface SyncTiming {
+  heartbeatIntervalMs: number;
+  replyTimeoutMs: number;
+  wakeReplyTimeoutMs: number;
+}
+
 export interface BlindSyncClientOptions {
+  timing?: SyncTiming;
   relayUrl: string;
   shareKey: string;
   clientId: string;
@@ -88,6 +98,8 @@ export interface BlindSyncClientOptions {
 
 export interface BlindSyncClient {
   connect(): Promise<void>;
+  // Checks the connection now, for a device that may have slept or roamed.
+  wake(): void;
   disconnect(): void;
   reconnectNow(): void;
   push(plaintext: string): Promise<string>;
@@ -169,8 +181,11 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
   const outbox: OutboxItem[] = [...(options.outbox ?? [])];
   const roomIdPromise = deriveRoomId(options.shareKey);
   const authTokenPromise = deriveAuthToken(options.shareKey);
-  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
-  const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+  const timing: SyncTiming = options.timing ?? {
+    heartbeatIntervalMs: options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS,
+    replyTimeoutMs: options.heartbeatTimeoutMs ?? REPLY_TIMEOUT_MS,
+    wakeReplyTimeoutMs: WAKE_REPLY_TIMEOUT_MS,
+  };
 
   let socket: WebSocketLike | null = null;
   let cachedAuthToken: string | null = null;
@@ -181,9 +196,9 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
   let permanentlyRevoked = false;
   let revokedNotified = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  let heartbeatDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectAttempt = 0;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  let replyTimer: ReturnType<typeof setTimeout> | null = null;
   let processingChain: Promise<void> = Promise.resolve();
   let status: SyncStatus = {
     state: "local",
@@ -209,19 +224,6 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
     options.onOutboxChange?.(outbox.map((item) => ({ ...item })));
   }
 
-  // Clears both periodic ping and pending pong timeout timers.
-  function clearHeartbeatTimers(): void {
-    if (heartbeatTimer !== null) {
-      clearInterval(heartbeatTimer);
-      heartbeatTimer = null;
-    }
-
-    if (heartbeatDeadlineTimer !== null) {
-      clearTimeout(heartbeatDeadlineTimer);
-      heartbeatDeadlineTimer = null;
-    }
-  }
-
   // Cancels any pending reconnect backoff timer.
   function clearReconnectTimer(): void {
     if (reconnectTimer !== null) {
@@ -230,19 +232,35 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
     }
   }
 
-  // Closes and detaches the active socket without triggering handlers.
-  function detachAndCloseSocket(): void {
-    const activeSocket = socket;
+  // Clears both periodic ping and pending reply timeout timers.
+  function clearLivenessTimers(): void {
+    if (heartbeatTimer !== null) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+
+    if (replyTimer !== null) {
+      clearTimeout(replyTimer);
+      replyTimer = null;
+    }
+  }
+
+  // Detaches and closes the current socket so late events cannot reach it.
+  function discardSocket(): void {
+    clearLivenessTimers();
+    const target = socket;
     socket = null;
     hasSynced = false;
     bufferedEvents = [];
-    if (activeSocket !== null) {
-      activeSocket.onopen = null;
-      activeSocket.onmessage = null;
-      activeSocket.onclose = null;
-      activeSocket.onerror = null;
-      activeSocket.close();
+    if (target === null) {
+      return;
     }
+
+    target.onopen = null;
+    target.onmessage = null;
+    target.onclose = null;
+    target.onerror = null;
+    target.close();
   }
 
   // Marks the room permanently revoked and halts all reconnect attempts.
@@ -254,9 +272,8 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
     permanentlyRevoked = true;
     manuallyDisconnected = true;
     pendingCompactSeq = null;
-    clearHeartbeatTimers();
     clearReconnectTimer();
-    detachAndCloseSocket();
+    discardSocket();
     updateStatus({
       state: "error",
       revoked: true,
@@ -269,46 +286,44 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
     }
   }
 
-  // Notes that the relay responded, cancelling the dead-socket timer.
-  function markHeartbeatAlive(): void {
-    if (heartbeatDeadlineTimer !== null) {
-      clearTimeout(heartbeatDeadlineTimer);
-      heartbeatDeadlineTimer = null;
-    }
-  }
-
-  // Starts periodic ping/pong liveness probes to detect half-open mobile sockets.
-  function startHeartbeat(target: WebSocketLike): void {
-    clearHeartbeatTimers();
-    if (heartbeatIntervalMs <= 0) {
+  // Replaces the connection unless the relay sends any frame in time. An
+  // earlier deadline stays in force, so repeated sends cannot postpone it.
+  function expectReply(timeoutMs: number): void {
+    if (replyTimer !== null) {
       return;
     }
 
-    heartbeatTimer = setInterval(() => {
+    replyTimer = setTimeout(() => {
+      replyTimer = null;
+      if (socket === null || manuallyDisconnected || permanentlyRevoked) {
+        return;
+      }
+
+      discardSocket();
+      updateStatus({ state: "offline", peerCount: 0, error: "Connection timed out" });
+      scheduleReconnect();
+    }, timeoutMs);
+  }
+
+  // Records that the relay is reachable and schedules the next check.
+  function markAlive(target: WebSocketLike): void {
+    clearLivenessTimers();
+    if (timing.heartbeatIntervalMs <= 0) {
+      return;
+    }
+
+    heartbeatTimer = setTimeout(() => {
+      heartbeatTimer = null;
       if (socket !== target || manuallyDisconnected || permanentlyRevoked) {
-        clearHeartbeatTimers();
         return;
       }
 
       if (!sendFrame(target, { type: "ping" })) {
-        clearHeartbeatTimers();
         return;
       }
 
-      if (heartbeatDeadlineTimer === null) {
-        heartbeatDeadlineTimer = setTimeout(() => {
-          heartbeatDeadlineTimer = null;
-          if (socket !== target || manuallyDisconnected || permanentlyRevoked) {
-            return;
-          }
-
-          clearHeartbeatTimers();
-          detachAndCloseSocket();
-          updateStatus({ state: "offline", error: "Connection timed out" });
-          scheduleReconnect();
-        }, heartbeatTimeoutMs);
-      }
-    }, heartbeatIntervalMs);
+      expectReply(timing.replyTimeoutMs);
+    }, timing.heartbeatIntervalMs);
   }
 
   // Sends a validated client frame when the socket is open, returning whether it was written.
@@ -499,8 +514,6 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
       return;
     }
 
-    markHeartbeatAlive();
-
     switch (frame.type) {
       case "sync":
         await handleSyncFrame(target, roomId, frame);
@@ -595,7 +608,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
 
       reconnectAttempt = 0;
       sendHello(target, authToken);
-      startHeartbeat(target);
+      expectReply(timing.replyTimeoutMs);
     };
 
     target.onmessage = (event) => {
@@ -603,6 +616,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
         return;
       }
 
+      markAlive(target);
       void readSocketText(event.data).then((raw) => {
         if (raw === null || socket !== target) {
           return;
@@ -625,10 +639,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
         return;
       }
 
-      clearHeartbeatTimers();
-      socket = null;
-      hasSynced = false;
-      bufferedEvents = [];
+      discardSocket();
 
       if (closeCodeFrom(event) === WS_CLOSE_CODE_REVOKED) {
         markRevoked();
@@ -639,29 +650,21 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
         return;
       }
 
-      updateStatus({ state: "offline" });
+      updateStatus({ state: "offline", peerCount: 0 });
       scheduleReconnect();
     };
   }
 
   // Establishes one socket attempt after the derived room id and auth token are ready.
   async function openSocket(): Promise<void> {
-    if (manuallyDisconnected || permanentlyRevoked) {
-      return;
-    }
-
-    const activeSocket = socket;
-    if (
-      activeSocket !== null &&
-      (activeSocket.readyState === SOCKET_CONNECTING_STATE ||
-        activeSocket.readyState === SOCKET_OPEN_STATE)
-    ) {
-      return;
-    }
-
     const [roomId, authToken] = await Promise.all([roomIdPromise, authTokenPromise]);
     cachedAuthToken = authToken;
-    if (manuallyDisconnected || permanentlyRevoked) {
+
+    // Checked after the await, because a wake can overlap a reconnect.
+    const hasLiveSocket =
+      socket !== null &&
+      (socket.readyState === SOCKET_CONNECTING_STATE || socket.readyState === SOCKET_OPEN_STATE);
+    if (manuallyDisconnected || permanentlyRevoked || hasLiveSocket) {
       return;
     }
 
@@ -682,6 +685,9 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
     hasSynced = false;
     bufferedEvents = [];
     attachSocketHandlers(nextSocket, roomId, authToken);
+
+    // Covers both a connection that never opens and an unanswered hello.
+    expectReply(timing.replyTimeoutMs);
   }
 
   return {
@@ -694,12 +700,35 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
       await openSocket();
     },
 
+    wake(): void {
+      if (manuallyDisconnected || permanentlyRevoked) {
+        return;
+      }
+
+      if (socket?.readyState === SOCKET_OPEN_STATE) {
+        // Replace any longer deadline: the user is waiting.
+        clearLivenessTimers();
+        sendFrame(socket, { type: "ping" });
+        expectReply(timing.wakeReplyTimeoutMs);
+        return;
+      }
+
+      // Skip the rest of a reconnect backoff.
+      if (reconnectTimer !== null) {
+        clearReconnectTimer();
+        reconnectAttempt = 0;
+        void openSocket().catch((error: unknown) => {
+          updateStatus({ state: "error", error: errorMessageFrom(error) });
+          scheduleReconnect();
+        });
+      }
+    },
+
     disconnect(): void {
       manuallyDisconnected = true;
       pendingCompactSeq = null;
-      clearHeartbeatTimers();
       clearReconnectTimer();
-      detachAndCloseSocket();
+      discardSocket();
 
       if (!permanentlyRevoked) {
         updateStatus({ state: "local", peerCount: 0, error: EMPTY_ERROR });
@@ -736,6 +765,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
       const activeSocket = socket;
       if (activeSocket !== null && hasSynced && status.state === "synced") {
         sendOutboxItem(activeSocket, item);
+        expectReply(timing.replyTimeoutMs);
       }
 
       return item.localId;
