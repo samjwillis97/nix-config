@@ -313,6 +313,9 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   Inspect: { entry: EntryData },
   Commit: { actions: Actions },
   RunCommand: { id: Schema.String },
+  AcceptProposal: { proposalId: Schema.String },
+  TryProposalOnBranch: { proposalId: Schema.String },
+  DismissProposal: { proposalId: Schema.String },
 });
 
 export const LivingOutlineMessage = UiSchema.TaggedEnum({
@@ -459,6 +462,10 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   },
   FailedPhoton: { query: Schema.String, message: Schema.String },
   ClosedAtMenu: { source: Schema.String },
+
+  ClickedAcceptProposal: { proposalId: Schema.String },
+  ClickedTryProposalOnBranch: { proposalId: Schema.String },
+  ClickedDismissProposal: { proposalId: Schema.String },
 });
 
 export type LivingOutlineMessageValue = typeof LivingOutlineMessage.Type;

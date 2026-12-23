@@ -159,6 +159,16 @@ const LOCK_ICON_PRIMITIVES: readonly IconPrimitive[] = [
   { tag: "path", attrs: { d: "M5.3 7V5.1a2.7 2.7 0 0 1 5.4 0V7" } },
 ];
 
+const SPARK_ICON_PRIMITIVES: readonly IconPrimitive[] = [
+  {
+    tag: "path",
+    attrs: {
+      d: "M8 1.5l1.45 4.2L13.5 7.2l-4.05 1.5L8 12.9l-1.45-4.2L2.5 7.2l4.05-1.5L8 1.5z",
+    },
+  },
+  { tag: "path", attrs: { d: "M12.7 2.2v1.8M11.8 3.1h1.8" } },
+];
+
 export function kindIconPrimitives(kind: Kind): readonly IconPrimitive[] {
   return KIND_ICON_PRIMITIVES[kind];
 }
@@ -267,6 +277,9 @@ export const renderClockIcon = (h: H, size = "12", className = "wb-out__icon--cl
 
 export const renderLockIcon = (h: H, size = "11", className = "wb-out__icon--lock") =>
   iconSvg(h, size, className, ...renderPrimitives(h, LOCK_ICON_PRIMITIVES));
+
+export const renderSparkIcon = (h: H, size = "13", className = "wb-out__icon--spark") =>
+  iconSvg(h, size, className, ...renderPrimitives(h, SPARK_ICON_PRIMITIVES));
 
 export const renderSplitIcon = (h: H, size = "12", className = "wb-out__icon--split") =>
   kindIconSvg(h, KIND_ICON_PRIMITIVES.group, size, `wb-out__icon ${className}`);

@@ -1802,6 +1802,41 @@ function run(store: Store) {
     }
   }
 
+  async function acceptProposalById(proposalId: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const author =
+      trip.proposals?.find((proposal) => proposal.id === proposalId)?.authorLabel ?? "agent";
+    await api.acceptProposal(trip.id, trip.revision, proposalId);
+    await refresh();
+    await syncHistoryGraph();
+    notify(`Accepted suggestion from ${author}`);
+  }
+
+  async function tryProposalOnBranchById(proposalId: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const result = await api.tryProposalOnBranch(trip.id, trip.revision, proposalId);
+    await refresh();
+    await syncHistoryGraph();
+    notify(`Exploring suggestion on branch “${result.branchName}”`);
+  }
+
+  async function dismissProposalById(proposalId: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    await api.dismissProposal(trip.id, trip.revision, proposalId);
+    await refresh();
+    await syncHistoryGraph();
+    notify("Dismissed suggestion");
+  }
+
   async function checkoutTripNode(nodeId: string) {
     const trip = current();
     if (!trip) {
@@ -2359,6 +2394,15 @@ function run(store: Store) {
         return;
       case "SwitchBranch":
         runAction(() => checkoutTripNode(event.nodeId));
+        return;
+      case "AcceptProposal":
+        runAction(() => acceptProposalById(event.proposalId));
+        return;
+      case "TryProposalOnBranch":
+        runAction(() => tryProposalOnBranchById(event.proposalId));
+        return;
+      case "DismissProposal":
+        runAction(() => dismissProposalById(event.proposalId));
         return;
       case "ApplyDetourAsBranch":
         runAction(() =>

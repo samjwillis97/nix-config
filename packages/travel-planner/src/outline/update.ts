@@ -2191,4 +2191,13 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     }
     return $.set({ ...$.model, at: null });
   },
+
+  ClickedAcceptProposal: ($, { proposalId }) =>
+    $.set($.model).emit(LivingOutlineEvents.AcceptProposal({ proposalId })),
+
+  ClickedTryProposalOnBranch: ($, { proposalId }) =>
+    $.set($.model).emit(LivingOutlineEvents.TryProposalOnBranch({ proposalId })),
+
+  ClickedDismissProposal: ($, { proposalId }) =>
+    $.set($.model).emit(LivingOutlineEvents.DismissProposal({ proposalId })),
 });

@@ -266,6 +266,9 @@ export const Message = UiSchema.TaggedEnum({
   Locate: { lat: Schema.Number, lon: Schema.Number },
   Commit: { actions: Actions },
   Save: { actions: Actions },
+  AcceptProposal: { proposalId: Schema.String },
+  TryProposalOnBranch: { proposalId: Schema.String },
+  DismissProposal: { proposalId: Schema.String },
   Maybe: {},
   History: {},
   Checkpoint: { label: Schema.String },
@@ -916,6 +919,12 @@ export const App = Html.component({
                           Inspect: ({ entry }) => Message.Edit({ entry }),
                           Commit: ({ actions }) => Message.Commit({ actions }),
                           RunCommand: ({ id }) => Message.RunCommand({ id }),
+                          AcceptProposal: ({ proposalId }) =>
+                            Message.AcceptProposal({ proposalId }),
+                          TryProposalOnBranch: ({ proposalId }) =>
+                            Message.TryProposalOnBranch({ proposalId }),
+                          DismissProposal: ({ proposalId }) =>
+                            Message.DismissProposal({ proposalId }),
                         },
                       })
                     : TravelDay(h, {

@@ -2,7 +2,7 @@
 // Each trip is one record keyed by its stable ID; mutations check the stored
 // revision inside the same read/write transaction that writes the new snapshot.
 
-import type { Day, Entry, Place, Trip } from "./types.ts";
+import type { Day, Entry, Place, Trip, TripProposal } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 import { validateTrip } from "./model.ts";
 
@@ -71,6 +71,7 @@ export function encode(trip: Trip): string {
       window: optional(canonical.window),
       source: optional(canonical.source),
       fxRates: wireFxRates(canonical),
+      proposals: wireProposals(canonical),
       days: canonical.days.map(wireDay),
       entries: canonical.entries.map(wireEntry),
       places: canonical.places.map(wirePlace),
@@ -121,6 +122,9 @@ function normalizeWireTrip(raw: unknown): unknown {
   if (record.fxRates === null) {
     delete record.fxRates;
   }
+  if (record.proposals === null) {
+    delete record.proposals;
+  }
   if (Array.isArray(record.entries)) {
     record.entries = record.entries.map(normalizeWireEntry);
   }
@@ -164,6 +168,13 @@ function wireFxRates(trip: Trip): FxRates | null {
     };
   }
   return wire;
+}
+
+function wireProposals(trip: Trip): TripProposal[] | null {
+  if (trip.proposals === undefined || trip.proposals.length === 0) {
+    return null;
+  }
+  return structuredClone(trip.proposals);
 }
 
 function wireDay(day: Day) {

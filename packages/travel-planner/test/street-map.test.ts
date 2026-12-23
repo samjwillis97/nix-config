@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type { Entry, Place, Trip } from "../src/types.ts";
 import { distanceKm, estimateLegMinutes, formatDurationMin } from "../src/mapsLinks.ts";
 import { markerZOffset } from "../src/street/markers.ts";
+import { extractProposalGhostPins } from "../src/street/geometry.ts";
 import type { MapStop } from "../src/geo.ts";
 import { buildMapData, buildMapProjection, normalizeLon, shouldFitMapCamera } from "../src/geo.ts";
 import {
@@ -28,7 +29,9 @@ import {
   worldPointToLatLng,
 } from "../src/StreetMap.ts";
 
-function makeTrip(parts: Partial<Pick<Trip, "days" | "entries" | "places">> = {}): Trip {
+function makeTrip(
+  parts: Partial<Pick<Trip, "days" | "entries" | "places" | "proposals">> = {},
+): Trip {
   return {
     id: "trip-1",
     revision: 1,
@@ -37,6 +40,7 @@ function makeTrip(parts: Partial<Pick<Trip, "days" | "entries" | "places">> = {}
     days: parts.days ?? [],
     entries: parts.entries ?? [],
     places: parts.places ?? [],
+    ...(parts.proposals !== undefined ? { proposals: parts.proposals } : {}),
   };
 }
 
@@ -536,4 +540,68 @@ test("stayMarkerOffset nudges co-located stays and markerZOffset prioritizes ear
   assert.deepEqual(stayMarkerOffset(stop1Group, groups), [0, 0]);
   assert.ok(markerZOffset(stop1Group) > markerZOffset(stop2Group));
   assert.ok(markerZOffset(stayGroup, true) > markerZOffset(stop1Group));
+});
+
+test("extractProposalGhostPins extracts geotagged place.add ops and filters by active scope day", () => {
+  const trip = makeTrip({
+    days: [
+      { id: "d1", title: "Day 1 · Paris" },
+      { id: "d2", title: "Day 2 · Strasbourg" },
+    ],
+    entries: [{ id: "e1", kind: "visit", title: "Louvre", dayId: "d1" }],
+    proposals: [
+      {
+        id: "p1",
+        authorLabel: "Claude",
+        title: "Add Montmartre",
+        targetDayId: "d1",
+        createdAt: "2027-04-01T10:00:00.000Z",
+        actions: [
+          { op: "place.add", place: { id: "pl1", name: "Sacré-Cœur", lat: 48.8867, lon: 2.3431 } },
+          { op: "place.add", place: { id: "pl-nocoord", name: "No coords" } },
+        ],
+      },
+      {
+        id: "p2",
+        authorLabel: "Planner",
+        title: "Add Petite France",
+        targetDayId: "d2",
+        createdAt: "2027-04-01T10:05:00.000Z",
+        actions: [
+          { op: "place.add", place: { id: "pl2", name: "Petite France", lat: 48.581, lon: 7.741 } },
+        ],
+      },
+      {
+        id: "p3",
+        authorLabel: "Atlas",
+        title: "Trip-wide stop",
+        createdAt: "2027-04-01T10:10:00.000Z",
+        actions: [
+          { op: "place.add", place: { id: "pl3", name: "Café Central", lat: 48.21, lon: 16.365 } },
+        ],
+      },
+    ],
+  });
+
+  const allPins = extractProposalGhostPins(trip, "");
+  assert.deepEqual(
+    allPins.map((pin) => pin.label),
+    [
+      "Suggested by Claude: Sacré-Cœur",
+      "Suggested by Planner: Petite France",
+      "Suggested by Atlas: Café Central",
+    ],
+  );
+
+  const day1Pins = extractProposalGhostPins(trip, "d1");
+  assert.deepEqual(
+    day1Pins.map((pin) => pin.placeId),
+    ["pl1", "pl3"],
+  );
+
+  const entry1Pins = extractProposalGhostPins(trip, "e1");
+  assert.deepEqual(
+    entry1Pins.map((pin) => pin.placeId),
+    ["pl1", "pl3"],
+  );
 });

@@ -1,6 +1,7 @@
-import { dayDate } from "../model.ts";
+import { summarizeChanges } from "../changes.ts";
+import { dayDate, propose } from "../model.ts";
 import { isTransitDay } from "../dayLabels.ts";
-import type { Day } from "../types.ts";
+import type { Day, Id, Trip, TripProposal } from "../types.ts";
 import {
   allGapsForDay,
   dayLabelFor,
@@ -23,6 +24,7 @@ import {
   renderIdeaIcon,
   renderInboxIcon,
   renderKindIcon,
+  renderSparkIcon,
 } from "./icons.ts";
 import type { RowRenderers } from "./row.ts";
 import {
@@ -63,6 +65,114 @@ export function createSectionRenderers(
     state;
   const { renderCaptureRow, renderDayPopover } = capture;
   const { renderChevronIcon, renderEntryNode } = row;
+
+  const MAX_PROPOSAL_CHANGES = 5;
+  const tripWithoutProposals: Trip =
+    trip.proposals === undefined
+      ? trip
+      : (() => {
+          const copy = { ...trip };
+          delete copy.proposals;
+          return copy;
+        })();
+  const validDayIds = new Set(trip.days.map((day) => day.id));
+  const proposals = trip.proposals ?? [];
+  const proposalsForDay = (dayId: Id) =>
+    proposals.filter((proposal) => proposal.targetDayId === dayId);
+  const tripWideProposals = proposals.filter(
+    (proposal) => proposal.targetDayId === undefined || !validDayIds.has(proposal.targetDayId),
+  );
+
+  const renderProposalCard = (proposal: TripProposal) => {
+    let changes: string[] = [];
+    let hasConflict = false;
+    try {
+      const after = propose(tripWithoutProposals, {
+        tripId: trip.id,
+        revision: trip.revision,
+        actions: proposal.actions,
+      });
+      changes = summarizeChanges(tripWithoutProposals, after);
+    } catch {
+      hasConflict = true;
+    }
+    const shownChanges = changes.slice(0, MAX_PROPOSAL_CHANGES);
+    const hiddenChangeCount = Math.max(0, changes.length - shownChanges.length);
+
+    return h.aside
+      .key(`proposal:${proposal.id}`)
+      .class("wb-out__proposal")
+      .attr("role", "region")
+      .attr("data-proposal-id", proposal.id)
+      .attr("aria-label", `Suggestion from ${proposal.authorLabel}: ${proposal.title}`)
+      .children(
+        h.div
+          .class("wb-out__proposal-head")
+          .children(
+            h.span
+              .class("wb-out__proposal-badge")
+              .children(renderSparkIcon(h, "12", "wb-out__icon--spark"), proposal.authorLabel),
+            h.p.class("wb-out__proposal-title").children(proposal.title),
+          ),
+        proposal.rationale !== undefined && proposal.rationale.trim() !== ""
+          ? h.p.class("wb-out__proposal-rationale").children(proposal.rationale)
+          : null,
+        hasConflict
+          ? h.p
+              .class("wb-out__proposal-conflict")
+              .attr("role", "alert")
+              .children(
+                renderAlertIcon(h, "12", "wb-out__icon--warn"),
+                "Conflicts with newer edits",
+              )
+          : shownChanges.length > 0
+            ? h.ul.class("wb-out__proposal-changes").children(
+                shownChanges.map((line, index) =>
+                  h.li.key(`change:${proposal.id}:${index}`).children(line),
+                ),
+                hiddenChangeCount > 0
+                  ? h.li
+                      .key(`change:${proposal.id}:more`)
+                      .class("wb-out__proposal-more")
+                      .children(`+${hiddenChangeCount} more`)
+                  : null,
+              )
+            : null,
+        h.div.class("wb-out__proposal-actions").children(
+          h.button
+            .attr("type", "button")
+            .class("wb-out__btn-primary")
+            .disabled(hasConflict)
+            .on("click", LivingOutlineMessage.ClickedAcceptProposal({ proposalId: proposal.id }))
+            .children("Accept"),
+          h.button
+            .attr("type", "button")
+            .class("wb-out__ghost-btn")
+            .disabled(hasConflict)
+            .on(
+              "click",
+              LivingOutlineMessage.ClickedTryProposalOnBranch({ proposalId: proposal.id }),
+            )
+            .children("Try on branch"),
+          h.button
+            .attr("type", "button")
+            .class("wb-out__ghost-btn")
+            .on("click", LivingOutlineMessage.ClickedDismissProposal({ proposalId: proposal.id }))
+            .children("Dismiss"),
+        ),
+      );
+  };
+
+  const renderTripWideProposals = () => {
+    if (scope.kind !== "all" || tripWideProposals.length === 0) {
+      return null;
+    }
+    return h.section
+      .key("proposals:trip")
+      .class("wb-out__section", "wb-out__section--proposals")
+      .attr("aria-label", "Suggestions")
+      .children(tripWideProposals.map(renderProposalCard));
+  };
 
   const renderDaySection = (day: Day, dayIdx: number) => {
     const bucket = isBucketDay(day);
@@ -426,6 +536,7 @@ export function createSectionRenderers(
                 })
                 .children(
                   scheduledEntries.map((entry) => renderEntryNode(entry)),
+                  proposalsForDay(day.id).map(renderProposalCard),
                   !gapFilterActive
                     ? renderCaptureRow(day.id, "Add a thought, @place, or stop…")
                     : null,
@@ -645,5 +756,6 @@ export function createSectionRenderers(
     showFullInbox,
     renderDaySection,
     renderInboxSection,
+    renderTripWideProposals,
   };
 }

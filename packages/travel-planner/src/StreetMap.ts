@@ -24,6 +24,7 @@ import {
   detourStopMarkers,
   emptyLegCollection,
   emptyLegLabelCollection,
+  extractProposalGhostPins,
   groupProjectedPins,
   legEndpoints,
   legPopupContentKeyFor,
@@ -112,6 +113,8 @@ import {
   POPUP_PADDING_SIDE,
   POPUP_PADDING_TOP,
   POPUP_PAN_EPSILON_PX,
+  PROPOSAL_MARKER_BOX,
+  PROPOSAL_MARKER_Z,
   RESERVED_BOTTOM,
   RESERVED_TOP,
   SCOPE_FIT_MAX_ZOOM,
@@ -134,9 +137,11 @@ import {
   type MapLibreLib,
   type MarkerRecord,
   type ProjectedPinGroup,
+  type ProposalMarkerRecord,
   type StreetDetour,
   type StreetDetourStopMarker,
   type StreetLegCollections,
+  type StreetProposalGhostPin,
   type ViewBounds,
 } from "./street/types.ts";
 
@@ -225,6 +230,7 @@ const StreetMapMount = Mount.makeStream(
         let lastDetourKey = "";
         let detourBounds: ViewBounds | null = null;
         let detourMarkers: DetourMarkerRecord[] = [];
+        let proposalMarkers: ProposalMarkerRecord[] = [];
         const markerRecords = new Map<string, MarkerRecord>();
         let allBounds: ViewBounds | null = null;
         let scopeBounds: ViewBounds | null = null;
@@ -812,6 +818,7 @@ const StreetMapMount = Mount.makeStream(
           updateZoomClass();
           updateIdeaLabelDirections();
           repositionDetourMarkers();
+          repositionProposalMarkers();
           if (pendingPopupClamp) {
             pendingPopupClamp = false;
             schedulePopupPan();
@@ -984,6 +991,7 @@ const StreetMapMount = Mount.makeStream(
             }
             markerRecords.clear();
             removeDetourMarkers();
+            removeProposalMarkers();
             if (searchMarker !== null) {
               searchMarker.remove();
               searchMarker = null;
@@ -1384,6 +1392,102 @@ const StreetMapMount = Mount.makeStream(
           visibleLegs = nextLegs;
           publishLegData();
           syncLegPopup(nextLegs);
+        }
+
+        function removeProposalMarkers(): void {
+          for (const record of proposalMarkers) {
+            record.marker.remove();
+          }
+          proposalMarkers = [];
+        }
+
+        function createProposalMarkerElement(): {
+          element: HTMLElement;
+          label: HTMLSpanElement;
+        } {
+          const element = doc.createElement("div");
+          element.className = "street-proposal-marker";
+          element.style.width = `${PROPOSAL_MARKER_BOX}px`;
+          element.style.height = `${PROPOSAL_MARKER_BOX}px`;
+          element.style.zIndex = String(PROPOSAL_MARKER_Z);
+          element.setAttribute("role", "note");
+          element.tabIndex = 0;
+          const pin = doc.createElement("span");
+          pin.className = "street-proposal-pin";
+          pin.setAttribute("aria-hidden", "true");
+          pin.textContent = "+";
+          const label = doc.createElement("span");
+          label.className = "street-proposal-label";
+          element.append(pin, label);
+          return { element, label };
+        }
+
+        function syncProposalMarkers(trip: Trip, scopeId: string): void {
+          const specs: StreetProposalGhostPin[] = extractProposalGhostPins(trip, scopeId);
+          if (specs.length === 0) {
+            removeProposalMarkers();
+            return;
+          }
+          const existing = new Map<string, ProposalMarkerRecord>();
+          for (const record of proposalMarkers) {
+            existing.set(record.key, record);
+          }
+          const nextRecords: ProposalMarkerRecord[] = [];
+          const referenceLon = map.getCenter().lng;
+          for (const spec of specs) {
+            const alignedLon = alignLonToReference(spec.lon, referenceLon);
+            let record = existing.get(spec.key);
+            if (record === undefined) {
+              const parts = createProposalMarkerElement();
+              const marker = new Api.Marker({
+                element: parts.element,
+                anchor: "center",
+                subpixelPositioning: true,
+                opacity: 1,
+              })
+                .setLngLat([alignedLon, spec.lat])
+                .addTo(map);
+              record = {
+                key: spec.key,
+                marker,
+                element: parts.element,
+                label: parts.label,
+                lat: spec.lat,
+                lon: spec.lon,
+              };
+            } else {
+              existing.delete(spec.key);
+              record.marker.setLngLat([alignedLon, spec.lat]);
+              record.lat = spec.lat;
+              record.lon = spec.lon;
+            }
+            record.label.textContent = spec.label;
+            record.element.setAttribute("title", spec.label);
+            record.element.setAttribute("aria-label", spec.label);
+            record.element.setAttribute("data-proposal-id", spec.proposalId);
+            nextRecords.push(record);
+          }
+          for (const stale of existing.values()) {
+            stale.marker.remove();
+          }
+          proposalMarkers = nextRecords;
+        }
+
+        function repositionProposalMarkers(): void {
+          if (proposalMarkers.length === 0) {
+            return;
+          }
+          const referenceLon = map.getCenter().lng;
+          for (const record of proposalMarkers) {
+            const aligned = alignLonToReference(record.lon, referenceLon);
+            const current = record.marker.getLngLat();
+            if (
+              Math.abs(current.lng - aligned) > COORD_EPSILON ||
+              Math.abs(current.lat - record.lat) > COORD_EPSILON
+            ) {
+              record.marker.setLngLat([aligned, record.lat]);
+            }
+          }
         }
 
         function removeDetourMarkers(): void {
@@ -1867,6 +1971,7 @@ const StreetMapMount = Mount.makeStream(
           syncLegs(visibleLegsNext);
           const detourFitRequested = syncDetour(args.detour ?? null);
           syncMarkers(projection.pins, args.selectedId, args.scopeId);
+          syncProposalMarkers(args.trip, args.scopeId);
 
           // Always close open popups when changing focus day/scope so stale cards never linger.
           if (scopeChanged) {

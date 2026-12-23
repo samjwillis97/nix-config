@@ -232,6 +232,64 @@ test("backup writes nulls for optional fields and decodes notebook entries", () 
   assert.equal(decoded.startDate, undefined);
 });
 
+test("backup round-trips pending proposals and nulls them when absent", () => {
+  const proposalId = "77777777-7777-4777-8777-777777777777";
+  const suggestedPlaceId = "88888888-8888-4888-8888-888888888888";
+  const trip: Trip = {
+    id: TRIP_ID,
+    revision: 4,
+    title: "Osaka weekend",
+    currency: "JPY",
+    days: [{ id: DAY_ID, title: "Day 1" }],
+    entries: [],
+    places: [],
+    proposals: [
+      {
+        id: proposalId,
+        authorLabel: "Claude",
+        title: "Add Dotonbori evening walk",
+        rationale: "Great street food right by Namba.",
+        targetDayId: DAY_ID,
+        createdAt: "2027-04-01T10:00:00.000Z",
+        actions: [
+          {
+            op: "place.add",
+            place: {
+              id: suggestedPlaceId,
+              name: "Dotonbori",
+              lat: 34.6687,
+              lon: 135.5013,
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: VISIT_ID,
+              kind: "visit",
+              title: "Dotonbori walk",
+              dayId: DAY_ID,
+              placeId: suggestedPlaceId,
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const encoded = encode(trip);
+  const raw = JSON.parse(encoded) as { trip: { proposals: unknown } };
+  assert.ok(Array.isArray(raw.trip.proposals));
+  const decoded = decode(encoded);
+  assert.deepEqual(decoded, validateTrip(trip));
+  assert.deepEqual(decoded.proposals, trip.proposals);
+
+  const withoutProposals: Trip = { ...trip };
+  delete withoutProposals.proposals;
+  const rawEmpty = JSON.parse(encode(withoutProposals)) as { trip: { proposals: unknown } };
+  assert.equal(rawEmpty.trip.proposals, null);
+  assert.equal(decode(encode(withoutProposals)).proposals, undefined);
+});
+
 // Decoding rejects unreadable JSON, other envelope shapes, missing versions
 // and versions the codec does not know.
 test("backup rejects malformed, unversioned and future envelopes", () => {

@@ -256,6 +256,29 @@ export interface StreetDetourStopMarker {
   readonly delta: string;
 }
 
+export interface StreetProposalGhostPin {
+  readonly key: string;
+  readonly proposalId: string;
+  readonly placeId: string;
+  readonly authorLabel: string;
+  readonly name: string;
+  readonly lat: number;
+  readonly lon: number;
+  readonly label: string;
+}
+
+export interface ProposalMarkerRecord {
+  readonly key: string;
+  readonly marker: Maplibre.Marker;
+  readonly element: HTMLElement;
+  readonly label: HTMLSpanElement;
+  lat: number;
+  lon: number;
+}
+
+export const PROPOSAL_MARKER_BOX = 26;
+export const PROPOSAL_MARKER_Z = MARKER_IDEA_Z + 40;
+
 export interface MapFitPadding {
   readonly topLeft: readonly [number, number];
   readonly bottomRight: readonly [number, number];

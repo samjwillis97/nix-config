@@ -134,11 +134,8 @@ export const LivingOutline = LivingOutlineComponent.make({
 
     const capture = createCaptureRenderers(state);
     const row = createRowRenderers(state, capture);
-    const { showFullInbox, renderDaySection, renderInboxSection } = createSectionRenderers(
-      state,
-      capture,
-      row,
-    );
+    const { showFullInbox, renderDaySection, renderInboxSection, renderTripWideProposals } =
+      createSectionRenderers(state, capture, row);
     const { renderEntryNode } = row;
 
     const windowLabel =
@@ -439,6 +436,7 @@ export const LivingOutline = LivingOutlineComponent.make({
               .class("wb-out__doc")
               .children(
                 renderInboxSection(),
+                renderTripWideProposals(),
                 visibleDays,
                 hoistedEntryView,
                 filterEmptyView,

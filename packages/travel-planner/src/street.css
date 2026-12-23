@@ -462,6 +462,84 @@
   display: none;
 }
 
+/* Inline agent proposal ghost "+" pins */
+.street-map .maplibregl-marker.street-proposal-marker {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: help;
+  outline: none;
+  transition: opacity var(--wb-transition-base);
+}
+
+.street-proposal-pin {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  border: 2px dashed var(--wb-place);
+  border-radius: var(--wb-r-pill);
+  background: color-mix(in srgb, var(--wb-place-soft) 88%, var(--wb-paper));
+  color: var(--wb-place);
+  box-shadow:
+    0 0 0 2px var(--wb-paper),
+    var(--wb-shadow-sm);
+  font-family: var(--wb-font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  transition:
+    transform var(--wb-transition-fast),
+    border-color var(--wb-transition-fast),
+    background-color var(--wb-transition-fast);
+}
+
+.street-proposal-marker:hover .street-proposal-pin,
+.street-proposal-marker:focus-visible .street-proposal-pin {
+  transform: scale(1.1);
+  border-color: var(--wb-action);
+  color: var(--wb-action);
+  background: var(--wb-paper);
+}
+
+.street-proposal-marker:focus-visible .street-proposal-pin {
+  box-shadow:
+    0 0 0 2px var(--wb-paper),
+    0 0 0 4px var(--wb-action),
+    var(--wb-shadow-sm);
+}
+
+.street-proposal-label {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 7px);
+  display: none;
+  max-width: 220px;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--wb-r-sm);
+  background: var(--wb-elevated);
+  color: var(--wb-ink);
+  box-shadow: var(--wb-shadow-md);
+  font-family: var(--wb-font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.street-proposal-marker:hover .street-proposal-label,
+.street-proposal-marker:focus-visible .street-proposal-label {
+  display: block;
+}
+
 /* Stay above all marker pins (up to DETOUR_MARKER_Z = 1400) inside the isolated .street-map stacking context. */
 .street-map .maplibregl-popup {
   z-index: 1500;
