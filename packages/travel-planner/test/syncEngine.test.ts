@@ -467,6 +467,41 @@ test("compaction serves new and returning devices", async () => {
   suspendAll(a, reloadedB, c);
 });
 
+// Connects the same device twice, as after a network change, plus another device.
+test("a reconnected device counts as one peer", async () => {
+  const openSocket = () => {
+    const frames: Array<{ type: string; count?: number }> = [];
+    let attachment: unknown = null;
+    return {
+      frames,
+      readyState: SOCKET_OPEN,
+      send: (data: string) => frames.push(JSON.parse(data)),
+      serializeAttachment: (value: unknown) => {
+        attachment = value;
+      },
+      deserializeAttachment: () => attachment,
+    };
+  };
+  const sockets = [openSocket(), openSocket(), openSocket()];
+  const mailbox = new TripMailbox(
+    {
+      storage: { sql: createSql() },
+      acceptWebSocket: () => undefined,
+      getWebSockets: () => sockets as unknown as WebSocket[],
+    },
+    {} as RelayEnv,
+  );
+  for (const [index, clientId] of ["laptop", "laptop", "phone"].entries()) {
+    await mailbox.webSocketMessage(
+      sockets[index] as unknown as WebSocket,
+      JSON.stringify({ type: "hello", protocol: 1, clientId, lastSeq: 0 }),
+    );
+  }
+
+  const last = sockets[2].frames.at(-1);
+  assert.deepEqual(last, { type: "peers", count: 2 });
+});
+
 // Loses the ack of an edit, then reconnects and checks the edit is not repeated.
 test(
   "an edit whose ack was lost is applied once",

@@ -310,6 +310,7 @@ interface DurableObjectStorageLike {
 }
 
 interface DurableObjectStateLike {
+  setWebSocketAutoResponse?(pair: unknown): void;
   storage: DurableObjectStorageLike;
   acceptWebSocket(socket: WebSocket): void;
   getWebSockets(): WebSocket[];
@@ -384,6 +385,12 @@ function isSocketOpen(socket: WebSocket): boolean {
   return socket.readyState === WS_OPEN || socket.readyState === undefined;
 }
 
+// Socket methods the Workers runtime adds. The attachment survives hibernation.
+interface AttachableSocket {
+  serializeAttachment?(value: unknown): void;
+  deserializeAttachment?(): unknown;
+}
+
 // Hibernatable WebSocket Durable Object for one blind room mailbox.
 export class TripMailbox {
   readonly #ctx: DurableObjectStateLike;
@@ -393,6 +400,25 @@ export class TripMailbox {
     void env;
     this.#ctx = ctx;
     this.#core = new BlindMailboxCore(ctx.storage.sql);
+
+    // Answer heartbeats without waking a hibernated mailbox, which would be
+    // billed. Other runtimes fall back to the ping case in webSocketMessage.
+    const Pair = (
+      globalThis as unknown as {
+        WebSocketRequestResponsePair?: new (
+          request: string,
+          response: string,
+        ) => unknown;
+      }
+    ).WebSocketRequestResponsePair;
+    if (Pair !== undefined) {
+      ctx.setWebSocketAutoResponse?.(
+        new Pair(
+          JSON.stringify({ type: "ping" }),
+          JSON.stringify({ type: "pong" }),
+        ),
+      );
+    }
   }
 
   // Upgrades HTTP requests to hibernatable WebSockets and accepts the server end.
@@ -488,6 +514,7 @@ export class TripMailbox {
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "hello" }>,
   ): void {
+    (socket as AttachableSocket).serializeAttachment?.(frame.clientId);
     const result = this.#core.readSync(frame.lastSeq);
     const peerCount = this.#peerCount();
     const syncFrame: ServerFrame = {
@@ -593,18 +620,20 @@ export class TripMailbox {
     this.#broadcast(frame, excluded);
   }
 
-  // Counts open sockets, optionally excluding one socket that is closing.
+  // Counts connected devices. A device that lost its network and reconnected
+  // still has its dead socket here for a while, so count client IDs.
   #peerCount(excluded?: WebSocket): number {
-    let count = 0;
+    const peers = new Set<unknown>();
     for (const socket of this.#ctx.getWebSockets()) {
       if (socket === excluded || !isSocketOpen(socket)) {
         continue;
       }
 
-      count += 1;
+      const clientId = (socket as AttachableSocket).deserializeAttachment?.();
+      peers.add(clientId ?? socket);
     }
 
-    return count;
+    return peers.size;
   }
 }
 

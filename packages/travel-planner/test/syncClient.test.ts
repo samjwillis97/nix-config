@@ -302,6 +302,83 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
   assert.equal(await client.compact(3, "offline snapshot"), false);
 });
 
+const FAST_TIMING = {
+  heartbeatIntervalMs: 30,
+  replyTimeoutMs: 30,
+  wakeReplyTimeoutMs: 10,
+};
+const SYNC_REPLY: ServerFrame = {
+  type: "sync",
+  protocol: SYNC_PROTOCOL_VERSION,
+  latestSeq: 0,
+  items: [],
+  peerCount: 1,
+};
+
+// Creates a client whose sockets the test controls, already synced once.
+async function connectFake(timing = FAST_TIMING) {
+  const sockets: FakeSocket[] = [];
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    timing,
+    createSocket: (url) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+    onPlaintext: () => undefined,
+  });
+  await client.connect();
+  sockets[0].open();
+  sockets[0].receive(SYNC_REPLY);
+  await waitFor(() => client.getStatus().state === "synced", "first sync");
+  return { client, sockets };
+}
+
+// Leaves a socket open but silent and checks that the client replaces it.
+test("a silent connection is reported offline and replaced", async () => {
+  const { client, sockets } = await connectFake();
+  await waitFor(() => client.getStatus().state === "offline", "offline state");
+  assert.equal(client.getStatus().peerCount, 0);
+  assert.equal(sockets[0].closed, true);
+  await waitFor(() => sockets.length === 2, "replacement socket");
+  client.disconnect();
+});
+
+// Answers each ping and checks that a healthy connection is kept.
+test("an answered heartbeat keeps the connection", async () => {
+  const { client, sockets } = await connectFake();
+  for (let round = 1; round <= 3; round += 1) {
+    const pings = (): number =>
+      sockets[0].sentFrames().filter((frame) => frame.type === "ping").length;
+    await waitFor(() => pings() === round, `ping ${round}`);
+    sockets[0].receive({ type: "pong" });
+  }
+
+  assert.equal(client.getStatus().state, "synced");
+  assert.equal(sockets.length, 1);
+  client.disconnect();
+});
+
+// Wakes a client whose next heartbeat is far away and whose socket is dead.
+test("waking checks the connection at once", async () => {
+  const { client, sockets } = await connectFake({
+    ...FAST_TIMING,
+    heartbeatIntervalMs: 60_000,
+  });
+  client.wake();
+  await waitFor(() => client.getStatus().state === "offline", "offline state");
+
+  // A second wake skips the reconnect delay, and overlapping wakes open one socket.
+  client.wake();
+  client.wake();
+  await settle();
+  assert.equal(sockets.length, 2);
+  client.disconnect();
+});
+
 // Covers every describeStorageSafety branch plus the iOS and Safari user-agent helpers.
 test("describeStorageSafety selects persisted, Safari-tab, and best-effort notices", () => {
   assert.equal(isIosDevice(IPHONE_SAFARI_UA), true);
