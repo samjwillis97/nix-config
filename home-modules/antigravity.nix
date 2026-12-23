@@ -8,6 +8,7 @@
 }:
 let
   cfg = config.my.antigravity;
+  jsonFormat = pkgs.formats.json { };
   llmAgentsPackages = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
   pythonExecutable = lib.getExe pkgs.python3;
 
@@ -60,6 +61,23 @@ let
     ANTIGRAVITY_PYTHON = pythonExecutable;
   };
 
+  # Deliver declarative MCP servers as a global plugin rather than symlinking
+  # ~/.gemini/config/mcp_config.json, so `agy mcp add` and UI edits stay writable.
+  pluginManifest = jsonFormat.generate "antigravity-hm-plugin.json" {
+    name = "home-manager";
+    version = "1.0.0";
+  };
+
+  pluginMcpConfig = jsonFormat.generate "antigravity-hm-mcp-config.json" {
+    inherit (cfg) mcpServers;
+  };
+
+  homeManagerPluginDir = pkgs.runCommand "antigravity-home-manager-plugin" { } ''
+    mkdir -p "$out"
+    install -m 0444 ${pluginManifest} "$out/plugin.json"
+    install -m 0444 ${pluginMcpConfig} "$out/mcp_config.json"
+  '';
+
   graphicalSessionTarget = "graphical-session.target";
 in
 {
@@ -89,6 +107,21 @@ in
         description = "Instance name shown in the Remote Control device list.";
       };
     };
+
+    mcpServers = lib.mkOption {
+      type = lib.types.attrsOf jsonFormat.type;
+      default = { };
+      description = ''
+        MCP servers exposed to Antigravity through a global Home Manager plugin
+        at `~/.gemini/config/plugins/home-manager`, leaving
+        `~/.gemini/config/mcp_config.json` mutable for UI and `agy mcp` edits.
+      '';
+      example = {
+        waybook = {
+          command = "waybook-mcp";
+        };
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable (
@@ -99,15 +132,21 @@ in
         # the shared agent packages in the user profile puts node (required by
         # sidecars such as swarm_board) and the other shared tools on SSH PATH
         # while still letting project devShells prepend and take precedence.
-        home.packages = filterPackages (
-          [
-            cliPackage
-          ]
-          ++ lib.optional cfg.desktop.enable desktopPackage
-          ++ config.my.agents.standardPackages
-        );
+        home = {
+          packages = filterPackages (
+            [
+              cliPackage
+            ]
+            ++ lib.optional cfg.desktop.enable desktopPackage
+            ++ config.my.agents.standardPackages
+          );
 
-        home.sessionVariables = antigravityEnvironment;
+          sessionVariables = antigravityEnvironment;
+
+          file = lib.mkIf (cfg.mcpServers != { }) {
+            ".gemini/config/plugins/home-manager".source = homeManagerPluginDir;
+          };
+        };
       }
 
       (lib.mkIf cfg.remoteControl.enable {

@@ -63,6 +63,10 @@
         };
       };
 
+      antigravity.mcpServers.waybook = {
+        command = "waybook-mcp";
+      };
+
       chrome = {
         enable = true;
       };

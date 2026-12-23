@@ -58,6 +58,9 @@ installs `my.agents.standardPackages` into the user profile so standalone
 Antigravity SSH `language_server` sessions (which bypass the Nix wrappers) have
 `node` for sidecars like `swarm_board` and the other shared agent tools on
 `PATH`.
+`my.antigravity.mcpServers` exposes declarative MCP servers through a global
+plugin at `~/.gemini/config/plugins/home-manager`, leaving
+`~/.gemini/config/mcp_config.json` mutable for UI and `agy mcp` edits.
 `my.antigravity.remoteControl.enable` also registers the CLI's Remote Control
 daemon, so `antigravity.google.com` and the mobile apps can drive the machine
 when signed in to the same Google account. That access runs with the user's own
