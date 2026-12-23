@@ -1,0 +1,2780 @@
+import { Effect, Schema } from "effect";
+import { Command, Component, UiSchema } from "effect/ui";
+import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
+import { COMMON_CURRENCIES, convertMinor, parseDecimalInput } from "./fx.ts";
+import { checkDraftClashes } from "./gaps.ts";
+import {
+  costInput,
+  formatCost,
+  isValidTimeZone,
+  parseCostMinor,
+} from "./model.ts";
+import {
+  mergeSearchResults,
+  searchLocalPlaces,
+  searchPhoton,
+} from "./photon.ts";
+import { parseMapUrl } from "./recognize.ts";
+import { COMMON_TIMEZONES, computeLegTiming } from "./timezones.ts";
+import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
+import { Actions, EntryData, TripData } from "./ui.ts";
+import "./drawer.css";
+
+// Sentinel values keep inbox, unset, and unsaved place states unambiguous.
+const INBOX = "",
+  NO_PARENT = "",
+  NO_PLACE = "",
+  NEW_PLACE = "__new__";
+const NO_MODE = "",
+  NO_SOFT_TIME = "",
+  LOCAL_PREFIX = "place:";
+const FX_RATE_ERROR = "Enter a positive conversion rate (e.g. 1.65).";
+const FX_RATE_PRECISION = 6;
+const TITLE_INPUT_REF_NAME = "DetailsDrawer.titleInput";
+const PROPERTY_INPUT_REF_NAME = "DetailsDrawer.propertyInput";
+const PROPERTY_SELECT_REF_NAME = "DetailsDrawer.propertySelect";
+const PROPERTY_TEXTAREA_REF_NAME = "DetailsDrawer.propertyTextarea";
+const TitleInputRef = Html.ref(TITLE_INPUT_REF_NAME, "input");
+const PropertyInputRef = Html.ref(PROPERTY_INPUT_REF_NAME, "input");
+const PropertySelectRef = Html.ref(PROPERTY_SELECT_REF_NAME, "select");
+const PropertyTextareaRef = Html.ref(PROPERTY_TEXTAREA_REF_NAME, "textarea");
+const TIMEZONE_DATALIST_ID = "wb-tz-list";
+const TIMING_INVALID_MESSAGE =
+  "Arrival appears before departure (check dates or time zones)";
+const silent = () => Component.noop;
+
+// Remember the trigger element so closing the drawer returns focus where the user left it.
+let focusBeforeDrawer: HTMLElement | null = null;
+
+function captureFocusBeforeOpen(): void {
+  if (typeof document === "undefined" || typeof HTMLElement === "undefined") {
+    return;
+  }
+  const active = document.activeElement;
+  focusBeforeDrawer = active instanceof HTMLElement ? active : null;
+}
+
+function restoreFocusAfterClose(): void {
+  const target = focusBeforeDrawer;
+  focusBeforeDrawer = null;
+  if (target === null || !target.isConnected) {
+    return;
+  }
+  queueMicrotask(() => {
+    if (target.isConnected) {
+      target.focus({ preventScroll: true });
+    }
+  });
+}
+
+// Property group identifiers double as the model's revealed-property keys.
+const PROPERTY_PARENT = "parent";
+const PROPERTY_PLACE = "place";
+const PROPERTY_DESTINATION = "destination";
+const PROPERTY_MODE = "mode";
+const PROPERTY_DATE = "date";
+const PROPERTY_TIME = "time";
+const PROPERTY_END_DATE = "endDate";
+const PROPERTY_END_TIME = "endTime";
+const PROPERTY_SOFT_TIME = "softTime";
+const PROPERTY_DURATION = "durationMin";
+const PROPERTY_ZONE = "zone";
+const PROPERTY_NUMBER = "number";
+const PROPERTY_COST = "cost";
+const PROPERTY_STATUS = "status";
+const PROPERTY_SOURCE = "source";
+const PROPERTY_NOTE = "note";
+const PROPERTY_KEYS = [
+  PROPERTY_PLACE,
+  PROPERTY_DESTINATION,
+  PROPERTY_MODE,
+  PROPERTY_DATE,
+  PROPERTY_TIME,
+  PROPERTY_END_DATE,
+  PROPERTY_END_TIME,
+  PROPERTY_SOFT_TIME,
+  PROPERTY_DURATION,
+  PROPERTY_ZONE,
+  PROPERTY_NUMBER,
+  PROPERTY_COST,
+  PROPERTY_STATUS,
+  PROPERTY_SOURCE,
+  PROPERTY_NOTE,
+  PROPERTY_PARENT,
+] as const;
+type PropertyKey = (typeof PROPERTY_KEYS)[number];
+const MAX_ID_ATTEMPTS = 100,
+  COORD_DECIMALS = 4;
+const PHOTON_ERROR = "Photon search failed.",
+  ZONE_HINT = "Try Europe/Paris or Asia/Tokyo.";
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DEC_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/,
+  POS_INT_RE = /^\d+$/;
+const CTRL_RE = /[\u0000-\u001f\u007f]/,
+  NOTE_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const LAT_RANGE = { min: -90, max: 90, label: "Latitude" } as const;
+const LON_RANGE = { min: -180, max: 180, label: "Longitude" } as const;
+const TIME_ERROR = "Enter a time like 8:35 AM or 14:00.";
+const CLOCK_24_RE = /^(\d{1,2})(?::(\d{1,2}))?$/;
+const CLOCK_MERIDIEM_RE = /^(\d{1,2})(?::(\d{1,2}))?\s*([ap])\.?m\.?$/i;
+const MAX_HOURS_24 = 23;
+const MAX_HOURS_12 = 12;
+const MAX_MINUTES = 59;
+const HOURS_PER_HALF_DAY = 12;
+const DURATION_SANITY_MIN = 720;
+const DURATION_SANITY_WARNING =
+  "That's over 12 hours — double-check you didn't mean Cost.";
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const PLANNED_STATUS_LABEL = "Planned";
+const IDEA_STATUS_LABEL = "Idea";
+const TIME_FIELD_VALUES = ["time", "endTime"] as const;
+type TimeField = (typeof TIME_FIELD_VALUES)[number];
+
+const KIND_VALUES = ["note", "visit", "stay", "leg", "meal", "group"] as const;
+const MODE_VALUES = [
+  "walk",
+  "cycle",
+  "train",
+  "drive",
+  "flight",
+  "ferry",
+  "bus",
+  "other",
+] as const;
+const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
+  { value: "visit", emoji: "📍", label: "Visit" },
+  { value: "stay", emoji: "🏨", label: "Stay" },
+  { value: "leg", emoji: "🧭", label: "Leg" },
+  { value: "meal", emoji: "🍽️", label: "Meal" },
+  { value: "note", emoji: "📝", label: "Note" },
+  { value: "group", emoji: "🔀", label: "Group" },
+];
+const MODES: ReadonlyArray<{ value: Mode; emoji: string; label: string }> = [
+  { value: "walk", emoji: "🚶", label: "Walk" },
+  { value: "cycle", emoji: "🚲", label: "Cycle" },
+  { value: "train", emoji: "🚆", label: "Train" },
+  { value: "drive", emoji: "🚗", label: "Drive" },
+  { value: "flight", emoji: "✈️", label: "Flight" },
+  { value: "ferry", emoji: "⛴️", label: "Ferry" },
+  { value: "bus", emoji: "🚌", label: "Bus" },
+  { value: "other", emoji: "🧭", label: "Other" },
+];
+const SOFT_TIMES = [
+  { value: "morning", label: "Morning" },
+  { value: "afternoon", label: "Afternoon" },
+  { value: "evening", label: "Evening" },
+  { value: "late", label: "Late" },
+] as const;
+
+type PlaceSlot = "place" | "destination";
+type PlaceField = "name" | "address" | "lat" | "lon";
+type StrEntryKey =
+  | "placeId"
+  | "toPlaceId"
+  | "mode"
+  | "number"
+  | "date"
+  | "time"
+  | "softTime"
+  | "zone"
+  | "endDate"
+  | "endTime"
+  | "endZone"
+  | "source"
+  | "note";
+type TextField =
+  | "title"
+  | "note"
+  | "date"
+  | "time"
+  | "softTime"
+  | "durationMin"
+  | "zone"
+  | "endDate"
+  | "endTime"
+  | "endZone"
+  | "number"
+  | "cost"
+  | "source";
+
+const PlaceResultSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  address: Schema.String,
+  lat: Schema.Number,
+  lon: Schema.Number,
+  origin: Schema.Literals(["local", "remote"]),
+});
+const RemoteStateSchema = UiSchema.TaggedEnum({
+  Idle: {},
+  Loading: { query: Schema.String },
+  Loaded: { query: Schema.String, results: Schema.Array(PlaceResultSchema) },
+  Failed: { query: Schema.String, message: Schema.String },
+});
+const PlaceDraftSchema = Schema.Struct({
+  selection: Schema.String,
+  newId: Schema.String,
+  name: Schema.String,
+  address: Schema.String,
+  lat: Schema.String,
+  lon: Schema.String,
+  query: Schema.String,
+  manualOpen: Schema.Boolean,
+  remote: RemoteStateSchema,
+});
+type PlaceDraft = typeof PlaceDraftSchema.Type;
+
+const KindSchema = Schema.Literals(KIND_VALUES);
+const ModeSchema = Schema.Literals([...MODE_VALUES, NO_MODE] as const);
+const SlotSchema = Schema.Literals(["place", "destination"] as const);
+const PlaceFieldSchema = Schema.Literals([
+  "name",
+  "address",
+  "lat",
+  "lon",
+] as const);
+const TextFieldSchema = Schema.Literals([
+  "title",
+  "note",
+  "date",
+  "time",
+  "softTime",
+  "durationMin",
+  "zone",
+  "endDate",
+  "endTime",
+  "endZone",
+  "number",
+  "cost",
+  "source",
+] as const);
+const TimeFieldSchema = Schema.Literals(TIME_FIELD_VALUES);
+
+const DrawerModelSchema = Schema.Struct({
+  title: Schema.String,
+  kind: KindSchema,
+  dayId: Schema.String,
+  parentId: Schema.String,
+  isIdea: Schema.Boolean,
+  place: PlaceDraftSchema,
+  destination: PlaceDraftSchema,
+  mode: ModeSchema,
+  number: Schema.String,
+  date: Schema.String,
+  time: Schema.String,
+  softTime: Schema.String,
+  durationMin: Schema.String,
+  zone: Schema.String,
+  endDate: Schema.String,
+  endTime: Schema.String,
+  endZone: Schema.String,
+  cost: Schema.String,
+  costCurrency: Schema.String,
+  fxRateFixed: Schema.String,
+  booked: Schema.Boolean,
+  done: Schema.Boolean,
+  source: Schema.String,
+  note: Schema.String,
+  revealed: Schema.Array(Schema.String),
+  errors: Schema.Record(Schema.String, Schema.String),
+  parentNotice: Schema.String,
+  confirmingDelete: Schema.Boolean,
+});
+type DrawerModel = typeof DrawerModelSchema.Type;
+
+const DrawerMessage = UiSchema.TaggedEnum({
+  UpdatedField: { key: TextFieldSchema, value: Schema.String },
+  RevealedProperty: { key: Schema.String },
+  UpdatedCostCurrency: { currency: Schema.String },
+  UpdatedFxRateFixed: { value: Schema.String },
+  ClickedLockLiveRate: {},
+  ClickedUseLiveRate: {},
+  NormalizedTime: { key: TimeFieldSchema },
+  UpdatedKind: { kind: KindSchema },
+  UpdatedDay: { dayId: Schema.String },
+  UpdatedParent: { parentId: Schema.String },
+  UpdatedMode: { mode: ModeSchema },
+  UpdatedIsIdea: { isIdea: Schema.Boolean },
+  UpdatedBooked: { booked: Schema.Boolean },
+  UpdatedDone: { done: Schema.Boolean },
+  UpdatedPlaceQuery: { slot: SlotSchema, query: Schema.String },
+  RequestedPhoton: { slot: SlotSchema },
+  SucceededPhoton: {
+    slot: SlotSchema,
+    query: Schema.String,
+    results: Schema.Array(PlaceResultSchema),
+  },
+  FailedPhoton: {
+    slot: SlotSchema,
+    query: Schema.String,
+    message: Schema.String,
+  },
+  PickedPlaceResult: { slot: SlotSchema, result: PlaceResultSchema },
+  AppliedMapUrl: {
+    slot: SlotSchema,
+    name: Schema.String,
+    lat: Schema.Number,
+    lon: Schema.Number,
+  },
+  SelectedPlaceId: { slot: SlotSchema, placeId: Schema.String },
+  UpdatedPlaceField: {
+    slot: SlotSchema,
+    field: PlaceFieldSchema,
+    value: Schema.String,
+  },
+  ToggledManualPlace: { slot: SlotSchema },
+  ClearedPlace: { slot: SlotSchema },
+  ClickedClose: {},
+  ClickedDelete: {},
+  CancelledDelete: {},
+  ConfirmedDelete: {},
+  SubmittedForm: {},
+  ResetFromProps: {},
+});
+
+export const DetailsDrawerEvents = UiSchema.TaggedEnum({
+  Save: { actions: Actions },
+  Close: {},
+});
+
+// Explicit Photon search command; never fires on keystroke.
+const SearchPhoton = Command.make(
+  "DetailsDrawer.SearchPhoton",
+  { args: { slot: SlotSchema, query: Schema.String } },
+  ({ slot, query }) =>
+    Effect.tryPromise({
+      try: () => searchPhoton(query),
+      catch: (err) => (err instanceof Error ? err.message : PHOTON_ERROR),
+    }).pipe(
+      Effect.match({
+        onSuccess: (results) =>
+          DrawerMessage.SucceededPhoton({
+            slot,
+            query,
+            results: results.map((r) => ({ ...r })),
+          }),
+        onFailure: (message) =>
+          DrawerMessage.FailedPhoton({ slot, query, message }),
+      }),
+    ),
+);
+
+function allocateFreshId(usedIds: Set<Id>): Id {
+  for (let i = 0; i < MAX_ID_ATTEMPTS; i += 1) {
+    const id = crypto.randomUUID();
+    if (!usedIds.has(id)) {
+      usedIds.add(id);
+      return id;
+    }
+  }
+  throw new Error("Could not allocate a unique place ID.");
+}
+
+function emptyPlaceDraft(newId: Id): PlaceDraft {
+  return {
+    selection: NO_PLACE,
+    newId,
+    name: "",
+    address: "",
+    lat: "",
+    lon: "",
+    query: "",
+    manualOpen: false,
+    remote: RemoteStateSchema.Idle(),
+  };
+}
+
+function draftFromPlace(place: Place, newId: Id): PlaceDraft {
+  return {
+    selection: place.id,
+    newId,
+    name: place.name,
+    address: place.address ?? "",
+    lat: place.lat === undefined ? "" : String(place.lat),
+    lon: place.lon === undefined ? "" : String(place.lon),
+    query: "",
+    manualOpen: false,
+    remote: RemoteStateSchema.Idle(),
+  };
+}
+
+// Build initial drawer state from incoming trip and entry props.
+function initialModel(trip: Trip, entry: Entry): DrawerModel {
+  const usedIds = new Set<Id>([
+    trip.id,
+    entry.id,
+    ...trip.days.map((d) => d.id),
+    ...trip.entries.map((e) => e.id),
+    ...trip.places.map((p) => p.id),
+  ]);
+  const makePlace = (placeId: Id | undefined): PlaceDraft => {
+    const newId = allocateFreshId(usedIds);
+    const place =
+      placeId === undefined
+        ? undefined
+        : trip.places.find((p) => p.id === placeId);
+    return place === undefined
+      ? emptyPlaceDraft(newId)
+      : draftFromPlace(place, newId);
+  };
+  return {
+    title: entry.title,
+    kind: entry.kind,
+    dayId: entry.dayId ?? INBOX,
+    parentId: entry.parentId ?? NO_PARENT,
+    isIdea: entry.isIdea === true,
+    place: makePlace(entry.placeId),
+    destination: makePlace(entry.toPlaceId),
+    mode: entry.mode ?? NO_MODE,
+    number: entry.number ?? "",
+    date: entry.date ?? "",
+    time: entry.time ?? "",
+    softTime: entry.softTime ?? NO_SOFT_TIME,
+    durationMin:
+      entry.durationMin === undefined ? "" : String(entry.durationMin),
+    zone: entry.zone ?? "",
+    endDate: entry.endDate ?? "",
+    endTime: entry.endTime ?? "",
+    endZone: entry.endZone ?? "",
+    cost:
+      entry.costMinor === undefined
+        ? ""
+        : costInput(entry.costMinor, entry.costCurrency ?? trip.currency),
+    costCurrency: entry.costCurrency ?? trip.currency,
+    fxRateFixed:
+      entry.fxRateFixed === undefined ? "" : String(entry.fxRateFixed),
+    booked: entry.booked === true,
+    done: entry.done === true,
+    source: entry.source ?? "",
+    note: entry.note ?? "",
+    revealed: [],
+    errors: {},
+    parentNotice: "",
+    confirmingDelete: false,
+  };
+}
+
+// Ordered property groups available for each entry kind, used for layout and the add-property bar.
+function relevantPropertyGroups(kind: Kind): readonly PropertyKey[] {
+  const groups: PropertyKey[] = [PROPERTY_PLACE];
+  if (kind === "leg") {
+    groups.push(PROPERTY_DESTINATION, PROPERTY_MODE);
+  }
+  if (kind !== "note") {
+    groups.push(PROPERTY_DATE, PROPERTY_TIME);
+  }
+  if (kind === "leg" || kind === "stay") {
+    groups.push(PROPERTY_END_DATE, PROPERTY_END_TIME);
+  }
+  if (kind !== "note") {
+    groups.push(PROPERTY_SOFT_TIME, PROPERTY_DURATION, PROPERTY_ZONE);
+  }
+  if (kind === "leg") {
+    groups.push(PROPERTY_NUMBER);
+  }
+  groups.push(
+    PROPERTY_COST,
+    PROPERTY_STATUS,
+    PROPERTY_SOURCE,
+    PROPERTY_NOTE,
+    PROPERTY_PARENT,
+  );
+  return groups;
+}
+
+// Core properties are shown even when blank because they define the entry kind.
+function isCoreProperty(kind: Kind, key: PropertyKey): boolean {
+  switch (key) {
+    case PROPERTY_PLACE:
+      return (
+        kind === "leg" || kind === "stay" || kind === "visit" || kind === "meal"
+      );
+    case PROPERTY_DESTINATION:
+    case PROPERTY_MODE:
+      return kind === "leg";
+    case PROPERTY_DATE:
+      return (
+        kind === "leg" || kind === "stay" || kind === "visit" || kind === "meal"
+      );
+    case PROPERTY_TIME:
+      return kind === "leg" || kind === "visit" || kind === "meal";
+    case PROPERTY_END_DATE:
+      return kind === "leg" || kind === "stay";
+    case PROPERTY_END_TIME:
+      return kind === "leg";
+    case PROPERTY_COST:
+      return kind === "stay" || kind === "visit";
+    default:
+      return false;
+  }
+}
+
+function isPlaceDraftPopulated(draft: PlaceDraft): boolean {
+  return (
+    draft.selection !== NO_PLACE ||
+    draft.name.trim() !== "" ||
+    draft.address.trim() !== "" ||
+    draft.lat.trim() !== "" ||
+    draft.lon.trim() !== "" ||
+    draft.query.trim() !== ""
+  );
+}
+
+// A property counts as populated when the entry already carries a meaningful value for it.
+function isPopulatedProperty(
+  trip: Trip,
+  model: DrawerModel,
+  key: PropertyKey,
+): boolean {
+  switch (key) {
+    case PROPERTY_PARENT:
+      return model.parentId !== NO_PARENT || model.parentNotice !== "";
+    case PROPERTY_PLACE:
+      return isPlaceDraftPopulated(model.place);
+    case PROPERTY_DESTINATION:
+      return isPlaceDraftPopulated(model.destination);
+    case PROPERTY_MODE:
+      return model.mode !== NO_MODE;
+    case PROPERTY_DATE:
+      return model.date.trim() !== "";
+    case PROPERTY_TIME:
+      return model.time.trim() !== "";
+    case PROPERTY_END_DATE:
+      return model.endDate.trim() !== "";
+    case PROPERTY_END_TIME:
+      return model.endTime.trim() !== "";
+    case PROPERTY_SOFT_TIME:
+      return model.softTime !== NO_SOFT_TIME;
+    case PROPERTY_DURATION:
+      return model.durationMin.trim() !== "";
+    case PROPERTY_ZONE:
+      return model.zone.trim() !== "" || model.endZone.trim() !== "";
+    case PROPERTY_NUMBER:
+      return model.number.trim() !== "";
+    case PROPERTY_COST:
+      return (
+        model.cost.trim() !== "" ||
+        model.costCurrency !== trip.currency ||
+        model.fxRateFixed.trim() !== ""
+      );
+    case PROPERTY_STATUS:
+      return model.isIdea || model.booked || model.done;
+    case PROPERTY_SOURCE:
+      return model.source.trim() !== "";
+    case PROPERTY_NOTE:
+      return model.note.trim() !== "";
+    default:
+      return false;
+  }
+}
+
+function propertyChipLabel(kind: Kind, key: PropertyKey): string {
+  switch (key) {
+    case PROPERTY_PLACE:
+      return "Map / Source link";
+    case PROPERTY_DESTINATION:
+      return "Destination";
+    case PROPERTY_MODE:
+      return "Mode";
+    case PROPERTY_DATE:
+      return "Date";
+    case PROPERTY_TIME:
+      return kind === "stay" ? "Check-in time" : "Time";
+    case PROPERTY_END_DATE:
+      return "Check-out date";
+    case PROPERTY_END_TIME:
+      return "Check-out time";
+    case PROPERTY_SOFT_TIME:
+      return "Soft time";
+    case PROPERTY_DURATION:
+      return "Duration";
+    case PROPERTY_ZONE:
+      return "Time zone";
+    case PROPERTY_NUMBER:
+      return "Transport #";
+    case PROPERTY_COST:
+      return "Cost & currency";
+    case PROPERTY_STATUS:
+      return "Booked";
+    case PROPERTY_SOURCE:
+      return "Confirmation / Ref";
+    case PROPERTY_NOTE:
+      return "Notes";
+    case PROPERTY_PARENT:
+      return "Parent";
+    default:
+      return key;
+  }
+}
+
+// Focus the primary control of a freshly revealed property group.
+function focusPropertyCommand(key: string) {
+  switch (key) {
+    case PROPERTY_PARENT:
+    case PROPERTY_MODE:
+    case PROPERTY_SOFT_TIME:
+      return HtmlCommand.focus(PropertySelectRef.at(key), silent);
+    case PROPERTY_NOTE:
+      return HtmlCommand.focus(PropertyTextareaRef.at(key), silent);
+    default:
+      return HtmlCommand.focus(PropertyInputRef.at(key), silent);
+  }
+}
+
+function isSelfOrDescendant(
+  entries: readonly Entry[],
+  ancestorId: Id,
+  candidateId: Id,
+): boolean {
+  const byId = new Map<Id, Entry>(entries.map((item) => [item.id, item]));
+  const seen = new Set<Id>();
+  let current = byId.get(candidateId);
+  while (current !== undefined) {
+    if (current.id === ancestorId) {
+      return true;
+    }
+    if (seen.has(current.id)) {
+      return false;
+    }
+    seen.add(current.id);
+    current =
+      current.parentId === undefined ? undefined : byId.get(current.parentId);
+  }
+  return false;
+}
+
+function eligibleParents(trip: Trip, entryId: Id, dayId: string): Entry[] {
+  return trip.entries.filter(
+    (item) =>
+      (item.dayId ?? INBOX) === dayId &&
+      item.id !== entryId &&
+      !isSelfOrDescendant(trip.entries, entryId, item.id),
+  );
+}
+
+const trimOpt = (v: string): string | undefined =>
+  v.trim() === "" ? undefined : v.trim();
+const placeErrKeys = (slot: PlaceSlot) => [
+  `${slot}.selection`,
+  `${slot}.name`,
+  `${slot}.address`,
+  `${slot}.lat`,
+  `${slot}.lon`,
+];
+
+function isValidIsoDate(value: string): boolean {
+  if (!DATE_RE.test(value)) {
+    return false;
+  }
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return (
+    Number.isFinite(parsed.valueOf()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+function parseCoordinate(
+  raw: string,
+  range: typeof LAT_RANGE | typeof LON_RANGE,
+): { value?: number; error?: string } {
+  const t = raw.trim();
+  if (t === "") {
+    return {};
+  }
+  const n = Number(t);
+  if (
+    !DEC_RE.test(t) ||
+    !Number.isFinite(n) ||
+    n < range.min ||
+    n > range.max
+  ) {
+    return {
+      error: `${range.label} must be between ${range.min} and ${range.max}.`,
+    };
+  }
+  return { value: n };
+}
+
+function parseDuration(raw: string): { value?: number; error?: string } {
+  const t = raw.trim();
+  if (t === "") {
+    return {};
+  }
+  const n = Number(t);
+  if (!POS_INT_RE.test(t) || !Number.isSafeInteger(n) || n < 1) {
+    return { error: "Duration must be a positive whole number of minutes." };
+  }
+  return { value: n };
+}
+
+function padClockPart(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+// Accepts tolerant clock strings such as "8:35 AM", "2pm", "14:00" and "10".
+function parseTimeText(raw: string): { value?: string; error?: string } {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return {};
+  }
+  const meridiem = CLOCK_MERIDIEM_RE.exec(trimmed);
+  if (meridiem !== null) {
+    const hourRaw = Number(meridiem[1]);
+    const minuteRaw = meridiem[2] === undefined ? 0 : Number(meridiem[2]);
+    if (hourRaw < 1 || hourRaw > MAX_HOURS_12 || minuteRaw > MAX_MINUTES) {
+      return { error: TIME_ERROR };
+    }
+    let hour = hourRaw % HOURS_PER_HALF_DAY;
+    if (meridiem[3].toLowerCase() === "p") {
+      hour += HOURS_PER_HALF_DAY;
+    }
+    return { value: `${padClockPart(hour)}:${padClockPart(minuteRaw)}` };
+  }
+  const clock = CLOCK_24_RE.exec(trimmed);
+  if (clock === null) {
+    return { error: TIME_ERROR };
+  }
+  const hour = Number(clock[1]);
+  const minute = clock[2] === undefined ? 0 : Number(clock[2]);
+  if (hour > MAX_HOURS_24 || minute > MAX_MINUTES) {
+    return { error: TIME_ERROR };
+  }
+  return { value: `${padClockPart(hour)}:${padClockPart(minute)}` };
+}
+
+function parseTimeField(
+  raw: string,
+  key: TimeField,
+  errors: Record<string, string>,
+): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return undefined;
+  }
+  const parsed = parseTimeText(trimmed);
+  if (parsed.error !== undefined) {
+    errors[key] = parsed.error;
+    return undefined;
+  }
+  return parsed.value;
+}
+
+function isTimeField(key: TextField): key is TimeField {
+  return key === "time" || key === "endTime";
+}
+
+function normalizeTimeFields(model: DrawerModel): DrawerModel {
+  const next = { ...model };
+  for (const key of TIME_FIELD_VALUES) {
+    const raw = next[key].trim();
+    if (raw === "") {
+      next[key] = "";
+      continue;
+    }
+    const parsed = parseTimeText(raw);
+    if (parsed.value !== undefined) {
+      next[key] = parsed.value;
+    }
+  }
+  return next;
+}
+
+function nightsBetween(checkIn: string, checkOut: string): number | undefined {
+  if (!isValidIsoDate(checkIn) || !isValidIsoDate(checkOut)) {
+    return undefined;
+  }
+  const start = Date.parse(`${checkIn}T00:00:00Z`);
+  const end = Date.parse(`${checkOut}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    return undefined;
+  }
+  return Math.round((end - start) / MS_PER_DAY);
+}
+
+function parsePositiveRate(raw: string): { value?: number; error?: string } {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return {};
+  }
+  const numeric = parseDecimalInput(trimmed);
+  if (numeric === null || numeric <= 0) {
+    return { error: FX_RATE_ERROR };
+  }
+  return { value: numeric };
+}
+
+function formatRate(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) {
+    return "";
+  }
+  return String(Number(rate.toPrecision(FX_RATE_PRECISION)));
+}
+
+function currencyChoices(trip: Trip, selected: string): string[] {
+  const choices = [...COMMON_CURRENCIES];
+  for (const code of [trip.currency, selected]) {
+    if (!choices.includes(code)) {
+      choices.push(code);
+    }
+  }
+  return choices;
+}
+
+interface DraftCostResolution {
+  mode: "same" | "fixed" | "dynamic" | "missing" | "invalid";
+  rate: number | null;
+  baseMinor: number | null;
+  fixedRateText: string;
+}
+
+// Resolve the drawer's in-progress cost into trip.currency for live previews.
+function resolveDraftCost(
+  trip: Trip,
+  costCurrency: string,
+  nativeMinor: number | undefined,
+  fxRateFixedRaw: string,
+): DraftCostResolution {
+  const rawFixedRate = fxRateFixedRaw.trim();
+  const fixedRateText =
+    rawFixedRate.includes(",") && !rawFixedRate.includes(".")
+      ? rawFixedRate.replace(",", ".")
+      : rawFixedRate;
+  if (costCurrency === trip.currency) {
+    return {
+      mode: "same",
+      rate: 1,
+      baseMinor: nativeMinor ?? null,
+      fixedRateText,
+    };
+  }
+  const fixed = parsePositiveRate(fxRateFixedRaw);
+  if (fixed.error !== undefined) {
+    return { mode: "invalid", rate: null, baseMinor: null, fixedRateText };
+  }
+  let mode: "fixed" | "dynamic";
+  let rate: number;
+  if (fixed.value !== undefined) {
+    mode = "fixed";
+    rate = fixed.value;
+  } else {
+    const live = trip.fxRates?.[costCurrency];
+    if (live === undefined) {
+      return { mode: "missing", rate: null, baseMinor: null, fixedRateText };
+    }
+    mode = "dynamic";
+    rate = live.rate;
+  }
+  if (nativeMinor === undefined) {
+    return { mode, rate, baseMinor: null, fixedRateText };
+  }
+  try {
+    return {
+      mode,
+      rate,
+      baseMinor: convertMinor(nativeMinor, costCurrency, trip.currency, rate),
+      fixedRateText,
+    };
+  } catch {
+    return { mode: "invalid", rate: null, baseMinor: null, fixedRateText };
+  }
+}
+
+function fxPreviewText(
+  trip: Trip,
+  costCurrency: string,
+  resolved: DraftCostResolution,
+): string {
+  if (resolved.mode === "invalid") {
+    return "Enter a valid fixed rate to convert this cost.";
+  }
+  if (resolved.mode === "missing" || resolved.rate === null) {
+    return `No rate set for ${costCurrency} — add in Trip settings or lock one below`;
+  }
+  const rateLabel =
+    resolved.mode === "fixed"
+      ? resolved.fixedRateText
+      : formatRate(resolved.rate);
+  const detail =
+    resolved.mode === "fixed" ? `fixed ${rateLabel}` : `live rate ${rateLabel}`;
+  if (resolved.baseMinor !== null) {
+    return `≈ ${formatCost(trip, resolved.baseMinor)} · ${detail}`;
+  }
+  return `1 ${costCurrency} = ${rateLabel} ${trip.currency} · ${detail}`;
+}
+
+function stayNightlyHint(trip: Trip, model: DrawerModel): string {
+  const nights = nightsBetween(model.date, model.endDate);
+  if (nights === undefined) {
+    return "";
+  }
+  const nightLabel = nights === 1 ? "night" : "nights";
+  const costCurrency =
+    model.costCurrency === "" ? trip.currency : model.costCurrency;
+  const parsedCost = parseCostMinor(model.cost, costCurrency);
+  if (parsedCost.error !== undefined || parsedCost.value === undefined) {
+    return `${nights} ${nightLabel}`;
+  }
+  const resolved = resolveDraftCost(
+    trip,
+    costCurrency,
+    parsedCost.value,
+    model.fxRateFixed,
+  );
+  if (resolved.baseMinor === null) {
+    return `${nights} ${nightLabel}`;
+  }
+  try {
+    const nightlyMinor = Math.round(resolved.baseMinor / nights);
+    return `${nights} ${nightLabel} · ${formatCost(trip, nightlyMinor)}/night`;
+  } catch {
+    return `${nights} ${nightLabel}`;
+  }
+}
+
+function dropErrors(
+  errors: Readonly<Record<string, string>>,
+  keys: readonly string[],
+): Record<string, string> {
+  if (!keys.some((k) => Object.hasOwn(errors, k))) {
+    return { ...errors };
+  }
+  const next = { ...errors };
+  for (const k of keys) {
+    delete next[k];
+  }
+  return next;
+}
+
+function formatCoords(lat: number, lon: number): string {
+  return `${Math.abs(lat).toFixed(COORD_DECIMALS)}°${lat >= 0 ? "N" : "S"} ${Math.abs(lon).toFixed(COORD_DECIMALS)}°${lon >= 0 ? "E" : "W"}`;
+}
+
+// Builds the unsaved entry shape used to spot clashes with booked stays and legs.
+function draftEntryFromModel(entry: Entry, model: DrawerModel): Partial<Entry> {
+  const date = model.date.trim();
+  const endDate = model.endDate.trim();
+  const placeId =
+    model.place.selection === NO_PLACE || model.place.selection === NEW_PLACE
+      ? undefined
+      : model.place.selection;
+  return {
+    id: entry.id,
+    kind: model.kind,
+    title: model.title.trim() || entry.title,
+    isIdea: model.isIdea,
+    dayId: model.dayId === INBOX ? undefined : model.dayId,
+    placeId,
+    date: isValidIsoDate(date) ? date : undefined,
+    time: parseTimeText(model.time).value,
+    endDate: isValidIsoDate(endDate) ? endDate : undefined,
+    endTime: parseTimeText(model.endTime).value,
+    durationMin: parseDuration(model.durationMin).value,
+  };
+}
+
+function previewCost(trip: Trip, raw: string, currency: string): string {
+  const parsed = parseCostMinor(raw, currency);
+  if (parsed.error !== undefined || parsed.value === undefined) {
+    return "";
+  }
+  try {
+    return formatCost(trip, parsed.value);
+  } catch {
+    return "";
+  }
+}
+
+interface ResolvedPlace {
+  placeId?: Id;
+  add?: Extract<Action, { op: "place.add" }>;
+  edit?: Extract<Action, { op: "place.edit" }>;
+  editFields?: { name: string; address?: string; lat?: number; lon?: number };
+}
+
+function resolvePlaceDraft(
+  trip: Trip,
+  slot: PlaceSlot,
+  draft: PlaceDraft,
+  errors: Record<string, string>,
+): ResolvedPlace {
+  if (draft.selection === NO_PLACE) {
+    return {};
+  }
+  const label = slot === "place" ? "Place" : "Destination";
+  const name = draft.name.trim();
+  if (name === "") {
+    errors[`${slot}.name`] = `${label} name is required.`;
+  }
+  const address = trimOpt(draft.address);
+  if (address !== undefined && CTRL_RE.test(address)) {
+    errors[`${slot}.address`] = `${label} address has invalid characters.`;
+  }
+  const latRes = parseCoordinate(draft.lat, LAT_RANGE),
+    lonRes = parseCoordinate(draft.lon, LON_RANGE);
+  if (latRes.error !== undefined) {
+    errors[`${slot}.lat`] = latRes.error;
+  }
+  if (lonRes.error !== undefined) {
+    errors[`${slot}.lon`] = lonRes.error;
+  }
+  const lat = latRes.value,
+    lon = lonRes.value;
+  if (draft.selection === NEW_PLACE) {
+    const place: Place = {
+      id: draft.newId,
+      name,
+      ...(address !== undefined ? { address } : {}),
+      ...(lat !== undefined ? { lat } : {}),
+      ...(lon !== undefined ? { lon } : {}),
+    };
+    return { placeId: place.id, add: { op: "place.add", place } };
+  }
+  const orig = trip.places.find((item) => item.id === draft.selection);
+  if (orig === undefined) {
+    errors[`${slot}.selection`] = "Selected place no longer exists.";
+    return {};
+  }
+  // Emit only changed fields; empty string clears optional address on edit.
+  const fields: Partial<Omit<Place, "id">> = {};
+  if (name !== orig.name) {
+    fields.name = name;
+  }
+  if (address !== orig.address) {
+    fields.address = address ?? "";
+  }
+  if (lat !== orig.lat) {
+    fields.lat = lat;
+  }
+  if (lon !== orig.lon) {
+    fields.lon = lon;
+  }
+  if (Object.keys(fields).length === 0) {
+    return { placeId: orig.id };
+  }
+  return {
+    placeId: orig.id,
+    edit: { op: "place.edit", id: orig.id, fields },
+    editFields: { name, address, lat, lon },
+  };
+}
+
+// Validate drawer state and emit minimal Action[] batches accepted by propose().
+function buildActions(
+  trip: Trip,
+  entry: Entry,
+  m: DrawerModel,
+): { actions: Action[]; errors: Record<string, string> } {
+  const existing = trip.entries.find((item) => item.id === entry.id);
+  const errors: Record<string, string> = {};
+  const title = m.title.trim();
+  if (title === "") {
+    errors.title = "Title is required.";
+  }
+  const dayId = m.dayId === INBOX ? undefined : m.dayId;
+  if (dayId !== undefined && !trip.days.some((d) => d.id === dayId)) {
+    errors.dayId = "That day is no longer available.";
+  }
+  const parentId = m.parentId === NO_PARENT ? undefined : m.parentId;
+  if (parentId !== undefined) {
+    const parent = trip.entries.find((item) => item.id === parentId);
+    if (parent === undefined) {
+      errors.parentId = "That parent entry is no longer available.";
+    } else if ((parent.dayId ?? INBOX) !== m.dayId) {
+      errors.parentId = "Parent must belong to the same day.";
+    } else if (
+      parentId === entry.id ||
+      isSelfOrDescendant(trip.entries, entry.id, parentId)
+    ) {
+      errors.parentId = "Cannot nest an entry under itself or a descendant.";
+    }
+  }
+
+  const isLeg = m.kind === "leg",
+    hasSchedule = m.kind !== "note",
+    hasSpan = isLeg || m.kind === "stay";
+  const primary = resolvePlaceDraft(trip, "place", m.place, errors);
+  const dest = isLeg
+    ? resolvePlaceDraft(trip, "destination", m.destination, errors)
+    : undefined;
+  const check = (
+    raw: string,
+    key: string,
+    valid: (v: string) => boolean,
+    msg: string,
+  ): string | undefined => {
+    const v = trimOpt(raw);
+    if (v !== undefined && !valid(v)) {
+      errors[key] = msg;
+      return undefined;
+    }
+    return v;
+  };
+  const date = hasSchedule
+    ? check(m.date, "date", isValidIsoDate, "Use YYYY-MM-DD format.")
+    : undefined;
+  const time = hasSchedule ? parseTimeField(m.time, "time", errors) : undefined;
+  const softTime = hasSchedule ? trimOpt(m.softTime) : undefined;
+  const dur = hasSchedule ? parseDuration(m.durationMin) : {};
+  if (dur.error !== undefined) {
+    errors.durationMin = dur.error;
+  }
+  const zone = hasSchedule
+    ? check(
+        m.zone,
+        "zone",
+        isValidTimeZone,
+        `Invalid IANA time zone. ${ZONE_HINT}`,
+      )
+    : undefined;
+  const endDate = hasSpan
+    ? check(m.endDate, "endDate", isValidIsoDate, "Use YYYY-MM-DD format.")
+    : undefined;
+  const endTime = hasSpan
+    ? parseTimeField(m.endTime, "endTime", errors)
+    : undefined;
+  const endZone = hasSpan
+    ? check(
+        m.endZone,
+        "endZone",
+        isValidTimeZone,
+        `Invalid IANA time zone. ${ZONE_HINT}`,
+      )
+    : undefined;
+  const mode: Mode | undefined =
+    isLeg && m.mode !== NO_MODE ? m.mode : undefined;
+  const number = isLeg
+    ? check(
+        m.number,
+        "number",
+        (v) => !CTRL_RE.test(v),
+        "Service number has invalid characters.",
+      )
+    : undefined;
+  const costCurrency = m.costCurrency === "" ? trip.currency : m.costCurrency;
+  const parsedCost = parseCostMinor(m.cost, costCurrency);
+  if (parsedCost.error !== undefined) {
+    errors.cost = parsedCost.error;
+  }
+  const costIsForeign = costCurrency !== trip.currency;
+  const targetCostCurrency = costIsForeign ? costCurrency : undefined;
+  let targetFxRateFixed: number | undefined;
+  if (costIsForeign) {
+    const fixed = parsePositiveRate(m.fxRateFixed);
+    if (fixed.error !== undefined) {
+      errors.fxRateFixed = fixed.error;
+    } else {
+      targetFxRateFixed = fixed.value;
+    }
+  }
+  const source = check(
+    m.source,
+    "source",
+    (v) => !CTRL_RE.test(v),
+    "Source has invalid characters.",
+  );
+  const note = m.note.trim() === "" ? undefined : m.note;
+  if (note !== undefined && NOTE_CTRL_RE.test(note)) {
+    errors.note = "Notes cannot contain control characters.";
+  }
+
+  // Deduplicate edits when both route slots target the same saved place.
+  const placeActions: Action[] = [];
+  const edited = new Map<
+    Id,
+    { name: string; address?: string; lat?: number; lon?: number }
+  >();
+  for (const { slot, res } of [
+    { slot: "place" as const, res: primary },
+    ...(dest ? [{ slot: "destination" as const, res: dest }] : []),
+  ]) {
+    if (res.add !== undefined) {
+      placeActions.push(res.add);
+    }
+    if (res.edit !== undefined && res.editFields !== undefined) {
+      const prior = edited.get(res.edit.id);
+      if (prior === undefined) {
+        edited.set(res.edit.id, res.editFields);
+        placeActions.push(res.edit);
+      } else if (
+        prior.name !== res.editFields.name ||
+        prior.address !== res.editFields.address ||
+        prior.lat !== res.editFields.lat ||
+        prior.lon !== res.editFields.lon
+      ) {
+        errors[`${slot}.selection`] =
+          "Origin and destination edit the same place differently.";
+      }
+    }
+  }
+  if (Object.keys(errors).length > 0) {
+    return { actions: [], errors };
+  }
+
+  const strValues: Record<StrEntryKey, string | undefined> = {
+    placeId: primary.placeId,
+    toPlaceId: dest?.placeId,
+    mode,
+    number,
+    date,
+    time,
+    softTime,
+    zone,
+    endDate,
+    endTime,
+    endZone,
+    source,
+    note,
+  };
+  if (existing === undefined) {
+    const next: Entry = { id: entry.id, kind: m.kind, title };
+    for (const [k, v] of Object.entries(strValues) as Array<
+      [StrEntryKey, string | undefined]
+    >) {
+      if (v !== undefined) {
+        (next as unknown as Record<string, unknown>)[k] = v;
+      }
+    }
+    if (dayId !== undefined) {
+      next.dayId = dayId;
+    }
+    if (parentId !== undefined) {
+      next.parentId = parentId;
+    }
+    if (dur.value !== undefined) {
+      next.durationMin = dur.value;
+    }
+    if (parsedCost.value !== undefined) {
+      next.costMinor = parsedCost.value;
+    }
+    if (targetCostCurrency !== undefined) {
+      next.costCurrency = targetCostCurrency;
+    }
+    if (targetFxRateFixed !== undefined) {
+      next.fxRateFixed = targetFxRateFixed;
+    }
+    if (m.booked) {
+      next.booked = true;
+    }
+    if (m.done) {
+      next.done = true;
+    }
+    if (m.isIdea) {
+      next.isIdea = true;
+    }
+    return {
+      actions: [...placeActions, { op: "entry.add", entry: next }],
+      errors,
+    };
+  }
+
+  // Minimal entry.edit diff: empty string clears optional strings; undefined clears numbers/booleans.
+  const fields: Partial<Omit<Entry, "id" | "dayId" | "parentId">> = {};
+  let changed = false;
+  if (m.kind !== existing.kind) {
+    fields.kind = m.kind;
+    changed = true;
+  }
+  if (title !== existing.title) {
+    fields.title = title;
+    changed = true;
+  }
+  for (const [k, v] of Object.entries(strValues) as Array<
+    [StrEntryKey, string | undefined]
+  >) {
+    if (v !== existing[k]) {
+      (fields as Record<string, unknown>)[k] = v ?? "";
+      changed = true;
+    }
+  }
+  if (dur.value !== existing.durationMin) {
+    fields.durationMin = dur.value;
+    changed = true;
+  }
+  if (parsedCost.value !== existing.costMinor) {
+    fields.costMinor = parsedCost.value;
+    changed = true;
+  }
+  const existingForeignCurrency =
+    existing.costCurrency !== undefined &&
+    existing.costCurrency !== trip.currency
+      ? existing.costCurrency
+      : undefined;
+  if (targetCostCurrency !== existingForeignCurrency) {
+    fields.costCurrency = targetCostCurrency ?? "";
+    changed = true;
+  }
+  if (targetFxRateFixed !== existing.fxRateFixed) {
+    (fields as Record<string, unknown>).fxRateFixed = targetFxRateFixed ?? null;
+    changed = true;
+  }
+  if (m.booked !== (existing.booked === true)) {
+    fields.booked = m.booked ? true : undefined;
+    changed = true;
+  }
+  if (m.done !== (existing.done === true)) {
+    fields.done = m.done ? true : undefined;
+    changed = true;
+  }
+  if (m.isIdea !== (existing.isIdea === true)) {
+    fields.isIdea = m.isIdea ? true : undefined;
+    changed = true;
+  }
+  const actions: Action[] = [...placeActions];
+  if (changed) {
+    actions.push({ op: "entry.edit", id: entry.id, fields });
+  }
+  if (dayId !== existing.dayId || parentId !== existing.parentId) {
+    actions.push({ op: "entry.move", id: entry.id, dayId, parentId });
+  }
+  return { actions, errors };
+}
+
+const updateSlot = (
+  m: DrawerModel,
+  slot: PlaceSlot,
+  fn: (d: PlaceDraft) => PlaceDraft,
+): DrawerModel =>
+  slot === "place"
+    ? { ...m, place: fn(m.place) }
+    : { ...m, destination: fn(m.destination) };
+
+function updatePlaceField(
+  m: DrawerModel,
+  slot: PlaceSlot,
+  field: PlaceField,
+  value: string,
+): DrawerModel {
+  const other: PlaceSlot = slot === "place" ? "destination" : "place";
+  const cur = m[slot];
+  const next = updateSlot(m, slot, (d) => ({ ...d, [field]: value }));
+  if (
+    cur.selection !== NO_PLACE &&
+    cur.selection !== NEW_PLACE &&
+    m[other].selection === cur.selection
+  ) {
+    return updateSlot(next, other, (d) => ({ ...d, [field]: value }));
+  }
+  return next;
+}
+
+function selectSavedPlace(
+  trip: Trip,
+  m: DrawerModel,
+  slot: PlaceSlot,
+  placeId: string,
+): DrawerModel {
+  const cur = m[slot];
+  if (placeId === NO_PLACE) {
+    return updateSlot(m, slot, () => emptyPlaceDraft(cur.newId));
+  }
+  const found = trip.places.find((p) => p.id === placeId);
+  if (found === undefined) {
+    return m;
+  }
+  const other = m[slot === "place" ? "destination" : "place"];
+  return updateSlot(m, slot, () =>
+    other.selection === placeId
+      ? {
+          ...draftFromPlace(found, cur.newId),
+          name: other.name,
+          address: other.address,
+          lat: other.lat,
+          lon: other.lon,
+        }
+      : draftFromPlace(found, cur.newId),
+  );
+}
+
+export const DetailsDrawer = Html.component({
+  name: "DetailsDrawer",
+  props: Schema.Struct({
+    trip: TripData,
+    entry: EntryData,
+    busy: Schema.Boolean,
+    error: Schema.String,
+  }),
+  model: DrawerModelSchema,
+  message: DrawerMessage,
+  events: DetailsDrawerEvents,
+}).make({
+  init: ($) => {
+    captureFocusBeforeOpen();
+    return $.set(initialModel($.props.trip, $.props.entry)).run(
+      HtmlCommand.focus(TitleInputRef, silent),
+    );
+  },
+  onPropsChange: (props, prev) =>
+    props.entry.id !== prev.entry.id || props.trip.id !== prev.trip.id
+      ? DrawerMessage.ResetFromProps()
+      : undefined,
+  subscriptions: () => [
+    HtmlSubscription.keySequences([
+      {
+        key: "Escape",
+        message: DrawerMessage.ClickedClose(),
+        whileTyping: true,
+      },
+    ]),
+  ],
+  update: {
+    UpdatedField: ($, { key, value }) =>
+      $.evolve({ [key]: value, errors: dropErrors($.model.errors, [key]) }),
+    RevealedProperty: ($, { key }) => {
+      if ($.model.revealed.includes(key)) {
+        return $.model;
+      }
+      return $.set({ ...$.model, revealed: [...$.model.revealed, key] }).run(
+        focusPropertyCommand(key),
+      );
+    },
+    UpdatedCostCurrency: ($, { currency }) => {
+      if (currency === $.model.costCurrency) {
+        return $.model;
+      }
+      return $.evolve({
+        costCurrency: currency,
+        fxRateFixed: "",
+        errors: dropErrors($.model.errors, [
+          "costCurrency",
+          "cost",
+          "fxRateFixed",
+        ]),
+      });
+    },
+    UpdatedFxRateFixed: ($, { value }) =>
+      $.evolve({
+        fxRateFixed: value,
+        errors: dropErrors($.model.errors, ["fxRateFixed"]),
+      }),
+    ClickedLockLiveRate: ($) => {
+      const live = $.props.trip.fxRates?.[$.model.costCurrency];
+      if (live === undefined) {
+        return $.model;
+      }
+      return $.evolve({
+        fxRateFixed: formatRate(live.rate),
+        errors: dropErrors($.model.errors, ["fxRateFixed"]),
+      });
+    },
+    ClickedUseLiveRate: ($) =>
+      $.evolve({
+        fxRateFixed: "",
+        errors: dropErrors($.model.errors, ["fxRateFixed"]),
+      }),
+    NormalizedTime: ($, { key }) => {
+      const raw = $.model[key].trim();
+      if (raw === "") {
+        return $.evolve({
+          [key]: "",
+          errors: dropErrors($.model.errors, [key]),
+        });
+      }
+      const parsed = parseTimeText(raw);
+      if (parsed.error !== undefined) {
+        return $.set({
+          ...$.model,
+          errors: { ...$.model.errors, [key]: parsed.error },
+        });
+      }
+      const value = parsed.value ?? "";
+      return $.set({
+        ...$.model,
+        ...(key === "time" ? { time: value } : { endTime: value }),
+        errors: dropErrors($.model.errors, [key]),
+      });
+    },
+    UpdatedKind: ($, { kind }) => $.evolve({ kind, revealed: [], errors: {} }),
+    UpdatedDay: ($, { dayId }) => {
+      const parentId = $.model.parentId;
+      const parent =
+        parentId === NO_PARENT
+          ? undefined
+          : $.props.trip.entries.find((e) => e.id === parentId);
+      const clears =
+        parentId !== NO_PARENT &&
+        (parent === undefined || (parent.dayId ?? INBOX) !== dayId);
+      return $.evolve({
+        dayId,
+        parentId: clears ? NO_PARENT : parentId,
+        parentNotice: clears
+          ? "Parent cleared: nested entries stay in the same day."
+          : "",
+        errors: dropErrors($.model.errors, ["dayId", "parentId"]),
+      });
+    },
+    UpdatedParent: ($, { parentId }) =>
+      $.evolve({
+        parentId,
+        parentNotice: "",
+        errors: dropErrors($.model.errors, ["parentId"]),
+      }),
+    UpdatedMode: ($, { mode }) =>
+      $.evolve({ mode, errors: dropErrors($.model.errors, ["mode"]) }),
+    UpdatedIsIdea: ($, { isIdea }) => $.evolve({ isIdea }),
+    UpdatedBooked: ($, { booked }) => $.evolve({ booked }),
+    UpdatedDone: ($, { done }) => $.evolve({ done }),
+    UpdatedPlaceQuery: ($, { slot, query }) =>
+      $.set(
+        updateSlot($.model, slot, (d) => ({
+          ...d,
+          query,
+          remote: RemoteStateSchema.Idle(),
+        })),
+      ),
+    RequestedPhoton: ($, { slot }) => {
+      const query = $.model[slot].query.trim();
+      if (query === "" || $.props.busy) {
+        return $.model;
+      }
+      return $.set(
+        updateSlot($.model, slot, (d) => ({
+          ...d,
+          remote: RemoteStateSchema.Loading({ query }),
+        })),
+      ).run(SearchPhoton.make({ slot, query }));
+    },
+    SucceededPhoton: ($, { slot, query, results }) =>
+      $.model[slot].query.trim() !== query
+        ? $.model
+        : $.set(
+            updateSlot($.model, slot, (d) => ({
+              ...d,
+              remote: RemoteStateSchema.Loaded({ query, results }),
+            })),
+          ),
+    FailedPhoton: ($, { slot, query, message }) =>
+      $.model[slot].query.trim() !== query
+        ? $.model
+        : $.set(
+            updateSlot($.model, slot, (d) => ({
+              ...d,
+              remote: RemoteStateSchema.Failed({ query, message }),
+            })),
+          ),
+    PickedPlaceResult: ($, { slot, result }) => {
+      if (result.origin === "local") {
+        const placeId = result.id.startsWith(LOCAL_PREFIX)
+          ? result.id.slice(LOCAL_PREFIX.length)
+          : result.id;
+        return $.set({
+          ...selectSavedPlace($.props.trip, $.model, slot, placeId),
+          errors: dropErrors($.model.errors, placeErrKeys(slot)),
+        });
+      }
+      return $.set({
+        ...updateSlot($.model, slot, (d) => ({
+          ...d,
+          selection: NEW_PLACE,
+          name: result.name,
+          address: result.address,
+          lat: String(result.lat),
+          lon: String(result.lon),
+          query: "",
+          manualOpen: false,
+          remote: RemoteStateSchema.Idle(),
+        })),
+        errors: dropErrors($.model.errors, placeErrKeys(slot)),
+      });
+    },
+    AppliedMapUrl: ($, { slot, name, lat, lon }) =>
+      $.set({
+        ...updateSlot($.model, slot, (d) => ({
+          ...d,
+          selection: NEW_PLACE,
+          name,
+          address: "",
+          lat: String(lat),
+          lon: String(lon),
+          query: "",
+          manualOpen: true,
+          remote: RemoteStateSchema.Idle(),
+        })),
+        errors: dropErrors($.model.errors, placeErrKeys(slot)),
+      }),
+    SelectedPlaceId: ($, { slot, placeId }) =>
+      $.set({
+        ...selectSavedPlace($.props.trip, $.model, slot, placeId),
+        errors: dropErrors($.model.errors, placeErrKeys(slot)),
+      }),
+    UpdatedPlaceField: ($, { slot, field, value }) =>
+      $.set({
+        ...updatePlaceField($.model, slot, field, value),
+        errors: dropErrors($.model.errors, [`${slot}.${field}`]),
+      }),
+    ToggledManualPlace: ($, { slot }) =>
+      $.set(
+        updateSlot($.model, slot, (d) => ({
+          ...d,
+          manualOpen: !d.manualOpen,
+          selection:
+            !d.manualOpen && d.selection === NO_PLACE ? NEW_PLACE : d.selection,
+        })),
+      ),
+    ClearedPlace: ($, { slot }) =>
+      $.set({
+        ...updateSlot($.model, slot, (d) => emptyPlaceDraft(d.newId)),
+        errors: dropErrors($.model.errors, placeErrKeys(slot)),
+      }),
+    ClickedClose: ($) => {
+      if ($.props.busy) {
+        return $.model;
+      }
+      restoreFocusAfterClose();
+      return $.emit(DetailsDrawerEvents.Close());
+    },
+    ClickedDelete: ($) =>
+      $.props.busy ? $.model : $.evolve({ confirmingDelete: true }),
+    CancelledDelete: ($) => $.evolve({ confirmingDelete: false }),
+    ConfirmedDelete: ($) => {
+      if (
+        $.props.busy ||
+        !$.props.trip.entries.some((e) => e.id === $.props.entry.id)
+      ) {
+        return $.model;
+      }
+      restoreFocusAfterClose();
+      return $.emit(
+        DetailsDrawerEvents.Save({
+          actions: [{ op: "entry.delete", id: $.props.entry.id }],
+        }),
+      );
+    },
+    SubmittedForm: ($) => {
+      if ($.props.busy) {
+        return $.model;
+      }
+      const normalized = normalizeTimeFields($.model);
+      const { actions, errors } = buildActions(
+        $.props.trip,
+        $.props.entry,
+        normalized,
+      );
+      if (Object.keys(errors).length > 0) {
+        const hasErr = (slot: PlaceSlot) =>
+          Object.keys(errors).some(
+            (k) => k.startsWith(`${slot}.`) && k !== `${slot}.selection`,
+          );
+        return $.set({
+          ...normalized,
+          errors,
+          place: hasErr("place")
+            ? { ...normalized.place, manualOpen: true }
+            : normalized.place,
+          destination: hasErr("destination")
+            ? { ...normalized.destination, manualOpen: true }
+            : normalized.destination,
+        });
+      }
+      if (actions.length === 0) {
+        restoreFocusAfterClose();
+        return $.set(normalized).emit(DetailsDrawerEvents.Close());
+      }
+      restoreFocusAfterClose();
+      return $.set(normalized).emit(DetailsDrawerEvents.Save({ actions }));
+    },
+    ResetFromProps: ($) =>
+      $.set(initialModel($.props.trip, $.props.entry)).run(
+        HtmlCommand.focus(TitleInputRef, silent),
+      ),
+  },
+  view: (h, model) => {
+    const { trip, entry, busy, error } = h.props;
+    const isExisting = trip.entries.some((e) => e.id === entry.id);
+    const kind = model.kind;
+    const isLeg = kind === "leg",
+      isStay = kind === "stay",
+      hasSchedule = kind !== "note",
+      hasSpan = isLeg || isStay;
+    const relevantGroups = relevantPropertyGroups(kind);
+    const isPropertyVisible = (key: PropertyKey): boolean => {
+      if (!relevantGroups.includes(key)) {
+        return false;
+      }
+      if (isCoreProperty(kind, key) || model.revealed.includes(key)) {
+        return true;
+      }
+      return isPopulatedProperty(trip, model, key);
+    };
+    const showPlace = isPropertyVisible(PROPERTY_PLACE);
+    const showDestination = isPropertyVisible(PROPERTY_DESTINATION);
+    const showDate = isPropertyVisible(PROPERTY_DATE);
+    const showTime = isPropertyVisible(PROPERTY_TIME);
+    const showEndDate = isPropertyVisible(PROPERTY_END_DATE);
+    const showEndTime = isPropertyVisible(PROPERTY_END_TIME);
+    const showSoftTime = isPropertyVisible(PROPERTY_SOFT_TIME);
+    const showDuration = isPropertyVisible(PROPERTY_DURATION);
+    const showZone = isPropertyVisible(PROPERTY_ZONE);
+    const showNumber = isPropertyVisible(PROPERTY_NUMBER);
+    const showCost = isPropertyVisible(PROPERTY_COST);
+    const showStatus = isPropertyVisible(PROPERTY_STATUS);
+    const showSource = isPropertyVisible(PROPERTY_SOURCE);
+    const showNote = isPropertyVisible(PROPERTY_NOTE);
+    const showParent = isPropertyVisible(PROPERTY_PARENT);
+    const addableProperties = relevantGroups.filter(
+      (key) => !isPropertyVisible(key),
+    );
+    const legTiming = isLeg
+      ? computeLegTiming({
+          date: trimOpt(model.date),
+          time: parseTimeText(model.time).value,
+          zone: trimOpt(model.zone),
+          endDate: trimOpt(model.endDate),
+          endTime: parseTimeText(model.endTime).value,
+          endZone: trimOpt(model.endZone),
+        })
+      : null;
+    const parentOptions = eligibleParents(trip, entry.id, model.dayId);
+    const days = trip.days.filter((d) => d.kind !== "bucket"),
+      buckets = trip.days.filter((d) => d.kind === "bucket");
+    const costCurrency =
+      model.costCurrency === "" ? trip.currency : model.costCurrency;
+    const costIsForeign = costCurrency !== trip.currency;
+    const parsedDraftCost = parseCostMinor(model.cost, costCurrency);
+    const nativeCost =
+      parsedDraftCost.error === undefined ? parsedDraftCost.value : undefined;
+    const resolvedDraftCost = resolveDraftCost(
+      trip,
+      costCurrency,
+      nativeCost,
+      model.fxRateFixed,
+    );
+    const fxPreview = fxPreviewText(trip, costCurrency, resolvedDraftCost);
+    const liveFxRate = trip.fxRates?.[costCurrency];
+    const hasFixedRate = model.fxRateFixed.trim() !== "";
+    const currencies = currencyChoices(trip, costCurrency);
+    const costPreview = costIsForeign
+      ? ""
+      : previewCost(trip, model.cost, costCurrency);
+    const nightlyHint = isStay ? stayNightlyHint(trip, model) : "";
+    const parsedDuration = parseDuration(model.durationMin);
+    const durationWarning =
+      parsedDuration.value !== undefined &&
+      parsedDuration.value >= DURATION_SANITY_MIN
+        ? DURATION_SANITY_WARNING
+        : "";
+    const zoneHint =
+      model.zone.trim() !== "" && !isValidTimeZone(model.zone.trim())
+        ? ZONE_HINT
+        : "";
+    const endZoneHint =
+      model.endZone.trim() !== "" && !isValidTimeZone(model.endZone.trim())
+        ? ZONE_HINT
+        : "";
+    const fid = (key: string) => h.id(key.replace(/[^a-zA-Z0-9_-]+/g, "-"));
+    const inv = (key: string) =>
+      model.errors[key] === undefined ? undefined : "true";
+    const errEl = (key: string) =>
+      model.errors[key] !== undefined &&
+      h.p
+        .class("wb-drawer__error")
+        .attr("role", "alert")
+        .children(model.errors[key]);
+    const svgIcon = (d: string, extra = "") =>
+      h.svg
+        .class(`wb-drawer__icon${extra}`)
+        .attrs({
+          viewBox: "0 0 16 16",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "1.6",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "aria-hidden": "true",
+        })
+        .children(h.path.attrs({ d }));
+
+    const textInput = (
+      key: TextField,
+      label: string,
+      opts: {
+        type?: string;
+        inputMode?: string;
+        placeholder?: string;
+        mono?: boolean;
+        title?: boolean;
+        hint?: string;
+        warning?: string;
+        calcHint?: string;
+        autoFocus?: boolean;
+        datalist?: string;
+      } = {},
+    ) => {
+      const id = fid(key);
+      const cls = [
+        "wb-drawer__input",
+        opts.title ? "wb-drawer__input--title" : "",
+        opts.mono ? "wb-drawer__input--mono" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const input = h.input
+        .class(cls)
+        .attrs({
+          id,
+          type: opts.type ?? "text",
+          inputmode: opts.inputMode,
+          placeholder: opts.placeholder,
+          autocomplete: "off",
+          "aria-invalid": inv(key),
+          list: opts.datalist,
+          autofocus: opts.autoFocus ? "" : undefined,
+        })
+        .value(model[key])
+        .on("input", ({ value }) => DrawerMessage.UpdatedField({ key, value }));
+      const fieldInput = isTimeField(key)
+        ? input.on("blur", () => DrawerMessage.NormalizedTime({ key }))
+        : input;
+      const boundInput = opts.autoFocus
+        ? fieldInput.ref(TitleInputRef)
+        : fieldInput.ref(PropertyInputRef.at(key));
+      return h.div
+        .key(key)
+        .class("wb-drawer__field")
+        .children(
+          h.label.class("wb-drawer__label").attr("for", id).children(label),
+          boundInput,
+          errEl(key),
+          opts.warning !== undefined &&
+            opts.warning !== "" &&
+            model.errors[key] === undefined
+            ? h.p
+                .class("wb-drawer__hint wb-drawer__hint--warn")
+                .attr("role", "status")
+                .children(opts.warning)
+            : null,
+          opts.calcHint !== undefined && opts.calcHint !== ""
+            ? h.p
+                .class("wb-drawer__hint wb-drawer__hint--calc")
+                .attr("role", "status")
+                .children(opts.calcHint)
+            : null,
+          opts.hint &&
+            !model.errors[key] &&
+            h.p.class("wb-drawer__hint").children(opts.hint),
+        );
+    };
+
+    const renderPlaceSlot = (slot: PlaceSlot, label: string) => {
+      const d = model[slot],
+        trimmed = d.query.trim();
+      const local =
+        trimmed === ""
+          ? []
+          : searchLocalPlaces(trip.places, trimmed).map((p) => ({ ...p }));
+      const remote =
+        d.remote._tag === "Loaded" && d.remote.query === trimmed
+          ? d.remote.results
+          : [];
+      const results = mergeSearchResults(local, remote);
+      const urlHit = trimmed === "" ? null : parseMapUrl(trimmed);
+      const loading = d.remote._tag === "Loading" && d.remote.query === trimmed;
+      const remoteErr =
+        d.remote._tag === "Failed" && d.remote.query === trimmed
+          ? d.remote.message
+          : "";
+      const emptyRemote =
+        d.remote._tag === "Loaded" &&
+        d.remote.query === trimmed &&
+        results.length === 0;
+      const hasCoords =
+        d.lat.trim() !== "" &&
+        d.lon.trim() !== "" &&
+        Number.isFinite(Number(d.lat)) &&
+        Number.isFinite(Number(d.lon));
+      const meta = [
+        hasCoords ? formatCoords(Number(d.lat), Number(d.lon)) : "",
+        d.address.trim(),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const manualInput = (
+        field: PlaceField,
+        fieldLabel: string,
+        placeholder: string,
+        mono = false,
+      ) =>
+        h.div
+          .key(field)
+          .class("wb-drawer__field")
+          .children(
+            h.label
+              .class("wb-drawer__label")
+              .attr("for", fid(`${slot}-${field}`))
+              .children(fieldLabel),
+            h.input
+              .class(
+                mono
+                  ? "wb-drawer__input wb-drawer__input--mono"
+                  : "wb-drawer__input",
+              )
+              .attrs({
+                id: fid(`${slot}-${field}`),
+                type: "text",
+                inputmode: mono ? "decimal" : undefined,
+                placeholder,
+                "aria-invalid": inv(`${slot}.${field}`),
+              })
+              .value(d[field])
+              .on("input", ({ value }) =>
+                DrawerMessage.UpdatedPlaceField({ slot, field, value }),
+              ),
+            errEl(`${slot}.${field}`),
+          );
+
+      return h.div.class("wb-drawer__place-slot").children(
+        h.div.class("wb-drawer__section-head").children(
+          h.span.class("wb-drawer__label").children(label),
+          h.button
+            .attr("type", "button")
+            .class("wb-drawer__text-btn")
+            .on("click", DrawerMessage.ToggledManualPlace({ slot }))
+            .children(d.manualOpen ? "Hide manual" : "Manual coords"),
+        ),
+        d.selection !== NO_PLACE &&
+          h.div
+            .class("wb-drawer__linked-place")
+            .children(
+              h.div
+                .class("wb-drawer__linked-info")
+                .children(
+                  h.p
+                    .class("wb-drawer__linked-name")
+                    .children(d.name.trim() || "Untitled place"),
+                  h.p
+                    .class("wb-drawer__linked-meta")
+                    .children(meta || "No coordinates yet"),
+                ),
+              h.button
+                .attr("type", "button")
+                .class("wb-drawer__text-btn")
+                .on("click", DrawerMessage.ClearedPlace({ slot }))
+                .children("Clear"),
+            ),
+        h.div.class("wb-drawer__geo-bar").children(
+          h.input
+            .class("wb-drawer__input")
+            .attrs({
+              id: fid(`${slot}-query`),
+              type: "search",
+              placeholder: "Search places or paste Maps URL…",
+              autocomplete: "off",
+              "aria-label": `Search ${label.toLowerCase()}`,
+            })
+            .value(d.query)
+            .ref(PropertyInputRef.at(slot))
+            .on("input", ({ value }) =>
+              DrawerMessage.UpdatedPlaceQuery({ slot, query: value }),
+            )
+            .on("keydown", ({ key, ctrl, meta, composing }) =>
+              !composing && key === "Enter" && !ctrl && !meta
+                ? DrawerMessage.RequestedPhoton({ slot })
+                : undefined,
+            ),
+          h.button
+            .attr("type", "button")
+            .class("wb-drawer__photon-btn")
+            .disabled(busy || loading || trimmed === "")
+            .on("click", DrawerMessage.RequestedPhoton({ slot }))
+            .children(loading ? "Searching…" : "Search Photon"),
+        ),
+        urlHit !== null &&
+          h.div.class("wb-drawer__url-hint").children(
+            h.span.children(
+              `Link found: ${formatCoords(urlHit.lat, urlHit.lon)}`,
+            ),
+            h.button
+              .attr("type", "button")
+              .class("wb-drawer__url-btn")
+              .on(
+                "click",
+                DrawerMessage.AppliedMapUrl({
+                  slot,
+                  name: urlHit.label ?? (d.name.trim() || "Pinned place"),
+                  lat: urlHit.lat,
+                  lon: urlHit.lon,
+                }),
+              )
+              .children("Use coords"),
+          ),
+        remoteErr !== "" &&
+          h.p
+            .class("wb-drawer__error")
+            .attr("role", "alert")
+            .children(remoteErr),
+        emptyRemote &&
+          h.p
+            .class("wb-drawer__hint")
+            .children("No Photon matches for that query."),
+        results.length > 0 &&
+          h.ul
+            .class("wb-drawer__results")
+            .attrs({ role: "listbox", "aria-label": `${label} matches` })
+            .children(
+              results.map((result) =>
+                h.li
+                  .key(result.id)
+                  .class("wb-drawer__result")
+                  .children(
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-drawer__result-btn")
+                      .on(
+                        "click",
+                        DrawerMessage.PickedPlaceResult({ slot, result }),
+                      )
+                      .children(
+                        h.span
+                          .class("wb-drawer__result-text")
+                          .children(
+                            h.span
+                              .class("wb-drawer__result-name")
+                              .children(result.name),
+                            result.address !== "" &&
+                              h.span
+                                .class("wb-drawer__result-addr")
+                                .children(result.address),
+                          ),
+                        h.span
+                          .class(
+                            result.origin === "local"
+                              ? "wb-drawer__result-tag wb-drawer__result-tag--local"
+                              : "wb-drawer__result-tag",
+                          )
+                          .children(
+                            result.origin === "local" ? "Trip" : "Photon",
+                          ),
+                      ),
+                  ),
+              ),
+            ),
+        trip.places.length > 0 &&
+          h.div.class("wb-drawer__place-foot").children(
+            h.select
+              .class("wb-drawer__select")
+              .attrs({
+                "aria-label": `Existing trip place for ${label.toLowerCase()}`,
+              })
+              .value(d.selection === NEW_PLACE ? NO_PLACE : d.selection)
+              .on("change", ({ value }) =>
+                DrawerMessage.SelectedPlaceId({ slot, placeId: value }),
+              )
+              .children(
+                h.option.attr("value", NO_PLACE).children("Pick saved place…"),
+                trip.places.map((p) =>
+                  h.option.key(p.id).attr("value", p.id).children(p.name),
+                ),
+              ),
+          ),
+        errEl(`${slot}.selection`),
+        d.manualOpen &&
+          h.div
+            .class("wb-drawer__manual")
+            .children(
+              manualInput("name", "Place name", "e.g. Gare du Nord"),
+              manualInput(
+                "address",
+                "Address",
+                "Optional street or neighborhood",
+              ),
+              h.div
+                .class("wb-drawer__row")
+                .children(
+                  manualInput("lat", "Latitude", "48.8566", true),
+                  manualInput("lon", "Longitude", "2.3522", true),
+                ),
+            ),
+      );
+    };
+
+    const costField = h.div
+      .key("cost")
+      .class("wb-drawer__field")
+      .children(
+        h.label
+          .class("wb-drawer__label")
+          .attr("for", fid("cost"))
+          .children(`Cost (${costCurrency})`),
+        h.div.class("wb-drawer__money-row").children(
+          h.input
+            .class("wb-drawer__input wb-drawer__input--mono")
+            .attrs({
+              id: fid("cost"),
+              type: "text",
+              inputmode: "decimal",
+              placeholder: "0.00",
+              autocomplete: "off",
+              "aria-invalid": inv("cost"),
+            })
+            .value(model.cost)
+            .ref(PropertyInputRef.at(PROPERTY_COST))
+            .on("input", ({ value }) =>
+              DrawerMessage.UpdatedField({ key: "cost", value }),
+            ),
+          h.select
+            .class("wb-drawer__select wb-drawer__currency-select")
+            .attrs({
+              "aria-label": "Cost currency",
+              title: "Cost currency",
+            })
+            .value(costCurrency)
+            .on("change", ({ value }) =>
+              DrawerMessage.UpdatedCostCurrency({ currency: value }),
+            )
+            .children(
+              currencies.map((code) =>
+                h.option.key(code).attr("value", code).children(code),
+              ),
+            ),
+        ),
+        errEl("cost"),
+        costPreview !== "" && model.errors.cost === undefined
+          ? h.p.class("wb-drawer__hint").children(`Shows as ${costPreview}`)
+          : null,
+        nightlyHint !== ""
+          ? h.p
+              .class("wb-drawer__hint wb-drawer__hint--calc")
+              .attr("role", "status")
+              .children(nightlyHint)
+          : null,
+      );
+
+    const fxRow = costIsForeign
+      ? h.div
+          .key("fx")
+          .class(
+            "wb-drawer__fx-row",
+            resolvedDraftCost.mode === "missing" &&
+              "wb-drawer__fx-row--missing",
+          )
+          .children(
+            h.p
+              .class("wb-drawer__fx-preview")
+              .attr("role", "status")
+              .children(fxPreview),
+            h.div.class("wb-drawer__fx-controls").children(
+              h.div.class("wb-drawer__field wb-drawer__fx-field").children(
+                h.label
+                  .class("wb-drawer__label")
+                  .attr("for", fid("fxRateFixed"))
+                  .children(
+                    `Fixed rate (1 ${costCurrency} = ? ${trip.currency})`,
+                  ),
+                h.input
+                  .class("wb-drawer__input wb-drawer__input--mono")
+                  .attrs({
+                    id: fid("fxRateFixed"),
+                    type: "text",
+                    inputmode: "decimal",
+                    placeholder:
+                      liveFxRate !== undefined
+                        ? `Live ${formatRate(liveFxRate.rate)}`
+                        : "Optional",
+                    autocomplete: "off",
+                    "aria-invalid": inv("fxRateFixed"),
+                  })
+                  .value(model.fxRateFixed)
+                  .on("input", ({ value }) =>
+                    DrawerMessage.UpdatedFxRateFixed({ value }),
+                  ),
+                errEl("fxRateFixed"),
+              ),
+              hasFixedRate
+                ? h.button
+                    .attr("type", "button")
+                    .class("wb-drawer__fx-toggle")
+                    .on("click", DrawerMessage.ClickedUseLiveRate())
+                    .children("Use live")
+                : h.button
+                    .attr("type", "button")
+                    .class("wb-drawer__fx-toggle")
+                    .disabled(liveFxRate === undefined)
+                    .attr(
+                      "title",
+                      liveFxRate === undefined
+                        ? `No live rate for ${costCurrency}`
+                        : `Lock 1 ${costCurrency} = ${formatRate(liveFxRate.rate)} ${trip.currency}`,
+                    )
+                    .on("click", DrawerMessage.ClickedLockLiveRate())
+                    .children("Lock live rate"),
+            ),
+          )
+      : null;
+
+    const modeField = h.div
+      .key(PROPERTY_MODE)
+      .class("wb-drawer__field")
+      .children(
+        h.label
+          .class("wb-drawer__label")
+          .attr("for", fid("mode"))
+          .children("Mode"),
+        h.select
+          .class("wb-drawer__select")
+          .attr("id", fid("mode"))
+          .value(model.mode)
+          .on("change", ({ value }) =>
+            DrawerMessage.UpdatedMode({ mode: value as Mode | "" }),
+          )
+          .ref(PropertySelectRef.at(PROPERTY_MODE))
+          .children(
+            h.option.attr("value", NO_MODE).children("Unspecified"),
+            MODES.map((m) =>
+              h.option
+                .key(m.value)
+                .attr("value", m.value)
+                .children(`${m.emoji} ${m.label}`),
+            ),
+          ),
+      );
+
+    const softTimeField = h.div
+      .key(PROPERTY_SOFT_TIME)
+      .class("wb-drawer__field")
+      .children(
+        h.label
+          .class("wb-drawer__label")
+          .attr("for", fid("softTime"))
+          .children("Window"),
+        h.select
+          .class("wb-drawer__select")
+          .attr("id", fid("softTime"))
+          .value(model.softTime)
+          .on("change", ({ value }) =>
+            DrawerMessage.UpdatedField({ key: "softTime", value }),
+          )
+          .ref(PropertySelectRef.at(PROPERTY_SOFT_TIME))
+          .children(
+            h.option.attr("value", NO_SOFT_TIME).children("Anytime"),
+            SOFT_TIMES.map((s) =>
+              h.option.key(s.value).attr("value", s.value).children(s.label),
+            ),
+          ),
+      );
+
+    const statusField = h.div
+      .key(PROPERTY_STATUS)
+      .class("wb-drawer__field")
+      .children(
+        h.span.class("wb-drawer__label").children("Status"),
+        h.div.class("wb-drawer__toggles").children(
+          h.label.class("wb-drawer__toggle wb-drawer__toggle--done").children(
+            h.input
+              .attr("type", "radio")
+              .attr("name", fid("isIdea"))
+              .checked(!model.isIdea)
+              .on("change", ({ checked }) =>
+                checked
+                  ? DrawerMessage.UpdatedIsIdea({ isIdea: false })
+                  : undefined,
+              ),
+            h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
+            h.span.children(PLANNED_STATUS_LABEL),
+          ),
+          h.label.class("wb-drawer__toggle wb-drawer__toggle--done").children(
+            h.input
+              .attr("type", "radio")
+              .attr("name", fid("isIdea"))
+              .checked(model.isIdea)
+              .on("change", ({ checked }) =>
+                checked
+                  ? DrawerMessage.UpdatedIsIdea({ isIdea: true })
+                  : undefined,
+              ),
+            h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
+            h.span.children(IDEA_STATUS_LABEL),
+          ),
+          h.label.class("wb-drawer__toggle wb-drawer__toggle--booked").children(
+            h.input
+              .attr("type", "checkbox")
+              .checked(model.booked)
+              .on("change", ({ checked }) =>
+                DrawerMessage.UpdatedBooked({ booked: checked }),
+              )
+              .ref(PropertyInputRef.at(PROPERTY_STATUS)),
+            h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
+            h.span.children("Booked"),
+          ),
+          h.label.class("wb-drawer__toggle wb-drawer__toggle--done").children(
+            h.input
+              .attr("type", "checkbox")
+              .checked(model.done)
+              .on("change", ({ checked }) =>
+                DrawerMessage.UpdatedDone({ done: checked }),
+              ),
+            h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
+            h.span.children("Visited"),
+          ),
+        ),
+      );
+
+    const noteField = h.div
+      .key(PROPERTY_NOTE)
+      .class("wb-drawer__field")
+      .children(
+        h.label
+          .class("wb-drawer__label")
+          .attr("for", fid("note"))
+          .children("Notes"),
+        h.textarea
+          .class("wb-drawer__textarea")
+          .attrs({
+            id: fid("note"),
+            rows: "3",
+            placeholder: "Opening hours, tips, or what to order…",
+            "aria-invalid": inv("note"),
+          })
+          .value(model.note)
+          .ref(PropertyTextareaRef.at(PROPERTY_NOTE))
+          .on("input", ({ value }) =>
+            DrawerMessage.UpdatedField({ key: "note", value }),
+          ),
+        errEl("note"),
+      );
+
+    const timingSummary =
+      isLeg && legTiming !== null
+        ? legTiming.invalidOrder
+          ? h.p
+              .class("wb-drawer__timing wb-drawer__timing--warn")
+              .attr("role", "status")
+              .children(TIMING_INVALID_MESSAGE)
+          : h.p
+              .class("wb-drawer__timing")
+              .attr("role", "status")
+              .children(
+                `Elapsed: ${legTiming.formatted}${legTiming.dayShiftLabel !== "" ? ` · ${legTiming.dayShiftLabel}` : ""} · ${legTiming.departureZoneLabel} → ${legTiming.arrivalZoneLabel}`,
+              )
+        : null;
+
+    const addPropertyBar =
+      addableProperties.length > 0 &&
+      h.div
+        .key("add-property")
+        .class("wb-drawer__add")
+        .attrs({ role: "group", "aria-label": "Add property" })
+        .children(
+          h.span.class("wb-drawer__add-label").children("Add property"),
+          h.div.class("wb-drawer__add-chips").children(
+            addableProperties.map((key) =>
+              h.button
+                .key(key)
+                .attr("type", "button")
+                .class("wb-drawer__add-chip")
+                .on("click", DrawerMessage.RevealedProperty({ key }))
+                .children(`+ ${propertyChipLabel(kind, key)}`),
+            ),
+          ),
+        );
+
+    const timezoneDatalist = h.datalist
+      .key("tz-list")
+      .attrs({ id: TIMEZONE_DATALIST_ID })
+      .children(
+        COMMON_TIMEZONES.map((zone) => h.option.key(zone).attr("value", zone)),
+      );
+
+    const dayField = h.div.class("wb-drawer__field").children(
+      h.label
+        .class("wb-drawer__label")
+        .attr("for", fid("dayId"))
+        .children("Placement"),
+      h.select
+        .class("wb-drawer__select")
+        .attr("id", fid("dayId"))
+        .value(model.dayId)
+        .on("change", ({ value }) => DrawerMessage.UpdatedDay({ dayId: value }))
+        .children(
+          h.option.attr("value", INBOX).children("Inbox (unscheduled)"),
+          days.map((d) =>
+            h.option
+              .key(d.id)
+              .attr("value", d.id)
+              .children(`${d.title}${d.date ? ` · ${d.date}` : ""}`),
+          ),
+          buckets.map((b) =>
+            h.option
+              .key(b.id)
+              .attr("value", b.id)
+              .children(`Bucket · ${b.title}`),
+          ),
+        ),
+      errEl("dayId"),
+    );
+
+    const parentField = h.div
+      .key(PROPERTY_PARENT)
+      .class("wb-drawer__field")
+      .children(
+        h.label
+          .class("wb-drawer__label")
+          .attr("for", fid("parentId"))
+          .children("Parent"),
+        h.select
+          .class("wb-drawer__select")
+          .attr("id", fid("parentId"))
+          .value(model.parentId)
+          .on("change", ({ value }) =>
+            DrawerMessage.UpdatedParent({ parentId: value }),
+          )
+          .ref(PropertySelectRef.at(PROPERTY_PARENT))
+          .children(
+            h.option.attr("value", NO_PARENT).children("Top level"),
+            parentOptions.map((c) =>
+              h.option
+                .key(c.id)
+                .attr("value", c.id)
+                .children(c.title || "Untitled"),
+            ),
+          ),
+        errEl("parentId"),
+        model.parentNotice !== "" &&
+          h.p.class("wb-drawer__hint").children(model.parentNotice),
+      );
+
+    const draftClashes = checkDraftClashes(
+      trip,
+      draftEntryFromModel(entry, model),
+    );
+    const draftClashBanner =
+      draftClashes.length > 0 &&
+      h.div
+        .class("wb-drawer__clash")
+        .attrs({ role: "status", "aria-live": "polite" })
+        .children(
+          h.p
+            .class("wb-drawer__clash-title")
+            .children(
+              draftClashes.length === 1
+                ? "Heads up — overlaps an existing booking"
+                : `Heads up — overlaps ${draftClashes.length} existing bookings`,
+            ),
+          h.ul
+            .class("wb-drawer__clash-list")
+            .children(
+              draftClashes.map((gap) => h.li.key(gap.id).children(gap.message)),
+            ),
+          h.p
+            .class("wb-drawer__clash-note")
+            .children(
+              "You can still save — adjust dates or times if this matters.",
+            ),
+        );
+
+    return h.aside
+      .class("wb-drawer")
+      .attrs({
+        role: "complementary",
+        "aria-label": isExisting ? "Entry details" : "New entry details",
+      })
+      .children(
+        h.form
+          .class("wb-drawer__form")
+          .attr("novalidate", "")
+          .attr("aria-busy", busy ? "true" : undefined)
+          .attr("aria-keyshortcuts", "Escape Control+Enter Meta+Enter")
+          .on("submit", DrawerMessage.SubmittedForm())
+          .on("keydown", ({ key, ctrl, meta, composing }) =>
+            !busy && !composing && key === "Enter" && (ctrl || meta)
+              ? DrawerMessage.SubmittedForm()
+              : undefined,
+          )
+          .children(
+            h.header
+              .class("wb-drawer__head")
+              .children(
+                h.div
+                  .class("wb-drawer__heading")
+                  .children(
+                    h.p
+                      .class("wb-drawer__kicker")
+                      .children(
+                        h.span.children(trip.title),
+                        h.span
+                          .class("wb-drawer__kicker-dot")
+                          .attr("aria-hidden", "true"),
+                        h.span.children(model.kind),
+                      ),
+                    h.h2
+                      .class("wb-drawer__title")
+                      .children(isExisting ? "Edit entry" : "New entry"),
+                  ),
+                h.button
+                  .attr("type", "button")
+                  .class("wb-drawer__icon-btn")
+                  .disabled(busy)
+                  .attrs({ "aria-label": "Close drawer", title: "Close (Esc)" })
+                  .on("click", DrawerMessage.ClickedClose())
+                  .children(svgIcon("M4 4l8 8M12 4l-8 8")),
+              ),
+            error !== "" &&
+              h.p
+                .class("wb-drawer__alert")
+                .attr("role", "alert")
+                .children(error),
+            Object.keys(model.errors).length > 0 &&
+              h.p
+                .class("wb-drawer__alert wb-drawer__alert--warn")
+                .attr("role", "status")
+                .children("Fix the highlighted fields before saving."),
+            draftClashBanner,
+            h.div.class("wb-drawer__body").children(
+              h.fieldset
+                .class("wb-drawer__fields")
+                .disabled(busy)
+                .children(
+                  h.div
+                    .key("basics")
+                    .class("wb-drawer__section wb-drawer__section--first")
+                    .children(
+                      textInput("title", "Title", {
+                        placeholder: "What are you planning?",
+                        title: true,
+                        autoFocus: true,
+                      }),
+                      h.div
+                        .class("wb-drawer__kinds")
+                        .attrs({
+                          role: "radiogroup",
+                          "aria-label": "Entry kind",
+                        })
+                        .children(
+                          KINDS.map((item) =>
+                            h.label
+                              .key(item.value)
+                              .class("wb-drawer__kind")
+                              .attr("data-kind", item.value)
+                              .children(
+                                h.input
+                                  .attrs({
+                                    type: "radio",
+                                    name: fid("kind"),
+                                    value: item.value,
+                                  })
+                                  .checked(model.kind === item.value)
+                                  .on("change", ({ checked }) =>
+                                    checked
+                                      ? DrawerMessage.UpdatedKind({
+                                          kind: item.value,
+                                        })
+                                      : undefined,
+                                  ),
+                                h.span
+                                  .class("wb-drawer__kind-emoji")
+                                  .attr("aria-hidden", "true")
+                                  .children(item.emoji),
+                                h.span.children(item.label),
+                              ),
+                          ),
+                        ),
+                      showParent
+                        ? h.div
+                            .class("wb-drawer__row")
+                            .children(dayField, parentField)
+                        : dayField,
+                    ),
+                  (showPlace || showDestination) &&
+                    h.div
+                      .key("places")
+                      .class("wb-drawer__section")
+                      .children(
+                        h.p
+                          .class("wb-drawer__section-label")
+                          .children(isLeg ? "Route & places" : "Place"),
+                        showPlace &&
+                          renderPlaceSlot(
+                            "place",
+                            isLeg ? "Origin" : "Linked place",
+                          ),
+                        showDestination &&
+                          renderPlaceSlot("destination", "Destination"),
+                      ),
+                  isLeg &&
+                    h.div
+                      .key("transport")
+                      .class("wb-drawer__section")
+                      .children(
+                        h.p
+                          .class("wb-drawer__section-label")
+                          .children("Transport"),
+                        showNumber
+                          ? h.div.class("wb-drawer__row").children(
+                              modeField,
+                              textInput("number", "Service / Flight #", {
+                                placeholder: "e.g. JL 123",
+                                mono: true,
+                              }),
+                            )
+                          : modeField,
+                      ),
+                  hasSchedule &&
+                    (showDate ||
+                      showTime ||
+                      showEndDate ||
+                      showEndTime ||
+                      showSoftTime ||
+                      showDuration ||
+                      showZone) &&
+                    h.div
+                      .key("schedule")
+                      .class("wb-drawer__section")
+                      .children(
+                        h.p
+                          .class("wb-drawer__section-label")
+                          .children(
+                            isStay
+                              ? "Check-in & stay"
+                              : isLeg
+                                ? "Departure & arrival"
+                                : "Schedule",
+                          ),
+                        (showDate || showTime || showSoftTime) &&
+                          h.div
+                            .class("wb-drawer__row wb-drawer__row--auto")
+                            .children(
+                              showDate &&
+                                textInput(
+                                  "date",
+                                  isStay
+                                    ? "Check-in"
+                                    : isLeg
+                                      ? "Depart"
+                                      : "Date",
+                                  { type: "date", mono: true },
+                                ),
+                              showTime &&
+                                textInput("time", "Time", {
+                                  placeholder: "e.g. 8:35 AM",
+                                  mono: true,
+                                }),
+                              showSoftTime && softTimeField,
+                            ),
+                        (showEndDate || showEndTime) &&
+                          h.div
+                            .class("wb-drawer__row wb-drawer__row--auto")
+                            .children(
+                              showEndDate &&
+                                textInput(
+                                  "endDate",
+                                  isStay ? "Check-out" : "Arrive",
+                                  { type: "date", mono: true },
+                                ),
+                              showEndTime &&
+                                textInput("endTime", "End time", {
+                                  placeholder: "e.g. 14:00",
+                                  mono: true,
+                                }),
+                            ),
+                        timingSummary,
+                        (showZone || showDuration) &&
+                          h.div
+                            .class("wb-drawer__row wb-drawer__row--auto")
+                            .children(
+                              showZone &&
+                                textInput("zone", "Time zone", {
+                                  placeholder: "Europe/Paris",
+                                  mono: true,
+                                  hint:
+                                    zoneHint || "IANA zone (e.g. Asia/Tokyo)",
+                                  datalist: TIMEZONE_DATALIST_ID,
+                                }),
+                              showZone &&
+                                hasSpan &&
+                                textInput("endZone", "End zone", {
+                                  placeholder: "Europe/London",
+                                  mono: true,
+                                  hint: endZoneHint || undefined,
+                                  datalist: TIMEZONE_DATALIST_ID,
+                                }),
+                              showDuration &&
+                                textInput("durationMin", "Duration (min)", {
+                                  inputMode: "numeric",
+                                  placeholder: "e.g. 90",
+                                  mono: true,
+                                  warning: durationWarning,
+                                }),
+                            ),
+                      ),
+                  showCost &&
+                    h.div
+                      .key("cost-section")
+                      .class("wb-drawer__section")
+                      .children(costField, fxRow),
+                  showStatus &&
+                    h.div
+                      .key("status-section")
+                      .class("wb-drawer__section")
+                      .children(statusField),
+                  (showSource || showNote) &&
+                    h.div
+                      .key("ref-notes")
+                      .class("wb-drawer__section")
+                      .children(
+                        showSource &&
+                          textInput(
+                            "source",
+                            "Confirmation / ref or source link",
+                            {
+                              placeholder:
+                                "Confirmation code, link, or friend tip",
+                            },
+                          ),
+                        showNote && noteField,
+                      ),
+                  addPropertyBar,
+                  timezoneDatalist,
+                ),
+            ),
+            h.footer.class("wb-drawer__foot").children(
+              model.confirmingDelete
+                ? h.div
+                    .class("wb-drawer__confirm")
+                    .attr("role", "group")
+                    .attrs({ "aria-label": "Confirm delete" })
+                    .children(
+                      h.p
+                        .class("wb-drawer__confirm-text")
+                        .children("Delete this entry?"),
+                      h.div.class("wb-drawer__confirm-actions").children(
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-drawer__btn")
+                          .disabled(busy)
+                          .on("click", DrawerMessage.CancelledDelete())
+                          .children("Keep"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-drawer__btn wb-drawer__btn--danger")
+                          .disabled(busy)
+                          .on("click", DrawerMessage.ConfirmedDelete())
+                          .children(busy ? "Deleting…" : "Delete"),
+                      ),
+                    )
+                : [
+                    isExisting &&
+                      h.button
+                        .attr("type", "button")
+                        .class(
+                          "wb-drawer__text-btn wb-drawer__text-btn--danger",
+                        )
+                        .disabled(busy)
+                        .on("click", DrawerMessage.ClickedDelete())
+                        .children("Delete"),
+                    h.span.class("wb-drawer__spacer"),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-drawer__btn")
+                      .disabled(busy)
+                      .on("click", DrawerMessage.ClickedClose())
+                      .children("Cancel"),
+                    h.button
+                      .attr("type", "submit")
+                      .class("wb-drawer__btn wb-drawer__btn--primary")
+                      .disabled(busy)
+                      .attr("title", "Save (Ctrl/Cmd + Enter)")
+                      .children(busy ? "Saving…" : "Save"),
+                  ],
+            ),
+          ),
+      );
+  },
+});

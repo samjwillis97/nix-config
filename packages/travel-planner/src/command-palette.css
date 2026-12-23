@@ -1,0 +1,231 @@
+/*
+ * Waybook 2.0 — Command Palette (Field & Atlas)
+ * Centered, calm modal palette using only tokens.css custom properties.
+ */
+
+.wb-palette,
+.wb-palette *,
+.wb-palette *::before,
+.wb-palette *::after {
+  box-sizing: border-box;
+}
+
+.wb-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--wb-ink);
+  font-family: var(--wb-font-sans);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+.wb-palette__backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--wb-ink) 32%, transparent);
+}
+
+.wb-palette__dialog {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 100%);
+  max-height: min(560px, calc(100dvh - 48px));
+  overflow: hidden;
+  background: var(--wb-elevated);
+  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--wb-r-lg);
+  box-shadow: var(--wb-shadow-lg);
+  animation: wb-palette-in var(--wb-transition-base);
+}
+
+@keyframes wb-palette-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Search field */
+.wb-palette__search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--wb-line);
+  background: var(--wb-elevated);
+  transition: border-color var(--wb-transition-base);
+}
+
+.wb-palette__search:focus-within {
+  border-bottom-color: var(--wb-active);
+}
+
+.wb-palette__input {
+  width: 100%;
+  height: 52px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-ink);
+  font: 500 16px/1.3 var(--wb-font-sans);
+  letter-spacing: -0.005em;
+  outline: none;
+}
+
+.wb-palette__input::placeholder {
+  color: var(--wb-muted);
+  font-weight: 400;
+}
+
+.wb-palette__input:focus-visible {
+  outline: none;
+}
+
+/* Results */
+.wb-palette__results {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  background: var(--wb-elevated);
+}
+
+.wb-palette__group + .wb-palette__group {
+  margin-top: 8px;
+}
+
+.wb-palette__list:focus-visible {
+  outline: none;
+}
+
+.wb-palette__group-heading {
+  padding: 6px 10px 4px;
+  color: var(--wb-muted);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.wb-palette__command {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--wb-r-md);
+  background: transparent;
+  color: var(--wb-ink);
+  font-family: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--wb-transition-fast),
+    box-shadow var(--wb-transition-fast);
+}
+
+.wb-palette__command:hover,
+.wb-palette__command.is-active {
+  background: var(--wb-surface);
+}
+
+.wb-palette__command.is-active {
+  box-shadow: inset 2px 0 0 var(--wb-active);
+}
+
+.wb-palette__command:focus-visible {
+  outline: none;
+  box-shadow: var(--wb-focus-ring);
+}
+
+.wb-palette__emoji {
+  flex: none;
+  width: 22px;
+  font-size: 16px;
+  line-height: 1;
+  text-align: center;
+}
+
+.wb-palette__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb-palette__title {
+  overflow: hidden;
+  color: var(--wb-ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-palette__subtitle {
+  overflow: hidden;
+  color: var(--wb-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-palette__kbd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-sm);
+  background: var(--wb-paper);
+  color: var(--wb-muted);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.wb-palette__empty {
+  margin: 0;
+  padding: 24px 12px;
+  color: var(--wb-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .wb-palette {
+    padding: 12px;
+  }
+
+  .wb-palette__dialog {
+    max-height: calc(100dvh - 24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-palette__dialog {
+    animation: none;
+  }
+
+  .wb-palette__search,
+  .wb-palette__command {
+    transition: none;
+  }
+}

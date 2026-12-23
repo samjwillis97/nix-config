@@ -1,0 +1,319 @@
+// Field-level trip patches for multi-device sync. A patch records only the
+// fields, records and positions one edit changed, so concurrent edits to
+// different parts of a trip merge. Applying the same patches in the same order
+// is deterministic, which is what lets every device converge.
+
+import { validateTrip } from "./model.ts";
+import type { Entry, Trip } from "./types.ts";
+
+const COLLECTIONS = ["days", "entries", "places"] as const;
+const TRIP_FIELDS = [
+  "title",
+  "currency",
+  "startDate",
+  "source",
+  "window",
+  "fxRates",
+] as const;
+const ID_FIELD = "id";
+
+type Collection = (typeof COLLECTIONS)[number];
+type Fields = Record<string, unknown>;
+type TripRecord = Fields & { id: string };
+
+// One created, edited or moved record. A null field value clears the field.
+interface RecordChange {
+  id: string;
+  isNew?: true;
+  fields?: Fields;
+  // The record that must precede this one, or null for the first position.
+  // Absent when the record keeps its position.
+  after?: string | null;
+}
+
+interface CollectionPatch {
+  removed: string[];
+  changed: RecordChange[];
+}
+
+export interface TripPatch {
+  fields: Fields;
+  days: CollectionPatch;
+  entries: CollectionPatch;
+  places: CollectionPatch;
+}
+
+// Reads one collection as generic records so the three share one code path.
+function recordsOf(trip: Trip, collection: Collection): TripRecord[] {
+  return trip[collection] as unknown as TripRecord[];
+}
+
+// Compares JSON-safe field values structurally.
+function isSameValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+// Lists the fields that differ, using null for fields absent from `after`.
+function diffFields(
+  before: Fields,
+  after: Fields,
+  keys: Iterable<string>,
+): Fields {
+  const changed: Fields = {};
+  for (const key of keys) {
+    if (key === ID_FIELD || isSameValue(before[key], after[key])) {
+      continue;
+    }
+
+    changed[key] = after[key] ?? null;
+  }
+
+  return changed;
+}
+
+// Finds the largest set of surviving records already in the right relative
+// order, so a single move does not rewrite the position of its neighbours.
+function stableIds(beforeIds: string[], afterIds: string[]): Set<string> {
+  const position = new Map(beforeIds.map((id, index) => [id, index]));
+  const kept = afterIds.filter((id) => position.has(id));
+  const lengths: number[] = [];
+  const previous: number[] = [];
+  let best = -1;
+
+  // Longest increasing subsequence over the original positions.
+  for (let index = 0; index < kept.length; index += 1) {
+    lengths[index] = 1;
+    previous[index] = -1;
+    for (let earlier = 0; earlier < index; earlier += 1) {
+      const isIncreasing =
+        (position.get(kept[earlier]) ?? 0) < (position.get(kept[index]) ?? 0);
+      if (isIncreasing && lengths[earlier] + 1 > lengths[index]) {
+        lengths[index] = lengths[earlier] + 1;
+        previous[index] = earlier;
+      }
+    }
+
+    if (best === -1 || lengths[index] > lengths[best]) {
+      best = index;
+    }
+  }
+
+  const stable = new Set<string>();
+  for (let index = best; index !== -1; index = previous[index]) {
+    stable.add(kept[index]);
+  }
+
+  return stable;
+}
+
+// Diffs one ordered collection into removals and per-record changes.
+function diffCollection(
+  before: TripRecord[],
+  after: TripRecord[],
+): CollectionPatch {
+  const beforeById = new Map(before.map((record) => [record.id, record]));
+  const afterIds = after.map((record) => record.id);
+  const survivingIds = new Set(afterIds);
+  const stable = stableIds(
+    before.map((record) => record.id),
+    afterIds,
+  );
+  const changed: RecordChange[] = [];
+
+  for (const [index, record] of after.entries()) {
+    const original = beforeById.get(record.id);
+    const base = original ?? {};
+    const keys = new Set([...Object.keys(base), ...Object.keys(record)]);
+    const fields = diffFields(base, record, keys);
+    const change: RecordChange = { id: record.id };
+
+    if (original === undefined) {
+      change.isNew = true;
+    }
+
+    if (Object.keys(fields).length > 0) {
+      change.fields = fields;
+    }
+
+    if (!stable.has(record.id)) {
+      change.after = index === 0 ? null : afterIds[index - 1];
+    }
+
+    if (change.fields !== undefined || change.after !== undefined) {
+      changed.push(change);
+    }
+  }
+
+  return {
+    removed: before
+      .map((record) => record.id)
+      .filter((id) => !survivingIds.has(id)),
+    changed,
+  };
+}
+
+// Builds the patch that turns `before` into `after`, ignoring revisions because
+// each device counts its own.
+export function diffTrips(before: Trip, after: Trip): TripPatch {
+  return structuredClone({
+    fields: diffFields(
+      before as unknown as Fields,
+      after as unknown as Fields,
+      TRIP_FIELDS,
+    ),
+    days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
+    entries: diffCollection(
+      recordsOf(before, "entries"),
+      recordsOf(after, "entries"),
+    ),
+    places: diffCollection(
+      recordsOf(before, "places"),
+      recordsOf(after, "places"),
+    ),
+  });
+}
+
+// Reports whether a patch changes nothing.
+export function isEmptyPatch(patch: TripPatch): boolean {
+  return (
+    Object.keys(patch.fields).length === 0 &&
+    COLLECTIONS.every(
+      (collection) =>
+        patch[collection].removed.length === 0 &&
+        patch[collection].changed.length === 0,
+    )
+  );
+}
+
+// Writes changed fields onto a record, removing the ones cleared with null.
+function assignFields(target: Fields, fields: Fields): void {
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === null) {
+      delete target[key];
+      continue;
+    }
+
+    target[key] = value;
+  }
+}
+
+// Applies removals, edits, inserts and moves to one collection in place.
+function applyCollection(records: TripRecord[], patch: CollectionPatch): void {
+  for (const id of patch.removed) {
+    const index = records.findIndex((record) => record.id === id);
+    if (index !== -1) {
+      records.splice(index, 1);
+    }
+  }
+
+  for (const change of patch.changed) {
+    let index = records.findIndex((record) => record.id === change.id);
+
+    // An edit to a record another device already deleted stays deleted.
+    if (index === -1 && change.isNew !== true) {
+      continue;
+    }
+
+    if (index === -1) {
+      index = records.push({ id: change.id }) - 1;
+    }
+
+    const record = records[index];
+    assignFields(record, change.fields ?? {});
+    if (change.after === undefined) {
+      continue;
+    }
+
+    // Keep the current position when the anchor record no longer exists.
+    const hasAnchor =
+      change.after === null ||
+      records.some((candidate) => candidate.id === change.after);
+    if (!hasAnchor) {
+      continue;
+    }
+
+    records.splice(index, 1);
+    const anchorIndex = records.findIndex(
+      (candidate) => candidate.id === change.after,
+    );
+    records.splice(anchorIndex + 1, 0, record);
+  }
+}
+
+// Reports whether following parents from an entry leads back to a seen entry.
+function hasParentCycle(entry: Entry, entryById: Map<string, Entry>): boolean {
+  const seen = new Set<string>();
+  let current: Entry | undefined = entry;
+  while (current !== undefined) {
+    if (seen.has(current.id)) {
+      return true;
+    }
+
+    seen.add(current.id);
+    current =
+      current.parentId === undefined
+        ? undefined
+        : entryById.get(current.parentId);
+  }
+
+  return false;
+}
+
+// Clears references that concurrent edits left dangling. An entry added to a
+// day another device deleted moves to the notebook instead of disappearing.
+function repairReferences(trip: Trip): void {
+  const dayIds = new Set(trip.days.map((day) => day.id));
+  const placeIds = new Set(trip.places.map((place) => place.id));
+  const entryById = new Map(trip.entries.map((entry) => [entry.id, entry]));
+
+  for (const entry of trip.entries) {
+    if (entry.dayId !== undefined && !dayIds.has(entry.dayId)) {
+      delete entry.dayId;
+    }
+
+    if (entry.placeId !== undefined && !placeIds.has(entry.placeId)) {
+      delete entry.placeId;
+    }
+
+    if (entry.toPlaceId !== undefined && !placeIds.has(entry.toPlaceId)) {
+      delete entry.toPlaceId;
+    }
+
+    if (
+      entry.activeOptionId !== undefined &&
+      !entryById.has(entry.activeOptionId)
+    ) {
+      delete entry.activeOptionId;
+    }
+  }
+
+  // Day repairs above must finish first because parents must share their day.
+  for (const entry of trip.entries) {
+    if (entry.parentId === undefined) {
+      continue;
+    }
+
+    const parent = entryById.get(entry.parentId);
+    if (
+      parent === undefined ||
+      parent.dayId !== entry.dayId ||
+      hasParentCycle(entry, entryById)
+    ) {
+      delete entry.parentId;
+    }
+  }
+}
+
+// Applies a patch and returns a new valid trip with an unchanged revision.
+// Throws when the result is invalid, in the same way on every device.
+export function applyPatch(trip: Trip, patch: TripPatch): Trip {
+  const next = structuredClone(trip);
+  const cloned = structuredClone(patch);
+  assignFields(next as unknown as Fields, cloned.fields);
+  for (const collection of COLLECTIONS) {
+    applyCollection(recordsOf(next, collection), cloned[collection]);
+  }
+
+  repairReferences(next);
+  return validateTrip({ ...next, id: trip.id, revision: trip.revision });
+}

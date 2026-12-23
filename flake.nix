@@ -315,6 +315,9 @@
             run-planner = pkgs.callPackage ./packages/run-planner {
               design-system = config.packages.design-system;
             };
+            travel-planner = pkgs.callPackage ./packages/travel-planner {
+              design-system = config.packages.design-system;
+            };
             design-system = pkgs.callPackage ./packages/design-system { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
@@ -398,6 +401,7 @@
             supernote-epub-css = config.packages.supernote-epub-css.tests;
             run-planner-lint = config.packages.run-planner.tests.lint;
             run-planner-unit = config.packages.run-planner.tests.unit;
+            travel-planner = config.packages.travel-planner;
             design-system = config.packages.design-system;
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
@@ -432,6 +436,7 @@
           terranix.terranixConfigurations.cloudflare = {
             modules = [
               ./terranix/cloudflare.nix
+              ./terranix/waybook.nix
             ];
 
             extraArgs = {
@@ -441,6 +446,11 @@
               # aarch64-linux runners; name that system so other systems still evaluate.
               nvimWebDemoSite = self.packages.aarch64-linux.nvim-web-demo-site;
               runPlannerSite = config.packages.run-planner;
+              travelPlannerSite = config.packages.travel-planner;
+              # Bundle the relay Worker with the site package so the plan reads a
+              # pure Nix store path and live multi-device sync is always enabled.
+              relayWorkerBundle = config.packages.travel-planner.relayWorker + "/index.js";
+              enableRelay = true;
               cloudflareSettings = {
                 accountId = "75eabfce45add00e729e977b056ea024";
                 zoneId = "4a5b0bb6db200785f5dfe66b28f971e0";

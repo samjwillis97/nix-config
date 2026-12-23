@@ -1,0 +1,161 @@
+import type { Entry, Place } from "./types.ts";
+
+export type MentionRun =
+  | { kind: "text"; text: string }
+  | {
+      kind: "mention";
+      placeId: string;
+      label: string;
+      start: number;
+      end: number;
+    };
+
+const MENTION_MARKER = "@";
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+// A mention can only end where the surrounding prose would break: end of text or
+// any non-word character such as whitespace or punctuation.
+function isBoundary(char: string | undefined): boolean {
+  return char === undefined || !WORD_CHAR.test(char);
+}
+
+function isWordChar(char: string | undefined): boolean {
+  return char !== undefined && WORD_CHAR.test(char);
+}
+
+interface MatchCandidate {
+  place: Place;
+  nameLength: number;
+}
+
+// Longest name first; equal-length duplicates keep the input order so the result is deterministic.
+function rankCandidates(places: ReadonlyArray<Place>): MatchCandidate[] {
+  return places
+    .filter((place) => {
+      return place.name.length > 0;
+    })
+    .map((place) => {
+      return { place, nameLength: place.name.length };
+    })
+    .sort((left, right) => {
+      return right.nameLength - left.nameLength;
+    });
+}
+
+function matchMentionAt(
+  text: string,
+  atIndex: number,
+  candidates: ReadonlyArray<MatchCandidate>,
+): MatchCandidate | null {
+  const nameStart = atIndex + MENTION_MARKER.length;
+  for (const candidate of candidates) {
+    const nameEnd = nameStart + candidate.nameLength;
+    if (nameEnd > text.length) {
+      continue;
+    }
+    const slice = text.slice(nameStart, nameEnd);
+    if (slice.toLowerCase() !== candidate.place.name.toLowerCase()) {
+      continue;
+    }
+    if (!isBoundary(text[nameEnd])) {
+      continue;
+    }
+    return candidate;
+  }
+  return null;
+}
+
+// Pure tokenizer for inline @Place mentions. Emails stay literal because `@` must
+// not follow a word character; unmatched mentions fold back into surrounding text.
+export function tokenizeMentions(
+  text: string,
+  places: ReadonlyArray<Place>,
+): MentionRun[] {
+  const runs: MentionRun[] = [];
+  const candidates = rankCandidates(places);
+  let literalStart = 0;
+  let cursor = 0;
+
+  while (cursor < text.length) {
+    if (text[cursor] !== MENTION_MARKER) {
+      cursor += 1;
+      continue;
+    }
+    if (isWordChar(text[cursor - 1])) {
+      cursor += 1;
+      continue;
+    }
+    const match = matchMentionAt(text, cursor, candidates);
+    if (match === null) {
+      cursor += 1;
+      continue;
+    }
+
+    if (cursor > literalStart) {
+      runs.push({ kind: "text", text: text.slice(literalStart, cursor) });
+    }
+    const end = cursor + MENTION_MARKER.length + match.nameLength;
+    runs.push({
+      kind: "mention",
+      placeId: match.place.id,
+      label: text.slice(cursor + MENTION_MARKER.length, end),
+      start: cursor,
+      end,
+    });
+    cursor = end;
+    literalStart = end;
+  }
+
+  if (literalStart < text.length) {
+    runs.push({ kind: "text", text: text.slice(literalStart) });
+  }
+  return runs;
+}
+
+export interface DisplayRuns {
+  runs: MentionRun[];
+  syntheticPlace: Place | null;
+}
+
+// Tokenizes an entry title for display and reports a synthetic trailing place
+// badge only when the linked place is not already written inline.
+export function displayRunsForEntry(
+  entry: Entry,
+  places: ReadonlyArray<Place>,
+): DisplayRuns {
+  const runs = tokenizeMentions(entry.title, places);
+  if (entry.placeId === undefined) {
+    return { runs, syntheticPlace: null };
+  }
+  const referencedInline = runs.some((run) => {
+    return run.kind === "mention" && run.placeId === entry.placeId;
+  });
+  if (referencedInline) {
+    return { runs, syntheticPlace: null };
+  }
+  const place = places.find((candidate) => {
+    return candidate.id === entry.placeId;
+  });
+  return { runs, syntheticPlace: place ?? null };
+}
+
+// Keeps the entry's place link in sync with the mentions still present in the
+// edited text, preferring the previous link while it survives.
+export function reconcilePlaceIdFromText(
+  text: string,
+  places: ReadonlyArray<Place>,
+  previousPlaceId?: string,
+): string | undefined {
+  const mentionIds = tokenizeMentions(text, places)
+    .filter((run): run is Extract<MentionRun, { kind: "mention" }> => {
+      return run.kind === "mention";
+    })
+    .map((run) => {
+      return run.placeId;
+    });
+
+  if (previousPlaceId !== undefined && mentionIds.includes(previousPlaceId)) {
+    return previousPlaceId;
+  }
+  return mentionIds[0];
+}
