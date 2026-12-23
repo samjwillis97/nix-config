@@ -9,17 +9,62 @@
 let
   cfg = config.my.antigravity;
   llmAgentsPackages = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
-  cliPackage = llmAgentsPackages.antigravity-cli;
+  pythonExecutable = lib.getExe pkgs.python3;
+
+  # Drop packages that llm-agents does not build for this platform.
+  filterPackages = lib.filter (lib.meta.availableOn pkgs.stdenv.hostPlatform);
+
+  wrapArgs =
+    lib.optionals (config.my.agents.standardPackages != [ ]) [
+      "--suffix"
+      "PATH"
+      ":"
+      (lib.makeBinPath config.my.agents.standardPackages)
+    ]
+    ++ [
+      "--set-default"
+      "ANTIGRAVITY_PYTHON"
+      pythonExecutable
+    ];
+
+  # Both the CLI and the desktop app start shell commands and MCP servers from
+  # the environment they inherit. Suffix the shared agent tool PATH so project
+  # devShells still take precedence, and point Dynamic Workflows at Nix's
+  # Python instead of Antigravity's bundled foreign binary. A symlinkJoin keeps
+  # the package's share tree, so the desktop app's .desktop entry, icons, and
+  # antigravity:// handler survive the wrapper.
+  wrapAntigravityPackage =
+    name: package:
+    if !(lib.meta.availableOn pkgs.stdenv.hostPlatform package) then
+      package
+    else
+      pkgs.symlinkJoin {
+        name = "${name}-agent-path";
+        paths = [ package ];
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        postBuild = ''
+          wrapProgram "$out/bin/${baseNameOf (lib.getExe package)}" ${lib.escapeShellArgs wrapArgs}
+        '';
+        meta.mainProgram = baseNameOf (lib.getExe package);
+      };
+
+  cliPackage = wrapAntigravityPackage "antigravity-cli" llmAgentsPackages.antigravity-cli;
+  desktopPackage = wrapAntigravityPackage "antigravity-hub" llmAgentsPackages.antigravity-hub;
   cliExecutable = lib.getExe cliPackage;
 
   # The CLI lives in the read-only Nix store, so its self-updater cannot work.
-  updateEnvironment = {
+  # Point Dynamic Workflows at Nix's Python so the desktop app and Remote
+  # Control daemon do not unpack Antigravity's bundled foreign Python binary.
+  antigravityEnvironment = {
     AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+    ANTIGRAVITY_PYTHON = pythonExecutable;
   };
 
   graphicalSessionTarget = "graphical-session.target";
 in
 {
+  imports = [ ./agents.nix ];
+
   options.my.antigravity = {
     enable = lib.mkEnableOption "the Google Antigravity CLI and desktop app";
 
@@ -49,12 +94,14 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       {
-        home.packages = [
-          cliPackage
-        ]
-        ++ lib.optional cfg.desktop.enable llmAgentsPackages.antigravity-hub;
+        home.packages = filterPackages (
+          [
+            cliPackage
+          ]
+          ++ lib.optional cfg.desktop.enable desktopPackage
+        );
 
-        home.sessionVariables = updateEnvironment;
+        home.sessionVariables = antigravityEnvironment;
       }
 
       (lib.mkIf cfg.remoteControl.enable {
@@ -70,7 +117,7 @@ in
         ];
 
         # The daemon inherits its environment from the systemd user manager.
-        systemd.user.sessionVariables = updateEnvironment;
+        systemd.user.sessionVariables = antigravityEnvironment;
 
         # `agy remote-control start` writes and starts its own user unit,
         # antigravity-cli-daemon.service, which names the CLI by store path.

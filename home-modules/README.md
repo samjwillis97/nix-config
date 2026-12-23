@@ -51,10 +51,13 @@ A local Noctalia plugin reads the same game-mode state marker and displays a
 ### Antigravity
 
 `my.antigravity.enable` installs the Antigravity CLI (`agy`) and, on desktop
-hosts, the desktop app. `my.antigravity.remoteControl.enable` also registers the
-CLI's Remote Control daemon, so `antigravity.google.com` and the mobile apps can
-drive the machine when signed in to the same Google account. That access runs
-with the user's own permissions; protect the Google account accordingly.
+hosts, the desktop app, wrapped with the shared `my.agents.standardPackages`
+`PATH` suffix (`nodejs`, `bun`, `python3`, `anubis-fetch`, `agent-browser`,
+`plannotator`) and `ANTIGRAVITY_PYTHON` pointing at Nix's `python3`.
+`my.antigravity.remoteControl.enable` also registers the CLI's Remote Control
+daemon, so `antigravity.google.com` and the mobile apps can drive the machine
+when signed in to the same Google account. That access runs with the user's own
+permissions; protect the Google account accordingly.
 
 Sign-in is a manual step, separate from the desktop app's:
 
