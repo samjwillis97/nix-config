@@ -11,14 +11,13 @@ import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
 import {
   FoundPlaceSchema,
-  KIND_EMOJI,
   KIND_LABELS,
-  MODE_EMOJI,
   MODE_LABELS,
   PHOTON_SEARCH_ERROR,
   RemoteSearchStateSchema,
   SOFT_TIME_CHOICES,
 } from "./uiShared.ts";
+import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "./outline/icons.ts";
 import "./drawer.css";
 
 // Sentinel values keep inbox, unset, and unsaved place states unambiguous.
@@ -152,7 +151,7 @@ const DRAWER_KIND_LABELS: Partial<Record<Kind, string>> = {
   group: "Options",
 };
 
-const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
+const KINDS: ReadonlyArray<{ value: Kind; label: string }> = [
   "visit",
   "stay",
   "leg",
@@ -163,11 +162,10 @@ const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
   const kind = value as Kind;
   return {
     value: kind,
-    emoji: KIND_EMOJI[kind],
     label: DRAWER_KIND_LABELS[kind] ?? KIND_LABELS[kind],
   };
 });
-const MODES: ReadonlyArray<{ value: Mode; emoji: string; label: string }> = [
+const MODES: ReadonlyArray<{ value: Mode; label: string }> = [
   "walk",
   "cycle",
   "train",
@@ -178,7 +176,7 @@ const MODES: ReadonlyArray<{ value: Mode; emoji: string; label: string }> = [
   "other",
 ].map((value) => {
   const mode = value as Mode;
-  return { value: mode, emoji: MODE_EMOJI[mode], label: MODE_LABELS[mode] };
+  return { value: mode, label: MODE_LABELS[mode] };
 });
 const SOFT_TIMES = SOFT_TIME_CHOICES;
 
@@ -591,7 +589,6 @@ function propertyChipLabel(kind: Kind, key: PropertyKey): string {
 function focusPropertyCommand(key: string) {
   switch (key) {
     case PROPERTY_PARENT:
-    case PROPERTY_MODE:
     case PROPERTY_SOFT_TIME:
       return HtmlCommand.focus(PropertySelectRef.at(key), silent);
     case PROPERTY_NOTE:
@@ -2033,21 +2030,75 @@ export const DetailsDrawer = Html.component({
           )
       : null;
 
+    const renderMonoIcon = (primitives: readonly IconPrimitive[], size = "14") =>
+      h.svg
+        .attrs({
+          width: size,
+          height: size,
+          viewBox: "0 0 16 16",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "1.5",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "aria-hidden": "true",
+        })
+        .class("wb-kind-icon")
+        .children(
+          ...primitives.map((item) => {
+            if (item.tag === "circle") {
+              return h.circle.attrs(item.attrs);
+            }
+            if (item.tag === "rect") {
+              return h.rect.attrs(item.attrs);
+            }
+            return h.path.attrs(item.attrs);
+          }),
+        );
+
     const modeField = h.div
       .key(PROPERTY_MODE)
       .class("wb-drawer__field")
       .children(
-        h.label.class("wb-drawer__label").attr("for", fid("mode")).children("Mode"),
-        h.select
-          .class("wb-drawer__select")
-          .attr("id", fid("mode"))
-          .value(model.mode)
-          .on("change", ({ value }) => DrawerMessage.UpdatedMode({ mode: value as Mode | "" }))
-          .ref(PropertySelectRef.at(PROPERTY_MODE))
+        h.span.class("wb-drawer__label").children("Mode"),
+        h.div
+          .class("wb-drawer__kinds", "wb-drawer__modes")
+          .attrs({ role: "radiogroup", "aria-label": "Transport mode" })
           .children(
-            h.option.attr("value", NO_MODE).children("Unspecified"),
-            MODES.map((m) =>
-              h.option.key(m.value).attr("value", m.value).children(`${m.emoji} ${m.label}`),
+            MODES.map((m, idx) =>
+              h.label
+                .key(m.value)
+                .class("wb-drawer__kind", "wb-drawer__mode-pill")
+                .attr("data-mode", m.value)
+                .children(
+                  idx === 0
+                    ? h.input
+                        .attrs({
+                          type: "radio",
+                          name: fid("mode"),
+                          value: m.value,
+                        })
+                        .ref(PropertyInputRef.at(PROPERTY_MODE))
+                        .checked(model.mode === m.value)
+                        .on("change", ({ checked }) =>
+                          checked ? DrawerMessage.UpdatedMode({ mode: m.value }) : undefined,
+                        )
+                    : h.input
+                        .attrs({
+                          type: "radio",
+                          name: fid("mode"),
+                          value: m.value,
+                        })
+                        .checked(model.mode === m.value)
+                        .on("change", ({ checked }) =>
+                          checked ? DrawerMessage.UpdatedMode({ mode: m.value }) : undefined,
+                        ),
+                  h.span
+                    .class("wb-drawer__kind-emoji")
+                    .attr("aria-hidden", "true")
+                    .children(renderMonoIcon(modeIconPrimitives(m.value), "14")),
+                  h.span.children(m.label),
+                ),
             ),
           ),
       );
@@ -2339,7 +2390,7 @@ export const DetailsDrawer = Html.component({
                                 h.span
                                   .class("wb-drawer__kind-emoji")
                                   .attr("aria-hidden", "true")
-                                  .children(item.emoji),
+                                  .children(renderMonoIcon(kindIconPrimitives(item.value), "14")),
                                 h.span.children(item.label),
                               ),
                           ),

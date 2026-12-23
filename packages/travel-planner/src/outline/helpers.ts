@@ -37,13 +37,10 @@ import {
   INBOX_ZONE,
   INLINE_CHIP_SEPARATOR,
   INLINE_DATE_RANGE_SEPARATOR,
-  KIND_EMOJI,
   LEG_TIMING_INVALID_LABEL,
   LEG_TIMING_SEPARATOR,
-  LOCK_EMOJI,
   MAX_ID_ATTEMPTS,
   MINUTES_PER_HOUR,
-  MODE_EMOJI,
   NOTE_KIND,
   NO_SLASH_INDEX,
   OPTION_ZONE_PREFIX,
@@ -51,7 +48,6 @@ import {
   RemoteStateSchema,
   SHORT_DATE_FORMAT,
   VISIT_KIND,
-  WARNING_EMOJI,
   emptyDraft,
   type AtState,
   type CaptureDraft,
@@ -206,13 +202,20 @@ export function entryCostPillLabel(trip: Trip, entry: Entry): string {
   }
   const native = formatMoney(resolved.nativeMinor, resolved.currency);
   if (resolved.mode === "missing" || resolved.baseMinor === null) {
-    return `${native} ${WARNING_EMOJI} ${resolved.currency}`;
+    return `${native} · ${resolved.currency}`;
   }
-  const converted = `${native} → ${formatCost(trip, resolved.baseMinor)}`;
+  return `${native} → ${formatCost(trip, resolved.baseMinor)}`;
+}
+
+export function entryCostPillStatus(trip: Trip, entry: Entry): "none" | "missing" | "fixed" {
+  const resolved = resolveEntryCost(trip, entry);
+  if (resolved.mode === "missing" || (resolved.mode !== "same" && resolved.baseMinor === null)) {
+    return "missing";
+  }
   if (resolved.mode === "fixed") {
-    return `${converted} ${LOCK_EMOJI}`;
+    return "fixed";
   }
-  return converted;
+  return "none";
 }
 
 // Render a capture draft's cost in its native currency until it is saved.
@@ -374,11 +377,286 @@ export function rootDayEntries(trip: Trip, dayId: Id): Entry[] {
   return siblingsOf(trip, dayId, undefined);
 }
 
-export function entryEmoji(entry: Entry): string {
-  if (entry.kind === "leg" && entry.mode !== undefined) {
-    return MODE_EMOJI[entry.mode];
+// City-grouped day rail helpers for collapsing consecutive multi-day stays.
+export interface CityDayGroup {
+  readonly key: string;
+  readonly city: string;
+  readonly rangeLabel: string;
+  readonly ariaLabel: string;
+  readonly dayIds: readonly Id[];
+  readonly kind: "day" | "transit" | "bucket";
+  readonly chipLabel: string;
+}
+
+const CITY_DAY_PREFIX_RE = /^day\s+\d+\s*[·•:\-–—]\s*/i;
+const CITY_DAY_EXACT_RE = /^day\s+\d+$/i;
+const CITY_TRANSIT_SEGMENT_RE = /^(?:overnight|train|flight|bus|ferry|drive|travel|transit)\b/i;
+
+function extractDayCityInfo(
+  day: Day,
+  label: DayDisplayLabel,
+): { startCity: string; stayCity: string; fullCity: string } | null {
+  if (label.kind !== "day") {
+    return null;
   }
-  return KIND_EMOJI[entry.kind];
+  const sepIndex = label.chipLabel.indexOf(" · ");
+  const fromChip = sepIndex >= 0 ? label.chipLabel.slice(sepIndex + 3).trim() : "";
+  const raw = fromChip !== "" ? fromChip : day.title.trim().replace(CITY_DAY_PREFIX_RE, "").trim();
+  if (raw === "" || CITY_DAY_EXACT_RE.test(raw)) {
+    return null;
+  }
+  const parts = raw
+    .split("/")
+    .map((part) => part.trim())
+    .filter((part) => part !== "" && !CITY_TRANSIT_SEGMENT_RE.test(part));
+  if (parts.length === 0) {
+    return null;
+  }
+  return {
+    startCity: parts[0],
+    stayCity: parts[parts.length - 1],
+    fullCity: raw,
+  };
+}
+
+function formatDayRangeLabel(firstDayNum: number | null, lastDayNum: number | null): string {
+  if (firstDayNum === null) {
+    return "";
+  }
+  if (lastDayNum === null || lastDayNum === firstDayNum) {
+    return `D${firstDayNum}`;
+  }
+  return `D${firstDayNum}–${lastDayNum}`;
+}
+
+function formatCityAriaLabel(
+  city: string,
+  firstDayNum: number | null,
+  lastDayNum: number | null,
+  fallbackLabel: string,
+): string {
+  if (firstDayNum === null) {
+    return `Jump to ${fallbackLabel}`;
+  }
+  if (lastDayNum === null || lastDayNum === firstDayNum) {
+    return `Jump to ${city} (Day ${firstDayNum})`;
+  }
+  return `Jump to ${city} (Days ${firstDayNum}–${lastDayNum})`;
+}
+
+// Groups consecutive scheduled days that share a city label or overnight city handoff.
+export function groupDaysByCity(
+  days: readonly Day[],
+  dayLabels: ReadonlyMap<string, DayDisplayLabel>,
+): CityDayGroup[] {
+  interface MutableGroup {
+    kind: "day" | "transit" | "bucket";
+    city: string;
+    stayCityNorm: string;
+    firstDayNum: number | null;
+    lastDayNum: number | null;
+    dayIds: Id[];
+    chipLabel: string;
+  }
+  const groups: MutableGroup[] = [];
+
+  for (const day of days) {
+    const label = dayLabels.get(day.id) ?? {
+      dayId: day.id,
+      kind: isBucketDay(day) ? ("bucket" as const) : ("day" as const),
+      dayNumber: null,
+      shortLabel: day.title.trim() || DEFAULT_DAY_TITLE,
+      chipLabel: day.title.trim() || DEFAULT_DAY_TITLE,
+    };
+    const cityInfo = extractDayCityInfo(day, label);
+    const prev = groups.length > 0 ? groups[groups.length - 1] : undefined;
+
+    if (
+      prev !== undefined &&
+      prev.kind === "day" &&
+      label.kind === "day" &&
+      cityInfo !== null &&
+      prev.stayCityNorm !== ""
+    ) {
+      const startNorm = cityInfo.startCity.toLowerCase();
+      const stayNorm = cityInfo.stayCity.toLowerCase();
+      if (prev.stayCityNorm === startNorm || prev.stayCityNorm === stayNorm) {
+        prev.city = cityInfo.stayCity;
+        prev.stayCityNorm = stayNorm;
+        prev.lastDayNum = label.dayNumber ?? prev.lastDayNum;
+        prev.dayIds.push(day.id);
+        prev.chipLabel = `${prev.city} (${formatDayRangeLabel(prev.firstDayNum, prev.lastDayNum)})`;
+        continue;
+      }
+    }
+
+    groups.push({
+      kind: label.kind,
+      city: cityInfo !== null ? cityInfo.fullCity : label.shortLabel,
+      stayCityNorm: cityInfo !== null ? cityInfo.stayCity.toLowerCase() : "",
+      firstDayNum: label.dayNumber,
+      lastDayNum: label.dayNumber,
+      dayIds: [day.id],
+      chipLabel: label.chipLabel,
+    });
+  }
+
+  return groups.map((group) => {
+    const rangeLabel =
+      group.kind === "day" ? formatDayRangeLabel(group.firstDayNum, group.lastDayNum) : "";
+    const ariaLabel =
+      group.kind === "day" && group.stayCityNorm !== ""
+        ? formatCityAriaLabel(group.city, group.firstDayNum, group.lastDayNum, group.chipLabel)
+        : `Jump to ${group.chipLabel}`;
+    return {
+      key: `${group.kind}:${group.dayIds.join(",")}`,
+      city: group.city,
+      rangeLabel,
+      ariaLabel,
+      dayIds: group.dayIds,
+      kind: group.kind,
+      chipLabel: group.chipLabel,
+    };
+  });
+}
+
+// Only collapse the day rail when at least two consecutive days actually share a city.
+export function shouldUseCityDayRail(groups: readonly CityDayGroup[]): boolean {
+  return groups.some((group) => group.dayIds.length > 1);
+}
+
+// Inline "/" slash commands scoped specifically to capture bars.
+type InlineSlashCommandId = "visit" | "stay" | "meal" | "transit" | "options" | "day" | "note";
+
+export interface InlineSlashCommand {
+  readonly id: InlineSlashCommandId;
+  readonly command: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly iconKind: Kind | "day";
+  readonly keywords: readonly string[];
+  readonly prefill?: string;
+}
+
+const INLINE_SLASH_COMMANDS: readonly InlineSlashCommand[] = [
+  {
+    id: "visit",
+    command: "/visit",
+    title: "Stop / Sight",
+    subtitle: "Add a place, museum, or viewpoint",
+    iconKind: "visit",
+    keywords: ["visit", "stop", "sight", "place", "attraction", "museum"],
+  },
+  {
+    id: "stay",
+    command: "/stay",
+    title: "Stay / Hotel",
+    subtitle: "Add lodging check-in or nights",
+    iconKind: "stay",
+    keywords: ["stay", "hotel", "lodging", "accommodation", "checkin", "check-in", "hostel"],
+    prefill: "Check-in ",
+  },
+  {
+    id: "meal",
+    command: "/meal",
+    title: "Food & Coffee",
+    subtitle: "Add a restaurant, cafe, or bar",
+    iconKind: "meal",
+    keywords: ["meal", "food", "coffee", "cafe", "restaurant", "dinner", "lunch", "breakfast"],
+  },
+  {
+    id: "transit",
+    command: "/transit",
+    title: "Transit leg",
+    subtitle: "Add a train, flight, ferry, or drive",
+    iconKind: "leg",
+    keywords: ["transit", "leg", "train", "flight", "fly", "ferry", "bus", "drive", "travel"],
+    prefill: "Train to ",
+  },
+  {
+    id: "options",
+    command: "/options",
+    title: "Compare options",
+    subtitle: "Create a choice group for alternatives",
+    iconKind: "group",
+    keywords: ["options", "option", "compare", "choice", "group", "versus", "vs", "shortlist"],
+  },
+  {
+    id: "day",
+    command: "/day",
+    title: "New day",
+    subtitle: "Insert a new day right after this section",
+    iconKind: "day",
+    keywords: ["day", "new day", "add day", "insert day", "section"],
+  },
+  {
+    id: "note",
+    command: "/note",
+    title: "Quick note",
+    subtitle: "Write a freeform memo or reminder",
+    iconKind: "note",
+    keywords: ["note", "memo", "reminder", "text", "thought", "jot"],
+  },
+];
+
+// Detects a leading "/" command token at the start of a capture input.
+export function detectInlineSlashQuery(
+  text: string,
+  cursor: number,
+): { start: number; end: number; query: string } | null {
+  if (!Number.isFinite(cursor)) {
+    return null;
+  }
+  const end = Math.max(0, Math.min(Math.floor(cursor), text.length));
+  const leadingSpaces = text.length - text.trimStart().length;
+  if (end <= leadingSpaces || text[leadingSpaces] !== "/") {
+    return null;
+  }
+  const query = text.slice(leadingSpaces + 1, end);
+  if (query.includes("/") || /\s/.test(query)) {
+    return null;
+  }
+  return { start: leadingSpaces, end, query };
+}
+
+// Filters and ranks inline slash commands by id, title, keywords, and subtitle.
+export function filterSlashCommands(query: string): InlineSlashCommand[] {
+  const normalized = query.trim().toLowerCase().replace(/^\/+/, "");
+  if (normalized === "") {
+    return [...INLINE_SLASH_COMMANDS];
+  }
+  const scored: Array<{ cmd: InlineSlashCommand; score: number; index: number }> = [];
+  for (let index = 0; index < INLINE_SLASH_COMMANDS.length; index += 1) {
+    const cmd = INLINE_SLASH_COMMANDS[index];
+    const titleLower = cmd.title.toLowerCase();
+    const subLower = cmd.subtitle.toLowerCase();
+    let score = 0;
+    if (cmd.id === normalized) {
+      score = 100;
+    } else if (cmd.id.startsWith(normalized)) {
+      score = 80;
+    } else if (cmd.keywords.some((kw) => kw === normalized)) {
+      score = 70;
+    } else if (cmd.keywords.some((kw) => kw.startsWith(normalized))) {
+      score = 60;
+    } else if (titleLower.startsWith(normalized)) {
+      score = 50;
+    } else if (cmd.id.includes(normalized)) {
+      score = 40;
+    } else if (
+      titleLower.includes(normalized) ||
+      cmd.keywords.some((kw) => kw.includes(normalized))
+    ) {
+      score = 30;
+    } else if (subLower.includes(normalized)) {
+      score = 15;
+    }
+    if (score > 0) {
+      scored.push({ cmd, score, index });
+    }
+  }
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+  return scored.map((item) => item.cmd);
 }
 
 export function entryKindLabel(kind: Kind): string {

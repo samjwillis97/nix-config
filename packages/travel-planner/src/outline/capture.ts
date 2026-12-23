@@ -1,4 +1,3 @@
-import { detectSlashQuery, filterCommands } from "../commands.ts";
 import { buildLiveHighlightRuns } from "../livingLine.ts";
 import { formatMoney } from "../fx.ts";
 import { photonAttributionUrl } from "../photon.ts";
@@ -6,16 +5,20 @@ import { parseMapUrl } from "../recognize.ts";
 import { parseInlineCost, type SmartToken } from "../smartTime.ts";
 import {
   atResultsFor,
+  detectInlineSlashQuery,
   draftClashesFor,
   draftCostLabel,
   draftOf,
+  entryKindLabel,
   filteredSuggestionsForDraft,
+  filterSlashCommands,
   findPlace,
   formatDuration,
   smartForDraft,
   suggestionChipLabel,
   suggestionChipValue,
 } from "./helpers.ts";
+import { renderCalendarIcon, renderKindIcon } from "./icons.ts";
 import { mapUrlChipLabel } from "./actions.ts";
 import {
   AFTER_ZONE_PREFIX,
@@ -27,6 +30,7 @@ import {
   KEY_BACKSPACE,
   KEY_ENTER,
   KEY_ESCAPE,
+  KEY_TAB,
   LivingOutlineMessage,
   NO_SLASH_INDEX,
   PopoverInputRef,
@@ -179,11 +183,10 @@ export function createCaptureRenderers(state: OutlineViewState) {
     const smart = smartForDraft(draft);
     const suggestions = filteredSuggestionsForDraft(draft, trip.currency, smart);
     const draftClashes = draftClashesFor(trip, zone, draft, smart);
-    const slash = detectSlashQuery(draft.text, draft.cursor);
+    const atOpen = model.at !== null && model.at.source === source;
+    const slash = atOpen ? null : detectInlineSlashQuery(draft.text, draft.cursor);
     const slashMenuOpen = slash !== null && !model.slashDismissed;
-    const slashCommands = slashMenuOpen
-      ? filterCommands(slash.query, { hasTrip: true, slashOnly: true })
-      : [];
+    const slashCommands = slashMenuOpen ? filterSlashCommands(slash.query) : [];
     const slashHasCommands = slashCommands.length > 0;
     const activeSlashIndex = slashHasCommands
       ? model.slashIndex >= 0 && model.slashIndex < slashCommands.length
@@ -237,16 +240,18 @@ export function createCaptureRenderers(state: OutlineViewState) {
                           h.span
                             .class("wb-out__slash-emoji")
                             .attr("aria-hidden", "true")
-                            .children(command.emoji),
+                            .children(
+                              command.iconKind === "day"
+                                ? renderCalendarIcon(h, "14", "wb-kind-icon")
+                                : renderKindIcon(h, command.iconKind, "14"),
+                            ),
                           h.span
                             .class("wb-out__slash-text")
                             .children(
                               h.span.class("wb-out__slash-title").children(command.title),
                               h.span.class("wb-out__slash-sub").children(command.subtitle),
                             ),
-                          command.shortcut !== undefined
-                            ? h.span.class("wb-out__slash-shortcut").children(command.shortcut)
-                            : null,
+                          h.span.class("wb-out__slash-shortcut").children(command.command),
                         ),
                     );
                 }),
@@ -313,14 +318,15 @@ export function createCaptureRenderers(state: OutlineViewState) {
                     if (composing || ctrl || meta || alt || shift) {
                       return undefined;
                     }
-                    const atOpen = model.at !== null && model.at.source === source;
+                    const isAtOpen = model.at !== null && model.at.source === source;
                     if (
                       key === KEY_ENTER ||
                       key === KEY_ESCAPE ||
+                      (slashHasCommands && key === KEY_TAB) ||
                       (key === KEY_BACKSPACE &&
                         draft.text === "" &&
                         zone.startsWith(AFTER_ZONE_PREFIX)) ||
-                      ((atOpen || slashHasCommands) &&
+                      ((isAtOpen || slashHasCommands) &&
                         (key === KEY_ARROW_DOWN || key === KEY_ARROW_UP))
                     ) {
                       return LivingOutlineMessage.PressedCaptureKey({
@@ -354,6 +360,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
             )
           : null,
         smart.tokens.length > 0 ||
+          draft.captureKind !== undefined ||
           placeLabel !== "" ||
           draft.time !== "" ||
           draft.softTime !== "" ||
@@ -363,6 +370,18 @@ export function createCaptureRenderers(state: OutlineViewState) {
           draft.booked ||
           draft.asGroup
           ? h.div.class("wb-out__capture-meta").children(
+              draft.captureKind !== undefined
+                ? h.span.class("wb-out__pill", "wb-out__pill--kind").children(
+                    renderKindIcon(h, draft.captureKind, "11"),
+                    entryKindLabel(draft.captureKind),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-out__pill-x")
+                      .attr("aria-label", `Clear ${entryKindLabel(draft.captureKind)} type`)
+                      .on("click", LivingOutlineMessage.ClearedCaptureKind({ zone }))
+                      .children("×"),
+                  )
+                : null,
               smart.tokens.map((token) => renderSmartTokenChip(zone, token)),
               placeLabel !== ""
                 ? h.span.class("wb-out__pill", "wb-out__pill--place").children(

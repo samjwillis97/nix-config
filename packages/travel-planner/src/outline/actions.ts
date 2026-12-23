@@ -106,19 +106,23 @@ export function buildCaptureActions(
     placeId = reconcilePlaceIdFromText(title, trip.places);
   }
 
-  // Infer stay or transport leg from natural-language phrasing before falling back to visit/note.
+  // Respect explicit slash-command kind first, then infer stay or transit leg from phrasing.
   const inferred = inferCaptureKind(title);
   const promotedKind: Kind =
-    inferred !== null
-      ? inferred.kind
-      : placeId !== undefined ||
-          draft.time !== "" ||
-          smart.date !== undefined ||
-          smartTime !== undefined ||
-          draft.durationMin !== null ||
-          smartDurationMin !== undefined
-        ? VISIT_KIND
-        : NOTE_KIND;
+    draft.captureKind !== undefined
+      ? draft.captureKind
+      : inferred !== null
+        ? inferred.kind
+        : placeId !== undefined ||
+            draft.time !== "" ||
+            smart.date !== undefined ||
+            smartTime !== undefined ||
+            draft.durationMin !== null ||
+            smartDurationMin !== undefined
+          ? VISIT_KIND
+          : NOTE_KIND;
+  const resolvedMode =
+    promotedKind === "leg" ? (inferred?.kind === "leg" ? inferred.mode : "train") : undefined;
 
   if (draft.asGroup && !target.isOption) {
     const groupId = allocateId(forbidden);
@@ -144,8 +148,8 @@ export function buildCaptureActions(
       title,
       parentId: groupId,
     };
-    if (inferred?.kind === "leg") {
-      firstOption.mode = inferred.mode;
+    if (resolvedMode !== undefined) {
+      firstOption.mode = resolvedMode;
     }
     if (target.dayId !== undefined) {
       firstOption.dayId = target.dayId;
@@ -195,8 +199,8 @@ export function buildCaptureActions(
     kind: promotedKind,
     title,
   };
-  if (inferred?.kind === "leg") {
-    entry.mode = inferred.mode;
+  if (resolvedMode !== undefined) {
+    entry.mode = resolvedMode;
   }
   if (target.dayId !== undefined) {
     entry.dayId = target.dayId;

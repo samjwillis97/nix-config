@@ -9,9 +9,12 @@ import {
   dayLabelFor,
   descendantEntriesOf,
   findDay,
+  findEntry,
   formatShortDate,
   gapFilterInfoForDay,
+  groupDaysByCity,
   isBucketDay,
+  shouldUseCityDayRail,
 } from "./outline/helpers.ts";
 import { createRowRenderers } from "./outline/row.ts";
 import {
@@ -20,6 +23,7 @@ import {
   renderChevronLeftIcon,
   renderChevronRightIcon,
   renderIdeaIcon,
+  renderKindIcon,
 } from "./outline/icons.ts";
 import {
   DROP_POSITION_AFTER,
@@ -244,26 +248,90 @@ export const LivingOutline = LivingOutlineComponent.make({
                 .class("wb-out__jumps")
                 .attr("aria-label", "Jump to day")
                 .children(
-                  trip.days.filter(dayMatchesGapFilter).map((day) => {
-                    const bucket = isBucketDay(day);
-                    const dayLabel = dayLabelFor(dayLabels, day);
-                    const active =
-                      (scope.kind === "day" && scope.day.id === day.id) ||
-                      (scope.kind === "entry" && scope.day?.id === day.id);
-                    return h.button
-                      .key(`jump:${day.id}`)
-                      .attr("type", "button")
-                      .class("wb-out__jump", active && "is-active")
-                      .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }))
-                      .children(
-                        bucket
-                          ? renderIdeaIcon(h, "12", "wb-out__icon--jump")
-                          : dayDate(trip, day.id) !== ""
-                            ? renderCalendarIcon(h, "11", "wb-out__icon--jump")
-                            : null,
-                        h.span.children(dayLabel.chipLabel),
-                      );
-                  }),
+                  (() => {
+                    const jumpDays = trip.days.filter(dayMatchesGapFilter);
+                    const cityGroups = groupDaysByCity(jumpDays, dayLabels);
+                    const activeDayId =
+                      scope.kind === "day"
+                        ? scope.day.id
+                        : scope.kind === "entry"
+                          ? scope.day?.id
+                          : selectedId !== ""
+                            ? findEntry(trip, selectedId)?.dayId
+                            : undefined;
+
+                    if (shouldUseCityDayRail(cityGroups)) {
+                      return cityGroups.map((group) => {
+                        const activeIdx =
+                          activeDayId !== undefined ? group.dayIds.indexOf(activeDayId) : -1;
+                        const active = activeIdx >= 0;
+                        const targetDayId =
+                          active && group.dayIds.length > 1
+                            ? group.dayIds[(activeIdx + 1) % group.dayIds.length]
+                            : group.dayIds[0];
+                        if (group.kind === "day") {
+                          return h.button
+                            .key(`jump:${group.key}`)
+                            .attr("type", "button")
+                            .attr("aria-label", group.ariaLabel)
+                            .attr("aria-current", active ? "true" : undefined)
+                            .attr(
+                              "title",
+                              group.dayIds.length > 1
+                                ? `${group.ariaLabel} — click again to cycle days`
+                                : group.ariaLabel,
+                            )
+                            .class("wb-out__jump", "wb-out__city-chip", active && "is-active")
+                            .on(
+                              "click",
+                              LivingOutlineMessage.ClickedJumpDay({ dayId: targetDayId }),
+                            )
+                            .children(
+                              group.rangeLabel !== ""
+                                ? h.span.class("wb-out__city-days").children(group.rangeLabel)
+                                : null,
+                              h.span.class("wb-out__city-name").children(group.city),
+                            );
+                        }
+                        return h.button
+                          .key(`jump:${group.key}`)
+                          .attr("type", "button")
+                          .attr("aria-label", group.ariaLabel)
+                          .attr("aria-current", active ? "true" : undefined)
+                          .class("wb-out__jump", active && "is-active")
+                          .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: targetDayId }))
+                          .children(
+                            group.kind === "bucket"
+                              ? renderIdeaIcon(h, "12", "wb-out__icon--jump")
+                              : renderKindIcon(h, "leg", "12", "wb-out__icon--jump"),
+                            h.span.children(group.chipLabel),
+                          );
+                      });
+                    }
+
+                    return jumpDays.map((day) => {
+                      const bucket = isBucketDay(day);
+                      const dayLabel = dayLabelFor(dayLabels, day);
+                      const active = activeDayId === day.id;
+                      return h.button
+                        .key(`jump:${day.id}`)
+                        .attr("type", "button")
+                        .attr("aria-label", `Jump to ${dayLabel.chipLabel}`)
+                        .attr("aria-current", active ? "true" : undefined)
+                        .class("wb-out__jump", active && "is-active")
+                        .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }))
+                        .children(
+                          bucket
+                            ? renderIdeaIcon(h, "12", "wb-out__icon--jump")
+                            : dayLabel.kind === "transit"
+                              ? renderKindIcon(h, "leg", "12", "wb-out__icon--jump")
+                              : dayDate(trip, day.id) !== ""
+                                ? renderCalendarIcon(h, "11", "wb-out__icon--jump")
+                                : null,
+                          h.span.children(dayLabel.chipLabel),
+                        );
+                    });
+                  })(),
                 ),
               h.button
                 .attr("type", "button")

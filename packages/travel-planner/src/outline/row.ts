@@ -11,7 +11,7 @@ import {
   descendantEntriesOf,
   entryClashesFor,
   entryCostPillLabel,
-  entryEmoji,
+  entryCostPillStatus,
   entryKindLabel,
   filteredSuggestionsForEntry,
   findDay,
@@ -24,7 +24,7 @@ import {
 } from "./helpers.ts";
 import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
-import { renderSplitIcon } from "./icons.ts";
+import { renderAlertIcon, renderEntryIcon, renderLockIcon, renderSplitIcon } from "./icons.ts";
 import {
   ACTIONS_ID_PREFIX,
   ACTION_CANCEL_LABEL,
@@ -264,7 +264,10 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
             .attr("aria-label", `${entryKindLabel(entry.kind)}: ${entry.title}`)
             .on("click", LivingOutlineMessage.ClickedSelectEntry({ id: entry.id }))
             .children(
-              h.span.class("wb-out__emoji").attr("aria-hidden", "true").children(entryEmoji(entry)),
+              h.span
+                .class("wb-out__emoji")
+                .attr("aria-hidden", "true")
+                .children(renderEntryIcon(h, entry, "14")),
             );
 
     const moveSelect = h.select
@@ -707,7 +710,15 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                           entryId: entry.id,
                         }),
                       )
-                      .children(entryCostPillLabel(trip, entry))
+                      .children(
+                        entryCostPillStatus(trip, entry) === "missing"
+                          ? renderAlertIcon(h, "11", "wb-out__icon--warn")
+                          : null,
+                        entryCostPillLabel(trip, entry),
+                        entryCostPillStatus(trip, entry) === "fixed"
+                          ? renderLockIcon(h, "10", "wb-out__icon--lock")
+                          : null,
+                      )
                   : null,
                 options?.delta !== undefined && options.delta !== null
                   ? h.span

@@ -34,7 +34,7 @@ export const INLINE_CHIP_SEPARATOR = " · ";
 export const NO_SLASH_INDEX = -1;
 export const SLASH_MENU_LABEL = "Commands";
 export const SLASH_EMPTY_LABEL = "No commands match";
-export { KIND_EMOJI, MODE_EMOJI, SOFT_TIME_OPTIONS } from "../uiShared.ts";
+export { SOFT_TIME_OPTIONS } from "../uiShared.ts";
 const PHOTON_FAILURE_FALLBACK = PHOTON_SEARCH_ERROR;
 export const MAX_ID_ATTEMPTS = 100;
 export const MINUTES_PER_HOUR = 60;
@@ -70,9 +70,6 @@ const DROP_POSITIONS = [DROP_POSITION_BEFORE, DROP_POSITION_AFTER, DROP_POSITION
 export type DropZone = (typeof DROP_ZONES)[number];
 export type DropPosition = (typeof DROP_POSITIONS)[number];
 export type IdeaMode = "idea" | "scheduled" | "unchanged";
-
-export const WARNING_EMOJI = "⚠️";
-export const LOCK_EMOJI = "🔒";
 
 export const KEY_ENTER = "Enter";
 export const KEY_ESCAPE = "Escape";
@@ -213,6 +210,7 @@ const CaptureDraftSchema = Schema.Struct({
   costCurrency: Schema.optional(Schema.String),
   booked: Schema.Boolean,
   asGroup: Schema.Boolean,
+  captureKind: Schema.optional(Schema.Literals(["visit", "stay", "meal", "leg", "note"])),
   dismissed: Schema.Array(Schema.String),
   dismissedTokenKeys: Schema.optional(Schema.Array(Schema.String)),
 });
@@ -438,6 +436,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   SubmittedCapture: { zone: Schema.String },
   ToggledCaptureSmartToken: { zone: Schema.String, key: Schema.String },
   ClearedCapturePlace: { zone: Schema.String },
+  ClearedCaptureKind: { zone: Schema.String },
   AppliedCaptureSuggestion: {
     zone: Schema.String,
     kind: Schema.Literals(["time", "softTime", "duration", "cost", "booked", "hedge"]),

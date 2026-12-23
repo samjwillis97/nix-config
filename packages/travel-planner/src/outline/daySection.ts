@@ -18,9 +18,11 @@ import type { CaptureRenderers } from "./capture.ts";
 import {
   renderAlertIcon,
   renderCalendarIcon,
+  renderClockIcon,
   renderFocusIcon,
   renderIdeaIcon,
   renderInboxIcon,
+  renderKindIcon,
 } from "./icons.ts";
 import type { RowRenderers } from "./row.ts";
 import {
@@ -140,7 +142,7 @@ export function createSectionRenderers(
                 h.span
                   .class("wb-out__gap-mark")
                   .attr("aria-hidden", "true")
-                  .children(hasRealGap ? renderAlertIcon(h) : "⏳"),
+                  .children(hasRealGap ? renderAlertIcon(h) : renderClockIcon(h)),
                 h.span.class("wb-out__gap-summary").children(gapSummaryText),
               ),
             gapsExpanded
@@ -212,9 +214,11 @@ export function createSectionRenderers(
               .children(renderChevronIcon()),
             bucket
               ? renderIdeaIcon(h, "14", "wb-out__icon--header")
-              : resolvedDate !== ""
-                ? renderCalendarIcon(h, "13", "wb-out__icon--header")
-                : null,
+              : transitDay
+                ? renderKindIcon(h, "leg", "13", "wb-out__icon--header")
+                : resolvedDate !== ""
+                  ? renderCalendarIcon(h, "13", "wb-out__icon--header")
+                  : null,
             hasCustomTitle ? h.span.class("wb-out__day-index").children(dayLabel.shortLabel) : null,
             h.div.class("wb-out__section-head-main").children(
               isEditingTitle
