@@ -1,5 +1,8 @@
 # Waybook Evaluation & Embark-Inspired Rethink (Waybook 2.0)
 
+> [!NOTE]
+> **Historical evaluation & design doc.** Some proposals here (Loro/CRDT sync, ProseMirror inline editor, Leaflet map assumptions, remote OAuth MCP Worker) differ from the live implementation, which uses **MapLibre GL JS + OpenFreeMap**, an **Effect UI inline living outline**, a **field-level patch log** over a blind SQLite Durable Object relay, and a **local stdio MCP server + SSE bridge** (`nix run .#waybook-mcp`). See [`../README.md`](../README.md).
+
 Synthesis of a 16-agent DeepSeek Flash evaluation and research swarm (live browser torture test, code/model/UI/agent audits, Ink & Switch Embark/Potluck primary analysis, spatial hypertext, structured outliners, competitor teardowns, travel-planning HCI literature, temporal-spatial encoding, multiplayer/agent patterns, form-factor design, Effect UI architecture, and adversarial review), verified against `packages/travel-planner/src/` (13,620 LoC TypeScript + 6,424 LoC CSS = 20,044 LoC) and primary sources.
 
 ---

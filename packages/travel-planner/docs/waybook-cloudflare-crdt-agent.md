@@ -1,5 +1,8 @@
 # Waybook: Cloudflare + local-first CRDT + agents (verified Dec 2026)
 
+> [!NOTE]
+> **Historical architecture note.** The live implementation uses Cloudflare Workers Static Assets + a hibernatable SQLite Durable Object blind relay, but diverged on the sync engine and MCP model: Waybook ships a **field-level patch log** (`src/syncEngine.ts` + `src/tripPatch.ts`) instead of **Loro / `loro-protocol`**, and uses a **local stdio MCP server + SSE bridge** (`server/mcp.ts`, `nix run .#waybook-mcp`) rather than a remote OAuth MCP Worker. See [`../README.md`](../README.md).
+
 ## Verified state
 
 - **WebMCP** is a W3C WebML CG draft, not a standard yet. Chrome 149–162 and Edge 150 run origin trials through 30 Mar 2027; Brave ships it by default in Nightly (stable ~5 Jan 2027); Opera ships it; ChatGPT desktop's built-in browser calls page tools today. The API is still moving: `navigator.modelContext` was removed in Chrome 152 in favour of `document.modelContext`, and the 18 Dec 2026 draft moves `registerTool` to `window.toolManager` with `naturalLanguageProperties`. Feature-detect `document.modelContext ?? window.toolManager` and keep tool registration behind a thin adapter. OpenCode/Claude Code have no native WebMCP client; they reach page tools only through Chrome DevTools MCP or Playwright MCP with the browser WebMCP flag on.

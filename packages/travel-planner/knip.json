@@ -1,0 +1,7 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/main.ts", "worker.js", "relay/worker.ts", "relay/index.ts", "test/*.test.ts"],
+  "project": ["src/**/*.ts", "relay/**/*.ts", "server/**/*.ts", "test/**/*.ts", "e2e/**/*.ts"],
+  "ignore": ["public/**"],
+  "ignoreBinaries": ["openssl", "oxfmt", "oxlint"]
+}

@@ -5,7 +5,13 @@
   "type": "module",
   "scripts": {
     "build": "tsc && vite build --base ./ && node offline.mjs",
+    "typecheck": "tsc && tsc -p tsconfig.server.json --noEmit",
+    "typecheck:all": "tsc -p tsconfig.check.json --noEmit",
+    "lint": "oxlint .",
+    "fmt:check": "oxfmt --check .",
+    "knip": "knip",
     "test": "node --test test/*.test.ts",
+    "e2e": "node e2e/run.ts",
     "mcp": "node server/mcp.ts",
     "bridge": "node server/bridge.ts"
   },
@@ -16,6 +22,8 @@
     "parse-duration": "^2.2.0"
   },
   "devDependencies": {
+    "@types/node": "^24.19.5",
+    "knip": "^6.57.0",
     "typescript": "5.9.3",
     "vite": "7.3.2"
   }
