@@ -33,13 +33,14 @@ let
     };
   };
 
-  # f and anubis-fetch normally arrive through flake overlays. A trivial
-  # package keeps the evaluation offline; only their store paths appear in the
-  # generated plugin.
+  # f, anubis-fetch, and waybook-mcp normally arrive through flake overlays. A
+  # trivial package keeps the evaluation offline; only their store paths appear
+  # in the generated plugin.
   testPkgs = pkgs.extend (
     _final: prev: {
       f = prev.hello;
       anubis-fetch = prev.hello;
+      waybook-mcp = prev.hello;
     }
   );
 

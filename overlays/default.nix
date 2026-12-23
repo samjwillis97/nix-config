@@ -20,6 +20,7 @@ in
         f = self.packages.${system}.f;
         httpcraft = self.packages.${system}.httpcraft;
         mcp-victorialogs = self.packages.${system}.mcp-victorialogs;
+        waybook-mcp = self.packages.${system}.waybook-mcp;
         design-system = self.packages.${system}.design-system;
         teeny-probe = self.packages.${system}.teeny-probe;
         triage-dispatcher = self.packages.${system}.triage-dispatcher;

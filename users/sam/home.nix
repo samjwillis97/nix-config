@@ -1,5 +1,7 @@
 {
   config,
+  lib,
+  pkgs,
   secretModules,
   ...
 }:
@@ -54,11 +56,27 @@
 
       opencode = {
         enable = true;
+
+        settings.mcp.waybook = {
+          type = "local";
+          command = [ "waybook-mcp" ];
+        };
+      };
+
+      antigravity.mcpServers.waybook = {
+        command = "waybook-mcp";
       };
 
       chrome = {
         enable = true;
       };
+    };
+
+    # Use the store path because home-modules/claude.nix does not add
+    # my.agents.standardPackages to PATH on hosts without my.antigravity.enable.
+    programs.claude-code.mcpServers.waybook = {
+      type = "stdio";
+      command = lib.getExe pkgs.waybook-mcp;
     };
   };
 }
