@@ -437,8 +437,9 @@
   display: none;
 }
 
+/* Stay above all marker pins (up to DETOUR_MARKER_Z = 1400) inside the isolated .street-map stacking context. */
 .street-map .maplibregl-popup {
-  z-index: 40;
+  z-index: 1500;
 }
 
 .street-map .maplibregl-popup-content {

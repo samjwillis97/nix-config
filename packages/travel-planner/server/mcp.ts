@@ -282,6 +282,21 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
     return false;
   }
 
+  if (command === "--help" || command === "-h" || command === "help") {
+    process.stdout.write(
+      `Usage: waybook-mcp [command]\n\n` +
+        `Commands:\n` +
+        `  (no args)                 Start MCP JSON-RPC server over stdio\n` +
+        `  pair "<shareLink>" [--relay <url>]\n` +
+        `                            Join a shared trip and persist sync credentials\n` +
+        `  status [tripId]           Print sync status for one or all trips\n` +
+        `  sync [tripId]             Sync one or all trips now\n` +
+        `  revoke <tripId>           Stop sharing a trip for everyone\n` +
+        `  help, -h, --help          Show this help message\n`,
+    );
+    return true;
+  }
+
   const store = new FileStore();
   const host = createSyncHost(store);
   try {

@@ -3,11 +3,14 @@
 // agent and change-description code.
 
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { createAgent } from "../src/agent.ts";
 import { convertMinor } from "../src/fx.ts";
@@ -1937,5 +1940,20 @@ test("waybook_disable_sync supports local disconnect and revokeForEveryone", asy
     assert.match(unsupported.text, /does not support revoking/i);
   } finally {
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook-mcp prints usage and exits 0 for --help, -h, and help", async () => {
+  const runFile = promisify(execFile);
+  const mcpPath = fileURLToPath(new URL("../server/mcp.ts", import.meta.url));
+  for (const flag of ["--help", "-h", "help"]) {
+    const { stdout, stderr } = await runFile(process.execPath, [mcpPath, flag]);
+    assert.equal(stderr, "");
+    assert.match(stdout, /Usage: waybook-mcp/);
+    assert.match(stdout, /pair/);
+    assert.match(stdout, /status/);
+    assert.match(stdout, /sync/);
+    assert.match(stdout, /revoke/);
+    assert.match(stdout, /stdio/);
   }
 });
