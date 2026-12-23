@@ -14,8 +14,9 @@
   font-family: var(--wb-font-sans);
 }
 
-/* Lift the map stacking context while a popup is open so popups always sit above map controls and search. */
-.street-map:has(.maplibregl-popup) {
+/* Lift the map stacking context while a popup or legend card is open so it always sits above map controls and search. */
+.street-map:has(.maplibregl-popup),
+.street-map:has(.street-map__legend-card) {
   z-index: 40;
 }
 
@@ -961,12 +962,24 @@
 
   .street-map__legend {
     left: 10px;
+    top: 70px;
     bottom: 70px;
+    justify-content: flex-end;
+    max-width: calc(100% - 20px);
+    pointer-events: none;
+  }
+
+  .street-map__legend > * {
+    pointer-events: auto;
   }
 
   .street-map__legend-card {
-    max-height: calc(100vh - 180px);
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 100%;
+    padding: 8px 10px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .street-popup {

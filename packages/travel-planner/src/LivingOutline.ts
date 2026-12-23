@@ -153,20 +153,13 @@ export const LivingOutline = LivingOutlineComponent.make({
           h.span
             .class("wb-out__budget-booked")
             .children(`Booked ${formatCost(trip, budget.bookedMinor)}`),
-          h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·"),
           h.span
             .class("wb-out__budget-planned")
             .children(`Planned ${formatCost(trip, budget.plannedMinor)}`),
           budget.ideasMinor > 0
-            ? h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·")
-            : null,
-          budget.ideasMinor > 0
             ? h.span
                 .class("wb-out__budget-ideas")
                 .children(`Ideas ${formatCost(trip, budget.ideasMinor)}`)
-            : null,
-          windowLabel !== ""
-            ? h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·")
             : null,
           windowLabel !== "" ? h.span.class("wb-out__window").children(windowLabel) : null,
           tripWarningList.length > 0

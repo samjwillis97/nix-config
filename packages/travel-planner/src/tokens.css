@@ -21,6 +21,7 @@
   --wb-faint: #9296a1;
 
   /* Layout */
+  --wb-bar-height: 46px;
   --wb-doc-width: clamp(430px, 46vw, 640px);
 
   /* Hairlines and dividers */

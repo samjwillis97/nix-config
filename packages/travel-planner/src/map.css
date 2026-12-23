@@ -4,6 +4,7 @@
   --journey-land: var(--wb-paper);
   --journey-coast: var(--wb-line-strong);
   position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -15,6 +16,11 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* Lift the offline atlas stacking context while its legend card is open so it always sits above map controls and search. */
+.journey-map:has(.journey-map__legend-card) {
+  z-index: 40;
 }
 
 .journey-map__surface {
@@ -358,12 +364,9 @@
   display: none;
 }
 
-/* Hide unselected idea and inactive-option pills and shrink dense pins on the zoomed-out world view to keep it calm. */
+/* Hide unselected pin labels and shrink dense pins on the zoomed-out world view to keep it calm. */
 .journey-map--zoomed-out
-  .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
-  .journey-map__pin-label,
-.journey-map--zoomed-out
-  .journey-map__pin--option-inactive:not(.is-active):not(:hover):not(:focus-visible)
+  .journey-map__pin:not(.is-active):not(:hover):not(:focus-visible)
   .journey-map__pin-label {
   display: none;
 }
@@ -720,6 +723,30 @@
   margin: 0;
   color: var(--wb-muted);
   font: 400 13px/1.4 var(--wb-font-sans);
+}
+
+@media (max-width: 800px) {
+  .journey-map__legend {
+    left: 10px;
+    top: 70px;
+    bottom: 70px;
+    justify-content: flex-end;
+    max-width: calc(100% - 20px);
+    pointer-events: none;
+  }
+
+  .journey-map__legend > * {
+    pointer-events: auto;
+  }
+
+  .journey-map__legend-card {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 100%;
+    padding: 8px 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 @media (max-width: 520px) {

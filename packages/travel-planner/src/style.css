@@ -51,12 +51,18 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 46px;
+  min-height: var(--wb-bar-height);
   padding: 0 18px;
   background: var(--wb-paper);
   border-bottom: 1px solid var(--wb-line);
   position: relative;
   z-index: 30;
+}
+
+@media (min-width: 801px) {
+  .wb-header {
+    height: var(--wb-bar-height);
+  }
 }
 
 .wb-header-left,
@@ -1181,7 +1187,7 @@ select:focus-visible {
   border: 0;
   border-radius: 0;
   background: transparent;
-  max-height: 160px;
+  max-height: none;
 }
 
 .wb-code-note {
@@ -1453,6 +1459,7 @@ select:focus-visible {
   }
 
   .wb-trip-mast-main {
+    flex: none;
     width: 100%;
   }
 
@@ -1500,6 +1507,12 @@ select:focus-visible {
     flex-direction: row;
     align-items: center;
     padding: 6px 12px;
+  }
+
+  .wb-workspace.is-travel-mode .wb-trip-mast-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
   }
 
   .wb-workspace.is-travel-mode .wb-trip-title {
