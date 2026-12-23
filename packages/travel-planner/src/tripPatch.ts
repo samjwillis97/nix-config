@@ -7,13 +7,7 @@ import { validateTrip } from "./model.ts";
 import type { Entry, Trip } from "./types.ts";
 
 const COLLECTIONS = ["days", "entries", "places"] as const;
-const TRIP_FIELDS = [
-  "title",
-  "currency",
-  "startDate",
-  "source",
-  "window",
-] as const;
+const TRIP_FIELDS = ["title", "currency", "startDate", "source", "window"] as const;
 const ID_FIELD = "id";
 
 type Collection = (typeof COLLECTIONS)[number];
@@ -55,11 +49,7 @@ function isSameValue(left: unknown, right: unknown): boolean {
 }
 
 // Lists the fields that differ, using null for fields absent from `after`.
-function diffFields(
-  before: Fields,
-  after: Fields,
-  keys: Iterable<string>,
-): Fields {
+function diffFields(before: Fields, after: Fields, keys: Iterable<string>): Fields {
   const changed: Fields = {};
   for (const key of keys) {
     if (key === ID_FIELD || isSameValue(before[key], after[key])) {
@@ -86,8 +76,7 @@ function stableIds(beforeIds: string[], afterIds: string[]): Set<string> {
     lengths[index] = 1;
     previous[index] = -1;
     for (let earlier = 0; earlier < index; earlier += 1) {
-      const isIncreasing =
-        (position.get(kept[earlier]) ?? 0) < (position.get(kept[index]) ?? 0);
+      const isIncreasing = (position.get(kept[earlier]) ?? 0) < (position.get(kept[index]) ?? 0);
       if (isIncreasing && lengths[earlier] + 1 > lengths[index]) {
         lengths[index] = lengths[earlier] + 1;
         previous[index] = earlier;
@@ -108,10 +97,7 @@ function stableIds(beforeIds: string[], afterIds: string[]): Set<string> {
 }
 
 // Diffs one ordered collection into removals and per-record changes.
-function diffCollection(
-  before: TripRecord[],
-  after: TripRecord[],
-): CollectionPatch {
+function diffCollection(before: TripRecord[], after: TripRecord[]): CollectionPatch {
   const beforeById = new Map(before.map((record) => [record.id, record]));
   const afterIds = after.map((record) => record.id);
   const survivingIds = new Set(afterIds);
@@ -146,9 +132,7 @@ function diffCollection(
   }
 
   return {
-    removed: before
-      .map((record) => record.id)
-      .filter((id) => !survivingIds.has(id)),
+    removed: before.map((record) => record.id).filter((id) => !survivingIds.has(id)),
     changed,
   };
 }
@@ -181,21 +165,11 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     after.fxRates as Record<string, unknown> | undefined,
   );
   const patch: TripPatch = {
-    fields: diffFields(
-      before as unknown as Fields,
-      after as unknown as Fields,
-      TRIP_FIELDS,
-    ),
+    fields: diffFields(before as unknown as Fields, after as unknown as Fields, TRIP_FIELDS),
     ...(fxRates === undefined ? {} : { fxRates }),
     days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
-    entries: diffCollection(
-      recordsOf(before, "entries"),
-      recordsOf(after, "entries"),
-    ),
-    places: diffCollection(
-      recordsOf(before, "places"),
-      recordsOf(after, "places"),
-    ),
+    entries: diffCollection(recordsOf(before, "entries"), recordsOf(after, "entries")),
+    places: diffCollection(recordsOf(before, "places"), recordsOf(after, "places")),
   };
   return structuredClone(patch);
 }
@@ -207,8 +181,7 @@ export function isEmptyPatch(patch: TripPatch): boolean {
     (patch.fxRates === undefined || Object.keys(patch.fxRates).length === 0) &&
     COLLECTIONS.every(
       (collection) =>
-        patch[collection].removed.length === 0 &&
-        patch[collection].changed.length === 0,
+        patch[collection].removed.length === 0 && patch[collection].changed.length === 0,
     )
   );
 }
@@ -254,16 +227,13 @@ function applyCollection(records: TripRecord[], patch: CollectionPatch): void {
 
     // Keep the current position when the anchor record no longer exists.
     const hasAnchor =
-      change.after === null ||
-      records.some((candidate) => candidate.id === change.after);
+      change.after === null || records.some((candidate) => candidate.id === change.after);
     if (!hasAnchor) {
       continue;
     }
 
     records.splice(index, 1);
-    const anchorIndex = records.findIndex(
-      (candidate) => candidate.id === change.after,
-    );
+    const anchorIndex = records.findIndex((candidate) => candidate.id === change.after);
     records.splice(anchorIndex + 1, 0, record);
   }
 }
@@ -278,10 +248,7 @@ function hasParentCycle(entry: Entry, entryById: Map<string, Entry>): boolean {
     }
 
     seen.add(current.id);
-    current =
-      current.parentId === undefined
-        ? undefined
-        : entryById.get(current.parentId);
+    current = current.parentId === undefined ? undefined : entryById.get(current.parentId);
   }
 
   return false;
@@ -307,10 +274,7 @@ function repairReferences(trip: Trip): void {
       delete entry.toPlaceId;
     }
 
-    if (
-      entry.activeOptionId !== undefined &&
-      !entryById.has(entry.activeOptionId)
-    ) {
+    if (entry.activeOptionId !== undefined && !entryById.has(entry.activeOptionId)) {
       delete entry.activeOptionId;
     }
   }
@@ -322,27 +286,20 @@ function repairReferences(trip: Trip): void {
     }
 
     const parent = entryById.get(entry.parentId);
-    if (
-      parent === undefined ||
-      parent.dayId !== entry.dayId ||
-      hasParentCycle(entry, entryById)
-    ) {
+    if (parent === undefined || parent.dayId !== entry.dayId || hasParentCycle(entry, entryById)) {
       delete entry.parentId;
     }
   }
 }
 
 // Applies per-currency FX rate updates without overwriting unrelated currency entries.
-function applyFxRatesPatch(
-  target: Trip,
-  patch: Record<string, unknown | null> | undefined,
-): void {
+function applyFxRatesPatch(target: Trip, patch: Record<string, unknown | null> | undefined): void {
   if (patch === undefined) {
     return;
   }
 
   const nextRates: Fields = {
-    ...((target.fxRates as Record<string, unknown> | undefined) ?? {}),
+    ...(target.fxRates as Record<string, unknown> | undefined),
   };
   for (const [currency, value] of Object.entries(patch)) {
     if (value === null) {

@@ -12,10 +12,7 @@ import { createAgent } from "../src/agent.ts";
 import { validateTrip } from "../src/model.ts";
 import type { HistoryRecord, Store } from "../src/store.ts";
 import type { WebSocketLike } from "../src/syncClient.ts";
-import {
-  createSyncManager,
-  type KeyValueStorage,
-} from "../src/syncEngine.ts";
+import { createSyncManager, type KeyValueStorage } from "../src/syncEngine.ts";
 import type { Trip } from "../src/types.ts";
 import type { UndoGraph } from "../src/undoTree.ts";
 import { TripMailbox, type RelayEnv, type SqlLike } from "../relay/index.ts";
@@ -39,9 +36,7 @@ function createSql(): SqlLike {
   const database = new DatabaseSync(":memory:");
   return {
     exec: (query, ...bindings) => {
-      const rows = database
-        .prepare(query)
-        .all(...(bindings as SQLInputValue[])) as Array<
+      const rows = database.prepare(query).all(...(bindings as SQLInputValue[])) as Array<
         Record<string, unknown>
       >;
       return { toArray: () => rows };
@@ -209,10 +204,7 @@ class MemoryStorage implements KeyValueStorage {
   }
 }
 
-async function waitFor(
-  predicate: () => Promise<boolean> | boolean,
-  label: string,
-): Promise<void> {
+async function waitFor(predicate: () => Promise<boolean> | boolean, label: string): Promise<void> {
   const deadline = Date.now() + WAIT_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (await predicate()) {
@@ -223,11 +215,7 @@ async function waitFor(
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
-async function callTool<T>(
-  api: McpApi,
-  name: string,
-  args: Record<string, unknown>,
-): Promise<T> {
+async function callTool<T>(api: McpApi, name: string, args: Record<string, unknown>): Promise<T> {
   const response = await handleMcpRequest(
     {
       jsonrpc: "2.0",
@@ -306,33 +294,22 @@ test("FileSyncStorage writes 0o600 files in 0o700 dir and reloads fresh across i
 });
 
 test("parseShareTarget parses full URLs and bare fragments", () => {
-  const full = parseShareTarget(
-    "https://waybook.williscloud.org/#share/trip-123/secretKeyValue",
-  );
+  const full = parseShareTarget("https://waybook.williscloud.org/#share/trip-123/secretKeyValue");
   assert.deepEqual(full, {
     tripId: "trip-123",
     shareKey: "secretKeyValue",
     relayUrl: "wss://waybook.williscloud.org",
   });
 
-  const fragment = parseShareTarget(
-    "#share/trip-456/anotherKey",
-    "https://relay.example.test/",
-  );
+  const fragment = parseShareTarget("#share/trip-456/anotherKey", "https://relay.example.test/");
   assert.deepEqual(fragment, {
     tripId: "trip-456",
     shareKey: "anotherKey",
     relayUrl: "wss://relay.example.test",
   });
 
-  assert.throws(
-    () => parseShareTarget("#share/trip-456/anotherKey"),
-    /Relay URL is required/,
-  );
-  assert.throws(
-    () => parseShareTarget("https://example.com/no-hash"),
-    /Invalid share link/,
-  );
+  assert.throws(() => parseShareTarget("#share/trip-456/anotherKey"), /Relay URL is required/);
+  assert.throws(() => parseShareTarget("https://example.com/no-hash"), /Invalid share link/);
 });
 
 test("headless MCP syncHost syncs bidirectionally with peer via TripMailbox relay", async () => {
@@ -398,10 +375,7 @@ test("headless MCP syncHost syncs bidirectionally with peer via TripMailbox rela
     }>(mcpApi, "waybook_sync_status", {});
     assert.equal(status.count, 1);
     assert.equal("shareKey" in status.trips[0], false);
-    assert.equal(
-      JSON.stringify(status).includes(enabled.shareKey),
-      false,
-    );
+    assert.equal(JSON.stringify(status).includes(enabled.shareKey), false);
 
     // MCP edits the trip -> auto-flushes to relay -> peer receives it!
     await callTool(mcpApi, "waybook_apply_batch", {
@@ -431,8 +405,7 @@ test("headless MCP syncHost syncs bidirectionally with peer via TripMailbox rela
 
     await waitFor(
       () =>
-        peerManager.getConfig(trip.id)?.confirmed?.title ===
-          "Shared Alps Updated" &&
+        peerManager.getConfig(trip.id)?.confirmed?.title === "Shared Alps Updated" &&
         (peerManager.getConfig(trip.id)?.pending.length ?? 1) === 0,
       "peer edit uploaded",
     );
@@ -442,11 +415,9 @@ test("headless MCP syncHost syncs bidirectionally with peer via TripMailbox rela
     assert.equal(afterPull.title, "Shared Alps Updated");
 
     // Enable sync on a brand-new local trip and verify share link is returned.
-    const localOnly = await callTool<{ trip: Trip }>(
-      mcpApi,
-      "waybook_create_trip",
-      { title: "Local To Shared" },
-    );
+    const localOnly = await callTool<{ trip: Trip }>(mcpApi, "waybook_create_trip", {
+      title: "Local To Shared",
+    });
     const shared = await callTool<{
       tripId: string;
       shareLink: string;
@@ -460,18 +431,14 @@ test("headless MCP syncHost syncs bidirectionally with peer via TripMailbox rela
     assert.equal(shared.state, "synced");
 
     // Disable sync removes sync state while keeping the local trip intact.
-    const disabled = await callTool<{ disabled: boolean }>(
-      mcpApi,
-      "waybook_disable_sync",
-      { tripId: trip.id },
-    );
+    const disabled = await callTool<{ disabled: boolean }>(mcpApi, "waybook_disable_sync", {
+      tripId: trip.id,
+    });
     assert.equal(disabled.disabled, true);
     assert.equal((await fileStore.get(trip.id)).title, "Shared Alps Updated");
-    const afterDisable = await callTool<{ count: number }>(
-      mcpApi,
-      "waybook_sync_status",
-      { tripId: trip.id },
-    );
+    const afterDisable = await callTool<{ count: number }>(mcpApi, "waybook_sync_status", {
+      tripId: trip.id,
+    });
     assert.equal(afterDisable.count, 0);
   } finally {
     peerManager.suspend();
@@ -510,11 +477,9 @@ test("headless MCP syncHost stopSharingForEveryone wipes authenticated relay mai
   };
 
   try {
-    const created = await callTool<{ trip: Trip }>(
-      mcpApi,
-      "waybook_create_trip",
-      { title: "Revocable Trip" },
-    );
+    const created = await callTool<{ trip: Trip }>(mcpApi, "waybook_create_trip", {
+      title: "Revocable Trip",
+    });
     const shared = await callTool<{
       tripId: string;
       shareLink: string;

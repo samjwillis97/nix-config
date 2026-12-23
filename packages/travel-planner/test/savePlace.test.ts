@@ -5,10 +5,7 @@ import { savePlaceActions } from "../src/savePlace.ts";
 import type { Batch, Day, Trip } from "../src/types.ts";
 
 // Applies save actions through propose so the model validates every generated action.
-function applySave(
-  trip: Trip,
-  actions: ReturnType<typeof savePlaceActions>,
-): Trip {
+function applySave(trip: Trip, actions: ReturnType<typeof savePlaceActions>): Trip {
   const batch: Batch = { tripId: trip.id, revision: trip.revision, actions };
   return propose(trip, batch);
 }
@@ -44,8 +41,7 @@ function sampleTrip(): Trip {
   });
 }
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 // Saving a new place creates a place and a visit on the requested day with fresh UUIDs.
 test("savePlaceActions adds a new place and visit to the chosen day", () => {
@@ -62,12 +58,8 @@ test("savePlaceActions adds a new place and visit to the chosen day", () => {
     ["place.add", "entry.add"],
   );
   const next = applySave(trip, actions);
-  const place = next.places.find(
-    (candidate) => candidate.name === "Eiffel Tower",
-  );
-  const entry = next.entries.find(
-    (candidate) => candidate.title === "Eiffel Tower",
-  );
+  const place = next.places.find((candidate) => candidate.name === "Eiffel Tower");
+  const entry = next.entries.find((candidate) => candidate.title === "Eiffel Tower");
   assert.ok(place);
   assert.ok(entry);
   assert.equal(place.address, "Champ de Mars");
@@ -96,9 +88,7 @@ test("savePlaceActions saves to the notebook when dayId is empty", () => {
       dayId: "",
     }),
   );
-  const entry = next.entries.find(
-    (candidate) => candidate.title === "Notebook idea",
-  );
+  const entry = next.entries.find((candidate) => candidate.title === "Notebook idea");
   assert.ok(entry);
   assert.equal(entry.dayId, undefined);
   assert.equal(Object.hasOwn(entry, "dayId"), false);
@@ -129,10 +119,7 @@ test("savePlaceActions reuses an identical place and allows repeat visits", () =
   );
   const first = applySave(trip, firstActions);
   assert.equal(first.places.length, trip.places.length);
-  assert.equal(
-    first.places.find((place) => place.id === "place-louvre")?.address,
-    "Rue de Rivoli",
-  );
+  assert.equal(first.places.find((place) => place.id === "place-louvre")?.address, "Rue de Rivoli");
   const firstEntry = first.entries.at(-1);
   assert.ok(firstEntry);
   assert.equal(firstEntry.placeId, "place-louvre");
@@ -161,10 +148,7 @@ test("savePlaceActions fills a missing address on a reused place but preserves k
       dayId: "",
     }),
   );
-  assert.equal(
-    filled.places.find((place) => place.id === "place-cafe")?.address,
-    "1 Quai",
-  );
+  assert.equal(filled.places.find((place) => place.id === "place-cafe")?.address, "1 Quai");
   assert.equal(filled.places.length, trip.places.length);
 
   const preserved = applySave(
@@ -177,10 +161,7 @@ test("savePlaceActions fills a missing address on a reused place but preserves k
       dayId: "day-paris",
     }),
   );
-  assert.equal(
-    preserved.places.find((place) => place.id === "place-cafe")?.address,
-    "1 Quai",
-  );
+  assert.equal(preserved.places.find((place) => place.id === "place-cafe")?.address, "1 Quai");
 });
 
 // Places only match when both coordinates and name are identical.
@@ -251,10 +232,7 @@ test("savePlaceActions schedules an existing unscheduled visit", () => {
   const saved = applySave(trip, savePlaceActions(trip, input));
   const entry = saved.entries[0];
   assert.ok(entry);
-  const moved = applySave(
-    saved,
-    savePlaceActions(saved, { ...input, dayId: "day-paris" }),
-  );
+  const moved = applySave(saved, savePlaceActions(saved, { ...input, dayId: "day-paris" }));
   assert.equal(moved.entries.length, 1);
   assert.equal(moved.entries[0]?.id, entry.id);
   assert.equal(moved.entries[0]?.dayId, "day-paris");
@@ -335,9 +313,7 @@ test("savePlaceActions targets a bucket day without promoting a note", () => {
     address: "",
     dayId: "bucket-rain",
   });
-  assert.deepEqual(moved, [
-    { op: "entry.move", id: "louvre-note", dayId: "bucket-rain" },
-  ]);
+  assert.deepEqual(moved, [{ op: "entry.move", id: "louvre-note", dayId: "bucket-rain" }]);
 
   const added = savePlaceActions(withBucket, {
     lat: 48.8584,

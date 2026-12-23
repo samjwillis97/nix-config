@@ -69,14 +69,8 @@ test("zoneOffsetMinutes handles a local midnight instant", () => {
 
 // Local-to-UTC handles UTC defaults, named zones and zero-minute clock times.
 test("localToUtcMs converts local wall times in UTC and named zones", () => {
-  assert.equal(
-    localToUtcMs("2026-06-10", "09:00"),
-    Date.parse("2026-06-10T09:00:00Z"),
-  );
-  assert.equal(
-    localToUtcMs("2026-06-10", "09:00", "UTC"),
-    Date.parse("2026-06-10T09:00:00Z"),
-  );
+  assert.equal(localToUtcMs("2026-06-10", "09:00"), Date.parse("2026-06-10T09:00:00Z"));
+  assert.equal(localToUtcMs("2026-06-10", "09:00", "UTC"), Date.parse("2026-06-10T09:00:00Z"));
   assert.equal(
     localToUtcMs("2026-06-10", "21:00", "Australia/Sydney"),
     Date.parse("2026-06-10T11:00:00Z"),

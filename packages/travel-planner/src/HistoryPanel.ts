@@ -95,7 +95,7 @@ const HistoryPanelProps = Schema.Struct({
   error: Schema.String,
 });
 
-export const HistoryPanelEvents = UiSchema.TaggedEnum({
+const HistoryPanelEvents = UiSchema.TaggedEnum({
   Close: {},
   Checkpoint: { label: Schema.String },
   Fork: { name: Schema.String, fromNodeId: Schema.String },
@@ -235,11 +235,7 @@ function toneForDelta(value: number): CompareRow["tone"] {
   return "same";
 }
 
-function buildCompareRows(
-  trip: Trip,
-  left: UndoNode,
-  right: UndoNode,
-): CompareRow[] {
+function buildCompareRows(trip: Trip, left: UndoNode, right: UndoNode): CompareRow[] {
   const deltas = compareUndoNodes(left, right);
   return [
     {
@@ -333,11 +329,7 @@ function hasUndoableAgentNode(graph: UndoGraph): boolean {
   return false;
 }
 
-function toggleCompare(
-  model: HistoryModel,
-  nodeId: string,
-  checked: boolean,
-): HistoryModel {
+function toggleCompare(model: HistoryModel, nodeId: string, checked: boolean): HistoryModel {
   if (!checked) {
     if (model.compareLeftId === nodeId) {
       return {
@@ -376,10 +368,7 @@ export const HistoryPanel = Html.component({
 }).make({
   init: ($) => initialModel($.props.graph),
   onPropsChange: (props, previous) => {
-    if (
-      props.trip.id !== previous.trip.id ||
-      props.graph.tripId !== previous.graph.tripId
-    ) {
+    if (props.trip.id !== previous.trip.id || props.graph.tripId !== previous.graph.tripId) {
       return HistoryMessage.ResetForTrip();
     }
     return undefined;
@@ -394,8 +383,7 @@ export const HistoryPanel = Html.component({
     ]),
   ],
   update: {
-    UpdatedCheckpointLabel: ($, { value }) =>
-      $.evolve({ checkpointLabel: value }),
+    UpdatedCheckpointLabel: ($, { value }) => $.evolve({ checkpointLabel: value }),
     SubmittedCheckpoint: ($) => {
       if ($.props.busy) {
         return $.model;
@@ -420,9 +408,7 @@ export const HistoryPanel = Html.component({
       }
       const selected = findNode($.props.graph, $.model.forkFromNodeId);
       const fromNodeId =
-        selected !== undefined
-          ? selected.id
-          : findNode($.props.graph, $.props.graph.headId)?.id;
+        selected !== undefined ? selected.id : findNode($.props.graph, $.props.graph.headId)?.id;
       if (fromNodeId === undefined) {
         return $.model;
       }
@@ -473,8 +459,7 @@ export const HistoryPanel = Html.component({
     const timeline = listUndoTimeline(graph);
     const branchGroups = groupNodesByBranch(timeline);
     const selectedFork = findNode(graph, model.forkFromNodeId);
-    const forkFromId =
-      selectedFork !== undefined ? selectedFork.id : graph.headId;
+    const forkFromId = selectedFork !== undefined ? selectedFork.id : graph.headId;
     const leftNode = findNode(graph, model.compareLeftId);
     const rightNode = findNode(graph, model.compareRightId);
     const compareRows =
@@ -532,16 +517,8 @@ export const HistoryPanel = Html.component({
         .children(
           h.div.class("wb-history__branch-head").children(
             h.span
-              .class(
-                "wb-history__branch-badge",
-                group.branch === graph.mainBranch && "is-main",
-              )
-              .attr(
-                "title",
-                group.branch === graph.mainBranch
-                  ? MAIN_BRANCH_HINT
-                  : undefined,
-              )
+              .class("wb-history__branch-badge", group.branch === graph.mainBranch && "is-main")
+              .attr("title", group.branch === graph.mainBranch ? MAIN_BRANCH_HINT : undefined)
               .children(group.branch),
             h.span
               .class("wb-history__branch-count")
@@ -553,15 +530,10 @@ export const HistoryPanel = Html.component({
             group.nodes.map((node) => {
               const isCurrent = node.id === graph.headId;
               const isCompared =
-                node.id === model.compareLeftId ||
-                node.id === model.compareRightId;
+                node.id === model.compareLeftId || node.id === model.compareRightId;
               return h.li
                 .key(node.id)
-                .class(
-                  "wb-history__node",
-                  isCurrent && "is-current",
-                  isCompared && "is-compared",
-                )
+                .class("wb-history__node", isCurrent && "is-current", isCompared && "is-compared")
                 .attr("data-kind", node.kind)
                 .children(
                   h.div.class("wb-history__node-head").children(
@@ -572,14 +544,10 @@ export const HistoryPanel = Html.component({
                         h.div
                           .class("wb-history__node-label-row")
                           .children(
-                            h.span
-                              .class("wb-history__node-label")
-                              .children(node.label),
+                            h.span.class("wb-history__node-label").children(node.label),
                             authorBadge(node),
                             isCurrent &&
-                              h.span
-                                .class("wb-history__current")
-                                .children(CURRENT_LABEL),
+                              h.span.class("wb-history__current").children(CURRENT_LABEL),
                           ),
                         h.p
                           .class("wb-history__node-meta")
@@ -593,20 +561,13 @@ export const HistoryPanel = Html.component({
                       .disabled(busy || isCurrent)
                       .attr(
                         "title",
-                        isCurrent
-                          ? "Already viewing this version"
-                          : "Restore this version",
+                        isCurrent ? "Already viewing this version" : "Restore this version",
                       )
-                      .on(
-                        "click",
-                        HistoryMessage.ClickedRestore({ nodeId: node.id }),
-                      )
+                      .on("click", HistoryMessage.ClickedRestore({ nodeId: node.id }))
                       .children(RESTORE_LABEL),
                   ),
                   h.div.class("wb-history__node-foot").children(
-                    h.p
-                      .class("wb-history__metrics")
-                      .children(formatCompactMetrics(trip, node)),
+                    h.p.class("wb-history__metrics").children(formatCompactMetrics(trip, node)),
                     h.label.class("wb-history__compare-toggle").children(
                       h.input
                         .class("wb-history__checkbox")
@@ -639,15 +600,11 @@ export const HistoryPanel = Html.component({
             h.h3.class("wb-history__section-title").children("History tree"),
             h.span
               .class("wb-history__section-meta")
-              .children(
-                `${timeline.length} ${timeline.length === 1 ? "version" : "versions"}`,
-              ),
+              .children(`${timeline.length} ${timeline.length === 1 ? "version" : "versions"}`),
           ),
         timeline.length === 0
           ? h.p.class("wb-history__hint").children("No versions recorded yet.")
-          : h.div
-              .class("wb-history__branch-groups")
-              .children(branchGroups.map(branchGroupView)),
+          : h.div.class("wb-history__branch-groups").children(branchGroups.map(branchGroupView)),
       );
 
     const compareReady = leftNode !== undefined && rightNode !== undefined;
@@ -672,10 +629,7 @@ export const HistoryPanel = Html.component({
           ? h.div
               .class("wb-history__compare-card")
               .attr("role", "group")
-              .attr(
-                "aria-label",
-                `Compare ${leftNode.label} with ${rightNode.label}`,
-              )
+              .attr("aria-label", `Compare ${leftNode.label} with ${rightNode.label}`)
               .children(
                 h.div
                   .class("wb-history__compare-head")
@@ -683,12 +637,8 @@ export const HistoryPanel = Html.component({
                     h.div
                       .class("wb-history__compare-node")
                       .children(
-                        h.span
-                          .class("wb-history__branch-badge")
-                          .children(leftNode.branch),
-                        h.span
-                          .class("wb-history__compare-label")
-                          .children(leftNode.label),
+                        h.span.class("wb-history__branch-badge").children(leftNode.branch),
+                        h.span.class("wb-history__compare-label").children(leftNode.label),
                       ),
                     h.span
                       .class("wb-history__compare-arrow")
@@ -697,12 +647,8 @@ export const HistoryPanel = Html.component({
                     h.div
                       .class("wb-history__compare-node")
                       .children(
-                        h.span
-                          .class("wb-history__branch-badge")
-                          .children(rightNode.branch),
-                        h.span
-                          .class("wb-history__compare-label")
-                          .children(rightNode.label),
+                        h.span.class("wb-history__branch-badge").children(rightNode.branch),
+                        h.span.class("wb-history__compare-label").children(rightNode.label),
                       ),
                   ),
                 h.table
@@ -722,17 +668,10 @@ export const HistoryPanel = Html.component({
                           .key(row.key)
                           .children(
                             h.th.attr("scope", "row").children(row.label),
+                            h.td.class("wb-history__compare-value").children(row.left),
+                            h.td.class("wb-history__compare-value").children(row.right),
                             h.td
-                              .class("wb-history__compare-value")
-                              .children(row.left),
-                            h.td
-                              .class("wb-history__compare-value")
-                              .children(row.right),
-                            h.td
-                              .class(
-                                "wb-history__compare-delta",
-                                `is-${row.tone}`,
-                              )
+                              .class("wb-history__compare-delta", `is-${row.tone}`)
                               .children(row.delta),
                           ),
                       ),
@@ -758,17 +697,13 @@ export const HistoryPanel = Html.component({
                 .class("wb-history__kicker")
                 .children(
                   h.span.class("wb-history__kicker-title").children(trip.title),
-                  h.span
-                    .class("wb-history__kicker-dot")
-                    .attr("aria-hidden", "true"),
+                  h.span.class("wb-history__kicker-dot").attr("aria-hidden", "true"),
                   h.span.children("History"),
                 ),
               h.h2.class("wb-history__title").children("History"),
               h.p
                 .class("wb-history__subtitle")
-                .children(
-                  "Checkpoints, branches, and version history — nothing is ever lost.",
-                ),
+                .children("Checkpoints, branches, and version history — nothing is ever lost."),
             ),
           h.button
             .attr("type", "button")
@@ -781,9 +716,7 @@ export const HistoryPanel = Html.component({
             .on("click", HistoryMessage.ClickedClose())
             .children(closeIcon),
         ),
-        error !== ""
-          ? h.p.class("wb-history__alert").attr("role", "alert").children(error)
-          : null,
+        error !== "" ? h.p.class("wb-history__alert").attr("role", "alert").children(error) : null,
         h.div.class("wb-history__body").children(
           h.section
             .class("wb-history__section wb-history__section--first")
@@ -792,9 +725,7 @@ export const HistoryPanel = Html.component({
               h.div
                 .class("wb-history__section-head")
                 .children(
-                  h.h3
-                    .class("wb-history__section-title")
-                    .children("Checkpoints & branches"),
+                  h.h3.class("wb-history__section-title").children("Checkpoints & branches"),
                   canUndoAgent
                     ? h.button
                         .attr("type", "button")
@@ -820,9 +751,7 @@ export const HistoryPanel = Html.component({
                     })
                     .value(model.checkpointLabel)
                     .disabled(busy)
-                    .on("input", ({ value }) =>
-                      HistoryMessage.UpdatedCheckpointLabel({ value }),
-                    ),
+                    .on("input", ({ value }) => HistoryMessage.UpdatedCheckpointLabel({ value })),
                   h.button
                     .attr("type", "submit")
                     .class("wb-history__btn wb-history__btn--primary")
@@ -844,17 +773,13 @@ export const HistoryPanel = Html.component({
                     })
                     .value(model.branchName)
                     .disabled(busy)
-                    .on("input", ({ value }) =>
-                      HistoryMessage.UpdatedBranchName({ value }),
-                    ),
+                    .on("input", ({ value }) => HistoryMessage.UpdatedBranchName({ value })),
                   h.select
                     .class("wb-history__select")
                     .disabled(busy || timeline.length === 0)
                     .attr("aria-label", FORK_SELECT_LABEL)
                     .value(forkFromId)
-                    .on("change", ({ value }) =>
-                      HistoryMessage.UpdatedForkFrom({ nodeId: value }),
-                    )
+                    .on("change", ({ value }) => HistoryMessage.UpdatedForkFrom({ nodeId: value }))
                     .children(
                       timeline.map((node) =>
                         h.option

@@ -46,13 +46,9 @@ export function createCaptureRenderers(state: OutlineViewState) {
     if (at === null || at.source !== source) {
       return null;
     }
-    const { results, loading, loaded, error } = atResultsFor(
-      trip,
-      at,
-      source,
-    );
+    const { results, loading, loaded, error } = atResultsFor(trip, at, source);
     const queryTrimmed = at.query.trim();
-  
+
     return h.div
       .class("wb-out__at-menu", inRow && "wb-out__at-menu--row")
       .attr("role", "listbox")
@@ -93,36 +89,22 @@ export function createCaptureRenderers(state: OutlineViewState) {
                         h.span
                           .class("wb-out__at-text")
                           .children(
-                            h.span
-                              .class("wb-out__at-name")
-                              .children(result.name),
+                            h.span.class("wb-out__at-name").children(result.name),
                             result.address !== "" &&
-                              h.span
-                                .class("wb-out__at-addr")
-                                .children(result.address),
+                              h.span.class("wb-out__at-addr").children(result.address),
                           ),
                         h.span
                           .class("wb-out__at-origin")
-                          .children(
-                            result.origin === "local" ? "Saved" : "Photon",
-                          ),
+                          .children(result.origin === "local" ? "Saved" : "Photon"),
                       ),
                   );
               }),
             )
           : null,
         loading
-          ? h.p
-              .class("wb-out__at-status")
-              .attr("role", "status")
-              .children("Searching nearby…")
+          ? h.p.class("wb-out__at-status").attr("role", "status").children("Searching nearby…")
           : null,
-        error !== null
-          ? h.p
-              .class("wb-out__at-error")
-              .attr("role", "alert")
-              .children(error)
-          : null,
+        error !== null ? h.p.class("wb-out__at-error").attr("role", "alert").children(error) : null,
         !loading && error === null && results.length === 0
           ? h.p
               .class("wb-out__at-status")
@@ -153,16 +135,13 @@ export function createCaptureRenderers(state: OutlineViewState) {
                 .on("mousedown", () => undefined, {
                   preventDefault: "always",
                 })
-                .on(
-                  "click",
-                  LivingOutlineMessage.RequestedPhotonSearch({ source }),
-                )
+                .on("click", LivingOutlineMessage.RequestedPhotonSearch({ source }))
                 .children("Search Photon online")
             : null,
         ),
       );
   };
-  
+
   const renderSmartTokenChip = (zone: string, token: SmartToken) =>
     h.button
       .key(`smart:${zone}:${token.key}`)
@@ -173,17 +152,10 @@ export function createCaptureRenderers(state: OutlineViewState) {
         token.confidence === "ambiguous" && "is-ambiguous",
       )
       .attr("aria-pressed", token.dismissed ? "false" : "true")
-      .attr(
-        "title",
-        token.dismissed
-          ? `Re-enable “${token.raw}”`
-          : `Dismiss “${token.raw}”`,
-      )
+      .attr("title", token.dismissed ? `Re-enable “${token.raw}”` : `Dismiss “${token.raw}”`)
       .attr(
         "aria-label",
-        token.dismissed
-          ? `Re-enable smart token ${token.raw}`
-          : `Dismiss smart token ${token.raw}`,
+        token.dismissed ? `Re-enable smart token ${token.raw}` : `Dismiss smart token ${token.raw}`,
       )
       .on(
         "click",
@@ -193,7 +165,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
         }),
       )
       .children(token.label);
-  
+
   const renderCaptureRow = (
     zone: string,
     placeholder: string,
@@ -201,17 +173,12 @@ export function createCaptureRenderers(state: OutlineViewState) {
   ): OutlineNode => {
     const draft = draftOf(model, zone);
     const source = `${CAPTURE_SOURCE_PREFIX}${zone}`;
-    const linkedPlace =
-      draft.placeId !== "" ? findPlace(trip, draft.placeId) : undefined;
+    const linkedPlace = draft.placeId !== "" ? findPlace(trip, draft.placeId) : undefined;
     const placeLabel = draft.pendingPlace?.name ?? linkedPlace?.name ?? "";
     const mapParsed = parseMapUrl(draft.text);
     const inlineCost = parseInlineCost(draft.text);
     const smart = smartForDraft(draft);
-    const suggestions = filteredSuggestionsForDraft(
-      draft,
-      trip.currency,
-      smart,
-    );
+    const suggestions = filteredSuggestionsForDraft(draft, trip.currency, smart);
     const draftClashes = draftClashesFor(trip, zone, draft, smart);
     const slash = detectSlashQuery(draft.text, draft.cursor);
     const slashMenuOpen = slash !== null && !model.slashDismissed;
@@ -224,7 +191,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
         ? model.slashIndex
         : 0
       : NO_SLASH_INDEX;
-  
+
     const renderSlashMenu = () => {
       if (!slashMenuOpen) {
         return null;
@@ -245,10 +212,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
                     .children(
                       h.button
                         .attr("type", "button")
-                        .class(
-                          "wb-out__slash-option",
-                          isActive && "is-active",
-                        )
+                        .class("wb-out__slash-option", isActive && "is-active")
                         // Keep focus in the input so focusout cannot remove the popup before click.
                         .on("pointerdown", () => undefined, {
                           preventDefault: "always",
@@ -278,17 +242,11 @@ export function createCaptureRenderers(state: OutlineViewState) {
                           h.span
                             .class("wb-out__slash-text")
                             .children(
-                              h.span
-                                .class("wb-out__slash-title")
-                                .children(command.title),
-                              h.span
-                                .class("wb-out__slash-sub")
-                                .children(command.subtitle),
+                              h.span.class("wb-out__slash-title").children(command.title),
+                              h.span.class("wb-out__slash-sub").children(command.subtitle),
                             ),
                           command.shortcut !== undefined
-                            ? h.span
-                                .class("wb-out__slash-shortcut")
-                                .children(command.shortcut)
+                            ? h.span.class("wb-out__slash-shortcut").children(command.shortcut)
                             : null,
                         ),
                     );
@@ -297,35 +255,29 @@ export function createCaptureRenderers(state: OutlineViewState) {
             : h.p.class("wb-out__slash-empty").children(SLASH_EMPTY_LABEL),
         );
     };
-  
+
     // Mirrors @Place mentions and inline time tokens pixel-for-pixel behind the input caret.
     const renderLiveHighlightBackdrop = (text: string, extraClass?: string) =>
       h.span
         .class("wb-out__live-backdrop", extraClass)
         .attr("aria-hidden", "true")
         .children(
-          buildLiveHighlightRuns(
-            text,
-            trip.places,
-            undefined,
-            draft.dismissedTokenKeys,
-          ).map((run, idx) => {
-            if (run.kind === "mention") {
-              return h.mark
-                .key(`lm:${idx}`)
-                .class("wb-out__live-mention")
-                .children(`@${run.label}`);
-            }
-            if (run.kind === "smart") {
-              return h.mark
-                .key(`ls:${idx}`)
-                .class("wb-out__live-smart")
-                .children(run.text);
-            }
-            return h.span.key(`lt:${idx}`).children(run.text);
-          }),
+          buildLiveHighlightRuns(text, trip.places, undefined, draft.dismissedTokenKeys).map(
+            (run, idx) => {
+              if (run.kind === "mention") {
+                return h.mark
+                  .key(`lm:${idx}`)
+                  .class("wb-out__live-mention")
+                  .children(`@${run.label}`);
+              }
+              if (run.kind === "smart") {
+                return h.mark.key(`ls:${idx}`).class("wb-out__live-smart").children(run.text);
+              }
+              return h.span.key(`lt:${idx}`).children(run.text);
+            },
+          ),
         );
-  
+
     return h.div
       .key(`cap:${zone}`)
       .class("wb-out__capture-wrap", extraClass)
@@ -334,18 +286,12 @@ export function createCaptureRenderers(state: OutlineViewState) {
       )
       .children(
         h.div.class("wb-out__capture-row").children(
-          h.span
-            .class("wb-out__capture-plus")
-            .attr("aria-hidden", "true")
-            .children("+"),
+          h.span.class("wb-out__capture-plus").attr("aria-hidden", "true").children("+"),
           h.div
             .class("wb-out__live-field")
             .onMount(SyncLiveBackdropScroll())
             .children(
-              renderLiveHighlightBackdrop(
-                draft.text,
-                "wb-out__live-backdrop--capture",
-              ),
+              renderLiveHighlightBackdrop(draft.text, "wb-out__live-backdrop--capture"),
               h.input
                 .attr("type", "text")
                 .class("wb-out__capture-input", "wb-out__live-input")
@@ -368,8 +314,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
                     if (composing || ctrl || meta || alt || shift) {
                       return undefined;
                     }
-                    const atOpen =
-                      model.at !== null && model.at.source === source;
+                    const atOpen = model.at !== null && model.at.source === source;
                     if (
                       key === KEY_ENTER ||
                       key === KEY_ESCAPE ||
@@ -412,11 +357,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
         smart.tokens.length > 0
           ? h.div
               .class("wb-out__smart-tokens")
-              .children(
-                smart.tokens.map((token) =>
-                  renderSmartTokenChip(zone, token),
-                ),
-              )
+              .children(smart.tokens.map((token) => renderSmartTokenChip(zone, token)))
           : null,
         placeLabel !== "" ||
           draft.time !== "" ||
@@ -428,32 +369,26 @@ export function createCaptureRenderers(state: OutlineViewState) {
           draft.asGroup
           ? h.div.class("wb-out__capture-meta").children(
               placeLabel !== ""
-                ? h.span
-                    .class("wb-out__pill", "wb-out__pill--place")
-                    .children(
-                      `@${placeLabel}`,
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-out__pill-x")
-                        .attr("aria-label", `Remove ${placeLabel}`)
-                        .on(
-                          "click",
-                          LivingOutlineMessage.ClearedCapturePlace({
-                            zone,
-                          }),
-                        )
-                        .children("×"),
-                    )
+                ? h.span.class("wb-out__pill", "wb-out__pill--place").children(
+                    `@${placeLabel}`,
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-out__pill-x")
+                      .attr("aria-label", `Remove ${placeLabel}`)
+                      .on(
+                        "click",
+                        LivingOutlineMessage.ClearedCapturePlace({
+                          zone,
+                        }),
+                      )
+                      .children("×"),
+                  )
                 : null,
               draft.time !== ""
-                ? h.span
-                    .class("wb-out__pill", "wb-out__pill--time")
-                    .children(draft.time)
+                ? h.span.class("wb-out__pill", "wb-out__pill--time").children(draft.time)
                 : null,
               draft.softTime !== ""
-                ? h.span
-                    .class("wb-out__pill", "wb-out__pill--soft-time")
-                    .children(draft.softTime)
+                ? h.span.class("wb-out__pill", "wb-out__pill--soft-time").children(draft.softTime)
                 : null,
               draft.durationMin !== null
                 ? h.span
@@ -467,22 +402,13 @@ export function createCaptureRenderers(state: OutlineViewState) {
                 : inlineCost !== null
                   ? h.span
                       .class("wb-out__pill", "wb-out__pill--cost")
-                      .children(
-                        formatMoney(
-                          inlineCost.costMinor,
-                          inlineCost.costCurrency,
-                        ),
-                      )
+                      .children(formatMoney(inlineCost.costMinor, inlineCost.costCurrency))
                   : null,
               draft.booked
-                ? h.span
-                    .class("wb-out__pill", "wb-out__pill--booked")
-                    .children("Booked")
+                ? h.span.class("wb-out__pill", "wb-out__pill--booked").children("Booked")
                 : null,
               draft.asGroup
-                ? h.span
-                    .class("wb-out__pill", "wb-out__pill--soft-time")
-                    .children("Option group")
+                ? h.span.class("wb-out__pill", "wb-out__pill--soft-time").children("Option group")
                 : null,
             )
           : null,
@@ -492,10 +418,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
                 ? h.button
                     .attr("type", "button")
                     .class("wb-out__chip", "wb-out__chip--place")
-                    .on(
-                      "click",
-                      LivingOutlineMessage.AppliedMapUrlToCapture({ zone }),
-                    )
+                    .on("click", LivingOutlineMessage.AppliedMapUrlToCapture({ zone }))
                     .children(mapUrlChipLabel(mapParsed))
                 : null,
               suggestions.map((suggestion) =>
@@ -522,12 +445,9 @@ export function createCaptureRenderers(state: OutlineViewState) {
         renderAtMenu(source, false),
       );
   };
-  
+
   const renderTimePopover = (entryId: string): OutlineFormNode | null => {
-    if (
-      model.popover._tag !== "Time" ||
-      model.popover.data.entryId !== entryId
-    ) {
+    if (model.popover._tag !== "Time" || model.popover.data.entryId !== entryId) {
       return null;
     }
     const data = model.popover.data;
@@ -593,25 +513,16 @@ export function createCaptureRenderers(state: OutlineViewState) {
               .class("wb-out__ghost-btn")
               .on("click", LivingOutlineMessage.ClosedPopover())
               .children("Cancel"),
-            h.button
-              .attr("type", "submit")
-              .class("wb-out__btn-primary")
-              .children("Save"),
+            h.button.attr("type", "submit").class("wb-out__btn-primary").children("Save"),
           ),
         data.error !== ""
-          ? h.p
-              .class("wb-out__error")
-              .attr("role", "alert")
-              .children(data.error)
+          ? h.p.class("wb-out__error").attr("role", "alert").children(data.error)
           : null,
       );
   };
-  
+
   const renderCostPopover = (entryId: string): OutlineFormNode | null => {
-    if (
-      model.popover._tag !== "Cost" ||
-      model.popover.data.entryId !== entryId
-    ) {
+    if (model.popover._tag !== "Cost" || model.popover.data.entryId !== entryId) {
       return null;
     }
     const data = model.popover.data;
@@ -620,9 +531,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
       .on("submit", LivingOutlineMessage.SubmittedCostPopover())
       .children(
         h.label.class("wb-out__field").children(
-          h.span
-            .class("wb-out__field-label")
-            .children(`Cost (${trip.currency})`),
+          h.span.class("wb-out__field-label").children(`Cost (${trip.currency})`),
           h.input
             .attr("type", "text")
             .attr("inputmode", "decimal")
@@ -630,9 +539,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
             .class("wb-out__field-input")
             .ref(PopoverInputRef.at(`cost:${entryId}`))
             .value(data.raw)
-            .on("input", ({ value }) =>
-              LivingOutlineMessage.UpdatedCostPopover({ raw: value }),
-            ),
+            .on("input", ({ value }) => LivingOutlineMessage.UpdatedCostPopover({ raw: value })),
         ),
         h.div
           .class("wb-out__pop-actions")
@@ -642,20 +549,14 @@ export function createCaptureRenderers(state: OutlineViewState) {
               .class("wb-out__ghost-btn")
               .on("click", LivingOutlineMessage.ClosedPopover())
               .children("Cancel"),
-            h.button
-              .attr("type", "submit")
-              .class("wb-out__btn-primary")
-              .children("Save"),
+            h.button.attr("type", "submit").class("wb-out__btn-primary").children("Save"),
           ),
         data.error !== ""
-          ? h.p
-              .class("wb-out__error")
-              .attr("role", "alert")
-              .children(data.error)
+          ? h.p.class("wb-out__error").attr("role", "alert").children(data.error)
           : null,
       );
   };
-  
+
   const renderDayPopover = (dayId: string) => {
     if (model.popover._tag !== "Day" || model.popover.data.dayId !== dayId) {
       return null;
@@ -715,14 +616,11 @@ export function createCaptureRenderers(state: OutlineViewState) {
               .class("wb-out__ghost-btn")
               .on("click", LivingOutlineMessage.ClosedPopover())
               .children("Cancel"),
-            h.button
-              .attr("type", "submit")
-              .class("wb-out__btn-primary")
-              .children("Save"),
+            h.button.attr("type", "submit").class("wb-out__btn-primary").children("Save"),
           ),
       );
   };
-  
+
   // Inline old-school @Place mention tag; synthetic trailing tags get clean leading space.
 
   return {

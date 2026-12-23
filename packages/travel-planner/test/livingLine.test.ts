@@ -25,28 +25,17 @@ function entryWith(title: string, overrides?: Partial<Entry>): Entry {
 // Editing a row with a linked non-inline place keeps the @Place visible in the editor.
 test("initialEditableLineText appends a synthetic @Place and inlinePlaceShown unlinks when removed", () => {
   const entry = entryWith("Hotel Paris Lafayette", { placeId: LOUVRE.id });
-  assert.equal(
-    initialEditableLineText(entry, PLACES),
-    "Hotel Paris Lafayette @Louvre",
-  );
+  assert.equal(initialEditableLineText(entry, PLACES), "Hotel Paris Lafayette @Louvre");
 
   const alreadyInline = entryWith("Coffee @Vollpension", {
     placeId: VOLLPENSION.id,
   });
-  assert.equal(
-    initialEditableLineText(alreadyInline, PLACES),
-    "Coffee @Vollpension",
-  );
+  assert.equal(initialEditableLineText(alreadyInline, PLACES), "Coffee @Vollpension");
 
-  const unlinked = reconcileLivingLineEdit(
-    entry,
-    "Hotel Paris Lafayette",
-    PLACES,
-    {
-      referenceDate: REF_DATE,
-      inlinePlaceShown: true,
-    },
-  );
+  const unlinked = reconcileLivingLineEdit(entry, "Hotel Paris Lafayette", PLACES, {
+    referenceDate: REF_DATE,
+    inlinePlaceShown: true,
+  });
   assert.equal(unlinked.changed, true);
   assert.equal(unlinked.fields.placeId, undefined);
   assert.equal("placeId" in unlinked.fields, true);
@@ -54,11 +43,7 @@ test("initialEditableLineText appends a synthetic @Place and inlinePlaceShown un
 
 // Live highlight runs return inline mentions and smart tokens for an editable draft string.
 test("buildLiveHighlightRuns splits plain, mention, and smart spans without overlaps", () => {
-  const runs = buildLiveHighlightRuns(
-    "Coffee @Vollpension at 10am for 45m",
-    PLACES,
-    REF_DATE,
-  );
+  const runs = buildLiveHighlightRuns("Coffee @Vollpension at 10am for 45m", PLACES, REF_DATE);
   assert.equal(
     runs.some((run) => run.kind === "mention" && run.label === "Vollpension"),
     true,
@@ -108,18 +93,9 @@ test("buildLivingLineDisplay emits mention and smart runs for at 10am for 45m", 
     }),
     ["text", "mention", "text", "smart", "text", "smart"],
   );
-  assert.equal(
-    display.runs[1].kind === "mention" && display.runs[1].placeId,
-    VOLLPENSION.id,
-  );
-  assert.equal(
-    display.runs[3].kind === "smart" && display.runs[3].text,
-    "at 10am",
-  );
-  assert.equal(
-    display.runs[5].kind === "smart" && display.runs[5].text,
-    "for 45m",
-  );
+  assert.equal(display.runs[1].kind === "mention" && display.runs[1].placeId, VOLLPENSION.id);
+  assert.equal(display.runs[3].kind === "smart" && display.runs[3].text, "at 10am");
+  assert.equal(display.runs[5].kind === "smart" && display.runs[5].text, "for 45m");
 
   let rebuilt = "";
   for (const run of display.runs) {
@@ -298,12 +274,7 @@ test("reconcileLivingLineEdit clears inline cost and preserves manual cost", () 
 
 // Dismissed smart tokens disappear from the live backdrop and from committed rows when matchEntryFields is set.
 test("buildLiveHighlightRuns and buildLivingLineDisplay hide dismissed smart tokens", () => {
-  const liveRuns = buildLiveHighlightRuns(
-    "2pm lunch 45m",
-    PLACES,
-    REF_DATE,
-    ["time:2pm:0"],
-  );
+  const liveRuns = buildLiveHighlightRuns("2pm lunch 45m", PLACES, REF_DATE, ["time:2pm:0"]);
   assert.equal(
     liveRuns.some((run) => run.kind === "smart" && run.text === "2pm"),
     false,

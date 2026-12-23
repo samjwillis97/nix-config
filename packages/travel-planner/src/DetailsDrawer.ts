@@ -3,17 +3,8 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
 import { COMMON_CURRENCIES, convertMinor, parseDecimalInput } from "./fx.ts";
 import { checkDraftClashes } from "./gaps.ts";
-import {
-  costInput,
-  formatCost,
-  isValidTimeZone,
-  parseCostMinor,
-} from "./model.ts";
-import {
-  mergeSearchResults,
-  searchLocalPlaces,
-  searchPhoton,
-} from "./photon.ts";
+import { costInput, formatCost, isValidTimeZone, parseCostMinor } from "./model.ts";
+import { mergeSearchResults, searchLocalPlaces, searchPhoton } from "./photon.ts";
 import { normalizeSoftTime, parseMapUrl } from "./recognize.ts";
 import { COMMON_TIMEZONES, computeLegTiming } from "./timezones.ts";
 import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
@@ -49,8 +40,7 @@ const PropertyInputRef = Html.ref(PROPERTY_INPUT_REF_NAME, "input");
 const PropertySelectRef = Html.ref(PROPERTY_SELECT_REF_NAME, "select");
 const PropertyTextareaRef = Html.ref(PROPERTY_TEXTAREA_REF_NAME, "textarea");
 const TIMEZONE_DATALIST_ID = "wb-tz-list";
-const TIMING_INVALID_MESSAGE =
-  "Arrival appears before departure (check dates or time zones)";
+const TIMING_INVALID_MESSAGE = "Arrival appears before departure (check dates or time zones)";
 const silent = () => Component.noop;
 
 // Remember the trigger element so closing the drawer returns focus where the user left it.
@@ -132,10 +122,7 @@ function hasControlChar(value: string): boolean {
 function hasNoteControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (
-      (code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
-      code === 0x7f
-    ) {
+    if ((code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
       return true;
     }
   }
@@ -151,8 +138,7 @@ const MAX_HOURS_12 = 12;
 const MAX_MINUTES = 59;
 const HOURS_PER_HALF_DAY = 12;
 const DURATION_SANITY_MIN = 720;
-const DURATION_SANITY_WARNING =
-  "That's over 12 hours — double-check you didn't mean Cost.";
+const DURATION_SANITY_WARNING = "That's over 12 hours — double-check you didn't mean Cost.";
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const PLANNED_STATUS_LABEL = "Planned";
 const IDEA_STATUS_LABEL = "Idea";
@@ -160,16 +146,7 @@ const TIME_FIELD_VALUES = ["time", "endTime"] as const;
 type TimeField = (typeof TIME_FIELD_VALUES)[number];
 
 const KIND_VALUES = ["note", "visit", "stay", "leg", "meal", "group"] as const;
-const MODE_VALUES = [
-  "walk",
-  "cycle",
-  "train",
-  "drive",
-  "flight",
-  "ferry",
-  "bus",
-  "other",
-] as const;
+const MODE_VALUES = ["walk", "cycle", "train", "drive", "flight", "ferry", "bus", "other"] as const;
 const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
   "visit",
   "stay",
@@ -245,12 +222,7 @@ type PlaceDraft = typeof PlaceDraftSchema.Type;
 const KindSchema = Schema.Literals(KIND_VALUES);
 const ModeSchema = Schema.Literals([...MODE_VALUES, NO_MODE] as const);
 const SlotSchema = Schema.Literals(["place", "destination"] as const);
-const PlaceFieldSchema = Schema.Literals([
-  "name",
-  "address",
-  "lat",
-  "lon",
-] as const);
+const PlaceFieldSchema = Schema.Literals(["name", "address", "lat", "lon"] as const);
 const TextFieldSchema = Schema.Literals([
   "title",
   "note",
@@ -350,7 +322,7 @@ const DrawerMessage = UiSchema.TaggedEnum({
   ResetFromProps: {},
 });
 
-export const DetailsDrawerEvents = UiSchema.TaggedEnum({
+const DetailsDrawerEvents = UiSchema.TaggedEnum({
   Save: { actions: Actions },
   Close: {},
 });
@@ -371,8 +343,7 @@ const SearchPhoton = Command.make(
             query,
             results: results.map((r) => ({ ...r })),
           }),
-        onFailure: (message) =>
-          DrawerMessage.FailedPhoton({ slot, query, message }),
+        onFailure: (message) => DrawerMessage.FailedPhoton({ slot, query, message }),
       }),
     ),
 );
@@ -427,13 +398,8 @@ function initialModel(trip: Trip, entry: Entry): DrawerModel {
   ]);
   const makePlace = (placeId: Id | undefined): PlaceDraft => {
     const newId = allocateFreshId(usedIds);
-    const place =
-      placeId === undefined
-        ? undefined
-        : trip.places.find((p) => p.id === placeId);
-    return place === undefined
-      ? emptyPlaceDraft(newId)
-      : draftFromPlace(place, newId);
+    const place = placeId === undefined ? undefined : trip.places.find((p) => p.id === placeId);
+    return place === undefined ? emptyPlaceDraft(newId) : draftFromPlace(place, newId);
   };
   return {
     title: entry.title,
@@ -451,8 +417,7 @@ function initialModel(trip: Trip, entry: Entry): DrawerModel {
       entry.softTime !== undefined && entry.softTime !== ""
         ? normalizeSoftTime(entry.softTime)
         : NO_SOFT_TIME,
-    durationMin:
-      entry.durationMin === undefined ? "" : String(entry.durationMin),
+    durationMin: entry.durationMin === undefined ? "" : String(entry.durationMin),
     zone: entry.zone ?? "",
     endDate: entry.endDate ?? "",
     endTime: entry.endTime ?? "",
@@ -462,8 +427,7 @@ function initialModel(trip: Trip, entry: Entry): DrawerModel {
         ? ""
         : costInput(entry.costMinor, entry.costCurrency ?? trip.currency),
     costCurrency: entry.costCurrency ?? trip.currency,
-    fxRateFixed:
-      entry.fxRateFixed === undefined ? "" : String(entry.fxRateFixed),
+    fxRateFixed: entry.fxRateFixed === undefined ? "" : String(entry.fxRateFixed),
     booked: entry.booked === true,
     done: entry.done === true,
     source: entry.source ?? "",
@@ -493,13 +457,7 @@ function relevantPropertyGroups(kind: Kind): readonly PropertyKey[] {
   if (kind === "leg") {
     groups.push(PROPERTY_NUMBER);
   }
-  groups.push(
-    PROPERTY_COST,
-    PROPERTY_STATUS,
-    PROPERTY_SOURCE,
-    PROPERTY_NOTE,
-    PROPERTY_PARENT,
-  );
+  groups.push(PROPERTY_COST, PROPERTY_STATUS, PROPERTY_SOURCE, PROPERTY_NOTE, PROPERTY_PARENT);
   return groups;
 }
 
@@ -507,16 +465,12 @@ function relevantPropertyGroups(kind: Kind): readonly PropertyKey[] {
 function isCoreProperty(kind: Kind, key: PropertyKey): boolean {
   switch (key) {
     case PROPERTY_PLACE:
-      return (
-        kind === "leg" || kind === "stay" || kind === "visit" || kind === "meal"
-      );
+      return kind === "leg" || kind === "stay" || kind === "visit" || kind === "meal";
     case PROPERTY_DESTINATION:
     case PROPERTY_MODE:
       return kind === "leg";
     case PROPERTY_DATE:
-      return (
-        kind === "leg" || kind === "stay" || kind === "visit" || kind === "meal"
-      );
+      return kind === "leg" || kind === "stay" || kind === "visit" || kind === "meal";
     case PROPERTY_TIME:
       return kind === "leg" || kind === "visit" || kind === "meal";
     case PROPERTY_END_DATE:
@@ -542,11 +496,7 @@ function isPlaceDraftPopulated(draft: PlaceDraft): boolean {
 }
 
 // A property counts as populated when the entry already carries a meaningful value for it.
-function isPopulatedProperty(
-  trip: Trip,
-  model: DrawerModel,
-  key: PropertyKey,
-): boolean {
+function isPopulatedProperty(trip: Trip, model: DrawerModel, key: PropertyKey): boolean {
   switch (key) {
     case PROPERTY_PARENT:
       return model.parentId !== NO_PARENT || model.parentNotice !== "";
@@ -642,11 +592,7 @@ function focusPropertyCommand(key: string) {
   }
 }
 
-function isSelfOrDescendant(
-  entries: readonly Entry[],
-  ancestorId: Id,
-  candidateId: Id,
-): boolean {
+function isSelfOrDescendant(entries: readonly Entry[], ancestorId: Id, candidateId: Id): boolean {
   const byId = new Map<Id, Entry>(entries.map((item) => [item.id, item]));
   const seen = new Set<Id>();
   let current = byId.get(candidateId);
@@ -658,8 +604,7 @@ function isSelfOrDescendant(
       return false;
     }
     seen.add(current.id);
-    current =
-      current.parentId === undefined ? undefined : byId.get(current.parentId);
+    current = current.parentId === undefined ? undefined : byId.get(current.parentId);
   }
   return false;
 }
@@ -673,8 +618,7 @@ function eligibleParents(trip: Trip, entryId: Id, dayId: string): Entry[] {
   );
 }
 
-const trimOpt = (v: string): string | undefined =>
-  v.trim() === "" ? undefined : v.trim();
+const trimOpt = (v: string): string | undefined => (v.trim() === "" ? undefined : v.trim());
 const placeErrKeys = (slot: PlaceSlot) => [
   `${slot}.selection`,
   `${slot}.name`,
@@ -688,10 +632,7 @@ function isValidIsoDate(value: string): boolean {
     return false;
   }
   const parsed = new Date(`${value}T00:00:00Z`);
-  return (
-    Number.isFinite(parsed.valueOf()) &&
-    parsed.toISOString().slice(0, 10) === value
-  );
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 function parseCoordinate(
@@ -703,12 +644,7 @@ function parseCoordinate(
     return {};
   }
   const n = Number(t);
-  if (
-    !DEC_RE.test(t) ||
-    !Number.isFinite(n) ||
-    n < range.min ||
-    n > range.max
-  ) {
+  if (!DEC_RE.test(t) || !Number.isFinite(n) || n < range.min || n > range.max) {
     return {
       error: `${range.label} must be between ${range.min} and ${range.max}.`,
     };
@@ -900,23 +836,15 @@ function resolveDraftCost(
   }
 }
 
-function fxPreviewText(
-  trip: Trip,
-  costCurrency: string,
-  resolved: DraftCostResolution,
-): string {
+function fxPreviewText(trip: Trip, costCurrency: string, resolved: DraftCostResolution): string {
   if (resolved.mode === "invalid") {
     return "Enter a valid fixed rate to convert this cost.";
   }
   if (resolved.mode === "missing" || resolved.rate === null) {
     return `No rate set for ${costCurrency} — add in Trip settings or lock one below`;
   }
-  const rateLabel =
-    resolved.mode === "fixed"
-      ? resolved.fixedRateText
-      : formatRate(resolved.rate);
-  const detail =
-    resolved.mode === "fixed" ? `fixed ${rateLabel}` : `live rate ${rateLabel}`;
+  const rateLabel = resolved.mode === "fixed" ? resolved.fixedRateText : formatRate(resolved.rate);
+  const detail = resolved.mode === "fixed" ? `fixed ${rateLabel}` : `live rate ${rateLabel}`;
   if (resolved.baseMinor !== null) {
     return `≈ ${formatCost(trip, resolved.baseMinor)} · ${detail}`;
   }
@@ -929,18 +857,12 @@ function stayNightlyHint(trip: Trip, model: DrawerModel): string {
     return "";
   }
   const nightLabel = nights === 1 ? "night" : "nights";
-  const costCurrency =
-    model.costCurrency === "" ? trip.currency : model.costCurrency;
+  const costCurrency = model.costCurrency === "" ? trip.currency : model.costCurrency;
   const parsedCost = parseCostMinor(model.cost, costCurrency);
   if (parsedCost.error !== undefined || parsedCost.value === undefined) {
     return `${nights} ${nightLabel}`;
   }
-  const resolved = resolveDraftCost(
-    trip,
-    costCurrency,
-    parsedCost.value,
-    model.fxRateFixed,
-  );
+  const resolved = resolveDraftCost(trip, costCurrency, parsedCost.value, model.fxRateFixed);
   if (resolved.baseMinor === null) {
     return `${nights} ${nightLabel}`;
   }
@@ -1102,10 +1024,7 @@ function buildActions(
       errors.parentId = "That parent entry is no longer available.";
     } else if ((parent.dayId ?? INBOX) !== m.dayId) {
       errors.parentId = "Parent must belong to the same day.";
-    } else if (
-      parentId === entry.id ||
-      isSelfOrDescendant(trip.entries, entry.id, parentId)
-    ) {
+    } else if (parentId === entry.id || isSelfOrDescendant(trip.entries, entry.id, parentId)) {
       errors.parentId = "Cannot nest an entry under itself or a descendant.";
     }
   }
@@ -1114,9 +1033,7 @@ function buildActions(
     hasSchedule = m.kind !== "note",
     hasSpan = isLeg || m.kind === "stay";
   const primary = resolvePlaceDraft(trip, "place", m.place, errors);
-  const dest = isLeg
-    ? resolvePlaceDraft(trip, "destination", m.destination, errors)
-    : undefined;
+  const dest = isLeg ? resolvePlaceDraft(trip, "destination", m.destination, errors) : undefined;
   const check = (
     raw: string,
     key: string,
@@ -1140,36 +1057,18 @@ function buildActions(
     errors.durationMin = dur.error;
   }
   const zone = hasSchedule
-    ? check(
-        m.zone,
-        "zone",
-        isValidTimeZone,
-        `Invalid IANA time zone. ${ZONE_HINT}`,
-      )
+    ? check(m.zone, "zone", isValidTimeZone, `Invalid IANA time zone. ${ZONE_HINT}`)
     : undefined;
   const endDate = hasSpan
     ? check(m.endDate, "endDate", isValidIsoDate, "Use YYYY-MM-DD format.")
     : undefined;
-  const endTime = hasSpan
-    ? parseTimeField(m.endTime, "endTime", errors)
-    : undefined;
+  const endTime = hasSpan ? parseTimeField(m.endTime, "endTime", errors) : undefined;
   const endZone = hasSpan
-    ? check(
-        m.endZone,
-        "endZone",
-        isValidTimeZone,
-        `Invalid IANA time zone. ${ZONE_HINT}`,
-      )
+    ? check(m.endZone, "endZone", isValidTimeZone, `Invalid IANA time zone. ${ZONE_HINT}`)
     : undefined;
-  const mode: Mode | undefined =
-    isLeg && m.mode !== NO_MODE ? m.mode : undefined;
+  const mode: Mode | undefined = isLeg && m.mode !== NO_MODE ? m.mode : undefined;
   const number = isLeg
-    ? check(
-        m.number,
-        "number",
-        (v) => !hasControlChar(v),
-        "Service number has invalid characters.",
-      )
+    ? check(m.number, "number", (v) => !hasControlChar(v), "Service number has invalid characters.")
     : undefined;
   const costCurrency = m.costCurrency === "" ? trip.currency : m.costCurrency;
   const parsedCost = parseCostMinor(m.cost, costCurrency);
@@ -1200,10 +1099,7 @@ function buildActions(
 
   // Deduplicate edits when both route slots target the same saved place.
   const placeActions: Action[] = [];
-  const edited = new Map<
-    Id,
-    { name: string; address?: string; lat?: number; lon?: number }
-  >();
+  const edited = new Map<Id, { name: string; address?: string; lat?: number; lon?: number }>();
   for (const { slot, res } of [
     { slot: "place" as const, res: primary },
     ...(dest ? [{ slot: "destination" as const, res: dest }] : []),
@@ -1222,8 +1118,7 @@ function buildActions(
         prior.lat !== res.editFields.lat ||
         prior.lon !== res.editFields.lon
       ) {
-        errors[`${slot}.selection`] =
-          "Origin and destination edit the same place differently.";
+        errors[`${slot}.selection`] = "Origin and destination edit the same place differently.";
       }
     }
   }
@@ -1248,9 +1143,7 @@ function buildActions(
   };
   if (existing === undefined) {
     const next: Entry = { id: entry.id, kind: m.kind, title };
-    for (const [k, v] of Object.entries(strValues) as Array<
-      [StrEntryKey, string | undefined]
-    >) {
+    for (const [k, v] of Object.entries(strValues) as Array<[StrEntryKey, string | undefined]>) {
       if (v !== undefined) {
         (next as unknown as Record<string, unknown>)[k] = v;
       }
@@ -1299,9 +1192,7 @@ function buildActions(
     fields.title = title;
     changed = true;
   }
-  for (const [k, v] of Object.entries(strValues) as Array<
-    [StrEntryKey, string | undefined]
-  >) {
+  for (const [k, v] of Object.entries(strValues) as Array<[StrEntryKey, string | undefined]>) {
     if (v !== existing[k]) {
       (fields as Record<string, unknown>)[k] = v ?? "";
       changed = true;
@@ -1316,8 +1207,7 @@ function buildActions(
     changed = true;
   }
   const existingForeignCurrency =
-    existing.costCurrency !== undefined &&
-    existing.costCurrency !== trip.currency
+    existing.costCurrency !== undefined && existing.costCurrency !== trip.currency
       ? existing.costCurrency
       : undefined;
   if (targetCostCurrency !== existingForeignCurrency) {
@@ -1355,9 +1245,7 @@ const updateSlot = (
   slot: PlaceSlot,
   fn: (d: PlaceDraft) => PlaceDraft,
 ): DrawerModel =>
-  slot === "place"
-    ? { ...m, place: fn(m.place) }
-    : { ...m, destination: fn(m.destination) };
+  slot === "place" ? { ...m, place: fn(m.place) } : { ...m, destination: fn(m.destination) };
 
 function updatePlaceField(
   m: DrawerModel,
@@ -1455,11 +1343,7 @@ export const DetailsDrawer = Html.component({
       return $.evolve({
         costCurrency: currency,
         fxRateFixed: "",
-        errors: dropErrors($.model.errors, [
-          "costCurrency",
-          "cost",
-          "fxRateFixed",
-        ]),
+        errors: dropErrors($.model.errors, ["costCurrency", "cost", "fxRateFixed"]),
       });
     },
     UpdatedFxRateFixed: ($, { value }) =>
@@ -1508,18 +1392,13 @@ export const DetailsDrawer = Html.component({
     UpdatedDay: ($, { dayId }) => {
       const parentId = $.model.parentId;
       const parent =
-        parentId === NO_PARENT
-          ? undefined
-          : $.props.trip.entries.find((e) => e.id === parentId);
+        parentId === NO_PARENT ? undefined : $.props.trip.entries.find((e) => e.id === parentId);
       const clears =
-        parentId !== NO_PARENT &&
-        (parent === undefined || (parent.dayId ?? INBOX) !== dayId);
+        parentId !== NO_PARENT && (parent === undefined || (parent.dayId ?? INBOX) !== dayId);
       return $.evolve({
         dayId,
         parentId: clears ? NO_PARENT : parentId,
-        parentNotice: clears
-          ? "Parent cleared: nested entries stay in the same day."
-          : "",
+        parentNotice: clears ? "Parent cleared: nested entries stay in the same day." : "",
         errors: dropErrors($.model.errors, ["dayId", "parentId"]),
       });
     },
@@ -1529,8 +1408,7 @@ export const DetailsDrawer = Html.component({
         parentNotice: "",
         errors: dropErrors($.model.errors, ["parentId"]),
       }),
-    UpdatedMode: ($, { mode }) =>
-      $.evolve({ mode, errors: dropErrors($.model.errors, ["mode"]) }),
+    UpdatedMode: ($, { mode }) => $.evolve({ mode, errors: dropErrors($.model.errors, ["mode"]) }),
     UpdatedIsIdea: ($, { isIdea }) => $.evolve({ isIdea }),
     UpdatedBooked: ($, { booked }) => $.evolve({ booked }),
     UpdatedDone: ($, { done }) => $.evolve({ done }),
@@ -1627,8 +1505,7 @@ export const DetailsDrawer = Html.component({
         updateSlot($.model, slot, (d) => ({
           ...d,
           manualOpen: !d.manualOpen,
-          selection:
-            !d.manualOpen && d.selection === NO_PLACE ? NEW_PLACE : d.selection,
+          selection: !d.manualOpen && d.selection === NO_PLACE ? NEW_PLACE : d.selection,
         })),
       ),
     ClearedPlace: ($, { slot }) =>
@@ -1643,14 +1520,10 @@ export const DetailsDrawer = Html.component({
       restoreFocusAfterClose();
       return $.emit(DetailsDrawerEvents.Close());
     },
-    ClickedDelete: ($) =>
-      $.props.busy ? $.model : $.evolve({ confirmingDelete: true }),
+    ClickedDelete: ($) => ($.props.busy ? $.model : $.evolve({ confirmingDelete: true })),
     CancelledDelete: ($) => $.evolve({ confirmingDelete: false }),
     ConfirmedDelete: ($) => {
-      if (
-        $.props.busy ||
-        !$.props.trip.entries.some((e) => e.id === $.props.entry.id)
-      ) {
+      if ($.props.busy || !$.props.trip.entries.some((e) => e.id === $.props.entry.id)) {
         return $.model;
       }
       restoreFocusAfterClose();
@@ -1665,22 +1538,14 @@ export const DetailsDrawer = Html.component({
         return $.model;
       }
       const normalized = normalizeTimeFields($.model);
-      const { actions, errors } = buildActions(
-        $.props.trip,
-        $.props.entry,
-        normalized,
-      );
+      const { actions, errors } = buildActions($.props.trip, $.props.entry, normalized);
       if (Object.keys(errors).length > 0) {
         const hasErr = (slot: PlaceSlot) =>
-          Object.keys(errors).some(
-            (k) => k.startsWith(`${slot}.`) && k !== `${slot}.selection`,
-          );
+          Object.keys(errors).some((k) => k.startsWith(`${slot}.`) && k !== `${slot}.selection`);
         return $.set({
           ...normalized,
           errors,
-          place: hasErr("place")
-            ? { ...normalized.place, manualOpen: true }
-            : normalized.place,
+          place: hasErr("place") ? { ...normalized.place, manualOpen: true } : normalized.place,
           destination: hasErr("destination")
             ? { ...normalized.destination, manualOpen: true }
             : normalized.destination,
@@ -1731,9 +1596,7 @@ export const DetailsDrawer = Html.component({
     const showSource = isPropertyVisible(PROPERTY_SOURCE);
     const showNote = isPropertyVisible(PROPERTY_NOTE);
     const showParent = isPropertyVisible(PROPERTY_PARENT);
-    const addableProperties = relevantGroups.filter(
-      (key) => !isPropertyVisible(key),
-    );
+    const addableProperties = relevantGroups.filter((key) => !isPropertyVisible(key));
     const legTiming = isLeg
       ? computeLegTiming({
           date: trimOpt(model.date),
@@ -1747,49 +1610,31 @@ export const DetailsDrawer = Html.component({
     const parentOptions = eligibleParents(trip, entry.id, model.dayId);
     const days = trip.days.filter((d) => d.kind !== "bucket"),
       buckets = trip.days.filter((d) => d.kind === "bucket");
-    const costCurrency =
-      model.costCurrency === "" ? trip.currency : model.costCurrency;
+    const costCurrency = model.costCurrency === "" ? trip.currency : model.costCurrency;
     const costIsForeign = costCurrency !== trip.currency;
     const parsedDraftCost = parseCostMinor(model.cost, costCurrency);
-    const nativeCost =
-      parsedDraftCost.error === undefined ? parsedDraftCost.value : undefined;
-    const resolvedDraftCost = resolveDraftCost(
-      trip,
-      costCurrency,
-      nativeCost,
-      model.fxRateFixed,
-    );
+    const nativeCost = parsedDraftCost.error === undefined ? parsedDraftCost.value : undefined;
+    const resolvedDraftCost = resolveDraftCost(trip, costCurrency, nativeCost, model.fxRateFixed);
     const fxPreview = fxPreviewText(trip, costCurrency, resolvedDraftCost);
     const liveFxRate = trip.fxRates?.[costCurrency];
     const hasFixedRate = model.fxRateFixed.trim() !== "";
     const currencies = currencyChoices(trip, costCurrency);
-    const costPreview = costIsForeign
-      ? ""
-      : previewCost(trip, model.cost, costCurrency);
+    const costPreview = costIsForeign ? "" : previewCost(trip, model.cost, costCurrency);
     const nightlyHint = isStay ? stayNightlyHint(trip, model) : "";
     const parsedDuration = parseDuration(model.durationMin);
     const durationWarning =
-      parsedDuration.value !== undefined &&
-      parsedDuration.value >= DURATION_SANITY_MIN
+      parsedDuration.value !== undefined && parsedDuration.value >= DURATION_SANITY_MIN
         ? DURATION_SANITY_WARNING
         : "";
     const zoneHint =
-      model.zone.trim() !== "" && !isValidTimeZone(model.zone.trim())
-        ? ZONE_HINT
-        : "";
+      model.zone.trim() !== "" && !isValidTimeZone(model.zone.trim()) ? ZONE_HINT : "";
     const endZoneHint =
-      model.endZone.trim() !== "" && !isValidTimeZone(model.endZone.trim())
-        ? ZONE_HINT
-        : "";
+      model.endZone.trim() !== "" && !isValidTimeZone(model.endZone.trim()) ? ZONE_HINT : "";
     const fid = (key: string) => h.id(key.replace(/[^a-zA-Z0-9_-]+/g, "-"));
-    const inv = (key: string) =>
-      model.errors[key] === undefined ? undefined : "true";
+    const inv = (key: string) => (model.errors[key] === undefined ? undefined : "true");
     const errEl = (key: string) =>
       model.errors[key] !== undefined &&
-      h.p
-        .class("wb-drawer__error")
-        .attr("role", "alert")
-        .children(model.errors[key]);
+      h.p.class("wb-drawer__error").attr("role", "alert").children(model.errors[key]);
     const svgIcon = (d: string, extra = "") =>
       h.svg
         .class(`wb-drawer__icon${extra}`)
@@ -1855,9 +1700,7 @@ export const DetailsDrawer = Html.component({
           h.label.class("wb-drawer__label").attr("for", id).children(label),
           boundInput,
           errEl(key),
-          opts.warning !== undefined &&
-            opts.warning !== "" &&
-            model.errors[key] === undefined
+          opts.warning !== undefined && opts.warning !== "" && model.errors[key] === undefined
             ? h.p
                 .class("wb-drawer__hint wb-drawer__hint--warn")
                 .attr("role", "status")
@@ -1869,9 +1712,7 @@ export const DetailsDrawer = Html.component({
                 .attr("role", "status")
                 .children(opts.calcHint)
             : null,
-          opts.hint &&
-            !model.errors[key] &&
-            h.p.class("wb-drawer__hint").children(opts.hint),
+          opts.hint && !model.errors[key] && h.p.class("wb-drawer__hint").children(opts.hint),
         );
     };
 
@@ -1879,33 +1720,22 @@ export const DetailsDrawer = Html.component({
       const d = model[slot],
         trimmed = d.query.trim();
       const local =
-        trimmed === ""
-          ? []
-          : searchLocalPlaces(trip.places, trimmed).map((p) => ({ ...p }));
+        trimmed === "" ? [] : searchLocalPlaces(trip.places, trimmed).map((p) => ({ ...p }));
       const remote =
-        d.remote._tag === "Loaded" && d.remote.query === trimmed
-          ? d.remote.results
-          : [];
+        d.remote._tag === "Loaded" && d.remote.query === trimmed ? d.remote.results : [];
       const results = mergeSearchResults(local, remote);
       const urlHit = trimmed === "" ? null : parseMapUrl(trimmed);
       const loading = d.remote._tag === "Loading" && d.remote.query === trimmed;
       const remoteErr =
-        d.remote._tag === "Failed" && d.remote.query === trimmed
-          ? d.remote.message
-          : "";
+        d.remote._tag === "Failed" && d.remote.query === trimmed ? d.remote.message : "";
       const emptyRemote =
-        d.remote._tag === "Loaded" &&
-        d.remote.query === trimmed &&
-        results.length === 0;
+        d.remote._tag === "Loaded" && d.remote.query === trimmed && results.length === 0;
       const hasCoords =
         d.lat.trim() !== "" &&
         d.lon.trim() !== "" &&
         Number.isFinite(Number(d.lat)) &&
         Number.isFinite(Number(d.lon));
-      const meta = [
-        hasCoords ? formatCoords(Number(d.lat), Number(d.lon)) : "",
-        d.address.trim(),
-      ]
+      const meta = [hasCoords ? formatCoords(Number(d.lat), Number(d.lon)) : "", d.address.trim()]
         .filter(Boolean)
         .join(" · ");
       const manualInput = (
@@ -1923,11 +1753,7 @@ export const DetailsDrawer = Html.component({
               .attr("for", fid(`${slot}-${field}`))
               .children(fieldLabel),
             h.input
-              .class(
-                mono
-                  ? "wb-drawer__input wb-drawer__input--mono"
-                  : "wb-drawer__input",
-              )
+              .class(mono ? "wb-drawer__input wb-drawer__input--mono" : "wb-drawer__input")
               .attrs({
                 id: fid(`${slot}-${field}`),
                 type: "text",
@@ -1936,9 +1762,7 @@ export const DetailsDrawer = Html.component({
                 "aria-invalid": inv(`${slot}.${field}`),
               })
               .value(d[field])
-              .on("input", ({ value }) =>
-                DrawerMessage.UpdatedPlaceField({ slot, field, value }),
-              ),
+              .on("input", ({ value }) => DrawerMessage.UpdatedPlaceField({ slot, field, value })),
             errEl(`${slot}.${field}`),
           );
 
@@ -1958,12 +1782,8 @@ export const DetailsDrawer = Html.component({
               h.div
                 .class("wb-drawer__linked-info")
                 .children(
-                  h.p
-                    .class("wb-drawer__linked-name")
-                    .children(d.name.trim() || "Untitled place"),
-                  h.p
-                    .class("wb-drawer__linked-meta")
-                    .children(meta || "No coordinates yet"),
+                  h.p.class("wb-drawer__linked-name").children(d.name.trim() || "Untitled place"),
+                  h.p.class("wb-drawer__linked-meta").children(meta || "No coordinates yet"),
                 ),
               h.button
                 .attr("type", "button")
@@ -1983,9 +1803,7 @@ export const DetailsDrawer = Html.component({
             })
             .value(d.query)
             .ref(PropertyInputRef.at(slot))
-            .on("input", ({ value }) =>
-              DrawerMessage.UpdatedPlaceQuery({ slot, query: value }),
-            )
+            .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
             .on("keydown", ({ key, ctrl, meta, composing }) =>
               !composing && key === "Enter" && !ctrl && !meta
                 ? DrawerMessage.RequestedPhoton({ slot })
@@ -2000,9 +1818,7 @@ export const DetailsDrawer = Html.component({
         ),
         urlHit !== null &&
           h.div.class("wb-drawer__url-hint").children(
-            h.span.children(
-              `Link found: ${formatCoords(urlHit.lat, urlHit.lon)}`,
-            ),
+            h.span.children(`Link found: ${formatCoords(urlHit.lat, urlHit.lon)}`),
             h.button
               .attr("type", "button")
               .class("wb-drawer__url-btn")
@@ -2017,15 +1833,8 @@ export const DetailsDrawer = Html.component({
               )
               .children("Use coords"),
           ),
-        remoteErr !== "" &&
-          h.p
-            .class("wb-drawer__error")
-            .attr("role", "alert")
-            .children(remoteErr),
-        emptyRemote &&
-          h.p
-            .class("wb-drawer__hint")
-            .children("No Photon matches for that query."),
+        remoteErr !== "" && h.p.class("wb-drawer__error").attr("role", "alert").children(remoteErr),
+        emptyRemote && h.p.class("wb-drawer__hint").children("No Photon matches for that query."),
         results.length > 0 &&
           h.ul
             .class("wb-drawer__results")
@@ -2039,21 +1848,14 @@ export const DetailsDrawer = Html.component({
                     h.button
                       .attr("type", "button")
                       .class("wb-drawer__result-btn")
-                      .on(
-                        "click",
-                        DrawerMessage.PickedPlaceResult({ slot, result }),
-                      )
+                      .on("click", DrawerMessage.PickedPlaceResult({ slot, result }))
                       .children(
                         h.span
                           .class("wb-drawer__result-text")
                           .children(
-                            h.span
-                              .class("wb-drawer__result-name")
-                              .children(result.name),
+                            h.span.class("wb-drawer__result-name").children(result.name),
                             result.address !== "" &&
-                              h.span
-                                .class("wb-drawer__result-addr")
-                                .children(result.address),
+                              h.span.class("wb-drawer__result-addr").children(result.address),
                           ),
                         h.span
                           .class(
@@ -2061,9 +1863,7 @@ export const DetailsDrawer = Html.component({
                               ? "wb-drawer__result-tag wb-drawer__result-tag--local"
                               : "wb-drawer__result-tag",
                           )
-                          .children(
-                            result.origin === "local" ? "Trip" : "Photon",
-                          ),
+                          .children(result.origin === "local" ? "Trip" : "Photon"),
                       ),
                   ),
               ),
@@ -2076,14 +1876,10 @@ export const DetailsDrawer = Html.component({
                 "aria-label": `Existing trip place for ${label.toLowerCase()}`,
               })
               .value(d.selection === NEW_PLACE ? NO_PLACE : d.selection)
-              .on("change", ({ value }) =>
-                DrawerMessage.SelectedPlaceId({ slot, placeId: value }),
-              )
+              .on("change", ({ value }) => DrawerMessage.SelectedPlaceId({ slot, placeId: value }))
               .children(
                 h.option.attr("value", NO_PLACE).children("Pick saved place…"),
-                trip.places.map((p) =>
-                  h.option.key(p.id).attr("value", p.id).children(p.name),
-                ),
+                trip.places.map((p) => h.option.key(p.id).attr("value", p.id).children(p.name)),
               ),
           ),
         errEl(`${slot}.selection`),
@@ -2092,11 +1888,7 @@ export const DetailsDrawer = Html.component({
             .class("wb-drawer__manual")
             .children(
               manualInput("name", "Place name", "e.g. Gare du Nord"),
-              manualInput(
-                "address",
-                "Address",
-                "Optional street or neighborhood",
-              ),
+              manualInput("address", "Address", "Optional street or neighborhood"),
               h.div
                 .class("wb-drawer__row")
                 .children(
@@ -2128,9 +1920,7 @@ export const DetailsDrawer = Html.component({
             })
             .value(model.cost)
             .ref(PropertyInputRef.at(PROPERTY_COST))
-            .on("input", ({ value }) =>
-              DrawerMessage.UpdatedField({ key: "cost", value }),
-            ),
+            .on("input", ({ value }) => DrawerMessage.UpdatedField({ key: "cost", value })),
           h.select
             .class("wb-drawer__select wb-drawer__currency-select")
             .attrs({
@@ -2138,13 +1928,9 @@ export const DetailsDrawer = Html.component({
               title: "Cost currency",
             })
             .value(costCurrency)
-            .on("change", ({ value }) =>
-              DrawerMessage.UpdatedCostCurrency({ currency: value }),
-            )
+            .on("change", ({ value }) => DrawerMessage.UpdatedCostCurrency({ currency: value }))
             .children(
-              currencies.map((code) =>
-                h.option.key(code).attr("value", code).children(code),
-              ),
+              currencies.map((code) => h.option.key(code).attr("value", code).children(code)),
             ),
         ),
         errEl("cost"),
@@ -2164,22 +1950,16 @@ export const DetailsDrawer = Html.component({
           .key("fx")
           .class(
             "wb-drawer__fx-row",
-            resolvedDraftCost.mode === "missing" &&
-              "wb-drawer__fx-row--missing",
+            resolvedDraftCost.mode === "missing" && "wb-drawer__fx-row--missing",
           )
           .children(
-            h.p
-              .class("wb-drawer__fx-preview")
-              .attr("role", "status")
-              .children(fxPreview),
+            h.p.class("wb-drawer__fx-preview").attr("role", "status").children(fxPreview),
             h.div.class("wb-drawer__fx-controls").children(
               h.div.class("wb-drawer__field wb-drawer__fx-field").children(
                 h.label
                   .class("wb-drawer__label")
                   .attr("for", fid("fxRateFixed"))
-                  .children(
-                    `Fixed rate (1 ${costCurrency} = ? ${trip.currency})`,
-                  ),
+                  .children(`Fixed rate (1 ${costCurrency} = ? ${trip.currency})`),
                 h.input
                   .class("wb-drawer__input wb-drawer__input--mono")
                   .attrs({
@@ -2187,16 +1967,12 @@ export const DetailsDrawer = Html.component({
                     type: "text",
                     inputmode: "decimal",
                     placeholder:
-                      liveFxRate !== undefined
-                        ? `Live ${formatRate(liveFxRate.rate)}`
-                        : "Optional",
+                      liveFxRate !== undefined ? `Live ${formatRate(liveFxRate.rate)}` : "Optional",
                     autocomplete: "off",
                     "aria-invalid": inv("fxRateFixed"),
                   })
                   .value(model.fxRateFixed)
-                  .on("input", ({ value }) =>
-                    DrawerMessage.UpdatedFxRateFixed({ value }),
-                  ),
+                  .on("input", ({ value }) => DrawerMessage.UpdatedFxRateFixed({ value })),
                 errEl("fxRateFixed"),
               ),
               hasFixedRate
@@ -2225,25 +2001,17 @@ export const DetailsDrawer = Html.component({
       .key(PROPERTY_MODE)
       .class("wb-drawer__field")
       .children(
-        h.label
-          .class("wb-drawer__label")
-          .attr("for", fid("mode"))
-          .children("Mode"),
+        h.label.class("wb-drawer__label").attr("for", fid("mode")).children("Mode"),
         h.select
           .class("wb-drawer__select")
           .attr("id", fid("mode"))
           .value(model.mode)
-          .on("change", ({ value }) =>
-            DrawerMessage.UpdatedMode({ mode: value as Mode | "" }),
-          )
+          .on("change", ({ value }) => DrawerMessage.UpdatedMode({ mode: value as Mode | "" }))
           .ref(PropertySelectRef.at(PROPERTY_MODE))
           .children(
             h.option.attr("value", NO_MODE).children("Unspecified"),
             MODES.map((m) =>
-              h.option
-                .key(m.value)
-                .attr("value", m.value)
-                .children(`${m.emoji} ${m.label}`),
+              h.option.key(m.value).attr("value", m.value).children(`${m.emoji} ${m.label}`),
             ),
           ),
       );
@@ -2252,23 +2020,16 @@ export const DetailsDrawer = Html.component({
       .key(PROPERTY_SOFT_TIME)
       .class("wb-drawer__field")
       .children(
-        h.label
-          .class("wb-drawer__label")
-          .attr("for", fid("softTime"))
-          .children("Window"),
+        h.label.class("wb-drawer__label").attr("for", fid("softTime")).children("Window"),
         h.select
           .class("wb-drawer__select")
           .attr("id", fid("softTime"))
           .value(model.softTime)
-          .on("change", ({ value }) =>
-            DrawerMessage.UpdatedField({ key: "softTime", value }),
-          )
+          .on("change", ({ value }) => DrawerMessage.UpdatedField({ key: "softTime", value }))
           .ref(PropertySelectRef.at(PROPERTY_SOFT_TIME))
           .children(
             h.option.attr("value", NO_SOFT_TIME).children("Anytime"),
-            SOFT_TIMES.map((s) =>
-              h.option.key(s.value).attr("value", s.value).children(s.label),
-            ),
+            SOFT_TIMES.map((s) => h.option.key(s.value).attr("value", s.value).children(s.label)),
           ),
       );
 
@@ -2284,9 +2045,7 @@ export const DetailsDrawer = Html.component({
               .attr("name", fid("isIdea"))
               .checked(!model.isIdea)
               .on("change", ({ checked }) =>
-                checked
-                  ? DrawerMessage.UpdatedIsIdea({ isIdea: false })
-                  : undefined,
+                checked ? DrawerMessage.UpdatedIsIdea({ isIdea: false }) : undefined,
               ),
             h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
             h.span.children(PLANNED_STATUS_LABEL),
@@ -2297,9 +2056,7 @@ export const DetailsDrawer = Html.component({
               .attr("name", fid("isIdea"))
               .checked(model.isIdea)
               .on("change", ({ checked }) =>
-                checked
-                  ? DrawerMessage.UpdatedIsIdea({ isIdea: true })
-                  : undefined,
+                checked ? DrawerMessage.UpdatedIsIdea({ isIdea: true }) : undefined,
               ),
             h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
             h.span.children(IDEA_STATUS_LABEL),
@@ -2308,9 +2065,7 @@ export const DetailsDrawer = Html.component({
             h.input
               .attr("type", "checkbox")
               .checked(model.booked)
-              .on("change", ({ checked }) =>
-                DrawerMessage.UpdatedBooked({ booked: checked }),
-              )
+              .on("change", ({ checked }) => DrawerMessage.UpdatedBooked({ booked: checked }))
               .ref(PropertyInputRef.at(PROPERTY_STATUS)),
             h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
             h.span.children("Booked"),
@@ -2319,9 +2074,7 @@ export const DetailsDrawer = Html.component({
             h.input
               .attr("type", "checkbox")
               .checked(model.done)
-              .on("change", ({ checked }) =>
-                DrawerMessage.UpdatedDone({ done: checked }),
-              ),
+              .on("change", ({ checked }) => DrawerMessage.UpdatedDone({ done: checked })),
             h.span.class("wb-drawer__toggle-dot").attr("aria-hidden", "true"),
             h.span.children("Visited"),
           ),
@@ -2332,10 +2085,7 @@ export const DetailsDrawer = Html.component({
       .key(PROPERTY_NOTE)
       .class("wb-drawer__field")
       .children(
-        h.label
-          .class("wb-drawer__label")
-          .attr("for", fid("note"))
-          .children("Notes"),
+        h.label.class("wb-drawer__label").attr("for", fid("note")).children("Notes"),
         h.textarea
           .class("wb-drawer__textarea")
           .attrs({
@@ -2346,9 +2096,7 @@ export const DetailsDrawer = Html.component({
           })
           .value(model.note)
           .ref(PropertyTextareaRef.at(PROPERTY_NOTE))
-          .on("input", ({ value }) =>
-            DrawerMessage.UpdatedField({ key: "note", value }),
-          ),
+          .on("input", ({ value }) => DrawerMessage.UpdatedField({ key: "note", value })),
         errEl("note"),
       );
 
@@ -2390,15 +2138,10 @@ export const DetailsDrawer = Html.component({
     const timezoneDatalist = h.datalist
       .key("tz-list")
       .attrs({ id: TIMEZONE_DATALIST_ID })
-      .children(
-        COMMON_TIMEZONES.map((zone) => h.option.key(zone).attr("value", zone)),
-      );
+      .children(COMMON_TIMEZONES.map((zone) => h.option.key(zone).attr("value", zone)));
 
     const dayField = h.div.class("wb-drawer__field").children(
-      h.label
-        .class("wb-drawer__label")
-        .attr("for", fid("dayId"))
-        .children("Placement"),
+      h.label.class("wb-drawer__label").attr("for", fid("dayId")).children("Placement"),
       h.select
         .class("wb-drawer__select")
         .attr("id", fid("dayId"))
@@ -2413,10 +2156,7 @@ export const DetailsDrawer = Html.component({
               .children(`${d.title}${d.date ? ` · ${d.date}` : ""}`),
           ),
           buckets.map((b) =>
-            h.option
-              .key(b.id)
-              .attr("value", b.id)
-              .children(`Bucket · ${b.title}`),
+            h.option.key(b.id).attr("value", b.id).children(`Bucket · ${b.title}`),
           ),
         ),
       errEl("dayId"),
@@ -2426,17 +2166,12 @@ export const DetailsDrawer = Html.component({
       .key(PROPERTY_PARENT)
       .class("wb-drawer__field")
       .children(
-        h.label
-          .class("wb-drawer__label")
-          .attr("for", fid("parentId"))
-          .children("Parent"),
+        h.label.class("wb-drawer__label").attr("for", fid("parentId")).children("Parent"),
         h.select
           .class("wb-drawer__select")
           .attr("id", fid("parentId"))
           .value(model.parentId)
-          .on("change", ({ value }) =>
-            DrawerMessage.UpdatedParent({ parentId: value }),
-          )
+          .on("change", ({ value }) => DrawerMessage.UpdatedParent({ parentId: value }))
           .ref(PropertySelectRef.at(PROPERTY_PARENT))
           .children(
             h.option.attr("value", NO_PARENT).children("Top level"),
@@ -2448,14 +2183,10 @@ export const DetailsDrawer = Html.component({
             ),
           ),
         errEl("parentId"),
-        model.parentNotice !== "" &&
-          h.p.class("wb-drawer__hint").children(model.parentNotice),
+        model.parentNotice !== "" && h.p.class("wb-drawer__hint").children(model.parentNotice),
       );
 
-    const draftClashes = checkDraftClashes(
-      trip,
-      draftEntryFromModel(entry, model),
-    );
+    const draftClashes = checkDraftClashes(trip, draftEntryFromModel(entry, model));
     const draftClashBanner =
       draftClashes.length > 0 &&
       h.div
@@ -2471,14 +2202,10 @@ export const DetailsDrawer = Html.component({
             ),
           h.ul
             .class("wb-drawer__clash-list")
-            .children(
-              draftClashes.map((gap) => h.li.key(gap.id).children(gap.message)),
-            ),
+            .children(draftClashes.map((gap) => h.li.key(gap.id).children(gap.message))),
           h.p
             .class("wb-drawer__clash-note")
-            .children(
-              "You can still save — adjust dates or times if this matters.",
-            ),
+            .children("You can still save — adjust dates or times if this matters."),
         );
 
     return h.aside
@@ -2510,9 +2237,7 @@ export const DetailsDrawer = Html.component({
                       .class("wb-drawer__kicker")
                       .children(
                         h.span.children(trip.title),
-                        h.span
-                          .class("wb-drawer__kicker-dot")
-                          .attr("aria-hidden", "true"),
+                        h.span.class("wb-drawer__kicker-dot").attr("aria-hidden", "true"),
                         h.span.children(model.kind),
                       ),
                     h.h2
@@ -2527,11 +2252,7 @@ export const DetailsDrawer = Html.component({
                   .on("click", DrawerMessage.ClickedClose())
                   .children(svgIcon("M4 4l8 8M12 4l-8 8")),
               ),
-            error !== "" &&
-              h.p
-                .class("wb-drawer__alert")
-                .attr("role", "alert")
-                .children(error),
+            error !== "" && h.p.class("wb-drawer__alert").attr("role", "alert").children(error),
             Object.keys(model.errors).length > 0 &&
               h.p
                 .class("wb-drawer__alert wb-drawer__alert--warn")
@@ -2588,9 +2309,7 @@ export const DetailsDrawer = Html.component({
                           ),
                         ),
                       showParent
-                        ? h.div
-                            .class("wb-drawer__row")
-                            .children(dayField, parentField)
+                        ? h.div.class("wb-drawer__row").children(dayField, parentField)
                         : dayField,
                     ),
                   (showPlace || showDestination) &&
@@ -2601,22 +2320,15 @@ export const DetailsDrawer = Html.component({
                         h.p
                           .class("wb-drawer__section-label")
                           .children(isLeg ? "Route & places" : "Place"),
-                        showPlace &&
-                          renderPlaceSlot(
-                            "place",
-                            isLeg ? "Origin" : "Linked place",
-                          ),
-                        showDestination &&
-                          renderPlaceSlot("destination", "Destination"),
+                        showPlace && renderPlaceSlot("place", isLeg ? "Origin" : "Linked place"),
+                        showDestination && renderPlaceSlot("destination", "Destination"),
                       ),
                   isLeg &&
                     h.div
                       .key("transport")
                       .class("wb-drawer__section")
                       .children(
-                        h.p
-                          .class("wb-drawer__section-label")
-                          .children("Transport"),
+                        h.p.class("wb-drawer__section-label").children("Transport"),
                         showNumber
                           ? h.div.class("wb-drawer__row").children(
                               modeField,
@@ -2642,78 +2354,61 @@ export const DetailsDrawer = Html.component({
                         h.p
                           .class("wb-drawer__section-label")
                           .children(
-                            isStay
-                              ? "Check-in & stay"
-                              : isLeg
-                                ? "Departure & arrival"
-                                : "Schedule",
+                            isStay ? "Check-in & stay" : isLeg ? "Departure & arrival" : "Schedule",
                           ),
                         (showDate || showTime || showSoftTime) &&
-                          h.div
-                            .class("wb-drawer__row wb-drawer__row--auto")
-                            .children(
-                              showDate &&
-                                textInput(
-                                  "date",
-                                  isStay
-                                    ? "Check-in"
-                                    : isLeg
-                                      ? "Depart"
-                                      : "Date",
-                                  { type: "date", mono: true },
-                                ),
-                              showTime &&
-                                textInput("time", "Time", {
-                                  placeholder: "e.g. 8:35 AM",
-                                  mono: true,
-                                }),
-                              showSoftTime && softTimeField,
-                            ),
+                          h.div.class("wb-drawer__row wb-drawer__row--auto").children(
+                            showDate &&
+                              textInput("date", isStay ? "Check-in" : isLeg ? "Depart" : "Date", {
+                                type: "date",
+                                mono: true,
+                              }),
+                            showTime &&
+                              textInput("time", "Time", {
+                                placeholder: "e.g. 8:35 AM",
+                                mono: true,
+                              }),
+                            showSoftTime && softTimeField,
+                          ),
                         (showEndDate || showEndTime) &&
-                          h.div
-                            .class("wb-drawer__row wb-drawer__row--auto")
-                            .children(
-                              showEndDate &&
-                                textInput(
-                                  "endDate",
-                                  isStay ? "Check-out" : "Arrive",
-                                  { type: "date", mono: true },
-                                ),
-                              showEndTime &&
-                                textInput("endTime", "End time", {
-                                  placeholder: "e.g. 14:00",
-                                  mono: true,
-                                }),
-                            ),
+                          h.div.class("wb-drawer__row wb-drawer__row--auto").children(
+                            showEndDate &&
+                              textInput("endDate", isStay ? "Check-out" : "Arrive", {
+                                type: "date",
+                                mono: true,
+                              }),
+                            showEndTime &&
+                              textInput("endTime", "End time", {
+                                placeholder: "e.g. 14:00",
+                                mono: true,
+                              }),
+                          ),
                         timingSummary,
                         (showZone || showDuration) &&
-                          h.div
-                            .class("wb-drawer__row wb-drawer__row--auto")
-                            .children(
-                              showZone &&
-                                textInput("zone", "Time zone", {
-                                  placeholder: "Europe/Paris",
-                                  mono: true,
-                                  hint:
-                                    zoneHint || "IANA zone (e.g. Asia/Tokyo)",
-                                  datalist: TIMEZONE_DATALIST_ID,
-                                }),
-                              showZone &&
-                                hasSpan &&
-                                textInput("endZone", "End zone", {
-                                  placeholder: "Europe/London",
-                                  mono: true,
-                                  hint: endZoneHint || undefined,
-                                  datalist: TIMEZONE_DATALIST_ID,
-                                }),
-                              showDuration &&
-                                textInput("durationMin", "Duration (min)", {
-                                  inputMode: "numeric",
-                                  placeholder: "e.g. 90",
-                                  mono: true,
-                                  warning: durationWarning,
-                                }),
-                            ),
+                          h.div.class("wb-drawer__row wb-drawer__row--auto").children(
+                            showZone &&
+                              textInput("zone", "Time zone", {
+                                placeholder: "Europe/Paris",
+                                mono: true,
+                                hint: zoneHint || "IANA zone (e.g. Asia/Tokyo)",
+                                datalist: TIMEZONE_DATALIST_ID,
+                              }),
+                            showZone &&
+                              hasSpan &&
+                              textInput("endZone", "End zone", {
+                                placeholder: "Europe/London",
+                                mono: true,
+                                hint: endZoneHint || undefined,
+                                datalist: TIMEZONE_DATALIST_ID,
+                              }),
+                            showDuration &&
+                              textInput("durationMin", "Duration (min)", {
+                                inputMode: "numeric",
+                                placeholder: "e.g. 90",
+                                mono: true,
+                                warning: durationWarning,
+                              }),
+                          ),
                       ),
                   showCost &&
                     h.div
@@ -2721,24 +2416,16 @@ export const DetailsDrawer = Html.component({
                       .class("wb-drawer__section")
                       .children(costField, fxRow),
                   showStatus &&
-                    h.div
-                      .key("status-section")
-                      .class("wb-drawer__section")
-                      .children(statusField),
+                    h.div.key("status-section").class("wb-drawer__section").children(statusField),
                   (showSource || showNote) &&
                     h.div
                       .key("ref-notes")
                       .class("wb-drawer__section")
                       .children(
                         showSource &&
-                          textInput(
-                            "source",
-                            "Confirmation / ref or source link",
-                            {
-                              placeholder:
-                                "Confirmation code, link, or friend tip",
-                            },
-                          ),
+                          textInput("source", "Confirmation / ref or source link", {
+                            placeholder: "Confirmation code, link, or friend tip",
+                          }),
                         showNote && noteField,
                       ),
                   addPropertyBar,
@@ -2752,9 +2439,7 @@ export const DetailsDrawer = Html.component({
                     .attr("role", "group")
                     .attrs({ "aria-label": "Confirm delete" })
                     .children(
-                      h.p
-                        .class("wb-drawer__confirm-text")
-                        .children("Delete this entry?"),
+                      h.p.class("wb-drawer__confirm-text").children("Delete this entry?"),
                       h.div.class("wb-drawer__confirm-actions").children(
                         h.button
                           .attr("type", "button")
@@ -2774,9 +2459,7 @@ export const DetailsDrawer = Html.component({
                     isExisting &&
                       h.button
                         .attr("type", "button")
-                        .class(
-                          "wb-drawer__text-btn wb-drawer__text-btn--danger",
-                        )
+                        .class("wb-drawer__text-btn wb-drawer__text-btn--danger")
                         .disabled(busy)
                         .on("click", DrawerMessage.ClickedDelete())
                         .children("Delete"),

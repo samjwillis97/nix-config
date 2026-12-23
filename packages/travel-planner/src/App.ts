@@ -43,8 +43,7 @@ const WebMcpStatusSchema = Schema.Struct({
 });
 
 const UndoGraphData = Schema.declare<UndoGraph>(
-  (value): value is UndoGraph =>
-    typeof value === "object" && value !== null && "nodes" in value,
+  (value): value is UndoGraph => typeof value === "object" && value !== null && "nodes" in value,
 );
 
 const DetourSlotData = Schema.declare<DetourSlot>(
@@ -54,10 +53,7 @@ const DetourSlotData = Schema.declare<DetourSlot>(
 
 const RouteBranchPreviewData = Schema.declare<RouteBranchPreview>(
   (value): value is RouteBranchPreview =>
-    typeof value === "object" &&
-    value !== null &&
-    "polyline" in value &&
-    "removedDays" in value,
+    typeof value === "object" && value !== null && "polyline" in value && "removedDays" in value,
 );
 
 const RouteBranchStopSchema = Schema.Struct({
@@ -67,11 +63,7 @@ const RouteBranchStopSchema = Schema.Struct({
   nights: Schema.Number,
 });
 
-const BranchModeSchema = Schema.Literals([
-  "replace-start",
-  "splice",
-  "replace-end",
-]);
+const BranchModeSchema = Schema.Literals(["replace-start", "splice", "replace-end"]);
 
 const RouteBranchEventFields = {
   mode: BranchModeSchema,
@@ -148,7 +140,6 @@ const ChangeItemSchema = Schema.Struct({
 
 const ModeSchema = Schema.Literals(["plan", "travel"]);
 const GapFilterSchema = Schema.Literals(["all", "gaps", "unbooked"]);
-export type GapFilter = typeof GapFilterSchema.Type;
 const SyncConnectionStateSchema = Schema.Literals([
   "local",
   "connecting",
@@ -327,16 +318,13 @@ export const App = Html.component({
     const trip = s.trips.find((t) => t.id === s.id);
     const mapped = trip && mapTrip(trip, s.flights);
     const hasFlights =
-      Boolean(trip) &&
-      (mapped !== trip || trip!.entries.some((e) => e.mode === "flight"));
+      Boolean(trip) && (mapped !== trip || trip!.entries.some((e) => e.mode === "flight"));
     const drawerOpen = Boolean(s.entry && s.draftTrip && s.dialog === "editor");
     const tripDurationLabel = trip ? tripDurationSummary(trip).label : "";
     const allGaps = trip ? timelineGaps(trip) : [];
     const gapsActive = s.gapFilter === "gaps";
     const unbookedActive = s.gapFilter === "unbooked";
-    const warnGapCount = allGaps.filter(
-      (gap) => gap.severity === "warn",
-    ).length;
+    const warnGapCount = allGaps.filter((gap) => gap.severity === "warn").length;
     const unbookedCount = allGaps.filter(
       (gap) => gap.kind === "unbooked-stay" || gap.kind === "unbooked-leg",
     ).length;
@@ -349,15 +337,11 @@ export const App = Html.component({
       `${min < 0 ? SIGN_NEGATIVE : SIGN_POSITIVE}${formatDurationMin(Math.abs(min))}`;
     const branchPreview = s.routeBranchPreview;
     const branchPolyline = branchPreview !== null ? branchPreview.polyline : [];
-    const branchStopNodes = branchPolyline.filter(
-      (node) => node.kind === "stop",
-    );
+    const branchStopNodes = branchPolyline.filter((node) => node.kind === "stop");
     const branchFirstNode = branchPolyline[0];
     const branchLastNode = branchPolyline[branchPolyline.length - 1];
     const branchFirstStop = branchStopNodes[0] ?? branchFirstNode;
-    const branchStopsLabel = branchStopNodes
-      .map((node) => node.label)
-      .join(ROUTE_ARROW);
+    const branchStopsLabel = branchStopNodes.map((node) => node.label).join(ROUTE_ARROW);
     const branchDetourPreview =
       branchPreview !== null &&
       branchPolyline.length >= MIN_BRANCH_POLYLINE_POINTS &&
@@ -371,10 +355,7 @@ export const App = Html.component({
             toLon: branchLastNode.lon,
             lat: branchFirstStop.lat,
             lon: branchFirstStop.lon,
-            label:
-              branchStopsLabel !== ""
-                ? branchStopsLabel
-                : branchPreview.fromLabel,
+            label: branchStopsLabel !== "" ? branchStopsLabel : branchPreview.fromLabel,
             delta: [
               signedDays(branchPreview.netDays),
               signedKm(branchPreview.netKm),
@@ -397,9 +378,7 @@ export const App = Html.component({
             delta: `${signedKm(activeDetourSlot.addedKm)}${DELTA_SEPARATOR}${signedMin(activeDetourSlot.addedTrainMin)}`,
           }
         : null);
-    const headNode = s.historyGraph
-      ? s.historyGraph.nodes[s.historyGraph.headId]
-      : undefined;
+    const headNode = s.historyGraph ? s.historyGraph.nodes[s.historyGraph.headId] : undefined;
     const mainBranchNodeId = s.historyGraph
       ? s.historyGraph.branches[s.historyGraph.mainBranch]
       : undefined;
@@ -432,12 +411,7 @@ export const App = Html.component({
         })
         .children(h.path.attr("d", path));
 
-    const button = (
-      label: string,
-      message: Event,
-      primary = false,
-      disabled = false,
-    ) =>
+    const button = (label: string, message: Event, primary = false, disabled = false) =>
       h.button
         .attr("type", "button")
         .class(primary ? "wb-btn wb-btn--primary" : "wb-btn")
@@ -455,26 +429,22 @@ export const App = Html.component({
         .on("click", msg)
         .children(icon(path));
 
-    const plural = (count: number, word: string) =>
-      `${count} ${word}${count === 1 ? "" : "s"}`;
+    const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
     const errorBanner =
-      s.error !== "" &&
-      h.p.class("wb-error").attr("role", "alert").children(s.error);
+      s.error !== "" && h.p.class("wb-error").attr("role", "alert").children(s.error);
 
     const closeBtn = button("Cancel", Message.Close());
     const modal = h.dialog.modal(true).on("cancel", Message.Close());
 
     const mapEvents = {
       Select: ({ id }: { id: string }) => Message.Select({ id }),
-      Locate: ({ lat, lon }: { lat: number; lon: number }) =>
-        Message.Locate({ lat, lon }),
+      Locate: ({ lat, lon }: { lat: number; lon: number }) => Message.Locate({ lat, lon }),
     };
 
     const locatedPlaceCount = trip
       ? trip.places.filter(
-          (place) =>
-            typeof place.lat === "number" && typeof place.lon === "number",
+          (place) => typeof place.lat === "number" && typeof place.lon === "number",
         ).length
       : 0;
     const storageSafety =
@@ -482,27 +452,17 @@ export const App = Html.component({
         ? null
         : describeStorageSafety({
             persisted: s.storagePersisted,
-            userAgent:
-              typeof navigator === "undefined" ? "" : navigator.userAgent,
-            platform:
-              typeof navigator === "undefined" ? "" : navigator.platform,
-            maxTouchPoints:
-              typeof navigator === "undefined" ? 0 : navigator.maxTouchPoints,
+            userAgent: typeof navigator === "undefined" ? "" : navigator.userAgent,
+            platform: typeof navigator === "undefined" ? "" : navigator.platform,
+            maxTouchPoints: typeof navigator === "undefined" ? 0 : navigator.maxTouchPoints,
             standalone:
               typeof window !== "undefined" &&
-              (window.matchMedia?.("(display-mode: standalone)")?.matches ===
-                true ||
-                Boolean(
-                  (navigator as Navigator & { standalone?: boolean })
-                    ?.standalone,
-                )),
+              (window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
+                Boolean((navigator as Navigator & { standalone?: boolean })?.standalone)),
           });
-    const storageLabel =
-      storageSafety !== null ? storageSafety.shortLabel : "On device";
+    const storageLabel = storageSafety !== null ? storageSafety.shortLabel : "On device";
     const storageTitle =
-      storageSafety !== null
-        ? storageSafety.advice
-        : "Storage durability is unknown";
+      storageSafety !== null ? storageSafety.advice : "Storage durability is unknown";
     const storageSummary =
       storageSafety !== null
         ? storageSafety.level === "warn-safari-tab"
@@ -511,12 +471,9 @@ export const App = Html.component({
             ? storageSafety.shortLabel
             : "Best-effort storage · export backups"
         : "Storage durability unknown";
-    const baseCurrency = (s.currency || trip?.currency || "")
-      .trim()
-      .toUpperCase();
+    const baseCurrency = (s.currency || trip?.currency || "").trim().toUpperCase();
     const availableFxCurrencies = COMMON_CURRENCIES.filter(
-      (code) =>
-        code !== baseCurrency && !s.fxRows.some((row) => row.code === code),
+      (code) => code !== baseCurrency && !s.fxRows.some((row) => row.code === code),
     );
 
     return h.div.class("wb-shell").children(
@@ -528,10 +485,7 @@ export const App = Html.component({
               .attr("type", "button")
               .class("wb-wordmark")
               .on("click", Message.Library())
-              .children(
-                h.span.class("wb-mark").attr("aria-hidden", "true"),
-                h.span("Waybook"),
-              ),
+              .children(h.span.class("wb-mark").attr("aria-hidden", "true"), h.span("Waybook")),
             trip &&
               h.button
                 .attr("type", "button")
@@ -586,10 +540,7 @@ export const App = Html.component({
             h.button
               .attr("type", "button")
               .class("wb-sync-pill", `is-${s.syncState}`)
-              .attr(
-                "aria-label",
-                `Live sync: ${syncStatusLabel}. Open ${SYNC_SECTION_TITLE}`,
-              )
+              .attr("aria-label", `Live sync: ${syncStatusLabel}. Open ${SYNC_SECTION_TITLE}`)
               .attr(
                 "title",
                 s.syncError !== ""
@@ -608,10 +559,7 @@ export const App = Html.component({
               .attr("aria-label", "History")
               .attr("title", "History, branches and checkpoints")
               .on("click", Message.History())
-              .children(
-                icon("M3 12a9 9 0 1 0 2.6-6.4M3 4v5h5m4 0v4l3 2", 15),
-                h.span("History"),
-              ),
+              .children(icon("M3 12a9 9 0 1 0 2.6-6.4M3 4v5h5m4 0v4l3 2", 15), h.span("History")),
           h.button
             .attr("type", "button")
             .class("wb-commands-btn")
@@ -620,13 +568,7 @@ export const App = Html.component({
             .attr("title", "Commands (Ctrl+K / Cmd+K)")
             .on("click", Message.Commands())
             .children("⌘K"),
-          trip &&
-            tool(
-              "Undo",
-              "M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2",
-              Message.Undo(),
-              !s.canUndo,
-            ),
+          trip && tool("Undo", "M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2", Message.Undo(), !s.canUndo),
           tool(
             s.dark ? "Switch to light theme" : "Switch to dark theme",
             s.dark
@@ -640,17 +582,12 @@ export const App = Html.component({
               .class("wb-agent-btn")
               .on("click", Message.Agent())
               .children(
-                icon(
-                  "m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3ZM19 2v6m-3-3h6",
-                  15,
-                ),
+                icon("m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3ZM19 2v6m-3-3h6", 15),
                 h.span("Agent"),
               ),
         ),
       ),
-      (!s.dialog ||
-        (s.dialog === "history" && s.historyGraph === null)) &&
-        errorBanner,
+      (!s.dialog || (s.dialog === "history" && s.historyGraph === null)) && errorBanner,
       !trip
         ? h.main.class("wb-library").children(
             h.header
@@ -700,13 +637,10 @@ export const App = Html.component({
                     const total = budget.bookedMinor + budget.plannedMinor;
                     const durationLabel = tripDurationSummary(t).label;
                     const bookedCount = t.entries.filter(
-                      (entry) =>
-                        entry.booked === true && isActiveEntry(t, entry),
+                      (entry) => entry.booked === true && isActiveEntry(t, entry),
                     ).length;
                     const windowLabel = (t.window ?? "").trim();
-                    const cleanWindow = windowLabel
-                      .replace(/\s*[·•]\s*\d+-day tour\b/i, "")
-                      .trim();
+                    const cleanWindow = windowLabel.replace(/\s*[·•]\s*\d+-day tour\b/i, "").trim();
                     const meta = [
                       cleanWindow || t.startDate,
                       durationLabel,
@@ -722,15 +656,11 @@ export const App = Html.component({
                       .class("wb-trip-row")
                       .on("click", Message.Open({ id: t.id }))
                       .children(
-                        h.span
-                          .class("wb-trip-row-dot")
-                          .attr("aria-hidden", "true"),
+                        h.span.class("wb-trip-row-dot").attr("aria-hidden", "true"),
                         h.span
                           .class("wb-trip-row-body")
                           .children(
-                            h.strong
-                              .class("wb-trip-row-title")
-                              .children(t.title),
+                            h.strong.class("wb-trip-row-title").children(t.title),
                             h.span.class("wb-trip-row-meta").children(meta),
                           ),
                         h.span
@@ -749,9 +679,7 @@ export const App = Html.component({
                       .class("wb-sample-kicker")
                       .children(
                         h.span.class("wb-sample-pill").children("Example trip"),
-                        h.span
-                          .class("wb-sample-meta")
-                          .children("15 days · 2 transit · 115 places"),
+                        h.span.class("wb-sample-meta").children("15 days · 2 transit · 115 places"),
                       ),
                     h.h2
                       .class("wb-sample-title")
@@ -770,20 +698,14 @@ export const App = Html.component({
                       .class("wb-btn wb-btn--primary")
                       .disabled(s.busy)
                       .on("click", Message.Example())
-                      .children(
-                        "Open example",
-                        icon("M5 12h14m-6-6 6 6-6 6", 15),
-                      ),
+                      .children("Open example", icon("M5 12h14m-6-6 6 6-6 6", 15)),
                   ),
                 h.figure
                   .class("wb-sample-cover")
                   .children(
                     h.img
                       .attr("src", "./atlas-cover.svg")
-                      .attr(
-                        "alt",
-                        "Topographic route preview from Paris to Istanbul",
-                      ),
+                      .attr("alt", "Topographic route preview from Paris to Istanbul"),
                   ),
               ),
             h.footer
@@ -794,11 +716,7 @@ export const App = Html.component({
               ),
           )
         : h.main
-            .class(
-              "wb-workspace",
-              s.mapOpen && "is-map-open",
-              drawerOpen && "is-drawer-open",
-            )
+            .class("wb-workspace", s.mapOpen && "is-map-open", drawerOpen && "is-drawer-open")
             .children(
               h.section
                 .class("wb-doc-pane")
@@ -818,9 +736,7 @@ export const App = Html.component({
                       .children(
                         h.h1.class("wb-trip-title").children(trip.title),
                         tripDurationLabel !== "" &&
-                          h.p
-                            .class("wb-trip-mast-meta")
-                            .children(tripDurationLabel),
+                          h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
                       ),
                     h.div.class("wb-trip-mast-tools").children(
                       h.button
@@ -836,10 +752,7 @@ export const App = Html.component({
                       h.button
                         .attr("type", "button")
                         .class("wb-share-btn")
-                        .attr(
-                          "title",
-                          `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`,
-                        )
+                        .attr("title", `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`)
                         .disabled(s.busy)
                         .on("click", Message.SyncSettings())
                         .children("Share"),
@@ -858,20 +771,12 @@ export const App = Html.component({
                               filter: gapsActive ? "all" : "gaps",
                             }),
                           )
-                          .children(
-                            `${warnGapCount} ${warnGapCount === 1 ? "gap" : "gaps"}`,
-                          ),
+                          .children(`${warnGapCount} ${warnGapCount === 1 ? "gap" : "gaps"}`),
                       unbookedCount > 0 &&
                         h.button
                           .attr("type", "button")
-                          .class(
-                            "wb-unbooked-chip",
-                            unbookedActive && "is-active",
-                          )
-                          .attr(
-                            "aria-pressed",
-                            unbookedActive ? "true" : "false",
-                          )
+                          .class("wb-unbooked-chip", unbookedActive && "is-active")
+                          .attr("aria-pressed", unbookedActive ? "true" : "false")
                           .attr(
                             "title",
                             `${plural(unbookedCount, "item")} penciled in but not booked yet`,
@@ -896,9 +801,7 @@ export const App = Html.component({
                       .class("wb-mobile-map-ribbon")
                       .on("click", Message.SwitchPane())
                       .children(
-                        h.span
-                          .class("wb-mobile-map-dot")
-                          .attr("aria-hidden", "true"),
+                        h.span.class("wb-mobile-map-dot").attr("aria-hidden", "true"),
                         h.span
                           .class("wb-mobile-map-label")
                           .children(
@@ -924,10 +827,7 @@ export const App = Html.component({
                           .attr("type", "button")
                           .class("wb-branch-banner__back")
                           .disabled(s.busy)
-                          .on(
-                            "click",
-                            Message.SwitchBranch({ nodeId: mainBranchNodeId }),
-                          )
+                          .on("click", Message.SwitchBranch({ nodeId: mainBranchNodeId }))
                           .children(`Back to ${s.historyGraph.mainBranch}`),
                         h.button
                           .attr("type", "button")
@@ -944,9 +844,7 @@ export const App = Html.component({
                         h.span
                           .class("wb-gap-filter__label")
                           .children(
-                            s.gapFilter === "gaps"
-                              ? "Showing gaps only"
-                              : "Showing unbooked only",
+                            s.gapFilter === "gaps" ? "Showing gaps only" : "Showing unbooked only",
                           ),
                         h.span
                           .class("wb-gap-filter__dot")
@@ -1044,10 +942,7 @@ export const App = Html.component({
                   ),
                   s.saved !== "" &&
                     h.div
-                      .class(
-                        "wb-map-toast",
-                        s.savedAgentEdit && "is-agent-edit",
-                      )
+                      .class("wb-map-toast", s.savedAgentEdit && "is-agent-edit")
                       .attr("role", "status")
                       .children(
                         h.span(s.saved),
@@ -1055,32 +950,25 @@ export const App = Html.component({
                           ? button("Undo", Message.UndoLastAgent())
                           : s.canUndo && button("Undo", Message.Undo()),
                       ),
-                  h.div
-                    .class("wb-map-controls", !s.street && "is-atlas")
-                    .children(
+                  h.div.class("wb-map-controls", !s.street && "is-atlas").children(
+                    h.button
+                      .attr("type", "button")
+                      .attr(
+                        "title",
+                        "Switch between live street tiles and offline Natural Earth atlas",
+                      )
+                      .on("click", Message.MapMode())
+                      .children(
+                        icon("M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17", 15),
+                        s.street ? "Offline atlas" : "Street map",
+                      ),
+                    hasFlights &&
                       h.button
                         .attr("type", "button")
-                        .attr(
-                          "title",
-                          "Switch between live street tiles and offline Natural Earth atlas",
-                        )
-                        .on("click", Message.MapMode())
-                        .children(
-                          icon(
-                            "M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17",
-                            15,
-                          ),
-                          s.street ? "Offline atlas" : "Street map",
-                        ),
-                      hasFlights &&
-                        h.button
-                          .attr("type", "button")
-                          .attr("aria-pressed", s.flights ? "true" : "false")
-                          .on("click", Message.Flights())
-                          .children(
-                            s.flights ? "Hide flights" : "Show flights",
-                          ),
-                    ),
+                        .attr("aria-pressed", s.flights ? "true" : "false")
+                        .on("click", Message.Flights())
+                        .children(s.flights ? "Hide flights" : "Show flights"),
+                  ),
                 ),
               drawerOpen &&
                 s.entry &&
@@ -1115,16 +1003,9 @@ export const App = Html.component({
                     Close: () => Message.Close(),
                     PreviewDetour: ({ name, lat, lon, nights }) =>
                       Message.DetourCandidate({ name, lat, lon, nights }),
-                    SelectDetourSlot: ({ index }) =>
-                      Message.DetourSlot({ index }),
+                    SelectDetourSlot: ({ index }) => Message.DetourSlot({ index }),
                     ClearDetour: () => Message.ClearDetour(),
-                    ApplyDetourAsBranch: ({
-                      name,
-                      lat,
-                      lon,
-                      nights,
-                      afterDayId,
-                    }) =>
+                    ApplyDetourAsBranch: ({ name, lat, lon, nights, afterDayId }) =>
                       Message.ApplyDetourAsBranch({
                         name,
                         lat,
@@ -1132,32 +1013,21 @@ export const App = Html.component({
                         nights,
                         afterDayId,
                       }),
-                    PreviewRouteBranch: ({
-                      mode,
-                      stops,
-                      fromDayId,
-                      rejoinDayId,
-                    }) =>
+                    PreviewRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
                       Message.PreviewRouteBranch({
                         mode,
                         stops,
                         fromDayId,
                         rejoinDayId,
                       }),
-                    ApplyRouteBranch: ({
-                      mode,
-                      stops,
-                      fromDayId,
-                      rejoinDayId,
-                    }) =>
+                    ApplyRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
                       Message.ApplyRouteBranch({
                         mode,
                         stops,
                         fromDayId,
                         rejoinDayId,
                       }),
-                    SwitchBranch: ({ nodeId }) =>
-                      Message.SwitchBranch({ nodeId }),
+                    SwitchBranch: ({ nodeId }) => Message.SwitchBranch({ nodeId }),
                     OpenHistory: () => Message.History(),
                   },
                 }),
@@ -1174,8 +1044,7 @@ export const App = Html.component({
                   onEmit: {
                     Close: () => Message.Close(),
                     Checkpoint: ({ label }) => Message.Checkpoint({ label }),
-                    Fork: ({ name, fromNodeId }) =>
-                      Message.Fork({ name, fromNodeId }),
+                    Fork: ({ name, fromNodeId }) => Message.Fork({ name, fromNodeId }),
                     Checkout: ({ nodeId }) => Message.Checkout({ nodeId }),
                     UndoLastAgent: () => Message.UndoLastAgent(),
                   },
@@ -1206,14 +1075,9 @@ export const App = Html.component({
                       .attr("autocomplete", "off")
                       .attr("spellcheck", "false")
                       .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
-                      .attr(
-                        "disabled",
-                        s.busy || s.syncEnabled ? "" : undefined,
-                      )
+                      .attr("disabled", s.busy || s.syncEnabled ? "" : undefined)
                       .value(s.syncRelayUrl)
-                      .on("input", ({ value }) =>
-                        Message.SyncRelayUrl({ url: value }),
-                      ),
+                      .on("input", ({ value }) => Message.SyncRelayUrl({ url: value })),
                   ),
                   syncSettingsError !== "" &&
                     h.p
@@ -1240,29 +1104,29 @@ export const App = Html.component({
                             .on("click", Message.Copy({ text: s.syncShareLink }))
                             .children(SYNC_COPY_LINK_LABEL),
                         ),
-                        h.div.class("wb-sync-actions").children(
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-btn wb-btn--small")
-                            .disabled(s.busy)
-                            .on("click", Message.RotateSyncLink())
-                            .children(SYNC_ROTATE_LINK_LABEL),
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-btn wb-btn--small")
-                            .disabled(s.busy)
-                            .on("click", Message.DisableSync())
-                            .children(SYNC_LEAVE_LABEL),
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-btn wb-btn--small wb-sync-disable")
-                            .disabled(s.busy)
-                            .on("click", Message.StopSharingForEveryone())
-                            .children(SYNC_STOP_SHARING_LABEL),
-                        ),
-                        h.p
-                          .class("wb-dialog-hint")
-                          .children(SYNC_STOP_SHARING_HINT),
+                        h.div
+                          .class("wb-sync-actions")
+                          .children(
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-btn wb-btn--small")
+                              .disabled(s.busy)
+                              .on("click", Message.RotateSyncLink())
+                              .children(SYNC_ROTATE_LINK_LABEL),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-btn wb-btn--small")
+                              .disabled(s.busy)
+                              .on("click", Message.DisableSync())
+                              .children(SYNC_LEAVE_LABEL),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-btn wb-btn--small wb-sync-disable")
+                              .disabled(s.busy)
+                              .on("click", Message.StopSharingForEveryone())
+                              .children(SYNC_STOP_SHARING_LABEL),
+                          ),
+                        h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
                       )
                     : h.button
                         .attr("type", "button")
@@ -1271,10 +1135,7 @@ export const App = Html.component({
                         .on("click", Message.EnableSync())
                         .children(SYNC_ENABLE_LABEL),
                   s.saved !== "" &&
-                    h.p
-                      .class("wb-dialog-hint")
-                      .attr("role", "status")
-                      .children(s.saved),
+                    h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
                   h.footer(button("Done", Message.Close())),
                 ),
             s.dialog === "settings" &&
@@ -1284,18 +1145,14 @@ export const App = Html.component({
                   "Trip name",
                   h.input
                     .value(s.title)
-                    .on("input", ({ value }) =>
-                      Message.Draft({ key: "title", value }),
-                    ),
+                    .on("input", ({ value }) => Message.Draft({ key: "title", value })),
                 ),
                 h.label(
                   "Fuzzy timeframe (optional)",
                   h.input
                     .attr("placeholder", "e.g. Late Oct · ~5 days")
                     .value(s.window)
-                    .on("input", ({ value }) =>
-                      Message.Draft({ key: "window", value }),
-                    ),
+                    .on("input", ({ value }) => Message.Draft({ key: "window", value })),
                 ),
                 h.div.class("wb-dialog-row").children(
                   h.label(
@@ -1303,9 +1160,7 @@ export const App = Html.component({
                     h.input
                       .attr("type", "date")
                       .value(s.startDate)
-                      .on("input", ({ value }) =>
-                        Message.Draft({ key: "startDate", value }),
-                      ),
+                      .on("input", ({ value }) => Message.Draft({ key: "startDate", value })),
                   ),
                   h.label(
                     "Base currency",
@@ -1313,9 +1168,7 @@ export const App = Html.component({
                       .attr("maxlength", "3")
                       .attr("placeholder", "e.g. AUD")
                       .value(s.currency)
-                      .on("input", ({ value }) =>
-                        Message.Draft({ key: "currency", value }),
-                      ),
+                      .on("input", ({ value }) => Message.Draft({ key: "currency", value })),
                   ),
                 ),
                 h.section
@@ -1342,9 +1195,7 @@ export const App = Html.component({
                       .class("wb-btn wb-btn--small")
                       .disabled(s.busy)
                       .on("click", Message.SyncSettings())
-                      .children(
-                        s.syncEnabled ? "Manage sharing…" : "Share trip…",
-                      ),
+                      .children(s.syncEnabled ? "Manage sharing…" : "Share trip…"),
                   ),
                 h.section
                   .class("wb-fx")
@@ -1368,9 +1219,7 @@ export const App = Html.component({
                         .class("wb-btn wb-btn--small")
                         .disabled(s.busy || s.fxBusy || s.fxRows.length === 0)
                         .on("click", Message.RefreshFx())
-                        .children(
-                          s.fxBusy ? "Refreshing…" : "Refresh live rates",
-                        ),
+                        .children(s.fxBusy ? "Refreshing…" : "Refresh live rates"),
                     ),
                     s.fxRows.length === 0
                       ? h.p
@@ -1385,9 +1234,7 @@ export const App = Html.component({
                               .class("wb-fx-row")
                               .children(
                                 h.label.class("wb-fx-rate").children(
-                                  h.span
-                                    .class("wb-fx-code")
-                                    .children(`1 ${row.code} =`),
+                                  h.span.class("wb-fx-code").children(`1 ${row.code} =`),
                                   h.input
                                     .attr("type", "text")
                                     .attr("inputmode", "decimal")
@@ -1401,26 +1248,15 @@ export const App = Html.component({
                                     .on("input", ({ value }) =>
                                       Message.FxRate({ code: row.code, value }),
                                     ),
-                                  h.span
-                                    .class("wb-fx-base")
-                                    .children(baseCurrency || "base"),
+                                  h.span.class("wb-fx-base").children(baseCurrency || "base"),
                                 ),
                                 h.div
                                   .class("wb-fx-meta")
                                   .children(
                                     h.span
-                                      .class(
-                                        "wb-fx-pill",
-                                        `wb-fx-pill--${row.source}`,
-                                      )
-                                      .children(
-                                        FX_SOURCE_LABELS[row.source] ??
-                                          row.source,
-                                      ),
-                                    row.used &&
-                                      h.span
-                                        .class("wb-fx-used")
-                                        .children("Used in trip"),
+                                      .class("wb-fx-pill", `wb-fx-pill--${row.source}`)
+                                      .children(FX_SOURCE_LABELS[row.source] ?? row.source),
+                                    row.used && h.span.class("wb-fx-used").children("Used in trip"),
                                     row.updatedAt !== "" &&
                                       h.span
                                         .class("wb-fx-updated")
@@ -1434,30 +1270,19 @@ export const App = Html.component({
                       h.select
                         .value("")
                         .on("change", ({ value }) =>
-                          value === ""
-                            ? undefined
-                            : Message.FxAdd({ code: value }),
+                          value === "" ? undefined : Message.FxAdd({ code: value }),
                         )
                         .children(
-                          h.option
-                            .attr("value", "")
-                            .children("Choose currency…"),
+                          h.option.attr("value", "").children("Choose currency…"),
                           availableFxCurrencies.map((code) =>
-                            h.option
-                              .key(code)
-                              .attr("value", code)
-                              .children(code),
+                            h.option.key(code).attr("value", code).children(code),
                           ),
                         ),
                     ),
                   ),
-                trip.source &&
-                  h.p.class("wb-dialog-hint").children("Source: ", trip.source),
+                trip.source && h.p.class("wb-dialog-hint").children("Source: ", trip.source),
                 s.saved !== "" &&
-                  h.p
-                    .class("wb-dialog-hint")
-                    .attr("role", "status")
-                    .children(s.saved),
+                  h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
                 h.div
                   .class("wb-dialog-tools")
                   .children(
@@ -1479,13 +1304,8 @@ export const App = Html.component({
                 h.h2("Delete trip?"),
                 h.p
                   .class("wb-dialog-intro")
-                  .children(
-                    `Remove “${trip.title}” from this browser? This cannot be undone.`,
-                  ),
-                h.footer(
-                  closeBtn,
-                  button("Delete trip", Message.ConfirmRemove(), true),
-                ),
+                  .children(`Remove “${trip.title}” from this browser? This cannot be undone.`),
+                h.footer(closeBtn, button("Delete trip", Message.ConfirmRemove(), true)),
               ),
             s.dialog === "agent" &&
               h.div.class("wb-agent-dialog").children(
@@ -1521,9 +1341,7 @@ export const App = Html.component({
                     ),
                   h.div.class("wb-code-block").children(
                     h.div.class("wb-code-head").children(
-                      h.span
-                        .class("wb-code-label")
-                        .children("Claude Code MCP command"),
+                      h.span.class("wb-code-label").children("Claude Code MCP command"),
                       h.button
                         .attr("type", "button")
                         .class("wb-btn wb-btn--small")
@@ -1534,22 +1352,15 @@ export const App = Html.component({
                   ),
                   h.div.class("wb-code-block").children(
                     h.div.class("wb-code-head").children(
-                      h.span
-                        .class("wb-code-label")
-                        .children("opencode.json snippet"),
+                      h.span.class("wb-code-label").children("opencode.json snippet"),
                       h.button
                         .attr("type", "button")
                         .class("wb-btn wb-btn--small")
-                        .on(
-                          "click",
-                          Message.Copy({ text: OPENCODE_JSON_SNIPPET }),
-                        )
+                        .on("click", Message.Copy({ text: OPENCODE_JSON_SNIPPET }))
                         .children("Copy"),
                     ),
                     h.pre(OPENCODE_JSON_SNIPPET),
-                    h.p
-                      .class("wb-code-note")
-                      .children(`Stdio server: ${MCP_STDIO_COMMAND}`),
+                    h.p.class("wb-code-note").children(`Stdio server: ${MCP_STDIO_COMMAND}`),
                   ),
                   h.div.class("wb-bridge-panel").children(
                     h.div.class("wb-bridge-status").children(
@@ -1583,9 +1394,7 @@ export const App = Html.component({
                       h.div.class("wb-code-head").children(
                         h.span
                           .class("wb-code-label")
-                          .children(
-                            "Live sync bridge (in packages/travel-planner)",
-                          ),
+                          .children("Live sync bridge (in packages/travel-planner)"),
                         h.button
                           .attr("type", "button")
                           .class("wb-btn wb-btn--small")
@@ -1613,19 +1422,13 @@ export const App = Html.component({
                             .key(item.id)
                             .class(`wb-change wb-change--${item.kind}`)
                             .children(
-                              h.span
-                                .class("wb-change-badge")
-                                .children(item.kind),
+                              h.span.class("wb-change-badge").children(item.kind),
                               h.span
                                 .class("wb-change-body")
                                 .children(
-                                  h.span
-                                    .class("wb-change-summary")
-                                    .children(item.summary),
+                                  h.span.class("wb-change-summary").children(item.summary),
                                   item.detail &&
-                                    h.span
-                                      .class("wb-change-detail")
-                                      .children(item.detail),
+                                    h.span.class("wb-change-detail").children(item.detail),
                                 ),
                             ),
                         ),
@@ -1638,9 +1441,7 @@ export const App = Html.component({
                     .attr("spellcheck", "false")
                     .attr("placeholder", "Paste a Waybook batch here…")
                     .value(s.json)
-                    .on("input", ({ value }) =>
-                      Message.Draft({ key: "json", value }),
-                    ),
+                    .on("input", ({ value }) => Message.Draft({ key: "json", value })),
                 ),
                 h.details
                   .class("wb-agent-raw")
@@ -1651,12 +1452,7 @@ export const App = Html.component({
                 h.footer(
                   closeBtn,
                   button("Preview", Message.Preview()),
-                  button(
-                    "Apply changes",
-                    Message.Apply(),
-                    true,
-                    s.previewItems.length === 0,
-                  ),
+                  button("Apply changes", Message.Apply(), true, s.previewItems.length === 0),
                 ),
               ),
             s.dialog !== "share" && errorBanner,

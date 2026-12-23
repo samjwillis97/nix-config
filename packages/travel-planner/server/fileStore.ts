@@ -88,19 +88,11 @@ interface ErrorWithCode {
 }
 
 function isNotFoundError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as ErrorWithCode).code === "ENOENT"
-  );
+  return typeof error === "object" && error !== null && (error as ErrorWithCode).code === "ENOENT";
 }
 
 function isAlreadyExistsError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as ErrorWithCode).code === "EEXIST"
-  );
+  return typeof error === "object" && error !== null && (error as ErrorWithCode).code === "EEXIST";
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -112,11 +104,7 @@ function isProcessAlive(pid: number): boolean {
     return true;
   } catch (error) {
     // EPERM means the process exists but belongs to another user.
-    return (
-      typeof error === "object" &&
-      error !== null &&
-      (error as ErrorWithCode).code === "EPERM"
-    );
+    return typeof error === "object" && error !== null && (error as ErrorWithCode).code === "EPERM";
   }
 }
 
@@ -151,10 +139,7 @@ export interface FileLockOptions {
   staleMs?: number;
 }
 
-async function isStaleLockAsync(
-  lockPath: string,
-  staleMs: number,
-): Promise<boolean> {
+async function isStaleLockAsync(lockPath: string, staleMs: number): Promise<boolean> {
   try {
     const info = await stat(lockPath);
     if (Date.now() - info.mtimeMs > staleMs) {
@@ -259,11 +244,7 @@ export async function withFileLock<T>(
   }
 }
 
-function withFileLockSync<T>(
-  lockPath: string,
-  task: () => T,
-  options: FileLockOptions = {},
-): T {
+function withFileLockSync<T>(lockPath: string, task: () => T, options: FileLockOptions = {}): T {
   const timeoutMs = options.timeoutMs ?? LOCK_TIMEOUT_MS;
   const staleMs = options.staleMs ?? LOCK_STALE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -376,11 +357,7 @@ function validateUndoGraph(raw: unknown, tripId: string): UndoGraph {
   return structuredClone(record as unknown as UndoGraph);
 }
 
-async function writeJsonAtomic(
-  filePath: string,
-  value: unknown,
-  mode?: number,
-): Promise<void> {
+async function writeJsonAtomic(filePath: string, value: unknown, mode?: number): Promise<void> {
   const directory = path.dirname(filePath);
   await mkdir(directory, { recursive: true });
   const baseName = path.basename(filePath);
@@ -423,11 +400,7 @@ export class FileStore implements Store {
   }
 
   private historyPath(tripId: string): string {
-    return path.join(
-      this.dataDir,
-      UNDO_DIRECTORY,
-      `${tripId}${JSON_EXTENSION}`,
-    );
+    return path.join(this.dataDir, UNDO_DIRECTORY, `${tripId}${JSON_EXTENSION}`);
   }
 
   private graphPath(tripId: string): string {
@@ -450,7 +423,7 @@ export class FileStore implements Store {
   }
 
   private notify(): void {
-    for (const listener of [...this.listeners]) {
+    for (const listener of Array.from(this.listeners)) {
       try {
         listener();
       } catch (error) {
@@ -675,11 +648,7 @@ export class FileSyncStorage implements KeyValueStorage {
     }
     try {
       const parsed = JSON.parse(text) as unknown;
-      if (
-        typeof parsed !== "object" ||
-        parsed === null ||
-        Array.isArray(parsed)
-      ) {
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         return {};
       }
       const result: Record<string, string> = {};
@@ -751,8 +720,4 @@ export class FileSyncStorage implements KeyValueStorage {
       this.writeAll(records);
     });
   }
-}
-
-export function createFileStore(dataDir?: string): FileStore {
-  return new FileStore(dataDir);
 }

@@ -46,11 +46,7 @@ test("summarizeChanges describes moves, edits, removals and no-ops", () => {
     { op: "place.delete", id: "p1" },
   ]);
   const lines = summarizeChanges(trip, after);
-  assert.ok(
-    lines.some((line) =>
-      line.includes("Move visit “Market”: Loose thoughts → Saturday"),
-    ),
-  );
+  assert.ok(lines.some((line) => line.includes("Move visit “Market”: Loose thoughts → Saturday")));
   assert.ok(lines.some((line) => line.includes("Update visit “Night market”")));
   assert.ok(lines.some((line) => line.includes("Remove place “Old town”")));
   assert.deepEqual(summarizeChanges(trip, trip), ["No changes"]);
@@ -106,9 +102,7 @@ test("describeChanges detects same-day reparenting", () => {
       entry: { id: "c1", kind: "note", title: "Child", dayId: "day-1" },
     },
   ]);
-  const after = change(before, [
-    { op: "entry.move", id: "c1", dayId: "day-1", parentId: "p1" },
-  ]);
+  const after = change(before, [{ op: "entry.move", id: "c1", dayId: "day-1", parentId: "p1" }]);
   const items = describeChanges(before, after);
   const move = items.find((item) => item.id === "entry-move-c1");
 
@@ -134,9 +128,7 @@ test("describeChanges detects sibling reordering within the same day", () => {
       entry: { id: "c", kind: "note", title: "Gamma", dayId: "day-1" },
     },
   ]);
-  const after = change(before, [
-    { op: "entry.move", id: "c", dayId: "day-1", beforeId: "a" },
-  ]);
+  const after = change(before, [{ op: "entry.move", id: "c", dayId: "day-1", beforeId: "a" }]);
   const items = describeChanges(before, after);
   const reorder = items.filter((item) => item.id === "entry-move-c");
 
@@ -172,9 +164,7 @@ test("describeChanges labels isIdea changes as status transitions", () => {
       entry: { id: "e1", kind: "visit", title: "Maybe market", dayId: "day-1" },
     },
   ]);
-  const asIdea = change(before, [
-    { op: "entry.edit", id: "e1", fields: { isIdea: true } },
-  ]);
+  const asIdea = change(before, [{ op: "entry.edit", id: "e1", fields: { isIdea: true } }]);
   const ideaItems = describeChanges(before, asIdea);
   const ideaEdit = ideaItems.find((item) => item.id === "entry-edit-e1");
   assert.ok(ideaEdit);

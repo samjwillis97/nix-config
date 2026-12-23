@@ -1,35 +1,15 @@
-import {
-  dayDate,
-  formatCost,
-  parseCostMinor,
-  resolveEntryCost,
-} from "../model.ts";
+import { dayDate, formatCost, parseCostMinor, resolveEntryCost } from "../model.ts";
 import { formatMoney } from "../fx.ts";
-import {
-  mergeSearchResults,
-  searchLocalPlaces,
-} from "../photon.ts";
+import { mergeSearchResults, searchLocalPlaces } from "../photon.ts";
 import type { FoundPlace } from "../photon.ts";
-import {
-  detectAtQuery,
-  normalizeSoftTime,
-  recognizeSuggestions,
-} from "../recognize.ts";
+import { detectAtQuery, normalizeSoftTime, recognizeSuggestions } from "../recognize.ts";
 import type { AtQuery, Suggestion } from "../recognize.ts";
 import { parseInlineCost, parseSmartInput } from "../smartTime.ts";
 import type { SmartParseResult, SmartToken } from "../smartTime.ts";
 import { timelineGaps, checkDraftClashes } from "../gaps.ts";
 import type { DayDisplayLabel } from "../dayLabels.ts";
 import type { FlightDurationInfo } from "../timezones.ts";
-import type {
-  Action,
-  Day,
-  Entry,
-  Id,
-  Kind,
-  Place,
-  Trip,
-} from "../types.ts";
+import type { Action, Day, Entry, Id, Kind, Place, Trip } from "../types.ts";
 import {
   AFTER_ZONE_PREFIX,
   AT_QUERY_CLAUSE_BREAK_PATTERN,
@@ -171,15 +151,6 @@ export function inlineSmartLoadedLabel(token: SmartToken): string {
   return parts.length > 0 ? parts.join(INLINE_CHIP_SEPARATOR) : token.label;
 }
 
-export interface EditingLineChip {
-  key: string;
-  start: number;
-  label: string;
-  title: string;
-  ambiguous: boolean;
-}
-
-
 export function formatCoords(lat: number, lon: number): string {
   const latLabel = `${Math.abs(lat).toFixed(COORD_DECIMALS)}°${lat >= 0 ? "N" : "S"}`;
   const lonLabel = `${Math.abs(lon).toFixed(COORD_DECIMALS)}°${lon >= 0 ? "E" : "W"}`;
@@ -192,10 +163,7 @@ export function caretOffsetAtPoint(clientX: number, clientY: number): number | n
     return null;
   }
   const doc = document as Document & {
-    caretPositionFromPoint?: (
-      x: number,
-      y: number,
-    ) => { offsetNode: Node; offset: number } | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
   };
   let node: Node | null = null;
@@ -262,10 +230,7 @@ export function draftCostLabel(trip: Trip, draft: CaptureDraft): string {
   return formatMoney(draft.costMinor, currency);
 }
 
-export function dayLabelFor(
-  dayLabels: Map<string, DayDisplayLabel>,
-  day: Day,
-): DayDisplayLabel {
+export function dayLabelFor(dayLabels: Map<string, DayDisplayLabel>, day: Day): DayDisplayLabel {
   const existing = dayLabels.get(day.id);
   if (existing !== undefined) {
     return existing;
@@ -298,10 +263,7 @@ export function legTimingLabel(entry: Entry, timing: FlightDurationInfo): string
 }
 
 // Removes a "/" command token from a capture draft while keeping the rest of the text intact.
-export function stripSlashToken(
-  text: string,
-  slash: { start: number; end: number },
-): string {
+function stripSlashToken(text: string, slash: { start: number; end: number }): string {
   const before = text.slice(0, slash.start);
   const after = text.slice(slash.end);
   return `${before}${after}`.replace(/\s{2,}/g, " ").trim();
@@ -348,10 +310,7 @@ export function setDraft(
   };
 }
 
-export function removeDraft(
-  model: LivingOutlineModel,
-  zone: string,
-): LivingOutlineModel {
+export function removeDraft(model: LivingOutlineModel, zone: string): LivingOutlineModel {
   if (!(zone in model.drafts)) {
     return model;
   }
@@ -379,11 +338,7 @@ export function isBucketDay(day: Day): boolean {
   return day.kind === BUCKET_KIND;
 }
 
-export function siblingsOf(
-  trip: Trip,
-  dayId: Id | undefined,
-  parentId: Id | undefined,
-): Entry[] {
+export function siblingsOf(trip: Trip, dayId: Id | undefined, parentId: Id | undefined): Entry[] {
   return trip.entries.filter(
     (entry) =>
       (entry.dayId ?? undefined) === (dayId ?? undefined) &&
@@ -443,7 +398,7 @@ export function entryKindLabel(kind: Kind): string {
   }
 }
 
-export function stripAtToken(text: string, at: AtQuery): string {
+function stripAtToken(text: string, at: AtQuery): string {
   const before = text.slice(0, at.start);
   const after = text.slice(at.end);
   return `${before} ${after}`.replace(/\s{2,}/g, " ").trim();
@@ -458,13 +413,11 @@ export function stripUrlOrCoords(text: string): string {
   return withoutCoords.replace(/\s{2,}/g, " ").trim();
 }
 
-export function placeIdFromFound(result: FoundPlace): string | null {
+function placeIdFromFound(result: FoundPlace): string | null {
   if (result.origin !== "local") {
     return null;
   }
-  return result.id.startsWith("place:")
-    ? result.id.slice("place:".length)
-    : null;
+  return result.id.startsWith("place:") ? result.id.slice("place:".length) : null;
 }
 
 export function atResultsFor(
@@ -482,14 +435,11 @@ export function atResultsFor(
   }
   const trimmed = at.query.trim();
   const local = searchLocalPlaces(trip.places, at.query);
-  const remoteLoaded =
-    at.remote._tag === "Loaded" && at.remote.query === trimmed;
+  const remoteLoaded = at.remote._tag === "Loaded" && at.remote.query === trimmed;
   const remote = remoteLoaded ? at.remote.results : [];
   const loading = at.remote._tag === "Loading" && at.remote.query === trimmed;
   const error =
-    at.remote._tag === "Failed" && at.remote.query === trimmed
-      ? at.remote.message
-      : null;
+    at.remote._tag === "Failed" && at.remote.query === trimmed ? at.remote.message : null;
   return {
     results: mergeSearchResults(local, remote),
     loading,
@@ -498,7 +448,7 @@ export function atResultsFor(
   };
 }
 
-export function atQueryHasAnyMatch(
+function atQueryHasAnyMatch(
   trip: Trip,
   model: LivingOutlineModel,
   source: string,
@@ -518,7 +468,7 @@ export function atQueryHasAnyMatch(
 }
 
 // Closes @ suggestions once the query turns into trailing prose or an unmatched completed mention.
-export function detectAtQueryForOutline(
+function detectAtQueryForOutline(
   trip: Trip,
   model: LivingOutlineModel,
   source: string,
@@ -534,20 +484,13 @@ export function detectAtQueryForOutline(
   }
   const rawQuery = text.slice(detected.start + 1, detected.end);
   const completedMention = rawQuery !== rawQuery.trimEnd();
-  if (
-    completedMention &&
-    !atQueryHasAnyMatch(trip, model, source, detected.query)
-  ) {
+  if (completedMention && !atQueryHasAnyMatch(trip, model, source, detected.query)) {
     return null;
   }
   return detected;
 }
 
-export function pickedAtResult(
-  trip: Trip,
-  at: AtState,
-  source: string,
-): FoundPlace | undefined {
+export function pickedAtResult(trip: Trip, at: AtState, source: string): FoundPlace | undefined {
   const { results } = atResultsFor(trip, at, source);
   if (results.length === 0) {
     return undefined;
@@ -577,9 +520,7 @@ export function syncAtState(
   }
   const prev = model.at;
   const keepRemote =
-    prev !== null &&
-    prev.source === source &&
-    prev.query.trim() === detected.query.trim();
+    prev !== null && prev.source === source && prev.query.trim() === detected.query.trim();
   return {
     ...model,
     at: {
@@ -640,15 +581,11 @@ export function suggestionChipValue(suggestion: Suggestion): string {
 }
 
 export function smartForDraft(draft: CaptureDraft): SmartParseResult {
-  return parseSmartInput(
-    draft.text,
-    new Date(),
-    new Set(draft.dismissedTokenKeys ?? []),
-  );
+  return parseSmartInput(draft.text, new Date(), new Set(draft.dismissedTokenKeys ?? []));
 }
 
 // Rejects a legacy single-token cost suggestion when grouped inline digits parse differently.
-export function suggestionMatchesInlineCost(
+function suggestionMatchesInlineCost(
   text: string,
   suggestion: Suggestion,
   fallbackCurrency: string,
@@ -684,11 +621,7 @@ export function filteredSuggestionsForDraft(
       if (smart.time !== undefined) {
         return false;
       }
-      if (
-        smart.tokens.some(
-          (token) => token.dismissed && token.time === suggestion.value,
-        )
-      ) {
+      if (smart.tokens.some((token) => token.dismissed && token.time === suggestion.value)) {
         return false;
       }
     }
@@ -697,18 +630,12 @@ export function filteredSuggestionsForDraft(
         return false;
       }
       if (
-        smart.tokens.some(
-          (token) =>
-            token.dismissed && token.durationMin === suggestion.minutes,
-        )
+        smart.tokens.some((token) => token.dismissed && token.durationMin === suggestion.minutes)
       ) {
         return false;
       }
     }
-    if (
-      suggestion.kind === "softTime" &&
-      (smart.time !== undefined || smart.date !== undefined)
-    ) {
+    if (suggestion.kind === "softTime" && (smart.time !== undefined || smart.date !== undefined)) {
       return false;
     }
     switch (suggestion.kind) {
@@ -726,10 +653,7 @@ export function filteredSuggestionsForDraft(
         if (!suggestionMatchesInlineCost(draft.text, suggestion, currency)) {
           return false;
         }
-        const parsed = parseCostMinor(
-          suggestion.amount,
-          suggestion.currency ?? currency,
-        );
+        const parsed = parseCostMinor(suggestion.amount, suggestion.currency ?? currency);
         return parsed.value !== undefined && draft.costMinor !== parsed.value;
       }
       case "booked":
@@ -740,11 +664,7 @@ export function filteredSuggestionsForDraft(
   });
 }
 
-export function filteredSuggestionsForEntry(
-  trip: Trip,
-  entry: Entry,
-  text: string,
-): Suggestion[] {
+export function filteredSuggestionsForEntry(trip: Trip, entry: Entry, text: string): Suggestion[] {
   const all = recognizeSuggestions(text, trip.currency);
   return all.filter((suggestion) => {
     switch (suggestion.kind) {
@@ -758,18 +678,13 @@ export function filteredSuggestionsForEntry(
         if (!suggestionMatchesInlineCost(text, suggestion, trip.currency)) {
           return false;
         }
-        const parsed = parseCostMinor(
-          suggestion.amount,
-          suggestion.currency ?? trip.currency,
-        );
+        const parsed = parseCostMinor(suggestion.amount, suggestion.currency ?? trip.currency);
         return parsed.value !== undefined && entry.costMinor !== parsed.value;
       }
       case "booked":
         return entry.booked !== true;
       case "hedge": {
-        const parent = entry.parentId
-          ? findEntry(trip, entry.parentId)
-          : undefined;
+        const parent = entry.parentId ? findEntry(trip, entry.parentId) : undefined;
         return parent?.kind !== GROUP_KIND;
       }
     }
@@ -814,18 +729,13 @@ export function parseZoneTarget(
     const siblings = siblingsOf(trip, anchor.dayId, anchor.parentId);
     const index = siblings.findIndex((item) => item.id === anchor.id);
     const nextSibling = index >= 0 ? siblings[index + 1] : undefined;
-    const parent = anchor.parentId
-      ? findEntry(trip, anchor.parentId)
-      : undefined;
+    const parent = anchor.parentId ? findEntry(trip, anchor.parentId) : undefined;
     return {
       dayId: anchor.dayId,
       parentId: anchor.parentId,
       beforeId: nextSibling?.id,
       isOption: parent?.kind === GROUP_KIND,
-      isIdea:
-        anchor.parentId === undefined && anchor.isIdea === true
-          ? true
-          : undefined,
+      isIdea: anchor.parentId === undefined && anchor.isIdea === true ? true : undefined,
     };
   }
   const day = findDay(trip, zone);
@@ -854,28 +764,9 @@ export type NormalizedClash = {
 
 const GAP_LIST_KEYS = ["gaps", "items", "results"] as const;
 const CLASH_LIST_KEYS = ["clashes", "conflicts", "items", "results"] as const;
-const GAP_MESSAGE_KEYS = [
-  "message",
-  "label",
-  "summary",
-  "title",
-  "description",
-  "text",
-] as const;
-const GAP_HINT_KEYS = [
-  "hint",
-  "detail",
-  "details",
-  "suggestion",
-  "resolution",
-] as const;
-const CLASH_MESSAGE_KEYS = [
-  "message",
-  "label",
-  "summary",
-  "text",
-  "title",
-] as const;
+const GAP_MESSAGE_KEYS = ["message", "label", "summary", "title", "description", "text"] as const;
+const GAP_HINT_KEYS = ["hint", "detail", "details", "suggestion", "resolution"] as const;
+const CLASH_MESSAGE_KEYS = ["message", "label", "summary", "text", "title"] as const;
 const CLASH_BOOKED_KEYS = [
   "bookedTitle",
   "conflictTitle",
@@ -883,13 +774,7 @@ const CLASH_BOOKED_KEYS = [
   "withTitle",
   "entryTitle",
 ] as const;
-const CLASH_NESTED_KEYS = [
-  "booked",
-  "conflict",
-  "other",
-  "entry",
-  "with",
-] as const;
+const CLASH_NESTED_KEYS = ["booked", "conflict", "other", "entry", "with"] as const;
 const GAP_DAY_KEYS = ["dayId", "targetDayId"] as const;
 const GAP_ENTRY_KEYS = [
   "fromEntryId",
@@ -899,31 +784,24 @@ const GAP_ENTRY_KEYS = [
   "bookingEntryId",
   "conflictEntryId",
 ] as const;
-const GAP_ENTRY_NESTED_KEYS = [
-  "entry",
-  "targetEntry",
-  "conflictEntry",
-] as const;
+const GAP_ENTRY_NESTED_KEYS = ["entry", "targetEntry", "conflictEntry"] as const;
 const GAP_KIND_KEYS = ["kind", "type", "code", "gapKind"] as const;
 const GAP_ACTION_KEYS = ["action", "quickAction", "resolutionAction"] as const;
 const EMPTY_GAP_FALLBACK_MESSAGE = "Timeline gap";
 
-export type ReadTimelineGaps = (trip: Trip, dayId: Id) => unknown;
-export type ReadDraftClashes = (trip: Trip, candidate: unknown, dayId?: Id) => unknown;
+type ReadTimelineGaps = (trip: Trip, dayId: Id) => unknown;
+type ReadDraftClashes = (trip: Trip, candidate: unknown, dayId?: Id) => unknown;
 const readTimelineGaps = timelineGaps as unknown as ReadTimelineGaps;
 const readDraftClashes = checkDraftClashes as unknown as ReadDraftClashes;
 
-export function recordOf(value: unknown): Record<string, unknown> | null {
+function recordOf(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return null;
   }
   return value as Record<string, unknown>;
 }
 
-export function textField(
-  record: Record<string, unknown>,
-  keys: readonly string[],
-): string {
+function textField(record: Record<string, unknown>, keys: readonly string[]): string {
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim() !== "") {
@@ -933,7 +811,7 @@ export function textField(
   return "";
 }
 
-export function rawId(value: unknown): string {
+function rawId(value: unknown): string {
   if (typeof value === "string") {
     return value.trim();
   }
@@ -941,10 +819,7 @@ export function rawId(value: unknown): string {
   return nested === null ? "" : textField(nested, ["id"]);
 }
 
-export function nestedTitle(
-  record: Record<string, unknown>,
-  keys: readonly string[],
-): string {
+function nestedTitle(record: Record<string, unknown>, keys: readonly string[]): string {
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim() !== "") {
@@ -961,14 +836,12 @@ export function nestedTitle(
   return "";
 }
 
-export function rawItems(raw: unknown, listKeys: readonly string[]): unknown[] {
+function rawItems(raw: unknown, listKeys: readonly string[]): unknown[] {
   if (Array.isArray(raw)) {
     return raw;
   }
   if (raw instanceof Map) {
-    return Array.from(raw.values()).flatMap((value) =>
-      rawItems(value, listKeys),
-    );
+    return Array.from(raw.values()).flatMap((value) => rawItems(value, listKeys));
   }
   const record = recordOf(raw);
   if (record === null) {
@@ -980,25 +853,20 @@ export function rawItems(raw: unknown, listKeys: readonly string[]): unknown[] {
       return nested;
     }
     if (nested instanceof Map) {
-      return Array.from(nested.values()).flatMap((value) =>
-        rawItems(value, listKeys),
-      );
+      return Array.from(nested.values()).flatMap((value) => rawItems(value, listKeys));
     }
   }
   return "kind" in record || "type" in record ? [record] : [];
 }
 
-export function normalizedGapKind(raw: string): string {
+function normalizedGapKind(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
     .replace(/[_\s]+/g, "-");
 }
 
-export function collectGapEntryIds(
-  record: Record<string, unknown>,
-  primaryEntryId: string,
-): Id[] {
+function collectGapEntryIds(record: Record<string, unknown>, primaryEntryId: string): Id[] {
   const ids: Id[] = [];
   const add = (value: string) => {
     if (value !== "" && !ids.includes(value)) {
@@ -1016,12 +884,10 @@ export function collectGapEntryIds(
   return ids;
 }
 
-export function normalizedGapRecord(record: Record<string, unknown>): NormalizedGap {
+function normalizedGapRecord(record: Record<string, unknown>): NormalizedGap {
   const kind = normalizedGapKind(textField(record, GAP_KIND_KEYS));
   const message =
-    textField(record, GAP_MESSAGE_KEYS) ||
-    GAP_KIND_LABELS[kind] ||
-    EMPTY_GAP_FALLBACK_MESSAGE;
+    textField(record, GAP_MESSAGE_KEYS) || GAP_KIND_LABELS[kind] || EMPTY_GAP_FALLBACK_MESSAGE;
   const hint = textField(record, GAP_HINT_KEYS) || GAP_KIND_HINTS[kind] || "";
   const dayId = textField(record, GAP_DAY_KEYS) || rawId(record.day);
   let entryId = textField(record, GAP_ENTRY_KEYS) || rawId(record.entry);
@@ -1044,7 +910,7 @@ export function normalizedGapRecord(record: Record<string, unknown>): Normalized
   return { kind, dayId, entryId, entryIds, message, hint, action };
 }
 
-export function normalizeGaps(raw: unknown): NormalizedGap[] {
+function normalizeGaps(raw: unknown): NormalizedGap[] {
   const gaps: NormalizedGap[] = [];
   for (const item of rawItems(raw, GAP_LIST_KEYS)) {
     if (typeof item === "string") {
@@ -1110,9 +976,7 @@ export function gapFilterInfoForDay(
   if (filter === GAP_FILTER_ALL) {
     return { matches: true, entryIds: new Set<Id>() };
   }
-  const matching = allGapsForDay(trip, dayId).filter((gap) =>
-    gapMatchesFilter(gap, filter),
-  );
+  const matching = allGapsForDay(trip, dayId).filter((gap) => gapMatchesFilter(gap, filter));
   const entryIds = new Set<Id>();
   for (const gap of matching) {
     if (gap.entryId !== "") {
@@ -1125,11 +989,9 @@ export function gapFilterInfoForDay(
   return { matches: matching.length > 0, entryIds };
 }
 
-export function normalizedClashLabel(explicit: string, bookedTitle: string): string {
+function normalizedClashLabel(explicit: string, bookedTitle: string): string {
   if (explicit === "") {
-    return bookedTitle !== ""
-      ? `${CLASH_BADGE_PREFIX}${bookedTitle}`
-      : CLASH_BADGE_FALLBACK;
+    return bookedTitle !== "" ? `${CLASH_BADGE_PREFIX}${bookedTitle}` : CLASH_BADGE_FALLBACK;
   }
   if (explicit.toLowerCase().startsWith("clash")) {
     return explicit;
@@ -1143,22 +1005,15 @@ export function normalizedClashLabel(explicit: string, bookedTitle: string): str
   return `${CLASH_BADGE_PREFIX}${explicit}`;
 }
 
-export function normalizedClashRecord(
-  record: Record<string, unknown>,
-): NormalizedClash {
+function normalizedClashRecord(record: Record<string, unknown>): NormalizedClash {
   const explicit = textField(record, CLASH_MESSAGE_KEYS);
   const bookedTitle =
     textField(record, CLASH_BOOKED_KEYS) ||
     nestedTitle(record, CLASH_NESTED_KEYS) ||
     textField(record, CLASH_MESSAGE_KEYS);
   const hint =
-    textField(record, ["hint", "detail", "details"]) ||
-    (explicit !== "" ? explicit : "");
-  let entryId = textField(record, [
-    "entryId",
-    "targetEntryId",
-    "conflictEntryId",
-  ]);
+    textField(record, ["hint", "detail", "details"]) || (explicit !== "" ? explicit : "");
+  let entryId = textField(record, ["entryId", "targetEntryId", "conflictEntryId"]);
   if (entryId === "") {
     for (const key of CLASH_NESTED_KEYS) {
       entryId = rawId(record[key]);
@@ -1174,7 +1029,7 @@ export function normalizedClashRecord(
   };
 }
 
-export function normalizeClashes(raw: unknown): NormalizedClash[] {
+function normalizeClashes(raw: unknown): NormalizedClash[] {
   const clashes: NormalizedClash[] = [];
   for (const item of rawItems(raw, CLASH_LIST_KEYS)) {
     if (typeof item === "string") {
@@ -1196,10 +1051,7 @@ export function normalizeClashes(raw: unknown): NormalizedClash[] {
   return clashes;
 }
 
-export function draftHasClashInput(
-  draft: CaptureDraft,
-  smart: SmartParseResult,
-): boolean {
+function draftHasClashInput(draft: CaptureDraft, smart: SmartParseResult): boolean {
   return (
     draft.text.trim() !== "" ||
     draft.placeId !== "" ||
@@ -1235,9 +1087,7 @@ export function draftClashesFor(
     title,
     kind: title === "" ? NOTE_KIND : VISIT_KIND,
     dayId: dayId ?? "",
-    date:
-      smart.date ??
-      (targetDay !== undefined ? dayDate(trip, targetDay.id) : ""),
+    date: smart.date ?? (targetDay !== undefined ? dayDate(trip, targetDay.id) : ""),
     time: draft.time !== "" ? draft.time : (smart.time ?? ""),
     durationMin: draft.durationMin ?? smart.durationMin,
     isIdea: target?.isIdea === true || zone.startsWith(DAY_IDEAS_ZONE_PREFIX),
@@ -1250,8 +1100,7 @@ export function entryClashesFor(trip: Trip, entry: Entry): NormalizedClash[] {
   if (entry.isIdea !== true) {
     return [];
   }
-  const day =
-    entry.dayId !== undefined ? findDay(trip, entry.dayId) : undefined;
+  const day = entry.dayId !== undefined ? findDay(trip, entry.dayId) : undefined;
   const candidate = {
     ...entry,
     text: entry.title,
@@ -1292,8 +1141,7 @@ export function unbookedEntryIdForDay(trip: Trip, dayId: Id): Id {
   return candidate?.id ?? "";
 }
 
-
-export function atQueryForPickedSource(
+function atQueryForPickedSource(
   trip: Trip,
   model: LivingOutlineModel,
   source: string,
@@ -1325,15 +1173,8 @@ export function resolvePickedAtOption(
   if (source.startsWith(CAPTURE_SOURCE_PREFIX)) {
     const zone = source.slice(CAPTURE_SOURCE_PREFIX.length);
     const draft = draftOf(model, zone);
-    const token = atQueryForPickedSource(
-      trip,
-      model,
-      source,
-      draft.text,
-      draft.cursor,
-    );
-    const stripped =
-      token !== null ? stripAtToken(draft.text, token) : draft.text.trim();
+    const token = atQueryForPickedSource(trip, model, source, draft.text, draft.cursor);
+    const stripped = token !== null ? stripAtToken(draft.text, token) : draft.text.trim();
     const nextText = stripped !== "" ? stripped : result.name;
     const localId = placeIdFromFound(result);
     const nextDraft: CaptureDraft = {
@@ -1364,22 +1205,11 @@ export function resolvePickedAtOption(
       return { nextModel: { ...model, at: null } };
     }
     const editingTitle =
-      model.editingEntry?.id === entryId
-        ? model.editingEntry.title
-        : entry.title;
+      model.editingEntry?.id === entryId ? model.editingEntry.title : entry.title;
     const editingCursor =
-      model.editingEntry?.id === entryId
-        ? model.editingEntry.cursor
-        : editingTitle.length;
-    const token = atQueryForPickedSource(
-      trip,
-      model,
-      source,
-      editingTitle,
-      editingCursor,
-    );
-    const stripped =
-      token !== null ? stripAtToken(editingTitle, token) : editingTitle.trim();
+      model.editingEntry?.id === entryId ? model.editingEntry.cursor : editingTitle.length;
+    const token = atQueryForPickedSource(trip, model, source, editingTitle, editingCursor);
+    const stripped = token !== null ? stripAtToken(editingTitle, token) : editingTitle.trim();
     const nextTitle = stripped !== "" ? stripped : result.name;
     const localId = placeIdFromFound(result);
     const actions: Action[] = [];
@@ -1426,4 +1256,3 @@ export function resolvePickedAtOption(
 
   return { nextModel: { ...model, at: null } };
 }
-

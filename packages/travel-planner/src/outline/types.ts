@@ -4,11 +4,7 @@ import { Html } from "effect/ui/html";
 import { searchPhoton } from "../photon.ts";
 import type { Entry, Id, Trip } from "../types.ts";
 import { Actions, EntryData, TripData } from "../ui.ts";
-import {
-  FoundPlaceSchema,
-  PHOTON_SEARCH_ERROR,
-  RemoteSearchStateSchema,
-} from "../uiShared.ts";
+import { FoundPlaceSchema, PHOTON_SEARCH_ERROR, RemoteSearchStateSchema } from "../uiShared.ts";
 
 // Named constants for zone keys, keyboard grammar, and display formatting.
 export const INBOX_ZONE = "inbox";
@@ -33,20 +29,18 @@ export const LEG_TIMING_SEPARATOR = " · ";
 export const FACT_SEPARATOR = " · ";
 export const INLINE_TIME_LOADED_PREFIX = "Loaded ";
 export const INLINE_TIME_LOADED_SUFFIX = " — click to adjust";
-export const INLINE_MENTION_LOADED_PREFIX = "Place loaded: ";
 export const INLINE_DATE_RANGE_SEPARATOR = "–";
 export const INLINE_CHIP_SEPARATOR = " · ";
 export const NO_SLASH_INDEX = -1;
 export const SLASH_MENU_LABEL = "Commands";
 export const SLASH_EMPTY_LABEL = "No commands match";
 export { KIND_EMOJI, MODE_EMOJI, SOFT_TIME_OPTIONS } from "../uiShared.ts";
-export const PHOTON_FAILURE_FALLBACK = PHOTON_SEARCH_ERROR;
+const PHOTON_FAILURE_FALLBACK = PHOTON_SEARCH_ERROR;
 export const MAX_ID_ATTEMPTS = 100;
 export const MINUTES_PER_HOUR = 60;
 export const COORD_DECIMALS = 4;
 export const MOVE_UP = -1;
 export const MOVE_DOWN = 1;
-
 
 // Drag-and-drop vocabulary shared by map-to-outline reveal and HTML5 drag targets.
 export const DRAG_TYPE = "application/x-waybook-entry";
@@ -64,23 +58,18 @@ export const LOOSE_DROP_TARGET_ID = "loose";
 export const SCROLL_BEHAVIOR_SMOOTH = "smooth";
 export const SCROLL_BLOCK_CENTER = "center";
 
-export const DROP_ZONES = [
+const DROP_ZONES = [
   DROP_ZONE_ROW,
   DROP_ZONE_DAY,
   DROP_ZONE_DAY_IDEAS,
   DROP_ZONE_LOOSE,
   DROP_ZONE_GROUP,
 ] as const;
-export const DROP_POSITIONS = [
-  DROP_POSITION_BEFORE,
-  DROP_POSITION_AFTER,
-  DROP_POSITION_ON,
-] as const;
+const DROP_POSITIONS = [DROP_POSITION_BEFORE, DROP_POSITION_AFTER, DROP_POSITION_ON] as const;
 
 export type DropZone = (typeof DROP_ZONES)[number];
 export type DropPosition = (typeof DROP_POSITIONS)[number];
 export type IdeaMode = "idea" | "scheduled" | "unchanged";
-
 
 export const BUCKET_EMOJI = "💡";
 export const INBOX_EMOJI = "📥";
@@ -122,17 +111,17 @@ export const DEFAULT_STAY_TITLE = "Stay";
 export const DEFAULT_LEG_TITLE = "Leg";
 
 // Timeline gap kinds, labels, hints, and one-tap resolutions.
-export const GAP_KIND_MISSING_STAY = "missing-stay";
-export const GAP_KIND_MISSING_LEG = "missing-leg";
-export const GAP_KIND_UNBOOKED_STAY = "unbooked-stay";
-export const GAP_KIND_UNBOOKED_LEG = "unbooked-leg";
-export const GAP_KIND_TIME_OVERLAP = "time-overlap";
-export const GAP_KIND_BOOKED_CLASH = "booked-clash";
+const GAP_KIND_MISSING_STAY = "missing-stay";
+const GAP_KIND_MISSING_LEG = "missing-leg";
+const GAP_KIND_UNBOOKED_STAY = "unbooked-stay";
+const GAP_KIND_UNBOOKED_LEG = "unbooked-leg";
+const GAP_KIND_TIME_OVERLAP = "time-overlap";
+const GAP_KIND_BOOKED_CLASH = "booked-clash";
 export const GAP_KIND_EMPTY_DAY = "empty-day";
 export const GAP_ACTION_ADD_STAY = "add-stay";
 export const GAP_ACTION_ADD_LEG = "add-leg";
 export const GAP_ACTION_MARK_BOOKED = "mark-booked";
-export const GAP_ACTION_NONE = "";
+const GAP_ACTION_NONE = "";
 export type GapQuickAction =
   | typeof GAP_ACTION_ADD_STAY
   | typeof GAP_ACTION_ADD_LEG
@@ -194,10 +183,7 @@ export const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   timeZone: "UTC",
 });
 
-
-export { FoundPlaceSchema };
-
-export const PendingPlaceSchema = Schema.Struct({
+const PendingPlaceSchema = Schema.Struct({
   name: Schema.String,
   address: Schema.String,
   lat: Schema.Number,
@@ -207,7 +193,7 @@ export type PendingPlace = typeof PendingPlaceSchema.Type;
 
 export const RemoteStateSchema = RemoteSearchStateSchema;
 
-export const AtStateSchema = Schema.Struct({
+const AtStateSchema = Schema.Struct({
   source: Schema.String,
   query: Schema.String,
   start: Schema.Number,
@@ -217,7 +203,7 @@ export const AtStateSchema = Schema.Struct({
 });
 export type AtState = typeof AtStateSchema.Type;
 
-export const CaptureDraftSchema = Schema.Struct({
+const CaptureDraftSchema = Schema.Struct({
   text: Schema.String,
   cursor: Schema.Number,
   placeId: Schema.String,
@@ -234,38 +220,38 @@ export const CaptureDraftSchema = Schema.Struct({
 });
 export type CaptureDraft = typeof CaptureDraftSchema.Type;
 
-export const EditingDaySchema = Schema.Struct({
+const EditingDaySchema = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
 });
 
-export const PendingDayCommitSchema = Schema.Struct({
+const PendingDayCommitSchema = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
 });
 
-export const EditingEntrySchema = Schema.Struct({
+const EditingEntrySchema = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   note: Schema.String,
   cursor: Schema.Number,
 });
 
-export const PendingEntryCommitSchema = Schema.Struct({
+const PendingEntryCommitSchema = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   note: Schema.String,
 });
 export type PendingEntryCommit = typeof PendingEntryCommitSchema.Type;
 
-export const DayPopoverSchema = Schema.Struct({
+const DayPopoverSchema = Schema.Struct({
   dayId: Schema.String,
   date: Schema.String,
   flex: Schema.String,
   note: Schema.String,
 });
 
-export const TimePopoverSchema = Schema.Struct({
+const TimePopoverSchema = Schema.Struct({
   entryId: Schema.String,
   time: Schema.String,
   softTime: Schema.String,
@@ -273,7 +259,7 @@ export const TimePopoverSchema = Schema.Struct({
   error: Schema.String,
 });
 
-export const CostPopoverSchema = Schema.Struct({
+const CostPopoverSchema = Schema.Struct({
   entryId: Schema.String,
   raw: Schema.String,
   error: Schema.String,
@@ -286,13 +272,13 @@ export const InlinePopoverSchema = UiSchema.TaggedEnum({
   Cost: { data: CostPopoverSchema },
 });
 
-export const DropHoverSchema = Schema.Struct({
+const DropHoverSchema = Schema.Struct({
   zone: Schema.Literals(["row", "day", "dayIdeas", "loose", "group"]),
   targetId: Schema.String,
   position: Schema.Literals(["before", "after", "on"]),
 });
 
-export const LivingOutlineModelSchema = Schema.Struct({
+const LivingOutlineModelSchema = Schema.Struct({
   collapsedDayIds: Schema.Array(Schema.String),
   collapsedDayIdeaIds: Schema.Array(Schema.String),
   openEmptyIdeaDayIds: Schema.Array(Schema.String),
@@ -317,7 +303,7 @@ export const LivingOutlineModelSchema = Schema.Struct({
 });
 export type LivingOutlineModel = typeof LivingOutlineModelSchema.Type;
 
-export const LivingOutlineProps = Schema.Struct({
+const LivingOutlineProps = Schema.Struct({
   trip: TripData,
   selectedId: Schema.String,
   scopeId: Schema.String,
@@ -373,11 +359,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClickedToggleDayGaps: { dayId: Schema.String },
   ClickedGapQuickAction: {
     dayId: Schema.String,
-    action: Schema.Literals([
-      GAP_ACTION_ADD_STAY,
-      GAP_ACTION_ADD_LEG,
-      GAP_ACTION_MARK_BOOKED,
-    ]),
+    action: Schema.Literals([GAP_ACTION_ADD_STAY, GAP_ACTION_ADD_LEG, GAP_ACTION_MARK_BOOKED]),
     entryId: Schema.String,
   },
   StartedEditEntry: {
@@ -458,26 +440,12 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClearedCapturePlace: { zone: Schema.String },
   AppliedCaptureSuggestion: {
     zone: Schema.String,
-    kind: Schema.Literals([
-      "time",
-      "softTime",
-      "duration",
-      "cost",
-      "booked",
-      "hedge",
-    ]),
+    kind: Schema.Literals(["time", "softTime", "duration", "cost", "booked", "hedge"]),
     value: Schema.String,
   },
   AppliedEntrySuggestion: {
     entryId: Schema.String,
-    kind: Schema.Literals([
-      "time",
-      "softTime",
-      "duration",
-      "cost",
-      "booked",
-      "hedge",
-    ]),
+    kind: Schema.Literals(["time", "softTime", "duration", "cost", "booked", "hedge"]),
     value: Schema.String,
   },
   AppliedMapUrlToCapture: { zone: Schema.String },
@@ -495,7 +463,6 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
 });
 
 export type LivingOutlineMessageValue = typeof LivingOutlineMessage.Type;
-
 
 export const LivingOutlineComponent = Html.component({
   name: "LivingOutline",
@@ -552,17 +519,14 @@ export const SyncLiveBackdropScroll = Mount.makeStream(
   (node: HTMLElement) =>
     Stream.callback<LivingOutlineMessageValue>(() =>
       Effect.gen(function* () {
-        const backdrop = node.querySelector<HTMLElement>(
-          ".wb-out__live-backdrop",
-        );
+        const backdrop = node.querySelector<HTMLElement>(".wb-out__live-backdrop");
         const input = node.querySelector<HTMLInputElement>("input");
         if (backdrop === null || input === null) {
           return;
         }
         const sync = () => {
           const offset = input.scrollLeft;
-          backdrop.style.transform =
-            offset > 0 ? `translateX(-${offset}px)` : "";
+          backdrop.style.transform = offset > 0 ? `translateX(-${offset}px)` : "";
         };
         const events = ["scroll", "input", "keyup", "focus"] as const;
         for (const event of events) {
@@ -587,8 +551,7 @@ export const SearchPhoton = Command.make(
   ({ query }) =>
     Effect.tryPromise({
       try: () => searchPhoton(query),
-      catch: (error) =>
-        error instanceof Error ? error.message : PHOTON_FAILURE_FALLBACK,
+      catch: (error) => (error instanceof Error ? error.message : PHOTON_FAILURE_FALLBACK),
     }).pipe(
       Effect.match({
         onSuccess: (results) =>
@@ -596,8 +559,7 @@ export const SearchPhoton = Command.make(
             query,
             results: results.map((item) => ({ ...item })),
           }),
-        onFailure: (message) =>
-          LivingOutlineMessage.FailedPhoton({ query, message }),
+        onFailure: (message) => LivingOutlineMessage.FailedPhoton({ query, message }),
       }),
     ),
 );
@@ -670,7 +632,7 @@ export type OutlineFormNode = Html.Element<
   "form"
 >;
 
-export type OutlineOptionNode = Html.Element<
+type OutlineOptionNode = Html.Element<
   LivingOutlineMessageValue,
   never,
   Html.EventsOf<"option">,
@@ -678,13 +640,13 @@ export type OutlineOptionNode = Html.Element<
   "option"
 >;
 
-export type OutlineBuilder = View.WithTags<
+type OutlineBuilder = View.WithTags<
   LivingOutlineMessageValue,
   typeof LivingOutlineProps.Type,
   Html.Elements
 >;
 
-export type OutlineScope =
+type OutlineScope =
   | { readonly kind: "all" }
   | { readonly kind: "day"; readonly day: import("../types.ts").Day }
   | {
@@ -693,33 +655,10 @@ export type OutlineScope =
       readonly day?: import("../types.ts").Day | undefined;
     };
 
-export type GapFilterInfo = {
+type GapFilterInfo = {
   readonly matches: boolean;
   readonly entryIds: Set<Id>;
 };
-
-export type ParsedZoneTarget =
-  | {
-      readonly kind: "day";
-      readonly dayId: Id;
-      readonly asIdea: false;
-    }
-  | {
-      readonly kind: "day";
-      readonly dayId: Id;
-      readonly asIdea: true;
-    }
-  | {
-      readonly kind: "inbox";
-    }
-  | {
-      readonly kind: "option";
-      readonly groupId: Id;
-    }
-  | {
-      readonly kind: "after";
-      readonly anchorId: Id;
-    };
 
 export interface OutlineViewState {
   readonly h: OutlineBuilder;
@@ -734,11 +673,7 @@ export interface OutlineViewState {
   readonly gapInfoForDay: (dayId: Id) => GapFilterInfo;
   readonly entryMatchesGapFilter: (entry: Entry) => boolean;
   readonly dayMatchesGapFilter: (day: import("../types.ts").Day) => boolean;
-  readonly startedEditAtPointer: (
-    entryId: Id,
-    x: number,
-    y: number,
-  ) => LivingOutlineMessageValue;
+  readonly startedEditAtPointer: (entryId: Id, x: number, y: number) => LivingOutlineMessageValue;
   readonly dayChoiceOptions: () => OutlineOptionNode[];
   readonly dropPositionAt: (y: number, height: number) => DropPosition;
 }

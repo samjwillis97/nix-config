@@ -5,14 +5,8 @@ import { shouldFitMapCamera } from "../src/geo.ts";
 
 // Initial open always fits; later data edits preserve the camera unless the map becomes located.
 test("map camera fits on open and on first located stop after an empty map", () => {
-  assert.equal(
-    shouldFitMapCamera(null, { hasLocations: false, flights: false }),
-    true,
-  );
-  assert.equal(
-    shouldFitMapCamera(null, { hasLocations: true, flights: false }),
-    true,
-  );
+  assert.equal(shouldFitMapCamera(null, { hasLocations: false, flights: false }), true);
+  assert.equal(shouldFitMapCamera(null, { hasLocations: true, flights: false }), true);
   assert.equal(
     shouldFitMapCamera(
       { hasLocations: false, flights: false },

@@ -71,15 +71,7 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     subtitle: "Add a flight segment with times and endpoints",
     group: "Add",
     emoji: "✈️",
-    keywords: [
-      "flight",
-      "flights",
-      "fly",
-      "plane",
-      "airport",
-      "airline",
-      "transport",
-    ],
+    keywords: ["flight", "flights", "fly", "plane", "airport", "airline", "transport"],
     slash: true,
     requiresTrip: true,
   },
@@ -89,16 +81,7 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     subtitle: "Add lodging nights at a place",
     group: "Add",
     emoji: "🛏️",
-    keywords: [
-      "stay",
-      "hotel",
-      "lodging",
-      "accommodation",
-      "sleep",
-      "night",
-      "nights",
-      "hostel",
-    ],
+    keywords: ["stay", "hotel", "lodging", "accommodation", "sleep", "night", "nights", "hostel"],
     slash: true,
     requiresTrip: true,
   },
@@ -118,15 +101,7 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     subtitle: "Fit every stop and day onto the map",
     group: "Navigate",
     emoji: "🗺️",
-    keywords: [
-      "show all",
-      "fit",
-      "overview",
-      "zoom",
-      "whole trip",
-      "focus",
-      "reset view",
-    ],
+    keywords: ["show all", "fit", "overview", "zoom", "whole trip", "focus", "reset view"],
     shortcut: "Shift+F",
     requiresTrip: true,
   },
@@ -156,14 +131,7 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     subtitle: "Checkpoints, branches, and version history",
     group: "Trip",
     emoji: "🕘",
-    keywords: [
-      "history",
-      "undo",
-      "branches",
-      "checkpoints",
-      "timeline",
-      "versions",
-    ],
+    keywords: ["history", "undo", "branches", "checkpoints", "timeline", "versions"],
     shortcut: "Ctrl+H",
     requiresTrip: true,
   },
@@ -203,15 +171,7 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     subtitle: "Preview Amsterdam as a detour on your trip",
     group: "Explore",
     emoji: "🚲",
-    keywords: [
-      "amsterdam",
-      "detour",
-      "maybe",
-      "netherlands",
-      "canals",
-      "what if",
-      "branch",
-    ],
+    keywords: ["amsterdam", "detour", "maybe", "netherlands", "canals", "what if", "branch"],
     slash: true,
     requiresTrip: false,
   },
@@ -221,14 +181,7 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     subtitle: "Snapshot the current trip in history",
     group: "Trip",
     emoji: "🔖",
-    keywords: [
-      "checkpoint",
-      "snapshot",
-      "save",
-      "version",
-      "restore",
-      "history",
-    ],
+    keywords: ["checkpoint", "snapshot", "save", "version", "restore", "history"],
     shortcut: "Ctrl+S",
     slash: true,
     requiresTrip: true,
@@ -239,14 +192,7 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     subtitle: "Rename the trip, set dates and base currency",
     group: "Trip",
     emoji: "⚙️",
-    keywords: [
-      "settings",
-      "preferences",
-      "currency",
-      "rename",
-      "dates",
-      "configure",
-    ],
+    keywords: ["settings", "preferences", "currency", "rename", "dates", "configure"],
     shortcut: "Ctrl+,",
     requiresTrip: true,
   },
@@ -363,11 +309,7 @@ function isSubsequence(token: string, haystack: string): boolean {
   return tokenIndex === token.length;
 }
 
-function tierForField(
-  haystack: string,
-  token: string,
-  allowSubsequence: boolean,
-): number | null {
+function tierForField(haystack: string, token: string, allowSubsequence: boolean): number | null {
   if (haystack === token) {
     return EXACT_TIER;
   }
@@ -399,10 +341,7 @@ function scoreField(
   return tier * weight;
 }
 
-function bestKeywordScore(
-  command: WaybookCommand,
-  token: string,
-): number | null {
+function bestKeywordScore(command: WaybookCommand, token: string): number | null {
   let best: number | null = null;
   for (const keyword of command.keywords) {
     const score = scoreField(keyword, token, KEYWORD_WEIGHT);
@@ -435,10 +374,7 @@ function bestTokenScore(command: WaybookCommand, token: string): number | null {
   return best;
 }
 
-function scoreCommand(
-  command: WaybookCommand,
-  tokens: readonly string[],
-): number | null {
+function scoreCommand(command: WaybookCommand, tokens: readonly string[]): number | null {
   let total = 0;
   for (const token of tokens) {
     const score = bestTokenScore(command, token);

@@ -24,15 +24,7 @@ import {
   type SyncEngineEvent,
 } from "./syncEngine.ts";
 import { parseShareLink } from "./syncCrypto.ts";
-import type {
-  Day,
-  Entry,
-  FxRate,
-  Mode as TransportMode,
-  Trip,
-  Batch,
-  Action,
-} from "./types.ts";
+import type { Day, Entry, FxRate, Mode as TransportMode, Trip, Batch, Action } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 
 declare global {
@@ -94,13 +86,10 @@ const MAP_PIN_MENU_SELECTOR = ".pin-menu";
 const SHARE_NOTICE_JOINING = "Joining encrypted shared trip…";
 const SYNC_LOCK_NAME = "waybook-sync";
 const SYNC_STATUS_CHANNEL_NAME = "waybook-sync-status";
-const SYNC_REVOKED_PEER_NOTICE =
-  "Sharing was stopped for everyone. Your local copy is safe.";
-const SYNC_REVOKED_SELF_NOTICE =
-  "Stopped sharing for everyone. Your local copy is safe.";
+const SYNC_REVOKED_PEER_NOTICE = "Sharing was stopped for everyone. Your local copy is safe.";
+const SYNC_REVOKED_SELF_NOTICE = "Stopped sharing for everyone. Your local copy is safe.";
 const SYNC_LEFT_NOTICE = "Left shared trip. Your local copy is safe.";
-const SYNC_ROTATED_NOTICE =
-  "Rotated share link and wiped the old relay mailbox.";
+const SYNC_ROTATED_NOTICE = "Rotated share link and wiped the old relay mailbox.";
 const REMOTE_SYNC_NOTICE = "Synced change from peer";
 const REMOTE_AGENT_SYNC_PREFIX = "Agent (";
 const REMOTE_AGENT_SYNC_SUFFIX = ") updated this trip";
@@ -157,15 +146,9 @@ function normalizeDecimalText(raw: string): string {
 }
 
 // Returns a calm notice when a commit switches away from a booked option.
-function bookedOptionSwapNotice(
-  trip: Trip,
-  actions: readonly Action[],
-): string {
+function bookedOptionSwapNotice(trip: Trip, actions: readonly Action[]): string {
   for (const action of actions) {
-    if (
-      action.op !== "entry.edit" ||
-      action.fields.activeOptionId === undefined
-    ) {
+    if (action.op !== "entry.edit" || action.fields.activeOptionId === undefined) {
       continue;
     }
     const nextActiveId = action.fields.activeOptionId;
@@ -173,9 +156,7 @@ function bookedOptionSwapNotice(
     if (previousActiveId === undefined || previousActiveId === nextActiveId) {
       continue;
     }
-    const previous = trip.entries.find(
-      (entry) => entry.id === previousActiveId,
-    );
+    const previous = trip.entries.find((entry) => entry.id === previousActiveId);
     if (previous?.booked !== true) {
       continue;
     }
@@ -184,10 +165,7 @@ function bookedOptionSwapNotice(
   return "";
 }
 
-function collectUsedForeignCurrencies(
-  trip: Trip,
-  baseCurrency: string,
-): Set<string> {
+function collectUsedForeignCurrencies(trip: Trip, baseCurrency: string): Set<string> {
   const used = new Set<string>();
   for (const entry of trip.entries) {
     if (entry.costCurrency && entry.costCurrency !== baseCurrency) {
@@ -290,9 +268,7 @@ function readTripLocation(): TripLocation {
   if (id === "") {
     return empty;
   }
-  const params = new URLSearchParams(
-    separator >= 0 ? rest.slice(separator + 1) : "",
-  );
+  const params = new URLSearchParams(separator >= 0 ? rest.slice(separator + 1) : "");
   return {
     id,
     mode: params.get("mode") === "travel" ? "travel" : "plan",
@@ -304,11 +280,7 @@ function writeTripHash(hash: string) {
   if (location.hash === hash) {
     return;
   }
-  history.replaceState(
-    null,
-    "",
-    hash === "" ? `${location.pathname}${location.search}` : hash,
-  );
+  history.replaceState(null, "", hash === "" ? `${location.pathname}${location.search}` : hash);
 }
 
 // Request durable storage when the browser supports it and report the result honestly.
@@ -446,9 +418,7 @@ function run(store: Store) {
     }
     const active = document.activeElement;
     const candidate =
-      active instanceof HTMLElement && active !== document.body
-        ? active
-        : lastFocusedElement;
+      active instanceof HTMLElement && active !== document.body ? active : lastFocusedElement;
     if (candidate === null || !candidate.isConnected) {
       return;
     }
@@ -466,9 +436,7 @@ function run(store: Store) {
 
   // Native pin-menu popovers live on document.body and must close with pane switches.
   function closeMapPopups() {
-    for (const menu of document.querySelectorAll<HTMLElement>(
-      MAP_PIN_MENU_SELECTOR,
-    )) {
+    for (const menu of document.querySelectorAll<HTMLElement>(MAP_PIN_MENU_SELECTOR)) {
       if (menu.matches(":popover-open")) {
         menu.hidePopover();
       }
@@ -504,8 +472,7 @@ function run(store: Store) {
 
   // Announces an external agent edit with a one-click Undo for the latest agent node.
   function notifyAgentEdit(agentLabel: string, label: string) {
-    const agent =
-      agentLabel.trim() === "" ? AGENT_LABEL_FALLBACK : agentLabel.trim();
+    const agent = agentLabel.trim() === "" ? AGENT_LABEL_FALLBACK : agentLabel.trim();
     const editLabel = label.trim();
     window.clearTimeout(savedTimer);
     set({
@@ -579,12 +546,9 @@ function run(store: Store) {
     }
     try {
       const localGraph = await api.getHistoryGraph(trip.id);
-      const bridgeGraph = state.bridgeConnected
-        ? await fetchBridgeHistory(trip.id)
-        : null;
+      const bridgeGraph = state.bridgeConnected ? await fetchBridgeHistory(trip.id) : null;
       const graph =
-        bridgeGraph !== null &&
-        graphHeadRevision(bridgeGraph) >= graphHeadRevision(localGraph)
+        bridgeGraph !== null && graphHeadRevision(bridgeGraph) >= graphHeadRevision(localGraph)
           ? bridgeGraph
           : localGraph;
       if (current()?.id !== trip.id) {
@@ -670,8 +634,7 @@ function run(store: Store) {
       mode: event.mode,
       stops: event.stops,
       fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
-      rejoinDayId:
-        event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
+      rejoinDayId: event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
     });
     set({
       routeBranchPreview: preview,
@@ -690,8 +653,7 @@ function run(store: Store) {
     }
     const nextTrip = trips.find((t) => t.id === state.id);
     const pendingShareJoin = pendingShareJoinTripId === state.id;
-    const removed =
-      state.id !== "" && nextTrip === undefined && !pendingShareJoin;
+    const removed = state.id !== "" && nextTrip === undefined && !pendingShareJoin;
     const revisionChanged = current()?.revision !== nextTrip?.revision;
     const scopeValid =
       state.scopeId === "" ||
@@ -739,8 +701,7 @@ function run(store: Store) {
       return null;
     }
     const status = syncManager.getStatus(tripId);
-    const shareLink =
-      syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
     if (status === null) {
       const prior = remoteSyncStatuses.get(tripId);
       if (prior !== undefined) {
@@ -817,15 +778,12 @@ function run(store: Store) {
         syncShareLink: "",
       };
     }
-    const shareLink =
-      syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
     if (isSyncLeader) {
       const live = syncManager.getStatus(tripId);
       const prior = remoteSyncStatuses.get(tripId);
       const nextState =
-        live?.state ??
-        prior?.state ??
-        (navigator.onLine === false ? "offline" : "connecting");
+        live?.state ?? prior?.state ?? (navigator.onLine === false ? "offline" : "connecting");
       return {
         syncEnabled: true,
         syncState: nextState,
@@ -896,8 +854,7 @@ function run(store: Store) {
     }
     if (event.author === AGENT_AUTHOR) {
       const rawLabel = event.authorLabel ?? "";
-      const agent =
-        rawLabel.trim() === "" ? AGENT_LABEL_FALLBACK : rawLabel.trim();
+      const agent = rawLabel.trim() === "" ? AGENT_LABEL_FALLBACK : rawLabel.trim();
       notify(`${REMOTE_AGENT_SYNC_PREFIX}${agent}${REMOTE_AGENT_SYNC_SUFFIX}`);
       return;
     }
@@ -937,9 +894,7 @@ function run(store: Store) {
 
   // Handles a WebMCP mutation: refresh the UI and announce it. The sync engine
   // publishes the edit from the store.
-  async function handleWebMcpMutation(
-    event: WaybookToolMutation,
-  ): Promise<void> {
+  async function handleWebMcpMutation(event: WaybookToolMutation): Promise<void> {
     await refresh();
     if (event.tripId === undefined || event.tripId === state.id) {
       notifyAgentEdit(event.authorLabel, event.label ?? event.toolName);
@@ -1008,9 +963,7 @@ function run(store: Store) {
               resolve(value);
             }
           };
-          const lockOptions: LockOptions = steal
-            ? { steal: true }
-            : { ifAvailable: true };
+          const lockOptions: LockOptions = steal ? { steal: true } : { ifAvailable: true };
           navigator.locks
             .request(SYNC_LOCK_NAME, lockOptions, (lock) => {
               if (lock === null) {
@@ -1124,10 +1077,7 @@ function run(store: Store) {
 
   // Joins a shared trip from a #share/<tripId>/<key> link and opens it locally.
   // Preserves the secret #share fragment in the URL bar while offline or until saved.
-  async function joinSharedTripFromHash(link: {
-    tripId: string;
-    key: string;
-  }): Promise<void> {
+  async function joinSharedTripFromHash(link: { tripId: string; key: string }): Promise<void> {
     preserveShareHash = true;
     pendingShareJoinTripId = link.tripId;
     set({
@@ -1148,9 +1098,7 @@ function run(store: Store) {
       const savedConfig = syncManager.getConfig(link.tripId);
       const savedRelay = savedConfig?.relayUrl ?? "";
       const relayUrl =
-        savedRelay !== ""
-          ? savedRelay
-          : defaultRelayUrlFromLocation(window.location);
+        savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location);
       if (relayUrl === "") {
         throw new Error(SYNC_JOIN_NO_RELAY_ERROR);
       }
@@ -1181,16 +1129,12 @@ function run(store: Store) {
   // Scrolls and focuses the Share & Live Sync section after Trip settings opens.
   function focusSyncSettingsSection(): void {
     const focusTarget = () => {
-      const section = container.querySelector<HTMLElement>(
-        SYNC_SETTINGS_FOCUS_SELECTOR,
-      );
+      const section = container.querySelector<HTMLElement>(SYNC_SETTINGS_FOCUS_SELECTOR);
       if (section === null) {
         return;
       }
       section.scrollIntoView?.({ block: "nearest" });
-      const target = section.querySelector<HTMLElement>(
-        SYNC_SETTINGS_FOCUSABLE_SELECTOR,
-      );
+      const target = section.querySelector<HTMLElement>(SYNC_SETTINGS_FOCUSABLE_SELECTOR);
       target?.focus({ preventScroll: true });
     };
     focusTarget();
@@ -1212,10 +1156,7 @@ function run(store: Store) {
       ...closed,
       dialog: "share",
       draftTrip: trip,
-      syncRelayUrl:
-        savedRelay !== ""
-          ? savedRelay
-          : defaultRelayUrlFromLocation(window.location),
+      syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
     focusSyncSettingsSection();
@@ -1238,10 +1179,7 @@ function run(store: Store) {
       currency: trip.currency,
       startDate: trip.startDate ?? "",
       fxRows: buildFxRows(trip, trip.currency),
-      syncRelayUrl:
-        savedRelay !== ""
-          ? savedRelay
-          : defaultRelayUrlFromLocation(window.location),
+      syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
   }
@@ -1271,10 +1209,7 @@ function run(store: Store) {
       return;
     }
     await leadSync(true);
-    const config = await syncManager.rotateShareLink(
-      trip.id,
-      window.location.origin,
-    );
+    const config = await syncManager.rotateShareLink(trip.id, window.location.origin);
     broadcastSyncStatus(trip.id);
     set({
       ...syncStatePatchForTrip(trip.id),
@@ -1329,10 +1264,7 @@ function run(store: Store) {
   // Probe the optional localhost bridge without logging when it is not running.
   async function bridgeHealthy(): Promise<boolean> {
     const controller = new AbortController();
-    const timeout = window.setTimeout(
-      () => controller.abort(),
-      BRIDGE_PROBE_TIMEOUT_MS,
-    );
+    const timeout = window.setTimeout(() => controller.abort(), BRIDGE_PROBE_TIMEOUT_MS);
     try {
       const response = await fetch(BRIDGE_HEALTH_URL, {
         signal: controller.signal,
@@ -1353,10 +1285,7 @@ function run(store: Store) {
     }
   }
 
-  async function bridgeRequest<T>(
-    path: string,
-    init?: RequestInit,
-  ): Promise<T | null> {
+  async function bridgeRequest<T>(path: string, init?: RequestInit): Promise<T | null> {
     try {
       const response = await fetch(`${BRIDGE_ORIGIN}${path}`, init);
       if (!response.ok) {
@@ -1368,10 +1297,7 @@ function run(store: Store) {
     }
   }
 
-  async function pushBridgeTrip(
-    trip: Trip,
-    expectedRevision: number | null,
-  ): Promise<boolean> {
+  async function pushBridgeTrip(trip: Trip, expectedRevision: number | null): Promise<boolean> {
     const headers = { "Content-Type": HTTP_JSON_CONTENT_TYPE };
     if (expectedRevision === null) {
       const result = await bridgeRequest<BridgeWritePayload>("/api/trips", {
@@ -1585,11 +1511,7 @@ function run(store: Store) {
   async function refreshFxRates(): Promise<void> {
     const base = state.currency.trim().toUpperCase();
     if (!FX_CODE_PATTERN.test(base)) {
-      fail(
-        new Error(
-          "Enter a three-letter base currency (e.g. AUD) before refreshing FX rates.",
-        ),
-      );
+      fail(new Error("Enter a three-letter base currency (e.g. AUD) before refreshing FX rates."));
       return;
     }
     if (state.fxRows.length === 0) {
@@ -1601,9 +1523,7 @@ function run(store: Store) {
       const live = await fetchLiveFxRates(base, codes);
       const updatedCount = Object.keys(live).length;
       if (updatedCount === 0) {
-        throw new Error(
-          "No live FX rates returned for the selected currencies.",
-        );
+        throw new Error("No live FX rates returned for the selected currencies.");
       }
       const rows = state.fxRows.map((row) => {
         const fx = live[row.code];
@@ -1674,17 +1594,14 @@ function run(store: Store) {
     const batch = (): Batch => {
       const value = JSON.parse(state.json);
       if (value.tripId !== trip.id || value.revision !== draft.revision) {
-        throw Error(
-          "The proposal must target this trip and its opening revision.",
-        );
+        throw Error("The proposal must target this trip and its opening revision.");
       }
       return value;
     };
 
     switch (event._tag) {
       case "QuickSave": {
-        const destination =
-          trip.days.find((day) => day.id === event.dayId)?.title ?? "Inbox";
+        const destination = trip.days.find((day) => day.id === event.dayId)?.title ?? "Inbox";
         const actions = savePlaceActions(trip, event);
         const result = await api.apply({
           tripId: trip.id,
@@ -1692,10 +1609,7 @@ function run(store: Store) {
           actions,
         });
         await refresh();
-        if (
-          current()?.id === trip.id &&
-          current()?.revision === result.revision
-        ) {
+        if (current()?.id === trip.id && current()?.revision === result.revision) {
           set({ focus: null, lastSavedAt: SAVED_TIMESTAMP });
           notify(`Saved ${event.name} to ${destination}`);
         }
@@ -1797,15 +1711,9 @@ function run(store: Store) {
         const actions = [...event.actions];
         // A dropped pin is only persisted when its new entry is saved.
         const placeId = state.entry?.placeId;
-        if (
-          placeId &&
-          !trip.places.some((p) => p.id === placeId) &&
-          event._tag === "Save"
-        ) {
+        if (placeId && !trip.places.some((p) => p.id === placeId) && event._tag === "Save") {
           const pinned = draft.places.find((p) => p.id === placeId);
-          const edited = actions.find(
-            (a) => a.op === "place.edit" && a.id === placeId,
-          );
+          const edited = actions.find((a) => a.op === "place.edit" && a.id === placeId);
           if (
             pinned &&
             actions.some(
@@ -1869,8 +1777,7 @@ function run(store: Store) {
     if (trimmed === "") {
       throw new Error("Branch name is required.");
     }
-    const fromNodeId =
-      fromNodeIdRaw.trim() === "" ? undefined : fromNodeIdRaw.trim();
+    const fromNodeId = fromNodeIdRaw.trim() === "" ? undefined : fromNodeIdRaw.trim();
     const graph = await api.forkBranch(trip.id, trimmed, fromNodeId);
     if (current()?.id === trip.id) {
       set({ historyGraph: graph });
@@ -1922,9 +1829,7 @@ function run(store: Store) {
     const freshSlots = previewDetour(trip, candidate);
     const slot =
       freshSlots.find((item) => item.insertAfterDayId === params.afterDayId) ??
-      state.detourSlots.find(
-        (item) => item.insertAfterDayId === params.afterDayId,
-      ) ??
+      state.detourSlots.find((item) => item.insertAfterDayId === params.afterDayId) ??
       freshSlots[0];
     if (slot === undefined) {
       throw new Error("This trip has no insertion slot for a detour yet.");
@@ -1954,9 +1859,7 @@ function run(store: Store) {
       lon: slot.candidateLon,
     };
     const newDayId = crypto.randomUUID();
-    const afterIndex = trip.days.findIndex(
-      (day) => day.id === slot.insertAfterDayId,
-    );
+    const afterIndex = trip.days.findIndex((day) => day.id === slot.insertAfterDayId);
     const nextDay = afterIndex >= 0 ? trip.days[afterIndex + 1] : undefined;
     const actions: Action[] = [];
     if (existingPlace === undefined) {
@@ -1994,16 +1897,12 @@ function run(store: Store) {
     });
     await refresh();
     await syncHistoryGraph();
-    notify(
-      `Forked “${branchName}” with ${cityName} — original branch kept intact`,
-    );
+    notify(`Forked “${branchName}” with ${cityName} — original branch kept intact`);
   }
 
   // Builds a concise branch label from the ordered stop names.
   function routeBranchNameForStops(stops: readonly RouteBranchStop[]): string {
-    const names = stops
-      .map((stop) => stop.name.trim())
-      .filter((name) => name !== "");
+    const names = stops.map((stop) => stop.name.trim()).filter((name) => name !== "");
     if (names.length === 0) {
       return BRANCH_NAME_FALLBACK;
     }
@@ -2034,8 +1933,7 @@ function run(store: Store) {
       mode: event.mode,
       stops: event.stops,
       fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
-      rejoinDayId:
-        event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
+      rejoinDayId: event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
     });
     await api.forkBranch(trip.id, branchName);
     await api.apply({
@@ -2057,9 +1955,7 @@ function run(store: Store) {
 
   // Resolves the day commands act on: focused or selected scheduled day, else first scheduled day.
   function commandTargetDayId(trip: Trip): string | undefined {
-    const scopedEntry = trip.entries.find(
-      (entry) => entry.id === state.scopeId,
-    );
+    const scopedEntry = trip.entries.find((entry) => entry.id === state.scopeId);
     const focusedDayId = scopedEntry?.dayId ?? state.scopeId;
     const focusedDay = trip.days.find(
       (day) => day.id === focusedDayId && day.kind !== BUCKET_DAY_KIND,
@@ -2067,9 +1963,7 @@ function run(store: Store) {
     if (focusedDay !== undefined) {
       return focusedDay.id;
     }
-    const selectedEntry = trip.entries.find(
-      (entry) => entry.id === state.selectedId,
-    );
+    const selectedEntry = trip.entries.find((entry) => entry.id === state.selectedId);
     const selectedDay = trip.days.find(
       (day) => day.id === selectedEntry?.dayId && day.kind !== BUCKET_DAY_KIND,
     );
@@ -2094,8 +1988,7 @@ function run(store: Store) {
         : {
             id: crypto.randomUUID(),
             title: `${DEFAULT_DAY_TITLE_PREFIX}${
-              trip.days.filter((item) => item.kind !== BUCKET_DAY_KIND).length +
-              DAY_NUMBER_OFFSET
+              trip.days.filter((item) => item.kind !== BUCKET_DAY_KIND).length + DAY_NUMBER_OFFSET
             }`,
           };
     receive(Message.Commit({ actions: [{ op: "day.add", day }] }));
@@ -2176,12 +2069,7 @@ function run(store: Store) {
     chooseDetourCandidate({ ...candidate });
   }
 
-  function runDetourCommand(candidate: {
-    name: string;
-    lat: number;
-    lon: number;
-    nights: number;
-  }) {
+  function runDetourCommand(candidate: { name: string; lat: number; lon: number; nights: number }) {
     if (current()) {
       openDetourPreview(candidate);
       return;
@@ -2294,10 +2182,7 @@ function run(store: Store) {
     if (event.altKey || event.isComposing) {
       return;
     }
-    if (
-      !(event.metaKey || event.ctrlKey) ||
-      event.key.toLowerCase() !== COMMAND_PALETTE_KEY
-    ) {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== COMMAND_PALETTE_KEY) {
       return;
     }
     event.preventDefault();
@@ -2312,9 +2197,7 @@ function run(store: Store) {
         saved: "",
         focus: null,
         selectedId: event.id,
-        flights:
-          state.flights ||
-          trip?.entries.find((e) => e.id === event.id)?.mode === "flight",
+        flights: state.flights || trip?.entries.find((e) => e.id === event.id)?.mode === "flight",
       });
       return;
     }
@@ -2645,9 +2528,7 @@ function run(store: Store) {
             ...closed,
             focus: null,
             dialog: "editor",
-            draftTrip: existing
-              ? trip
-              : { ...trip, places: [...trip.places, place] },
+            draftTrip: existing ? trip : { ...trip, places: [...trip.places, place] },
             entry: {
               id: crypto.randomUUID(),
               kind: "visit",
@@ -2785,10 +2666,7 @@ function run(store: Store) {
             void leadSync(false).catch(() => undefined);
           }
         });
-        syncStatusTimer = window.setInterval(
-          updateSyncStateFromManager,
-          SYNC_STATUS_POLL_MS,
-        );
+        syncStatusTimer = window.setInterval(updateSyncStateFromManager, SYNC_STATUS_POLL_MS);
         void requestStoragePersistence().then((storagePersisted) => {
           set({ storagePersisted });
         });
@@ -2819,8 +2697,7 @@ function run(store: Store) {
       if (!hadController) {
         return;
       }
-      const dialogOpen =
-        document.querySelector("dialog[open], .drawer-shell") !== null;
+      const dialogOpen = document.querySelector("dialog[open], .drawer-shell") !== null;
       // Reload silently only on the idle library; keep an open trip intact.
       if (state.id === "" && !dialogOpen) {
         location.reload();
@@ -2828,14 +2705,12 @@ function run(store: Store) {
       }
       notify("Update ready — reload when you finish this trip.");
     });
-    navigator.serviceWorker
-      .register("./sw.js", { updateViaCache: "none" })
-      .catch(() => {
-        container.insertAdjacentText(
-          "beforebegin",
-          "Offline launch unavailable. Keep this tab open while travelling.",
-        );
-      });
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {
+      container.insertAdjacentText(
+        "beforebegin",
+        "Offline launch unavailable. Keep this tab open while travelling.",
+      );
+    });
   }
 }
 

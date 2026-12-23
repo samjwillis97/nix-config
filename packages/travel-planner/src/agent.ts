@@ -43,8 +43,7 @@ interface ActionDoc {
 const ACTION_DOCS: ActionDoc[] = [
   {
     op: "trip.edit",
-    description:
-      "Edit trip metadata. Empty string clears an optional string field.",
+    description: "Edit trip metadata. Empty string clears an optional string field.",
     required: ["fields"],
     optional: [],
     fields: {
@@ -59,8 +58,7 @@ const ACTION_DOCS: ActionDoc[] = [
   },
   {
     op: "day.add",
-    description:
-      "Insert a day before beforeId, or append when beforeId is omitted.",
+    description: "Insert a day before beforeId, or append when beforeId is omitted.",
     required: ["day"],
     optional: ["beforeId"],
     fields: {
@@ -94,8 +92,7 @@ const ACTION_DOCS: ActionDoc[] = [
   },
   {
     op: "entry.add",
-    description:
-      "Insert an entry before beforeId, or append to its day/notebook when omitted.",
+    description: "Insert an entry before beforeId, or append to its day/notebook when omitted.",
     required: ["entry"],
     optional: ["beforeId"],
     fields: {
@@ -137,15 +134,13 @@ const ACTION_DOCS: ActionDoc[] = [
   },
   {
     op: "entry.move",
-    description:
-      "Move an entry and its subtree to a day/notebook or under a parent entry.",
+    description: "Move an entry and its subtree to a day/notebook or under a parent entry.",
     required: ["id"],
     optional: ["dayId", "parentId", "beforeId"],
   },
   {
     op: "entry.delete",
-    description:
-      "Delete an entry; its children are promoted to the deleted entry's placement.",
+    description: "Delete an entry; its children are promoted to the deleted entry's placement.",
     required: ["id"],
     optional: [],
   },
@@ -257,11 +252,7 @@ interface StoreWithDeleteGraph extends Store {
 
 // Normalizes display text for case-insensitive, accent-insensitive matching.
 function normalizeSearch(value: string): string {
-  return value
-    .normalize("NFKD")
-    .replace(DIACRITIC_PATTERN, "")
-    .toLowerCase()
-    .trim();
+  return value.normalize("NFKD").replace(DIACRITIC_PATTERN, "").toLowerCase().trim();
 }
 
 // Scores a text match: strong matches (exact/prefix/substring/all-tokens) get
@@ -304,10 +295,7 @@ function fuzzyMatchScore(text: string, query: string): number {
   return 0;
 }
 
-function bestFieldScore(
-  fields: Array<string | undefined>,
-  query: string,
-): number {
+function bestFieldScore(fields: Array<string | undefined>, query: string): number {
   let best = 0;
   for (const field of fields) {
     if (field === undefined) {
@@ -344,8 +332,7 @@ function rankAndFilter<T>(
   ) => right.score - left.score || left.index - right.index;
   strong.sort(byScoreThenOrder);
   weak.sort(byScoreThenOrder);
-  const keptWeak =
-    subsequenceLimit >= 0 ? weak.slice(0, subsequenceLimit) : weak;
+  const keptWeak = subsequenceLimit >= 0 ? weak.slice(0, subsequenceLimit) : weak;
   return [...strong, ...keptWeak].map((entry) => entry.item);
 }
 
@@ -387,10 +374,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
   // Loads or builds the persistent undo graph for a trip. Stored graphs win over
   // the cache because WebMCP and other tabs write the same graph; otherwise
   // pre-graph history is migrated into a linear chain.
-  async function hydrateGraph(
-    tripId: string,
-    current?: Trip,
-  ): Promise<UndoGraph> {
+  async function hydrateGraph(tripId: string, current?: Trip): Promise<UndoGraph> {
     if (store.getGraph) {
       try {
         const stored = await store.getGraph(tripId);
@@ -489,10 +473,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     }
   }
 
-  async function persistHistory(
-    tripId: string,
-    record: HistoryRecord,
-  ): Promise<void> {
+  async function persistHistory(tripId: string, record: HistoryRecord): Promise<void> {
     if (!store.putHistory) {
       return;
     }
@@ -550,11 +531,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
   // Stores content merged from another device. A null revision creates the trip.
   // The merge joins the undo graph under its author, and the local undo stack is
   // rebased so that Undo reverts this device's edit and keeps the merged one.
-  async function adopt(
-    merged: Trip,
-    revision: number | null,
-    meta?: MutationMeta,
-  ): Promise<Trip> {
+  async function adopt(merged: Trip, revision: number | null, meta?: MutationMeta): Promise<Trip> {
     if (revision === null) {
       await store.put(merged, null);
       const created = createUndoGraph(merged, resolveAuthor(meta));
@@ -606,11 +583,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     return structuredClone(next);
   }
 
-  async function undo(
-    tripId: Id,
-    revision: number,
-    meta?: MutationMeta,
-  ): Promise<Trip> {
+  async function undo(tripId: Id, revision: number, meta?: MutationMeta): Promise<Trip> {
     const current = await store.get(tripId);
     assertCurrentRevision(current, revision);
     await hydrateHistory(tripId);
@@ -642,11 +615,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
 
   // Restores the snapshot before the most recent agent edit on the current
   // parent chain while leaving every graph node reachable for later recovery.
-  async function undoLastAgent(
-    tripId: Id,
-    revision: number,
-    meta?: MutationMeta,
-  ): Promise<Trip> {
+  async function undoLastAgent(tripId: Id, revision: number, meta?: MutationMeta): Promise<Trip> {
     const current = await store.get(tripId);
     assertCurrentRevision(current, revision);
     const graph = await hydrateGraph(tripId, current);
@@ -682,8 +651,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     if (normalized.length === 0) {
       return { days: [], places: [], entries: [] };
     }
-    const subsequenceLimit =
-      resolveOptions?.subsequenceLimit ?? RESOLVE_SUBSEQUENCE_LIMIT;
+    const subsequenceLimit = resolveOptions?.subsequenceLimit ?? RESOLVE_SUBSEQUENCE_LIMIT;
     const days = rankAndFilter(
       trip.days,
       (day) => [day.id, day.title, day.date, day.note, day.flex],
@@ -839,11 +807,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
 
     getHistoryGraph,
 
-    async checkpoint(
-      tripId: string,
-      label: string,
-      meta?: MutationMeta,
-    ): Promise<UndoGraph> {
+    async checkpoint(tripId: string, label: string, meta?: MutationMeta): Promise<UndoGraph> {
       const trip = await store.get(tripId);
       const graph = await hydrateGraph(tripId, trip);
       const updated = saveCheckpoint(graph, trip, label, {

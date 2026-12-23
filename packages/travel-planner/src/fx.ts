@@ -170,9 +170,7 @@ export async function fetchLiveFxRates(
   }
   const rawRates = payload.rates;
   if (!isPlainRecord(rawRates)) {
-    throw new Error(
-      "Failed to fetch live FX rates: response is missing a rates map",
-    );
+    throw new Error("Failed to fetch live FX rates: response is missing a rates map");
   }
   const updatedAt =
     typeof payload.date === "string" && payload.date.length > 0
@@ -190,11 +188,7 @@ export async function fetchLiveFxRates(
     if (!CURRENCY_CODE_PATTERN.test(code)) {
       throw new Error(`Invalid live FX rate currency code "${code}"`);
     }
-    if (
-      typeof rawRate !== "number" ||
-      !Number.isFinite(rawRate) ||
-      rawRate <= 0
-    ) {
+    if (typeof rawRate !== "number" || !Number.isFinite(rawRate) || rawRate <= 0) {
       throw new Error(
         `Invalid live FX rate for "${code}" from ${base}: expected a positive finite number`,
       );

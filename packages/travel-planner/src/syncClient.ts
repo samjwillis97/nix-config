@@ -35,12 +35,7 @@ const MAX_BUFFERED_EVENTS = 1_000;
 const EMPTY_ERROR = "";
 const EMPTY_TIMESTAMP = "";
 
-export type SyncConnectionState =
-  | "local"
-  | "connecting"
-  | "synced"
-  | "offline"
-  | "error";
+type SyncConnectionState = "local" | "connecting" | "synced" | "offline" | "error";
 
 export interface SyncStatus {
   state: SyncConnectionState;
@@ -153,9 +148,7 @@ async function readSocketText(data: unknown): Promise<string | null> {
   }
 
   if (ArrayBuffer.isView(data)) {
-    return new TextDecoder().decode(
-      new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-    );
+    return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
   }
 
   if (typeof Blob !== "undefined" && data instanceof Blob) {
@@ -172,16 +165,12 @@ function createLocalId(): string {
 }
 
 // Constructs the stateful client while keeping all keys out of the socket URL and wire frames.
-export function createBlindSyncClient(
-  options: BlindSyncClientOptions,
-): BlindSyncClient {
+export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyncClient {
   const outbox: OutboxItem[] = [...(options.outbox ?? [])];
   const roomIdPromise = deriveRoomId(options.shareKey);
   const authTokenPromise = deriveAuthToken(options.shareKey);
-  const heartbeatIntervalMs =
-    options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
-  const heartbeatTimeoutMs =
-    options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
   let socket: WebSocketLike | null = null;
   let cachedAuthToken: string | null = null;
@@ -358,7 +347,7 @@ export function createBlindSyncClient(
 
   // Flushes every unacked outbox item in order once the relay reports sync readiness.
   function flushOutbox(target: WebSocketLike): void {
-    for (const item of [...outbox]) {
+    for (const item of outbox) {
       const sent = sendOutboxItem(target, item);
       if (!sent) {
         return;
@@ -367,32 +356,20 @@ export function createBlindSyncClient(
   }
 
   // Decrypts and decompresses a relay payload.
-  async function openEnvelope(
-    roomId: string,
-    ciphertext: string,
-  ): Promise<string> {
-    const decrypted = await decryptEnvelope(
-      options.shareKey,
-      ciphertext,
-      roomId,
-    );
+  async function openEnvelope(roomId: string, ciphertext: string): Promise<string> {
+    const decrypted = await decryptEnvelope(options.shareKey, ciphertext, roomId);
     return decompressPlaintext(decrypted);
   }
 
   // Decrypts a relay item locally and forwards plaintext to the app callback exactly once.
-  async function handleRelayItem(
-    roomId: string,
-    item: RelayMessageItem,
-  ): Promise<void> {
+  async function handleRelayItem(roomId: string, item: RelayMessageItem): Promise<void> {
     if (item.seq <= status.lastSeq) {
       return;
     }
 
     // Catch-up can return an own push whose ack was lost. Drop the push from the
     // outbox so the flush after catch-up does not send the push twice.
-    const sentIndex = outbox.findIndex(
-      (queued) => queued.ciphertext === item.ciphertext,
-    );
+    const sentIndex = outbox.findIndex((queued) => queued.ciphertext === item.ciphertext);
     if (sentIndex >= 0) {
       outbox.splice(sentIndex, 1);
       emitOutbox();
@@ -487,10 +464,7 @@ export function createBlindSyncClient(
   }
 
   // Handles relay compaction confirmations without jumping a lagging client's cursor.
-  function handleCompactedFrame(
-    target: WebSocketLike,
-    snapshotSeq: number,
-  ): void {
+  function handleCompactedFrame(target: WebSocketLike, snapshotSeq: number): void {
     if (
       pendingCompactSeq !== null &&
       snapshotSeq >= pendingCompactSeq &&
@@ -498,9 +472,7 @@ export function createBlindSyncClient(
     ) {
       const confirmed = pendingCompactSeq;
       pendingCompactSeq = null;
-      options.onCompactConfirmed?.(
-        snapshotSeq === confirmed ? snapshotSeq : confirmed,
-      );
+      options.onCompactConfirmed?.(snapshotSeq === confirmed ? snapshotSeq : confirmed);
     }
 
     if (snapshotSeq > status.lastSeq) {
@@ -574,11 +546,7 @@ export function createBlindSyncClient(
   }
 
   // Serializes incoming frame handling so async decryption preserves relay ordering.
-  function enqueueIncoming(
-    target: WebSocketLike,
-    roomId: string,
-    raw: string,
-  ): void {
+  function enqueueIncoming(target: WebSocketLike, roomId: string, raw: string): void {
     processingChain = processingChain
       .then(async () => {
         const frame = parseServerFrame(raw);
@@ -619,11 +587,7 @@ export function createBlindSyncClient(
   }
 
   // Wires socket lifecycle callbacks for a freshly created connection.
-  function attachSocketHandlers(
-    target: WebSocketLike,
-    roomId: string,
-    authToken: string,
-  ): void {
+  function attachSocketHandlers(target: WebSocketLike, roomId: string, authToken: string): void {
     target.onopen = () => {
       if (socket !== target || manuallyDisconnected || permanentlyRevoked) {
         return;
@@ -695,10 +659,7 @@ export function createBlindSyncClient(
       return;
     }
 
-    const [roomId, authToken] = await Promise.all([
-      roomIdPromise,
-      authTokenPromise,
-    ]);
+    const [roomId, authToken] = await Promise.all([roomIdPromise, authTokenPromise]);
     cachedAuthToken = authToken;
     if (manuallyDisconnected || permanentlyRevoked) {
       return;
@@ -759,17 +720,10 @@ export function createBlindSyncClient(
     },
 
     async push(plaintext: string): Promise<string> {
-      const [roomId, authToken] = await Promise.all([
-        roomIdPromise,
-        authTokenPromise,
-      ]);
+      const [roomId, authToken] = await Promise.all([roomIdPromise, authTokenPromise]);
       cachedAuthToken = authToken;
       const compressed = await compressPlaintext(plaintext);
-      const ciphertext = await encryptEnvelope(
-        options.shareKey,
-        compressed,
-        roomId,
-      );
+      const ciphertext = await encryptEnvelope(options.shareKey, compressed, roomId);
       if (ciphertext.length > MAX_CIPHERTEXT_CHARS) {
         throw new Error(TOO_LARGE_ERROR);
       }
@@ -788,17 +742,10 @@ export function createBlindSyncClient(
     },
 
     async compact(snapshotSeq: number, plaintext: string): Promise<boolean> {
-      const [roomId, authToken] = await Promise.all([
-        roomIdPromise,
-        authTokenPromise,
-      ]);
+      const [roomId, authToken] = await Promise.all([roomIdPromise, authTokenPromise]);
       cachedAuthToken = authToken;
       const compressed = await compressPlaintext(plaintext);
-      const ciphertext = await encryptEnvelope(
-        options.shareKey,
-        compressed,
-        roomId,
-      );
+      const ciphertext = await encryptEnvelope(options.shareKey, compressed, roomId);
       if (ciphertext.length > MAX_CIPHERTEXT_CHARS) {
         throw new Error(TOO_LARGE_ERROR);
       }

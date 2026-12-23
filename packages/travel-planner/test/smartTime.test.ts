@@ -1,11 +1,7 @@
 // Tests smart date, time and duration parsing against a fixed reference date.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  formatDurationCompact,
-  parseInlineCost,
-  parseSmartInput,
-} from "../src/smartTime.ts";
+import { formatDurationCompact, parseInlineCost, parseSmartInput } from "../src/smartTime.ts";
 
 const REF_DATE = new Date("2026-12-22T10:00:00");
 
@@ -181,11 +177,7 @@ test("parseSmartInput honors dismissed token keys and re-enables edited spans", 
   assert.equal(dismissed.endTime, undefined);
   assert.equal(dismissed.durationMin, 90);
 
-  const edited = parseSmartInput(
-    "Dinner at 8:30pm for 90m",
-    REF_DATE,
-    dismissedKeys,
-  );
+  const edited = parseSmartInput("Dinner at 8:30pm for 90m", REF_DATE, dismissedKeys);
   assert.equal(edited.time, "20:30");
   assert.equal(edited.endTime, "22:00");
   assert.equal(edited.cleanTitle, "Dinner");

@@ -1,16 +1,4 @@
-import type {
-  Action,
-  Batch,
-  Day,
-  DayKind,
-  Entry,
-  FxRate,
-  Id,
-  Kind,
-  Mode,
-  Place,
-  Trip,
-} from "./types.ts";
+import type { Batch, Day, DayKind, Entry, FxRate, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { convertMinor, currencyDigits, formatMoney } from "./fx.ts";
 
 const DEFAULT_TITLE = "Untitled trip";
@@ -21,16 +9,18 @@ const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/;
+const hasControlChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+};
+const CONTROL_PATTERN = { test: hasControlChar };
 const DAY_KINDS: readonly DayKind[] = ["day", "bucket"];
-const KINDS: readonly Kind[] = [
-  "note",
-  "visit",
-  "stay",
-  "leg",
-  "meal",
-  "group",
-];
+const KINDS: readonly Kind[] = ["note", "visit", "stay", "leg", "meal", "group"];
 const MODES: readonly Mode[] = [
   "walk",
   "cycle",
@@ -116,14 +106,7 @@ const ENTRY_EDIT_KEYS = [
   "durationMin",
   "softTime",
 ] as const;
-const TRIP_EDIT_KEYS = [
-  "title",
-  "currency",
-  "startDate",
-  "source",
-  "window",
-  "fxRates",
-] as const;
+const TRIP_EDIT_KEYS = ["title", "currency", "startDate", "source", "window", "fxRates"] as const;
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -135,11 +118,7 @@ function isRecord(value: unknown): value is UnknownRecord {
   return prototype === Object.prototype || prototype === null;
 }
 
-function assertObject(
-  value: unknown,
-  path: string,
-  allowed: readonly string[],
-): UnknownRecord {
+function assertObject(value: unknown, path: string, allowed: readonly string[]): UnknownRecord {
   if (!isRecord(value)) {
     throw new Error(`${path} must be an object`);
   }
@@ -151,11 +130,7 @@ function assertObject(
   return value;
 }
 
-function assertRequired(
-  record: UnknownRecord,
-  keys: readonly string[],
-  path: string,
-): void {
+function assertRequired(record: UnknownRecord, keys: readonly string[], path: string): void {
   for (const key of keys) {
     if (!Object.hasOwn(record, key) || record[key] === undefined) {
       throw new Error(`Missing required field "${key}" at ${path}`);
@@ -191,9 +166,7 @@ function readId(value: unknown, path: string): Id {
     value.length > MAX_ID_LENGTH ||
     !ID_PATTERN.test(value)
   ) {
-    throw new Error(
-      `Invalid ID at ${path}: expected a non-empty safe identifier`,
-    );
+    throw new Error(`Invalid ID at ${path}: expected a non-empty safe identifier`);
   }
   return value;
 }
@@ -230,9 +203,7 @@ function daysInMonth(year: number, month: number): number {
   return 31;
 }
 
-function parseDate(
-  value: string,
-): { year: number; month: number; day: number } | undefined {
+function parseDate(value: string): { year: number; month: number; day: number } | undefined {
   const match = DATE_PATTERN.exec(value);
   if (!match) {
     return undefined;
@@ -298,17 +269,12 @@ function readCostOption(value: unknown, path: string): number | undefined {
     return undefined;
   }
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(
-      `${path} must be a non-negative integer amount in minor units`,
-    );
+    throw new Error(`${path} must be a non-negative integer amount in minor units`);
   }
   return value;
 }
 
-function readCostCurrencyOption(
-  value: unknown,
-  path: string,
-): string | undefined {
+function readCostCurrencyOption(value: unknown, path: string): string | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
@@ -318,10 +284,7 @@ function readCostCurrencyOption(
   return value;
 }
 
-function readFxRateFixedOption(
-  value: unknown,
-  path: string,
-): number | undefined {
+function readFxRateFixedOption(value: unknown, path: string): number | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
@@ -334,11 +297,7 @@ function readFxRateFixedOption(
 function readFxRate(value: unknown, path: string): FxRate {
   const record = assertObject(value, path, FXRATE_KEYS);
   assertRequired(record, ["rate", "source", "updatedAt"], path);
-  if (
-    typeof record.rate !== "number" ||
-    !Number.isFinite(record.rate) ||
-    record.rate <= 0
-  ) {
+  if (typeof record.rate !== "number" || !Number.isFinite(record.rate) || record.rate <= 0) {
     throw new Error(`${path}.rate must be a positive finite number`);
   }
   if (typeof record.source !== "string" || !FX_SOURCE_SET.has(record.source)) {
@@ -354,24 +313,17 @@ function readFxRate(value: unknown, path: string): FxRate {
   };
 }
 
-function readFxRatesOption(
-  value: unknown,
-  path: string,
-): Record<string, FxRate> | undefined {
+function readFxRatesOption(value: unknown, path: string): Record<string, FxRate> | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
   if (!isRecord(value)) {
-    throw new Error(
-      `${path} must be an object mapping currency codes to rates`,
-    );
+    throw new Error(`${path} must be an object mapping currency codes to rates`);
   }
   const result: Record<string, FxRate> = {};
   for (const [code, rawRate] of Object.entries(value)) {
     if (!CURRENCY_PATTERN.test(code)) {
-      throw new Error(
-        `${path} keys must be three-letter uppercase currency codes`,
-      );
+      throw new Error(`${path} keys must be three-letter uppercase currency codes`);
     }
     result[code] = readFxRate(rawRate, `${path}.${code}`);
   }
@@ -424,15 +376,8 @@ function readCoordinate(
   if (value === undefined || value === null) {
     return undefined;
   }
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value) ||
-    value < min ||
-    value > max
-  ) {
-    throw new Error(
-      `${path} must be a finite coordinate between ${min} and ${max}`,
-    );
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${path} must be a finite coordinate between ${min} and ${max}`);
   }
   return value;
 }
@@ -510,23 +455,11 @@ function validateEntry(raw: unknown, path: string): Entry {
   const done = readBooleanOption(record.done, `${path}.done`);
   const isIdea = readBooleanOption(record.isIdea, `${path}.isIdea`);
   const costMinor = readCostOption(record.costMinor, `${path}.costMinor`);
-  const costCurrency = readCostCurrencyOption(
-    record.costCurrency,
-    `${path}.costCurrency`,
-  );
-  const fxRateFixed = readFxRateFixedOption(
-    record.fxRateFixed,
-    `${path}.fxRateFixed`,
-  );
+  const costCurrency = readCostCurrencyOption(record.costCurrency, `${path}.costCurrency`);
+  const fxRateFixed = readFxRateFixedOption(record.fxRateFixed, `${path}.fxRateFixed`);
   const source = readOptionalString(record.source, `${path}.source`);
-  const activeOptionId = readOptionalId(
-    record.activeOptionId,
-    `${path}.activeOptionId`,
-  );
-  const durationMin = readDurationOption(
-    record.durationMin,
-    `${path}.durationMin`,
-  );
+  const activeOptionId = readOptionalId(record.activeOptionId, `${path}.activeOptionId`);
+  const durationMin = readDurationOption(record.durationMin, `${path}.durationMin`);
   const softTime = readOptionalString(record.softTime, `${path}.softTime`);
 
   if (note !== undefined) {
@@ -612,42 +545,25 @@ function findEntry(trip: Trip, id: Id): Entry | undefined {
   return trip.entries.find((entry) => entry.id === id);
 }
 
-function assertEntryTree(
-  trip: Trip,
-  entryById: Map<Id, Entry>,
-  placeIds: Set<Id>,
-): void {
+function assertEntryTree(trip: Trip, entryById: Map<Id, Entry>, placeIds: Set<Id>): void {
   for (const entry of trip.entries) {
-    if (
-      entry.dayId !== undefined &&
-      !trip.days.some((day) => day.id === entry.dayId)
-    ) {
-      throw new Error(
-        `Entry "${entry.id}" references unknown day "${entry.dayId}"`,
-      );
+    if (entry.dayId !== undefined && !trip.days.some((day) => day.id === entry.dayId)) {
+      throw new Error(`Entry "${entry.id}" references unknown day "${entry.dayId}"`);
     }
     if (entry.parentId !== undefined) {
       const parent = entryById.get(entry.parentId);
       if (!parent) {
-        throw new Error(
-          `Entry "${entry.id}" references unknown parent "${entry.parentId}"`,
-        );
+        throw new Error(`Entry "${entry.id}" references unknown parent "${entry.parentId}"`);
       }
       if ((parent.dayId ?? undefined) !== (entry.dayId ?? undefined)) {
-        throw new Error(
-          `Entry "${entry.id}" and parent "${entry.parentId}" must share dayId`,
-        );
+        throw new Error(`Entry "${entry.id}" and parent "${entry.parentId}" must share dayId`);
       }
     }
     if (entry.placeId !== undefined && !placeIds.has(entry.placeId)) {
-      throw new Error(
-        `Entry "${entry.id}" references unknown place "${entry.placeId}"`,
-      );
+      throw new Error(`Entry "${entry.id}" references unknown place "${entry.placeId}"`);
     }
     if (entry.toPlaceId !== undefined && !placeIds.has(entry.toPlaceId)) {
-      throw new Error(
-        `Entry "${entry.id}" references unknown place "${entry.toPlaceId}"`,
-      );
+      throw new Error(`Entry "${entry.id}" references unknown place "${entry.toPlaceId}"`);
     }
     const seen = new Set<Id>();
     let current: Entry | undefined = entry;
@@ -656,10 +572,7 @@ function assertEntryTree(
         throw new Error(`Entry hierarchy contains a cycle at "${current.id}"`);
       }
       seen.add(current.id);
-      current =
-        current.parentId !== undefined
-          ? entryById.get(current.parentId)
-          : undefined;
+      current = current.parentId !== undefined ? entryById.get(current.parentId) : undefined;
     }
   }
 }
@@ -686,15 +599,9 @@ export function validateTrip(input: unknown): Trip {
     revision: readRevision(record.revision, "trip.revision"),
     title: readRequiredString(record.title, "trip.title"),
     currency: readCurrency(record.currency, "trip.currency"),
-    days: record.days.map((day, index) =>
-      validateDay(day, `trip.days[${index}]`),
-    ),
-    entries: record.entries.map((entry, index) =>
-      validateEntry(entry, `trip.entries[${index}]`),
-    ),
-    places: record.places.map((place, index) =>
-      validatePlace(place, `trip.places[${index}]`),
-    ),
+    days: record.days.map((day, index) => validateDay(day, `trip.days[${index}]`)),
+    entries: record.entries.map((entry, index) => validateEntry(entry, `trip.entries[${index}]`)),
+    places: record.places.map((place, index) => validatePlace(place, `trip.places[${index}]`)),
   };
   const startDate = readDateOption(record.startDate, "trip.startDate");
   const source = readOptionalString(record.source, "trip.source");
@@ -755,8 +662,7 @@ function allocateId(forbidden: Set<Id>): Id {
 }
 
 export function createTrip(title?: string): Trip {
-  const resolvedTitle =
-    title === undefined ? DEFAULT_TITLE : readRequiredString(title, "title");
+  const resolvedTitle = title === undefined ? DEFAULT_TITLE : readRequiredString(title, "title");
   const forbidden = new Set<Id>();
   return {
     id: allocateId(forbidden),
@@ -915,9 +821,7 @@ export function duplicateTrip(trip: Trip): Trip {
     currency: source.currency,
     days: source.days.map((day) => cloneDay(day, remappedId(idMap, day.id))),
     entries: source.entries.map((entry) => cloneEntry(entry, idMap)),
-    places: source.places.map((place) =>
-      clonePlace(place, remappedId(idMap, place.id)),
-    ),
+    places: source.places.map((place) => clonePlace(place, remappedId(idMap, place.id))),
   };
   if (source.startDate !== undefined) {
     copy.startDate = source.startDate;
@@ -962,11 +866,7 @@ function assertFreshId(trip: Trip, id: Id): void {
   }
 }
 
-function removeById<T extends { id: Id }>(
-  items: T[],
-  id: Id,
-  label: string,
-): T {
+function removeById<T extends { id: Id }>(items: T[], id: Id, label: string): T {
   const index = items.findIndex((item) => item.id === id);
   if (index === -1) {
     throw new Error(`Unknown ${label} "${id}"`);
@@ -986,11 +886,7 @@ function assertPlaceExists(trip: Trip, id: Id, field: string): void {
   }
 }
 
-function applyOptionalOrDelete(
-  target: object,
-  key: string,
-  value: unknown,
-): void {
+function applyOptionalOrDelete(target: object, key: string, value: unknown): void {
   const record = target as UnknownRecord;
   if (value === undefined) {
     delete record[key];
@@ -1010,10 +906,7 @@ function isDescendantOrSelf(trip: Trip, rootId: Id, candidate: Entry): boolean {
       throw new Error(`Entry hierarchy contains a cycle at "${current.id}"`);
     }
     seen.add(current.id);
-    current =
-      current.parentId !== undefined
-        ? findEntry(trip, current.parentId)
-        : undefined;
+    current = current.parentId !== undefined ? findEntry(trip, current.parentId) : undefined;
   }
   return false;
 }
@@ -1024,11 +917,7 @@ function subtreeIds(trip: Trip, rootId: Id): Set<Id> {
   while (changed) {
     changed = false;
     for (const entry of trip.entries) {
-      if (
-        entry.parentId !== undefined &&
-        ids.has(entry.parentId) &&
-        !ids.has(entry.id)
-      ) {
+      if (entry.parentId !== undefined && ids.has(entry.parentId) && !ids.has(entry.id)) {
         ids.add(entry.id);
         changed = true;
       }
@@ -1059,13 +948,9 @@ function insertEntry(trip: Trip, entry: Entry, beforeId: Id | undefined): void {
       throw new Error("Entry beforeId cannot refer to itself");
     }
     if (!entryHasSamePlacement(before, entry)) {
-      throw new Error(
-        `Entry beforeId "${beforeId}" must be a sibling in the same day and parent`,
-      );
+      throw new Error(`Entry beforeId "${beforeId}" must be a sibling in the same day and parent`);
     }
-    const index = trip.entries.findIndex(
-      (candidate) => candidate.id === beforeId,
-    );
+    const index = trip.entries.findIndex((candidate) => candidate.id === beforeId);
     trip.entries.splice(index, 0, entry);
     return;
   }
@@ -1095,35 +980,19 @@ function editTrip(trip: Trip, fields: unknown, path: string): void {
         break;
       }
       case "startDate": {
-        applyOptionalOrDelete(
-          trip,
-          "startDate",
-          readDateOption(value, `${path}.fields.startDate`),
-        );
+        applyOptionalOrDelete(trip, "startDate", readDateOption(value, `${path}.fields.startDate`));
         break;
       }
       case "source": {
-        applyOptionalOrDelete(
-          trip,
-          "source",
-          readOptionalString(value, `${path}.fields.source`),
-        );
+        applyOptionalOrDelete(trip, "source", readOptionalString(value, `${path}.fields.source`));
         break;
       }
       case "window": {
-        applyOptionalOrDelete(
-          trip,
-          "window",
-          readOptionalString(value, `${path}.fields.window`),
-        );
+        applyOptionalOrDelete(trip, "window", readOptionalString(value, `${path}.fields.window`));
         break;
       }
       case "fxRates": {
-        applyOptionalOrDelete(
-          trip,
-          "fxRates",
-          readFxRatesOption(value, `${path}.fields.fxRates`),
-        );
+        applyOptionalOrDelete(trip, "fxRates", readFxRatesOption(value, `${path}.fields.fxRates`));
         break;
       }
       default: {
@@ -1146,35 +1015,19 @@ function editDay(day: Day, fields: unknown, path: string): void {
         break;
       }
       case "date": {
-        applyOptionalOrDelete(
-          day,
-          "date",
-          readDateOption(value, `${path}.fields.date`),
-        );
+        applyOptionalOrDelete(day, "date", readDateOption(value, `${path}.fields.date`));
         break;
       }
       case "note": {
-        applyOptionalOrDelete(
-          day,
-          "note",
-          readOptionalString(value, `${path}.fields.note`),
-        );
+        applyOptionalOrDelete(day, "note", readOptionalString(value, `${path}.fields.note`));
         break;
       }
       case "kind": {
-        applyOptionalOrDelete(
-          day,
-          "kind",
-          readDayKindOption(value, `${path}.fields.kind`),
-        );
+        applyOptionalOrDelete(day, "kind", readDayKindOption(value, `${path}.fields.kind`));
         break;
       }
       case "flex": {
-        applyOptionalOrDelete(
-          day,
-          "flex",
-          readOptionalString(value, `${path}.fields.flex`),
-        );
+        applyOptionalOrDelete(day, "flex", readOptionalString(value, `${path}.fields.flex`));
         break;
       }
       default: {
@@ -1184,12 +1037,7 @@ function editDay(day: Day, fields: unknown, path: string): void {
   }
 }
 
-function editEntry(
-  trip: Trip,
-  entry: Entry,
-  fields: unknown,
-  path: string,
-): void {
+function editEntry(trip: Trip, entry: Entry, fields: unknown, path: string): void {
   const record = assertObject(fields, `${path}.fields`, ENTRY_EDIT_KEYS);
   for (const [key, value] of Object.entries(record)) {
     switch (key) {
@@ -1202,11 +1050,7 @@ function editEntry(
         break;
       }
       case "note": {
-        applyOptionalOrDelete(
-          entry,
-          "note",
-          readOptionalString(value, `${path}.fields.note`),
-        );
+        applyOptionalOrDelete(entry, "note", readOptionalString(value, `${path}.fields.note`));
         break;
       }
       case "placeId": {
@@ -1226,91 +1070,47 @@ function editEntry(
         break;
       }
       case "mode": {
-        applyOptionalOrDelete(
-          entry,
-          "mode",
-          readModeOption(value, `${path}.fields.mode`),
-        );
+        applyOptionalOrDelete(entry, "mode", readModeOption(value, `${path}.fields.mode`));
         break;
       }
       case "date": {
-        applyOptionalOrDelete(
-          entry,
-          "date",
-          readDateOption(value, `${path}.fields.date`),
-        );
+        applyOptionalOrDelete(entry, "date", readDateOption(value, `${path}.fields.date`));
         break;
       }
       case "time": {
-        applyOptionalOrDelete(
-          entry,
-          "time",
-          readTimeOption(value, `${path}.fields.time`),
-        );
+        applyOptionalOrDelete(entry, "time", readTimeOption(value, `${path}.fields.time`));
         break;
       }
       case "zone": {
-        applyOptionalOrDelete(
-          entry,
-          "zone",
-          readZoneOption(value, `${path}.fields.zone`),
-        );
+        applyOptionalOrDelete(entry, "zone", readZoneOption(value, `${path}.fields.zone`));
         break;
       }
       case "endDate": {
-        applyOptionalOrDelete(
-          entry,
-          "endDate",
-          readDateOption(value, `${path}.fields.endDate`),
-        );
+        applyOptionalOrDelete(entry, "endDate", readDateOption(value, `${path}.fields.endDate`));
         break;
       }
       case "endTime": {
-        applyOptionalOrDelete(
-          entry,
-          "endTime",
-          readTimeOption(value, `${path}.fields.endTime`),
-        );
+        applyOptionalOrDelete(entry, "endTime", readTimeOption(value, `${path}.fields.endTime`));
         break;
       }
       case "endZone": {
-        applyOptionalOrDelete(
-          entry,
-          "endZone",
-          readZoneOption(value, `${path}.fields.endZone`),
-        );
+        applyOptionalOrDelete(entry, "endZone", readZoneOption(value, `${path}.fields.endZone`));
         break;
       }
       case "number": {
-        applyOptionalOrDelete(
-          entry,
-          "number",
-          readOptionalString(value, `${path}.fields.number`),
-        );
+        applyOptionalOrDelete(entry, "number", readOptionalString(value, `${path}.fields.number`));
         break;
       }
       case "booked": {
-        applyOptionalOrDelete(
-          entry,
-          "booked",
-          readBooleanOption(value, `${path}.fields.booked`),
-        );
+        applyOptionalOrDelete(entry, "booked", readBooleanOption(value, `${path}.fields.booked`));
         break;
       }
       case "done": {
-        applyOptionalOrDelete(
-          entry,
-          "done",
-          readBooleanOption(value, `${path}.fields.done`),
-        );
+        applyOptionalOrDelete(entry, "done", readBooleanOption(value, `${path}.fields.done`));
         break;
       }
       case "isIdea": {
-        applyOptionalOrDelete(
-          entry,
-          "isIdea",
-          readBooleanOption(value, `${path}.fields.isIdea`),
-        );
+        applyOptionalOrDelete(entry, "isIdea", readBooleanOption(value, `${path}.fields.isIdea`));
         break;
       }
       case "costMinor": {
@@ -1338,11 +1138,7 @@ function editEntry(
         break;
       }
       case "source": {
-        applyOptionalOrDelete(
-          entry,
-          "source",
-          readOptionalString(value, `${path}.fields.source`),
-        );
+        applyOptionalOrDelete(entry, "source", readOptionalString(value, `${path}.fields.source`));
         break;
       }
       case "activeOptionId": {
@@ -1397,19 +1193,11 @@ function editPlace(place: Place, fields: unknown, path: string): void {
         break;
       }
       case "lat": {
-        applyOptionalOrDelete(
-          place,
-          "lat",
-          readCoordinate(value, `${path}.fields.lat`, -90, 90),
-        );
+        applyOptionalOrDelete(place, "lat", readCoordinate(value, `${path}.fields.lat`, -90, 90));
         break;
       }
       case "lon": {
-        applyOptionalOrDelete(
-          place,
-          "lon",
-          readCoordinate(value, `${path}.fields.lon`, -180, 180),
-        );
+        applyOptionalOrDelete(place, "lon", readCoordinate(value, `${path}.fields.lon`, -180, 180));
         break;
       }
       default: {
@@ -1419,12 +1207,7 @@ function editPlace(place: Place, fields: unknown, path: string): void {
   }
 }
 
-function addEntry(
-  trip: Trip,
-  raw: unknown,
-  beforeId: Id | undefined,
-  path: string,
-): void {
+function addEntry(trip: Trip, raw: unknown, beforeId: Id | undefined, path: string): void {
   const entry = validateEntry(raw, `${path}.entry`);
   assertFreshId(trip, entry.id);
   if (entry.parentId !== undefined) {
@@ -1437,9 +1220,7 @@ function addEntry(
         entry.dayId = parent.dayId;
       }
     } else if (parent.dayId !== entry.dayId) {
-      throw new Error(
-        `Entry "${entry.id}" and parent "${entry.parentId}" must share dayId`,
-      );
+      throw new Error(`Entry "${entry.id}" and parent "${entry.parentId}" must share dayId`);
     }
   }
   if (entry.dayId !== undefined) {
@@ -1454,12 +1235,7 @@ function addEntry(
   insertEntry(trip, entry, beforeId);
 }
 
-function moveEntry(
-  trip: Trip,
-  entry: Entry,
-  action: UnknownRecord,
-  path: string,
-): void {
+function moveEntry(trip: Trip, entry: Entry, action: UnknownRecord, path: string): void {
   const dayId = readOptionalId(action.dayId, `${path}.dayId`);
   const parentId = readOptionalId(action.parentId, `${path}.parentId`);
   const beforeId = readOptionalId(action.beforeId, `${path}.beforeId`);
@@ -1473,15 +1249,11 @@ function moveEntry(
       throw new Error(`Unknown parent entry "${targetParentId}"`);
     }
     if (isDescendantOrSelf(trip, entry.id, parent)) {
-      throw new Error(
-        `Cannot move entry "${entry.id}" under itself or its descendant`,
-      );
+      throw new Error(`Cannot move entry "${entry.id}" under itself or its descendant`);
     }
     const parentDayId = parent.dayId ?? undefined;
     if (dayId !== undefined && dayId !== parentDayId) {
-      throw new Error(
-        `Entry "${entry.id}" and parent "${targetParentId}" must share dayId`,
-      );
+      throw new Error(`Entry "${entry.id}" and parent "${targetParentId}" must share dayId`);
     }
     targetDayId = parentDayId;
   } else {
@@ -1500,13 +1272,10 @@ function moveEntry(
       throw new Error(`Unknown beforeId entry "${beforeId}"`);
     }
     if (isDescendantOrSelf(trip, entry.id, before)) {
-      throw new Error(
-        `Cannot place entry "${entry.id}" before its descendant "${beforeId}"`,
-      );
+      throw new Error(`Cannot place entry "${entry.id}" before its descendant "${beforeId}"`);
     }
     const sameDay = (before.dayId ?? undefined) === (targetDayId ?? undefined);
-    const sameParent =
-      (before.parentId ?? undefined) === (targetParentId ?? undefined);
+    const sameParent = (before.parentId ?? undefined) === (targetParentId ?? undefined);
     if (!sameDay || !sameParent) {
       throw new Error(
         `beforeId entry "${beforeId}" must be a sibling in the destination day and parent`,
@@ -1515,9 +1284,7 @@ function moveEntry(
   }
 
   const movingIds = subtreeIds(trip, entry.id);
-  const currentIndex = trip.entries.findIndex(
-    (candidate) => candidate.id === entry.id,
-  );
+  const currentIndex = trip.entries.findIndex((candidate) => candidate.id === entry.id);
   trip.entries.splice(currentIndex, 1);
 
   for (const candidate of trip.entries) {
@@ -1530,9 +1297,7 @@ function moveEntry(
   applyOptionalOrDelete(entry, "parentId", targetParentId);
 
   if (beforeId !== undefined) {
-    const beforeIndex = trip.entries.findIndex(
-      (candidate) => candidate.id === beforeId,
-    );
+    const beforeIndex = trip.entries.findIndex((candidate) => candidate.id === beforeId);
     trip.entries.splice(beforeIndex, 0, entry);
     return;
   }
@@ -1579,10 +1344,7 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
       const day = validateDay(action.day, `${path}.day`);
       assertFreshId(trip, day.id);
       const beforeId = readOptionalId(action.beforeId, `${path}.beforeId`);
-      if (
-        beforeId !== undefined &&
-        !trip.days.some((candidate) => candidate.id === beforeId)
-      ) {
+      if (beforeId !== undefined && !trip.days.some((candidate) => candidate.id === beforeId)) {
         throw new Error(`Unknown beforeId day "${beforeId}"`);
       }
       insertDay(trip, day, beforeId);
@@ -1607,10 +1369,7 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
       if (beforeId === id) {
         throw new Error("Day beforeId cannot refer to itself");
       }
-      if (
-        beforeId !== undefined &&
-        !trip.days.some((candidate) => candidate.id === beforeId)
-      ) {
+      if (beforeId !== undefined && !trip.days.some((candidate) => candidate.id === beforeId)) {
         throw new Error(`Unknown beforeId day "${beforeId}"`);
       }
       const day = removeById(trip.days, id, "day");
@@ -1648,13 +1407,7 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
       return;
     }
     case "entry.move": {
-      const action = assertObject(rawAction, path, [
-        "op",
-        "id",
-        "dayId",
-        "parentId",
-        "beforeId",
-      ]);
+      const action = assertObject(rawAction, path, ["op", "id", "dayId", "parentId", "beforeId"]);
       assertRequired(action, ["op", "id"], path);
       const id = readId(action.id, `${path}.id`);
       const entry = findEntry(trip, id);
@@ -1713,11 +1466,7 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
 
 export function propose(trip: Trip, batch: Batch): Trip {
   const working = validateTrip(trip);
-  const rawBatch = assertObject(batch, "batch", [
-    "tripId",
-    "revision",
-    "actions",
-  ]);
+  const rawBatch = assertObject(batch, "batch", ["tripId", "revision", "actions"]);
   assertRequired(rawBatch, ["tripId", "revision", "actions"], "batch");
   if (typeof rawBatch.tripId !== "string" || rawBatch.tripId !== working.id) {
     throw new Error(
@@ -1726,9 +1475,7 @@ export function propose(trip: Trip, batch: Batch): Trip {
   }
   const revision = readRevision(rawBatch.revision, "batch.revision");
   if (revision !== working.revision) {
-    throw new Error(
-      `Stale revision: batch expects ${revision} but trip is at ${working.revision}`,
-    );
+    throw new Error(`Stale revision: batch expects ${revision} but trip is at ${working.revision}`);
   }
   if (!Array.isArray(rawBatch.actions) || rawBatch.actions.length === 0) {
     throw new Error("Batch must contain at least one action");
@@ -1776,11 +1523,7 @@ export function dayDate(trip: Trip, dayId: string): string {
 }
 
 export function isValidTimeZone(zone: string): boolean {
-  if (
-    typeof zone !== "string" ||
-    !isNonEmptyString(zone) ||
-    CONTROL_PATTERN.test(zone)
-  ) {
+  if (typeof zone !== "string" || !isNonEmptyString(zone) || CONTROL_PATTERN.test(zone)) {
     return false;
   }
   try {
@@ -1856,12 +1599,7 @@ export function resolveEntryCost(trip: Trip, entry: Entry): ResolvedEntryCost {
   }
   if (entry.fxRateFixed !== undefined) {
     return {
-      baseMinor: convertMinor(
-        nativeMinor,
-        entry.costCurrency,
-        trip.currency,
-        entry.fxRateFixed,
-      ),
+      baseMinor: convertMinor(nativeMinor, entry.costCurrency, trip.currency, entry.fxRateFixed),
       nativeMinor,
       currency: entry.costCurrency,
       rate: entry.fxRateFixed,
@@ -1871,12 +1609,7 @@ export function resolveEntryCost(trip: Trip, entry: Entry): ResolvedEntryCost {
   const dynamicRate = trip.fxRates?.[entry.costCurrency];
   if (dynamicRate !== undefined) {
     return {
-      baseMinor: convertMinor(
-        nativeMinor,
-        entry.costCurrency,
-        trip.currency,
-        dynamicRate.rate,
-      ),
+      baseMinor: convertMinor(nativeMinor, entry.costCurrency, trip.currency, dynamicRate.rate),
       nativeMinor,
       currency: entry.costCurrency,
       rate: dynamicRate.rate,
@@ -1920,13 +1653,8 @@ export function tripBudget(trip: Trip): {
       ideasMinor += cost;
       continue;
     }
-    const day =
-      entry.dayId !== undefined ? dayById.get(entry.dayId) : undefined;
-    if (
-      entry.dayId === undefined ||
-      day === undefined ||
-      day.kind === "bucket"
-    ) {
+    const day = entry.dayId !== undefined ? dayById.get(entry.dayId) : undefined;
+    if (entry.dayId === undefined || day === undefined || day.kind === "bucket") {
       ideasMinor += cost;
       continue;
     }
@@ -1987,9 +1715,7 @@ export function daySummary(
     } else {
       plannedMinor += resolved.baseMinor;
     }
-    const label = entry.booked
-      ? `Booked entry "${entry.title}"`
-      : `Entry "${entry.title}"`;
+    const label = entry.booked ? `Booked entry "${entry.title}"` : `Entry "${entry.title}"`;
     result.push(...entryTimeWarnings(entry, label));
     result.push(...entryZoneWarnings(entry, label));
   }
@@ -2017,9 +1743,7 @@ function entryTimeWarnings(entry: Entry, label: string): string[] {
     entry.endTime !== undefined &&
     entry.endTime < entry.time
   ) {
-    result.push(
-      `${label} ends before it starts (${entry.endTime} < ${entry.time}).`,
-    );
+    result.push(`${label} ends before it starts (${entry.endTime} < ${entry.time}).`);
   }
   return result;
 }
@@ -2030,9 +1754,7 @@ function entryZoneWarnings(entry: Entry, label: string): string[] {
     result.push(`${label} has an invalid IANA time zone "${entry.zone}".`);
   }
   if (entry.endZone !== undefined && !isValidTimeZone(entry.endZone)) {
-    result.push(
-      `${label} has an invalid IANA end time zone "${entry.endZone}".`,
-    );
+    result.push(`${label} has an invalid IANA end time zone "${entry.endZone}".`);
   }
   return result;
 }
@@ -2041,9 +1763,7 @@ export function warnings(trip: Trip): string[] {
   const result: string[] = [];
   const dayById = new Map(trip.days.map((day) => [day.id, day]));
   for (const entry of trip.entries) {
-    const label = entry.booked
-      ? `Booked entry "${entry.title}"`
-      : `Entry "${entry.title}"`;
+    const label = entry.booked ? `Booked entry "${entry.title}"` : `Entry "${entry.title}"`;
     // Invalid zone metadata is reported even for inactive option branches.
     result.push(...entryZoneWarnings(entry, label));
     if (entry.isIdea === true) {
@@ -2052,32 +1772,18 @@ export function warnings(trip: Trip): string[] {
     if (!isActiveEntry(trip, entry)) {
       continue;
     }
-    const day =
-      entry.dayId !== undefined ? dayById.get(entry.dayId) : undefined;
-    const scheduledDate =
-      day && entry.dayId !== undefined ? dayDate(trip, entry.dayId) : "";
+    const day = entry.dayId !== undefined ? dayById.get(entry.dayId) : undefined;
+    const scheduledDate = day && entry.dayId !== undefined ? dayDate(trip, entry.dayId) : "";
     const effectiveDate = entry.date ?? (scheduledDate || undefined);
 
-    if (
-      entry.date !== undefined &&
-      scheduledDate !== "" &&
-      entry.date !== scheduledDate
-    ) {
-      result.push(
-        `${label} is dated ${entry.date} but its day is dated ${scheduledDate}.`,
-      );
+    if (entry.date !== undefined && scheduledDate !== "" && entry.date !== scheduledDate) {
+      result.push(`${label} is dated ${entry.date} but its day is dated ${scheduledDate}.`);
     }
     if (entry.endDate !== undefined && entry.date === undefined) {
       result.push(`${label} has an end date without a start date.`);
     }
-    if (
-      entry.date !== undefined &&
-      entry.endDate !== undefined &&
-      entry.endDate < entry.date
-    ) {
-      result.push(
-        `${label} ends before it starts (${entry.endDate} < ${entry.date}).`,
-      );
+    if (entry.date !== undefined && entry.endDate !== undefined && entry.endDate < entry.date) {
+      result.push(`${label} ends before it starts (${entry.endDate} < ${entry.date}).`);
     }
     result.push(...entryTimeWarnings(entry, label));
     if (entry.booked && effectiveDate === undefined) {
@@ -2094,10 +1800,7 @@ export function costInput(minor: number, currency: string): string {
   return digits ? `${raw.slice(0, -digits)}.${raw.slice(-digits)}` : raw;
 }
 
-export function parseCostMinor(
-  raw: string,
-  currency: string,
-): { value?: number; error?: string } {
+export function parseCostMinor(raw: string, currency: string): { value?: number; error?: string } {
   const trimmed = raw.trim();
   if (!trimmed) {
     return {};

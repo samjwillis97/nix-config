@@ -90,20 +90,12 @@ function isClientId(value: unknown): value is string {
 
 // Checks a non-empty local message identifier bounded in length.
 function isLocalId(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= MAX_LOCAL_ID_CHARS
-  );
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_LOCAL_ID_CHARS;
 }
 
 // Checks a non-empty ciphertext within the relay's maximum frame budget.
 function isCiphertext(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= MAX_CIPHERTEXT_CHARS
-  );
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_CIPHERTEXT_CHARS;
 }
 
 // Validates a relay message item, returning a normalized copy or null.
@@ -152,9 +144,7 @@ function parseOptionalAuthToken(value: unknown): string | undefined | null {
     return undefined;
   }
 
-  return typeof value === "string" && AUTH_TOKEN_PATTERN.test(value)
-    ? value
-    : null;
+  return typeof value === "string" && AUTH_TOKEN_PATTERN.test(value) ? value : null;
 }
 
 // Parses and validates a client-to-relay frame, returning null for malformed, unknown, or oversized frames.
@@ -264,10 +254,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return null;
     }
 
-    if (
-      typeof parsed.authToken !== "string" ||
-      !AUTH_TOKEN_PATTERN.test(parsed.authToken)
-    ) {
+    if (typeof parsed.authToken !== "string" || !AUTH_TOKEN_PATTERN.test(parsed.authToken)) {
       return null;
     }
 

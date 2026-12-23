@@ -404,6 +404,9 @@
             run-planner-unit = config.packages.run-planner.tests.unit;
             travel-planner = config.packages.travel-planner;
             travel-planner-relay = config.packages.travel-planner.relayWorker;
+            travel-planner-lint = config.packages.travel-planner.tests.lint;
+            travel-planner-knip = config.packages.travel-planner.tests.knip;
+            travel-planner-typecheck = config.packages.travel-planner.tests.typecheckAll;
             design-system = config.packages.design-system;
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
@@ -509,18 +512,25 @@
               prettier.enable = true;
               gofmt.enable = true;
 
-              # Oxfmt owns the run planner tree; prettier stays out of it so the
-              # two formatters cannot rewrite each other. Nix files stay with
-              # nixfmt, which also matches the package directory.
+              # Oxfmt owns the run planner and travel planner trees; prettier
+              # stays out of them so the two formatters cannot rewrite each
+              # other. Nix files stay with nixfmt, which also matches the
+              # package directories.
               oxfmt = {
                 enable = true;
-                includes = [ "packages/run-planner/**" ];
+                includes = [
+                  "packages/run-planner/**"
+                  "packages/travel-planner/**"
+                ];
               };
             };
 
             settings.formatter = {
               oxfmt.excludes = [ "*.nix" ];
-              prettier.excludes = [ "packages/run-planner/**" ];
+              prettier.excludes = [
+                "packages/run-planner/**"
+                "packages/travel-planner/**"
+              ];
             };
           };
 

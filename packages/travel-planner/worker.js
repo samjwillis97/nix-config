@@ -4,9 +4,7 @@ const cacheName = prefix + version;
 const MAX_RETAINED_CACHES = 2;
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(cacheName).then((cache) => cache.addAll(assets)),
-  );
+  event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(assets)));
 });
 
 self.addEventListener("message", (event) => {
@@ -20,9 +18,7 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) => {
-        const previous = keys
-          .filter((key) => key.startsWith(prefix) && key !== cacheName)
-          .sort();
+        const previous = keys.filter((key) => key.startsWith(prefix) && key !== cacheName).sort();
         // Keep the most recent prior cache so open tabs can finish loading old hashed chunks.
         const keepCount = Math.max(0, MAX_RETAINED_CACHES - 1);
         const toDelete =
@@ -35,15 +31,10 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (
-    event.request.method !== "GET" ||
-    !url.href.startsWith(self.registration.scope)
-  ) {
+  if (event.request.method !== "GET" || !url.href.startsWith(self.registration.scope)) {
     return;
   }
-  const relative =
-    url.href.slice(self.registration.scope.length).split("?")[0] ||
-    "index.html";
+  const relative = url.href.slice(self.registration.scope.length).split("?")[0] || "index.html";
   const isCurrentAsset = assets.includes(relative);
   const isHashedChunk = relative.startsWith("assets/");
   if (!isCurrentAsset && !isHashedChunk) {

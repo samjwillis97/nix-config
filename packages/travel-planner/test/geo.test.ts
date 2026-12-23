@@ -42,9 +42,7 @@ function approx(actual: number, expected: number, epsilon = 1e-6): void {
   );
 }
 
-function makeTrip(
-  parts: Partial<Pick<Trip, "days" | "entries" | "places">> = {},
-): Trip {
+function makeTrip(parts: Partial<Pick<Trip, "days" | "entries" | "places">> = {}): Trip {
   return {
     id: "trip-1",
     revision: 1,
@@ -84,8 +82,7 @@ function optionGroup(
 ): Entry {
   const result = entry(id, { ...fields, kind: "group" as Entry["kind"] });
   if (activeOptionId !== undefined) {
-    (result as Entry & { activeOptionId?: string }).activeOptionId =
-      activeOptionId;
+    (result as Entry & { activeOptionId?: string }).activeOptionId = activeOptionId;
   }
   return result;
 }
@@ -151,15 +148,7 @@ test("orderedEntries walks days, outline children, then notebook with cycle safe
   });
   assert.deepEqual(
     orderedEntries(trip).map((item) => item.id),
-    [
-      "leg",
-      "paris",
-      "louvre",
-      "louvre-child",
-      "notebook-root",
-      "notebook-child",
-      "orphan-day",
-    ],
+    ["leg", "paris", "louvre", "louvre-child", "notebook-root", "notebook-child", "orphan-day"],
   );
 
   // Cross-linked parents in one day must not recurse forever; unvisited entries fall back to list order.
@@ -307,20 +296,11 @@ test("date-line trips stay continuous through fit and view transforms", () => {
 
   const size = { width: 640, height: 520 };
   const view = fitView(data.bounds, size);
-  const points = [
-    ...data.route,
-    ...data.stops.map((stop) => ({ x: stop.x, y: stop.y })),
-  ];
+  const points = [...data.route, ...data.stops.map((stop) => ({ x: stop.x, y: stop.y }))];
   for (const point of points) {
     const screen = worldToScreen(point, view, size);
-    assert.ok(
-      screen.x >= 0 && screen.x <= size.width,
-      `x ${screen.x} outside view`,
-    );
-    assert.ok(
-      screen.y >= 0 && screen.y <= size.height,
-      `y ${screen.y} outside view`,
-    );
+    assert.ok(screen.x >= 0 && screen.x <= size.width, `x ${screen.x} outside view`);
+    assert.ok(screen.y >= 0 && screen.y <= size.height, `y ${screen.y} outside view`);
   }
   const first = worldToScreen(data.route[0], view, size);
   const last = worldToScreen(data.route[1], view, size);
@@ -353,11 +333,7 @@ test("single-place fit centers the place at a regional zoom", () => {
   const size = { width: 600, height: 650 };
   const view = fitView(data.bounds, size);
   assert.ok(view.zoom > 1);
-  const screen = worldToScreen(
-    { x: data.stops[0].x, y: data.stops[0].y },
-    view,
-    size,
-  );
+  const screen = worldToScreen({ x: data.stops[0].x, y: data.stops[0].y }, view, size);
   approx(screen.x, size.width / 2, 0.01);
   approx(screen.y, size.height / 2, 0.01);
 
@@ -388,14 +364,8 @@ test("layoutPins separates coincident and nearby markers deterministically", () 
   assert.equal(placements.filter((placement) => placement.moved).length, 5);
 
   for (const placement of placements) {
-    assert.ok(
-      placement.x >= bounds.margin &&
-        placement.x <= bounds.width - bounds.margin,
-    );
-    assert.ok(
-      placement.y >= bounds.margin &&
-        placement.y <= bounds.height - bounds.margin,
-    );
+    assert.ok(placement.x >= bounds.margin && placement.x <= bounds.width - bounds.margin);
+    assert.ok(placement.y >= bounds.margin && placement.y <= bounds.height - bounds.margin);
   }
   for (let i = 0; i < placements.length; i += 1) {
     for (let j = i + 1; j < placements.length; j += 1) {
@@ -403,18 +373,12 @@ test("layoutPins separates coincident and nearby markers deterministically", () 
         placements[i].x - placements[j].x,
         placements[i].y - placements[j].y,
       );
-      assert.ok(
-        distance >= MIN_PIN_DISTANCE - 0.01,
-        `pair ${i}/${j} distance ${distance}`,
-      );
+      assert.ok(distance >= MIN_PIN_DISTANCE - 0.01, `pair ${i}/${j} distance ${distance}`);
     }
   }
 
   // Stable across repeated calls and preserves origins for leader lines.
-  assert.deepEqual(
-    layoutPins(coincident, MIN_PIN_DISTANCE, bounds, "p3"),
-    placements,
-  );
+  assert.deepEqual(layoutPins(coincident, MIN_PIN_DISTANCE, bounds, "p3"), placements);
   for (const placement of placements) {
     assert.equal(placement.originX, 200);
     assert.equal(placement.originY, 200);
@@ -451,8 +415,7 @@ test("layoutPins separates coincident and nearby markers deterministically", () 
   for (let i = 0; i < nearby.length; i += 1) {
     for (let j = i + 1; j < nearby.length; j += 1) {
       assert.ok(
-        Math.hypot(nearby[i].x - nearby[j].x, nearby[i].y - nearby[j].y) >=
-          MIN_PIN_DISTANCE - 0.01,
+        Math.hypot(nearby[i].x - nearby[j].x, nearby[i].y - nearby[j].y) >= MIN_PIN_DISTANCE - 0.01,
       );
     }
   }
@@ -493,10 +456,7 @@ test("destination-only entries anchor at their destination and zoom preserves th
 
 // The shipped basemap is a compact local two-to-one SVG with only vector country paths.
 test("world.svg is a compact local 2:1 country basemap", () => {
-  const svg = readFileSync(
-    new URL("../public/world.svg", import.meta.url),
-    "utf8",
-  );
+  const svg = readFileSync(new URL("../public/world.svg", import.meta.url), "utf8");
   assert.match(svg, /viewBox="0 0 1000 500"/);
   assert.ok((svg.match(/<path /g) ?? []).length > 150);
   assert.ok(svg.length < 500_000);
@@ -615,10 +575,7 @@ test("buildMapProjection groups same-day-repeat visits without merging close cro
   assert.equal(parisDay1.number, 1);
   assert.ok(stopPins.some((pin) => pin.entryId === "annex-day2"));
   assert.ok(stopPins.some((pin) => pin.entryId === "paris-day2"));
-  assert.equal(
-    stopPins.find((pin) => pin.entryId === "annex-day2")?.placeId,
-    "paris-close",
-  );
+  assert.equal(stopPins.find((pin) => pin.entryId === "annex-day2")?.placeId, "paris-close");
 
   const stayPins = projection.pins.filter((pin) => pin.role === "stay");
   assert.equal(stayPins.length, 1);
@@ -639,10 +596,7 @@ test("buildMapProjection merges consecutive same-place stops across adjacent day
       { id: "d3", title: "Day 3" },
       { id: "d4", title: "Day 4" },
     ],
-    places: [
-      place("paris", "Paris", 48.8566, 2.3522),
-      place("lyon", "Lyon", 45.764, 4.8357),
-    ],
+    places: [place("paris", "Paris", 48.8566, 2.3522), place("lyon", "Lyon", 45.764, 4.8357)],
     entries: [
       entry("paris-a", { dayId: "d1", placeId: "paris" }),
       entry("paris-b", { dayId: "d1", placeId: "paris" }),
@@ -676,9 +630,7 @@ test("buildMapProjection merges consecutive same-place stops across adjacent day
   assert.equal(projection.legs.length, 2);
 
   // The example trip's multi-day cities merge into numbered stops with no skipped numbers.
-  const exampleStops = buildMapProjection(exampleTrip()).pins.filter(
-    (pin) => pin.role === "stop",
-  );
+  const exampleStops = buildMapProjection(exampleTrip()).pins.filter((pin) => pin.role === "stop");
   assert.ok(exampleStops.length >= 20);
   assert.deepEqual(
     exampleStops.map((pin) => pin.number),
@@ -697,11 +649,7 @@ test("buildMapProjection merges consecutive same-place stops across adjacent day
 // Scope selectors mark in-scope pins and legs while scopeBounds excludes dimmed geometry.
 test("buildMapProjection scopes by inbox, day or entry subtree without dropping pins", () => {
   const trip = makeTrip({
-    days: [
-      { id: "d1", title: "Day 1" },
-      { id: "d2", title: "Day 2" },
-      bucketDay("rain", "Rain"),
-    ],
+    days: [{ id: "d1", title: "Day 1" }, { id: "d2", title: "Day 2" }, bucketDay("rain", "Rain")],
     places: [
       place("paris", "Paris", 48.8566, 2.3522),
       place("lyon", "Lyon", 45.764, 4.8357),
@@ -730,51 +678,24 @@ test("buildMapProjection scopes by inbox, day or entry subtree without dropping 
   assert.ok(inbox.legs.every((leg) => leg.inScope === false));
   const inboxPin = inbox.pins.find((pin) => pin.entryId === "inbox-idea");
   assert.ok(inboxPin);
-  assert.deepEqual(
-    inbox.scopeBounds,
-    boundsOf([{ x: inboxPin.x, y: inboxPin.y }]),
-  );
+  assert.deepEqual(inbox.scopeBounds, boundsOf([{ x: inboxPin.x, y: inboxPin.y }]));
 
   const day1 = buildMapProjection(trip, { scopeId: "d1" });
-  assert.equal(
-    day1.pins.find((pin) => pin.entryId === "parent")?.inScope,
-    true,
-  );
+  assert.equal(day1.pins.find((pin) => pin.entryId === "parent")?.inScope, true);
   assert.equal(day1.pins.find((pin) => pin.entryId === "child")?.inScope, true);
-  assert.equal(
-    day1.pins.find((pin) => pin.entryId === "day2-stop")?.inScope,
-    false,
-  );
-  assert.equal(
-    day1.pins.find((pin) => pin.entryId === "inbox-idea")?.inScope,
-    false,
-  );
+  assert.equal(day1.pins.find((pin) => pin.entryId === "day2-stop")?.inScope, false);
+  assert.equal(day1.pins.find((pin) => pin.entryId === "inbox-idea")?.inScope, false);
   const bucketNearDay = day1.pins.find((pin) => pin.entryId === "bucket-idea");
   assert.equal(bucketNearDay?.inScope, true);
   assert.equal(bucketNearDay?.nearby, true);
 
   const subtree = buildMapProjection(trip, { scopeId: "parent" });
-  assert.equal(
-    subtree.pins.find((pin) => pin.entryId === "parent")?.inScope,
-    true,
-  );
-  assert.equal(
-    subtree.pins.find((pin) => pin.entryId === "child")?.inScope,
-    true,
-  );
-  assert.equal(
-    subtree.pins.find((pin) => pin.entryId === "day2-stop")?.inScope,
-    false,
-  );
+  assert.equal(subtree.pins.find((pin) => pin.entryId === "parent")?.inScope, true);
+  assert.equal(subtree.pins.find((pin) => pin.entryId === "child")?.inScope, true);
+  assert.equal(subtree.pins.find((pin) => pin.entryId === "day2-stop")?.inScope, false);
   assert.equal(subtree.legs.length, 2);
-  assert.equal(
-    subtree.legs.find((leg) => leg.fromLat === 48.8566)?.inScope,
-    true,
-  );
-  assert.equal(
-    subtree.legs.find((leg) => leg.toLat === 43.7102)?.inScope,
-    false,
-  );
+  assert.equal(subtree.legs.find((leg) => leg.fromLat === 48.8566)?.inScope, true);
+  assert.equal(subtree.legs.find((leg) => leg.toLat === 43.7102)?.inScope, false);
 });
 
 // Option groups expose the active branch as stops and hide inactive branches as ghosts.
@@ -824,9 +745,7 @@ test("buildMapProjection marks inactive option-group branches as ghost pins and 
   assert.ok(active);
   assert.equal(active.role, "stop");
   assert.equal(active.number, 1);
-  const ghosts = projection.pins.filter(
-    (pin) => pin.role === "option-inactive",
-  );
+  const ghosts = projection.pins.filter((pin) => pin.role === "option-inactive");
   assert.deepEqual(
     ghosts.map((pin) => pin.entryId),
     ["option-b", "option-b-child"],
@@ -838,26 +757,15 @@ test("buildMapProjection marks inactive option-group branches as ghost pins and 
   assert.equal(ghostLeg.ghost, true);
   assert.equal(ghostLeg.mode, "drive");
   assert.equal(
-    projection.legs
-      .filter((leg) => leg.id !== "ghost-leg")
-      .every((leg) => leg.ghost === false),
+    projection.legs.filter((leg) => leg.id !== "ghost-leg").every((leg) => leg.ghost === false),
     true,
   );
 
   // Scoping to the group lights the group's active and ghost descendants.
   const grouped = buildMapProjection(trip, { scopeId: "hotels" });
-  assert.equal(
-    grouped.pins.find((pin) => pin.entryId === "option-a")?.inScope,
-    true,
-  );
-  assert.equal(
-    grouped.pins.find((pin) => pin.entryId === "option-b")?.inScope,
-    true,
-  );
-  assert.equal(
-    grouped.pins.find((pin) => pin.entryId === "museum")?.inScope,
-    false,
-  );
+  assert.equal(grouped.pins.find((pin) => pin.entryId === "option-a")?.inScope, true);
+  assert.equal(grouped.pins.find((pin) => pin.entryId === "option-b")?.inScope, true);
+  assert.equal(grouped.pins.find((pin) => pin.entryId === "museum")?.inScope, false);
 });
 
 // Projected legs carry endpoint labels and place ids for leg popovers on derived and explicit links.
@@ -867,10 +775,7 @@ test("buildMapProjection enriches derived and explicit legs with endpoint labels
       { id: "d1", title: "Day 1" },
       { id: "d2", title: "Day 2" },
     ],
-    places: [
-      place("paris", "Paris", 48.8566, 2.3522),
-      place("lyon", "Lyon", 45.764, 4.8357),
-    ],
+    places: [place("paris", "Paris", 48.8566, 2.3522), place("lyon", "Lyon", 45.764, 4.8357)],
     entries: [
       entry("paris-stop", { dayId: "d1", placeId: "paris" }),
       entry("lyon-stop", { dayId: "d2", placeId: "lyon" }),
@@ -909,10 +814,7 @@ test("buildMapProjection annotates derived and explicit legs with distance, time
       { id: "d1", title: "Day 1" },
       { id: "d2", title: "Day 2" },
     ],
-    places: [
-      place("paris", "Paris", 48.8566, 2.3522),
-      place("lyon", "Lyon", 45.764, 4.8357),
-    ],
+    places: [place("paris", "Paris", 48.8566, 2.3522), place("lyon", "Lyon", 45.764, 4.8357)],
     entries: [
       entry("paris-stop", { dayId: "d1", placeId: "paris" }),
       entry("lyon-stop", {
@@ -928,27 +830,16 @@ test("buildMapProjection annotates derived and explicit legs with distance, time
   const projection = buildMapProjection(trip);
   const derived = projection.legs.find((leg) => leg.id.startsWith("link:"));
   assert.ok(derived);
-  const straightKm = distanceKm(
-    { lat: 48.8566, lon: 2.3522 },
-    { lat: 45.764, lon: 4.8357 },
-  );
+  const straightKm = distanceKm({ lat: 48.8566, lon: 2.3522 }, { lat: 45.764, lon: 4.8357 });
   approx(derived.distanceKm ?? Number.NaN, straightKm, 1e-6);
   approx(straightKm, 392.3, 1);
-  approx(
-    derived.estimatedMin ?? Number.NaN,
-    estimateLegMinutes(straightKm, "other"),
-    1e-6,
-  );
+  approx(derived.estimatedMin ?? Number.NaN, estimateLegMinutes(straightKm, "other"), 1e-6);
   assert.equal(derived.color, legColor("other"));
 
   const explicit = projection.legs.find((leg) => leg.id === "lyon-stop");
   assert.ok(explicit);
   approx(explicit.distanceKm ?? Number.NaN, straightKm, 1e-6);
-  approx(
-    explicit.estimatedMin ?? Number.NaN,
-    estimateLegMinutes(straightKm, "train"),
-    1e-6,
-  );
+  approx(explicit.estimatedMin ?? Number.NaN, estimateLegMinutes(straightKm, "train"), 1e-6);
   assert.equal(explicit.color, legColor("train"));
   assert.ok(projection.legs.every((leg) => (leg.estimatedMin ?? 0) > 0));
 });
@@ -1042,18 +933,12 @@ test("buildMapProjection assigns per-day colors, stay plum and pin metadata", ()
   assert.equal(stay.dayIndex, 0);
 
   assert.ok(loose.areaGroup !== undefined);
-  assert.equal(
-    loose.color,
-    AREA_PALETTE[loose.areaGroup % AREA_PALETTE.length],
-  );
+  assert.equal(loose.color, AREA_PALETTE[loose.areaGroup % AREA_PALETTE.length]);
   assert.equal(loose.dayIndex, undefined);
   assert.equal(loose.areaLabel, "Loose idea");
   assert.equal(loose.emoji, "📝");
   assert.ok(bucket.areaGroup !== undefined);
-  assert.equal(
-    bucket.color,
-    AREA_PALETTE[bucket.areaGroup % AREA_PALETTE.length],
-  );
+  assert.equal(bucket.color, AREA_PALETTE[bucket.areaGroup % AREA_PALETTE.length]);
   assert.notEqual(bucket.areaGroup, loose.areaGroup);
   assert.equal(bucket.areaLabel, "Rain ideas");
   assert.equal(bucket.dayIndex, undefined);
@@ -1066,19 +951,8 @@ test("buildMapProjection clusters loose ideas spatially into area groups", () =>
   const westBase = { lat: 35.0094, lon: 135.6768 };
   const places: Place[] = [];
   const entries: Entry[] = [];
-  const addIdea = (
-    id: string,
-    base: { lat: number; lon: number },
-    step: number,
-  ) => {
-    places.push(
-      place(
-        `place-${id}`,
-        id,
-        base.lat + step * 0.001,
-        base.lon + step * 0.001,
-      ),
-    );
+  const addIdea = (id: string, base: { lat: number; lon: number }, step: number) => {
+    places.push(place(`place-${id}`, id, base.lat + step * 0.001, base.lon + step * 0.001));
     entries.push(entry(id, { kind: "note", placeId: `place-${id}` }));
   };
   for (let index = 0; index < 10; index += 1) {
@@ -1120,19 +994,14 @@ test("buildMapProjection clusters loose ideas spatially into area groups", () =>
     ],
   });
   const chain = buildMapProjection(chainTrip).pins;
-  const chainGroup = (id: string) =>
-    chain.find((pin) => pin.entryId === id)?.areaGroup;
+  const chainGroup = (id: string) => chain.find((pin) => pin.entryId === id)?.areaGroup;
   assert.equal(chainGroup("chain-a"), chainGroup("chain-b"));
   assert.equal(chainGroup("chain-b"), chainGroup("chain-c"));
   assert.notEqual(chainGroup("chain-a"), chainGroup("chain-far"));
 
   // Clustering is deterministic across repeated projections.
   assert.deepEqual(
-    buildMapProjection(trip).pins.map((pin) => [
-      pin.entryId,
-      pin.areaGroup,
-      pin.color,
-    ]),
+    buildMapProjection(trip).pins.map((pin) => [pin.entryId, pin.areaGroup, pin.color]),
     projection.pins.map((pin) => [pin.entryId, pin.areaGroup, pin.color]),
   );
 });
@@ -1288,10 +1157,7 @@ test("buildMapProjection day focus includes ideas within NEARBY_IDEA_KM of that 
 
   // Scope bounds include nearby ideas pulled into the focused day.
   const scoped = day1.pins.filter((item) => item.inScope);
-  assert.deepEqual(
-    day1.scopeBounds,
-    boundsOf(scoped.map((item) => ({ x: item.x, y: item.y }))),
-  );
+  assert.deepEqual(day1.scopeBounds, boundsOf(scoped.map((item) => ({ x: item.x, y: item.y }))));
 
   // Under day 2, its own idea stays in scope without the nearby flag.
   const day2 = buildMapProjection(trip, { scopeId: "d2" });
@@ -1302,20 +1168,11 @@ test("buildMapProjection day focus includes ideas within NEARBY_IDEA_KM of that 
 
   // Bucket and inbox scopes do not apply the day-focus proximity rule.
   const bucket = buildMapProjection(trip, { scopeId: "rain" });
-  assert.equal(
-    bucket.pins.find((item) => item.entryId === "loose-near-stop")?.inScope,
-    false,
-  );
-  assert.equal(
-    bucket.pins.find((item) => item.entryId === "bucket-near-stop")?.inScope,
-    true,
-  );
+  assert.equal(bucket.pins.find((item) => item.entryId === "loose-near-stop")?.inScope, false);
+  assert.equal(bucket.pins.find((item) => item.entryId === "bucket-near-stop")?.inScope, true);
   assert.ok(bucket.pins.every((item) => item.nearby === undefined));
 
   const inbox = buildMapProjection(trip, { scopeId: "inbox" });
-  assert.equal(
-    inbox.pins.find((item) => item.entryId === "day2-near-idea")?.inScope,
-    false,
-  );
+  assert.equal(inbox.pins.find((item) => item.entryId === "day2-near-idea")?.inScope, false);
   assert.ok(inbox.pins.every((item) => item.nearby === undefined));
 });

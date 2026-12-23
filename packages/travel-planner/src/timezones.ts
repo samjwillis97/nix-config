@@ -10,14 +10,7 @@ const MAX_OFFSET_REFINEMENTS = 3;
 const MAX_INFERRED_DAY_SHIFT = 2;
 const DEFAULT_TIME_ZONE = "UTC";
 const PARTS_LOCALE = "en-US";
-const SHORT_ZONE_LOCALES = [
-  "en-AU",
-  "en-GB",
-  "en-US",
-  "en-NZ",
-  "en-SG",
-  "ja-JP",
-] as const;
+const SHORT_ZONE_LOCALES = ["en-AU", "en-GB", "en-US", "en-NZ", "en-SG", "ja-JP"] as const;
 const SHORT_LABEL_PATTERN = /^[A-Za-z]{2,6}$/;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_PATTERN = /^(\d{1,2}):(\d{2})$/;
@@ -131,9 +124,7 @@ function buildPartsFormatter(zone: string): Intl.DateTimeFormat | null {
   }
 }
 
-function readDateTimeValues(
-  parts: Intl.DateTimeFormatPart[],
-): DateTimeValues | null {
+function readDateTimeValues(parts: Intl.DateTimeFormatPart[]): DateTimeValues | null {
   const fields = new Map<string, string>();
   for (const part of parts) {
     fields.set(part.type, part.value);
@@ -167,12 +158,7 @@ function parseDateParts(date: string): DateParts | null {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (
-    month < MIN_MONTH ||
-    month > MAX_MONTH ||
-    day < MIN_DAY ||
-    day > MAX_DAY
-  ) {
+  if (month < MIN_MONTH || month > MAX_MONTH || day < MIN_DAY || day > MAX_DAY) {
     return null;
   }
 
@@ -196,12 +182,7 @@ function parseTimeParts(time: string): TimeParts | null {
 
   const hour = Number(match[1]);
   const minute = Number(match[2]);
-  if (
-    hour < MIN_HOUR ||
-    hour > MAX_HOUR ||
-    minute < MIN_MINUTE ||
-    minute > MAX_MINUTE
-  ) {
+  if (hour < MIN_HOUR || hour > MAX_HOUR || minute < MIN_MINUTE || minute > MAX_MINUTE) {
     return null;
   }
   return { hour, minute };
@@ -281,11 +262,7 @@ function formatDayShift(dayShift: number): string {
   return `${sign}${magnitude} ${unit}`;
 }
 
-function readShortZoneLabel(
-  locale: string,
-  zone: string,
-  utcMs: number,
-): string | null {
+function readShortZoneLabel(locale: string, zone: string, utcMs: number): string | null {
   try {
     const formatter = new Intl.DateTimeFormat(locale, {
       timeZone: zone,
@@ -350,11 +327,7 @@ export function zoneOffsetMinutes(zone: string, utcMs: number): number | null {
   return Math.round((localAsUtcMs - wholeSecondUtcMs) / MS_PER_MINUTE);
 }
 
-export function localToUtcMs(
-  date: string,
-  time: string,
-  zone?: string,
-): number | null {
+export function localToUtcMs(date: string, time: string, zone?: string): number | null {
   const dateParts = parseDateParts(date);
   const timeParts = parseTimeParts(time);
   if (dateParts === null || timeParts === null) {
@@ -392,11 +365,7 @@ function resolveArrival(
     if (explicitDateParts === null) {
       return null;
     }
-    const arrivalUtcMs = convertLocalToUtcMs(
-      explicitDateParts,
-      arrivalTimeParts,
-      arrivalZone,
-    );
+    const arrivalUtcMs = convertLocalToUtcMs(explicitDateParts, arrivalTimeParts, arrivalZone);
     if (arrivalUtcMs === null) {
       return null;
     }
@@ -407,11 +376,7 @@ function resolveArrival(
   let lastCandidate: ResolvedArrival | null = null;
   for (let shift = 0; shift <= MAX_INFERRED_DAY_SHIFT; shift++) {
     const candidateDateParts = addDaysToDateParts(departureDateParts, shift);
-    const arrivalUtcMs = convertLocalToUtcMs(
-      candidateDateParts,
-      arrivalTimeParts,
-      arrivalZone,
-    );
+    const arrivalUtcMs = convertLocalToUtcMs(candidateDateParts, arrivalTimeParts, arrivalZone);
     if (arrivalUtcMs === null) {
       return null;
     }
@@ -431,32 +396,20 @@ export function computeLegTiming(input: {
   endTime?: string;
   endZone?: string;
 }): FlightDurationInfo | null {
-  if (
-    input.date === undefined ||
-    input.time === undefined ||
-    input.endTime === undefined
-  ) {
+  if (input.date === undefined || input.time === undefined || input.endTime === undefined) {
     return null;
   }
 
   const departureDateParts = parseDateParts(input.date);
   const departureTimeParts = parseTimeParts(input.time);
   const arrivalTimeParts = parseTimeParts(input.endTime);
-  if (
-    departureDateParts === null ||
-    departureTimeParts === null ||
-    arrivalTimeParts === null
-  ) {
+  if (departureDateParts === null || departureTimeParts === null || arrivalTimeParts === null) {
     return null;
   }
 
   const departureZone = input.zone ?? DEFAULT_TIME_ZONE;
   const arrivalZone = input.endZone ?? input.zone ?? DEFAULT_TIME_ZONE;
-  const departureUtcMs = convertLocalToUtcMs(
-    departureDateParts,
-    departureTimeParts,
-    departureZone,
-  );
+  const departureUtcMs = convertLocalToUtcMs(departureDateParts, departureTimeParts, departureZone);
   if (departureUtcMs === null) {
     return null;
   }
@@ -472,12 +425,9 @@ export function computeLegTiming(input: {
     return null;
   }
 
-  const durationMin = Math.round(
-    (resolved.arrivalUtcMs - departureUtcMs) / MS_PER_MINUTE,
-  );
+  const durationMin = Math.round((resolved.arrivalUtcMs - departureUtcMs) / MS_PER_MINUTE);
   const dayShift =
-    calendarDayNumber(resolved.arrivalDateParts) -
-    calendarDayNumber(departureDateParts);
+    calendarDayNumber(resolved.arrivalDateParts) - calendarDayNumber(departureDateParts);
   const invalidOrder = durationMin <= 0 || durationMin > MAX_LEG_DURATION_MIN;
   return {
     durationMin,

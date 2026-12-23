@@ -31,8 +31,7 @@ export const DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
 export const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
 export const OPENFREEMAP_URL = "https://openfreemap.org/";
 export const OPENMAPTILES_URL = "https://openmaptiles.org/";
-export const GOOGLE_DIRECTIONS_URL =
-  "https://www.google.com/maps/dir/?api=1&destination=";
+export const GOOGLE_DIRECTIONS_URL = "https://www.google.com/maps/dir/?api=1&destination=";
 export const EARTH_RADIUS_METERS = 6_371_000;
 export const HALF_WORLD_DEGREES = 180;
 export const FULL_TURN_DEGREES = 360;
@@ -44,7 +43,6 @@ export const MAP_MIN_ZOOM = 1;
 export const MAP_MAX_ZOOM = 19;
 export const SCOPE_FIT_MAX_ZOOM = 15;
 export const ALL_FIT_MAX_ZOOM = 14;
-export const FIT_MAX_ZOOM = SCOPE_FIT_MAX_ZOOM;
 export const STREET_ZOOM = 17;
 export const SEARCH_ZOOM = 14;
 export const FLY_DURATION_MS = 850;
@@ -63,10 +61,6 @@ export const INTERCITY_MODE_MATCH_KM = 60;
 export const SEARCH_MARKER_Z = MARKER_SELECTED_Z + 200;
 export const IDEA_LABEL_MIN_ZOOM = 11;
 export const IDEA_LABEL_FLIP_MARGIN = 120;
-export const IDEA_STOP_NUDGE_RADIUS_PX = 18;
-export const IDEA_STOP_NUDGE_CLEARANCE_PX = 4;
-export const IDEA_NUDGE_EPSILON = 1e-6;
-export const FULL_TURN_RADIANS = Math.PI * 2;
 export const POPUP_MAX_WIDTH = 272;
 export const POPUP_HORIZONTAL_MARGIN = 32;
 export const POPUP_OFFSET_PX = 14;
@@ -180,11 +174,6 @@ export const OUT_OF_SCOPE_OPACITY = 0.24;
 export const GHOST_OPACITY = 0.52;
 export const TILE_ERROR_THRESHOLD = 3;
 
-export interface ScreenOffset {
-  readonly x: number;
-  readonly y: number;
-}
-
 export interface LegEntryLinks {
   readonly entryId?: string;
   readonly fromEntryId?: string;
@@ -262,7 +251,6 @@ export interface StreetDetourStopMarker {
   readonly delta: string;
 }
 
-
 export interface MapFitPadding {
   readonly topLeft: readonly [number, number];
   readonly bottomRight: readonly [number, number];
@@ -328,8 +316,7 @@ export interface TileErrorOutcome {
 
 export type FitTarget = "none" | "all" | "focus" | "detour";
 
-
-export const StreetDetourWaypointSchema = Schema.Struct({
+const StreetDetourWaypointSchema = Schema.Struct({
   lat: Schema.Number,
   lon: Schema.Number,
   label: Schema.String,
@@ -337,7 +324,7 @@ export const StreetDetourWaypointSchema = Schema.Struct({
 });
 export type StreetDetourWaypoint = typeof StreetDetourWaypointSchema.Type;
 
-export const StreetDetourSchema = Schema.Struct({
+const StreetDetourSchema = Schema.Struct({
   fromLat: Schema.Number,
   fromLon: Schema.Number,
   toLat: Schema.Number,
@@ -410,10 +397,7 @@ export const POPUP_ICON_PATHS: Record<PopupIcon, readonly string[]> = {
   external: ["M9 3h4v4", "M13 3L7.5 8.5", "M11 9.5V13H3V5h3.5"],
 };
 
-export const STAY_ICON_PATHS: readonly string[] = [
-  "M2.5 7.6L8 3l5.5 4.6",
-  "M4.2 6.8V13h7.6V6.8",
-];
+export const STAY_ICON_PATHS: readonly string[] = ["M2.5 7.6L8 3l5.5 4.6", "M4.2 6.8V13h7.6V6.8"];
 
 export const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 

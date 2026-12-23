@@ -209,11 +209,7 @@
   width: 26px;
   height: 26px;
   border: 2.5px dashed var(--pin-color, var(--wb-place));
-  background: color-mix(
-    in srgb,
-    var(--pin-color, var(--wb-place)) 14%,
-    var(--wb-paper)
-  );
+  background: color-mix(in srgb, var(--pin-color, var(--wb-place)) 14%, var(--wb-paper));
   color: var(--wb-ink);
   font-size: 15px;
   box-shadow:
@@ -390,8 +386,7 @@
   display: none;
 }
 
-.journey-map__pin.crowded:not(.is-active, :focus-visible, :hover)
-  .journey-map__pin-label {
+.journey-map__pin.crowded:not(.is-active, :focus-visible, :hover) .journey-map__pin-label {
   display: none;
 }
 

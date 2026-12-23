@@ -232,10 +232,7 @@ export async function openStore(): Promise<Store> {
     try {
       channel = new BroadcastChannel(CHANGE_CHANNEL_NAME);
     } catch (error) {
-      console.warn(
-        "BroadcastChannel unavailable; cross-tab notifications disabled",
-        error,
-      );
+      console.warn("BroadcastChannel unavailable; cross-tab notifications disabled", error);
     }
   }
   const listeners = new Set<() => void>();
@@ -302,14 +299,10 @@ export async function openStore(): Promise<Store> {
           resolve(trips);
         };
         transaction.onerror = () => {
-          reject(
-            failure ?? transaction.error ?? new Error("Failed to list trips"),
-          );
+          reject(failure ?? transaction.error ?? new Error("Failed to list trips"));
         };
         transaction.onabort = () => {
-          reject(
-            failure ?? transaction.error ?? new Error("Failed to list trips"),
-          );
+          reject(failure ?? transaction.error ?? new Error("Failed to list trips"));
         };
 
         const request = store.getAll();
@@ -373,16 +366,10 @@ export async function openStore(): Promise<Store> {
           resolve();
         };
         transaction.onerror = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to save trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to save trip")));
         };
         transaction.onabort = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to save trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to save trip")));
         };
 
         let request: IDBRequest<unknown>;
@@ -443,10 +430,7 @@ export async function openStore(): Promise<Store> {
 
         let transaction: IDBTransaction;
         try {
-          transaction = db.transaction(
-            [TRIP_STORE_NAME, UNDO_STORE_NAME],
-            "readwrite",
-          );
+          transaction = db.transaction([TRIP_STORE_NAME, UNDO_STORE_NAME], "readwrite");
         } catch (error) {
           reject(toError(error));
           return;
@@ -478,16 +462,10 @@ export async function openStore(): Promise<Store> {
           resolve();
         };
         transaction.onerror = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to delete trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to delete trip")));
         };
         transaction.onabort = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to delete trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to delete trip")));
         };
 
         const request = store.get(id);
@@ -590,16 +568,10 @@ function readTrip(db: IDBDatabase, id: string): Promise<Trip> {
       resolve(trip);
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read trip")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read trip")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read trip")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read trip")));
     };
 
     const request = store.get(id);
@@ -646,10 +618,7 @@ function validateHistoryRecord(raw: unknown): HistoryRecord {
   return { head: record.head, stack };
 }
 
-function readHistory(
-  db: IDBDatabase,
-  tripId: string,
-): Promise<HistoryRecord | null> {
+function readHistory(db: IDBDatabase, tripId: string): Promise<HistoryRecord | null> {
   return new Promise((resolve, reject) => {
     if (!isValidId(tripId)) {
       reject(new Error("Invalid trip ID"));
@@ -676,20 +645,10 @@ function readHistory(
       resolve(history);
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to read undo history"),
-          ),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo history")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to read undo history"),
-          ),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo history")));
     };
 
     const request = store.get(tripId);
@@ -707,11 +666,7 @@ function readHistory(
   });
 }
 
-function writeHistory(
-  db: IDBDatabase,
-  tripId: string,
-  record: HistoryRecord,
-): Promise<void> {
+function writeHistory(db: IDBDatabase, tripId: string, record: HistoryRecord): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!isValidId(tripId)) {
       reject(new Error("Invalid trip ID"));
@@ -758,20 +713,10 @@ function writeHistory(
       resolve();
     };
     transaction.onerror = () => {
-      fail(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to save undo history"),
-          ),
-      );
+      fail(failure ?? toError(transaction.error ?? new Error("Failed to save undo history")));
     };
     transaction.onabort = () => {
-      fail(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to save undo history"),
-          ),
-      );
+      fail(failure ?? toError(transaction.error ?? new Error("Failed to save undo history")));
     };
 
     try {
@@ -837,16 +782,10 @@ function readGraph(db: IDBDatabase, tripId: string): Promise<UndoGraph | null> {
       resolve(graph);
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo graph")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo graph")));
     };
 
     const request = store.get(graphStoreKey(tripId));
@@ -865,11 +804,7 @@ function readGraph(db: IDBDatabase, tripId: string): Promise<UndoGraph | null> {
   });
 }
 
-function writeGraph(
-  db: IDBDatabase,
-  tripId: string,
-  graph: UndoGraph,
-): Promise<void> {
+function writeGraph(db: IDBDatabase, tripId: string, graph: UndoGraph): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!isValidId(tripId)) {
       reject(new Error("Invalid trip ID"));
@@ -903,16 +838,10 @@ function writeGraph(
       resolve();
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to save undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to save undo graph")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to save undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to save undo graph")));
     };
 
     try {
@@ -950,16 +879,10 @@ function deleteGraphRecord(db: IDBDatabase, tripId: string): Promise<void> {
       resolve();
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to delete undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to delete undo graph")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to delete undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to delete undo graph")));
     };
 
     try {

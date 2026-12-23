@@ -33,12 +33,16 @@ jobs:
             extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
             extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
 
-      - name: Build Waybook site, unit tests, relay Worker, and MCP wrapper
+      - name: Build Waybook site, unit tests, lint, knip, typecheck, relay Worker, and MCP wrapper
         run: |
           set -euo pipefail
           nix build -L --out-link result-waybook .#checks.x86_64-linux.travel-planner
-          nix build -L --no-link .#checks.x86_64-linux.travel-planner-relay
-          nix build -L --no-link .#waybook-mcp
+          nix build -L --no-link \
+            .#checks.x86_64-linux.travel-planner-relay \
+            .#checks.x86_64-linux.travel-planner-lint \
+            .#checks.x86_64-linux.travel-planner-knip \
+            .#checks.x86_64-linux.travel-planner-typecheck \
+            .#waybook-mcp
 
       - name: Run real-browser sync and desktop/mobile smoke E2E
         env:

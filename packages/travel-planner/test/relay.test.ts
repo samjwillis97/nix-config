@@ -31,8 +31,7 @@ import {
 
 const CREATE_TABLE_PREFIX = "create table";
 const COUNT_SQL = "select count(*) as total from messages";
-const SUM_BYTES_SQL =
-  "select coalesce(sum(length(ciphertext)), 0) as total_bytes from messages";
+const SUM_BYTES_SQL = "select coalesce(sum(length(ciphertext)), 0) as total_bytes from messages";
 const SUM_BYTES_AFTER_SQL =
   "select coalesce(sum(length(ciphertext)), 0) as total_bytes from messages where seq > ?";
 const LAST_SEQ_SQL = "select seq from messages order by seq desc limit 1";
@@ -77,10 +76,7 @@ class MemorySql implements SqlLike {
   readonly #meta = new Map<string, string>();
   #nextSeq = FIRST_SEQ;
 
-  exec(
-    query: string,
-    ...bindings: unknown[]
-  ): { toArray(): Array<Record<string, unknown>> } {
+  exec(query: string, ...bindings: unknown[]): { toArray(): Array<Record<string, unknown>> } {
     const sql = normalizeSql(query);
 
     if (sql.startsWith(CREATE_TABLE_PREFIX)) {
@@ -148,7 +144,7 @@ class MemorySql implements SqlLike {
 
     if (sql.startsWith(DELETE_THROUGH_PREFIX)) {
       const through = Number(bindings[0]);
-      for (const seq of [...this.#messages.keys()]) {
+      for (const seq of Array.from(this.#messages.keys())) {
         if (seq <= through) {
           this.#messages.delete(seq);
         }
@@ -261,15 +257,9 @@ test("append and compact reject invalid or oversized payloads", () => {
   const tooLong = "x".repeat(MAX_CIPHERTEXT_CHARS + 1);
 
   assert.throws(() => core.append("", "cipher", FIRST_TIME_MS), /clientId/);
-  assert.throws(
-    () => core.append("bad id!", "cipher", FIRST_TIME_MS),
-    /clientId/,
-  );
+  assert.throws(() => core.append("bad id!", "cipher", FIRST_TIME_MS), /clientId/);
   assert.throws(() => core.append("alice", "", FIRST_TIME_MS), /ciphertext/);
-  assert.throws(
-    () => core.append("alice", tooLong, FIRST_TIME_MS),
-    /ciphertext/,
-  );
+  assert.throws(() => core.append("alice", tooLong, FIRST_TIME_MS), /ciphertext/);
   assert.throws(() => core.append("alice", "cipher", -1), /timestamp/);
   assert.throws(() => core.append("alice", "cipher", Number.NaN), /timestamp/);
 
@@ -288,8 +278,7 @@ test("append rejects when the room quota is reached until compaction frees space
   }
 
   assert.throws(
-    () =>
-      core.append("alice", "overflow", FIRST_TIME_MS + MAX_MESSAGES_PER_ROOM),
+    () => core.append("alice", "overflow", FIRST_TIME_MS + MAX_MESSAGES_PER_ROOM),
     /mailbox holds/,
   );
 
@@ -494,11 +483,9 @@ test("TripMailbox enforces authToken hash and wipes room on authenticated revoke
       authToken: badToken,
     }),
   );
-  assert.equal(peer.sent.at(-1)?.type, "error");
-  assert.equal(
-    peer.sent.at(-1)?.type === "error" && peer.sent.at(-1)?.code,
-    RELAY_ERROR_UNAUTHORIZED,
-  );
+  const lastFrame = peer.sent.at(-1);
+  assert.equal(lastFrame?.type, "error");
+  assert.equal(lastFrame.type === "error" ? lastFrame.code : undefined, RELAY_ERROR_UNAUTHORIZED);
 
   // Unauthorized compact and revoke are rejected without destroying data.
   await mailbox.webSocketMessage(
@@ -587,22 +574,13 @@ test("TripMailbox enforces socket rate limits and room connection caps", async (
       JSON.stringify({ type: "ping" }),
     );
   }
-  await mailbox.webSocketMessage(
-    socket as unknown as WebSocket,
-    JSON.stringify({ type: "ping" }),
-  );
+  await mailbox.webSocketMessage(socket as unknown as WebSocket, JSON.stringify({ type: "ping" }));
   const last = socket.sent.at(-1);
   assert.equal(last?.type, "error");
-  assert.equal(
-    last?.type === "error" && last.code,
-    RELAY_ERROR_RATE_LIMITED,
-  );
+  assert.equal(last?.type === "error" && last.code, RELAY_ERROR_RATE_LIMITED);
 
   // Room full check returns HTTP 429 with ROOM_FULL error frame.
-  const fullSockets = Array.from(
-    { length: MAX_CONNECTIONS_PER_ROOM },
-    () => new MockRelaySocket(),
-  );
+  const fullSockets = Array.from({ length: MAX_CONNECTIONS_PER_ROOM }, () => new MockRelaySocket());
   const fullRoom = makeMailbox({ sockets: fullSockets });
   const response = await fullRoom.mailbox.fetch(
     new Request("https://relay.example/ws/aaaaaaaaaaaaaaaa", {

@@ -29,8 +29,7 @@ const TOOL_DESCRIPTION =
   "Trip planning tools backed by local Waybook JSON trip files. " +
   "Read a trip before editing, then pass its current revision in a batch; " +
   "stale revisions are rejected so concurrent edits are never overwritten.";
-const STALE_REVISION_HINT =
-  " Re-read the trip with waybook_get_trip to get the latest revision.";
+const STALE_REVISION_HINT = " Re-read the trip with waybook_get_trip to get the latest revision.";
 
 interface JsonRpcResponse {
   jsonrpc: typeof JSON_RPC_VERSION;
@@ -102,11 +101,7 @@ function errorResult(message: string): ToolCallResult {
   };
 }
 
-function rpcError(
-  id: string | number | null,
-  code: number,
-  message: string,
-): JsonRpcResponse {
+function rpcError(id: string | number | null, code: number, message: string): JsonRpcResponse {
   return {
     jsonrpc: JSON_RPC_VERSION,
     id,
@@ -114,10 +109,7 @@ function rpcError(
   };
 }
 
-function rpcResult(
-  id: string | number | null,
-  result: unknown,
-): JsonRpcResponse {
+function rpcResult(id: string | number | null, result: unknown): JsonRpcResponse {
   return {
     jsonrpc: JSON_RPC_VERSION,
     id,
@@ -125,9 +117,7 @@ function rpcResult(
   };
 }
 
-function readRequestId(
-  record: Record<string, unknown>,
-): string | number | null {
+function readRequestId(record: Record<string, unknown>): string | number | null {
   const id = record.id;
   if (typeof id === "string" || typeof id === "number") {
     return id;
@@ -135,10 +125,7 @@ function readRequestId(
   return null;
 }
 
-function handleToolCall(
-  params: unknown,
-  api: McpApi,
-): Promise<ToolCallResult> | ToolCallResult {
+function handleToolCall(params: unknown, api: McpApi): Promise<ToolCallResult> | ToolCallResult {
   if (!isRecord(params)) {
     return {
       content: [{ type: "text", text: "Tool call params must be an object" }],
@@ -162,10 +149,7 @@ function handleToolCall(
     });
 }
 
-export async function handleMcpRequest(
-  msg: unknown,
-  api: McpApi,
-): Promise<JsonRpcResponse | null> {
+export async function handleMcpRequest(msg: unknown, api: McpApi): Promise<JsonRpcResponse | null> {
   if (!isRecord(msg)) {
     return rpcError(null, RPC_INVALID_REQUEST, "Request must be a JSON object");
   }
@@ -258,9 +242,7 @@ export async function runMcpStdio(api: McpApi = createMcpApi()): Promise<void> {
       try {
         message = JSON.parse(trimmed);
       } catch {
-        writeResponse(
-          rpcError(null, RPC_PARSE_ERROR, "Could not parse JSON line"),
-        );
+        writeResponse(rpcError(null, RPC_PARSE_ERROR, "Could not parse JSON line"));
         return;
       }
       try {
@@ -269,8 +251,7 @@ export async function runMcpStdio(api: McpApi = createMcpApi()): Promise<void> {
           writeResponse(response);
         }
       } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
+        const errorMessage = error instanceof Error ? error.message : String(error);
         const requestId = isRecord(message) ? readRequestId(message) : null;
         writeResponse(rpcError(requestId, RPC_INTERNAL_ERROR, errorMessage));
       }
@@ -307,13 +288,10 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
     if (command === "pair") {
       const shareLink = argv[1];
       if (shareLink === undefined || shareLink.trim().length === 0) {
-        throw new Error(
-          'Usage: waybook-mcp pair "<shareLink>" [--relay <url>]',
-        );
+        throw new Error('Usage: waybook-mcp pair "<shareLink>" [--relay <url>]');
       }
       const relayFlagIndex = argv.indexOf("--relay");
-      const relayUrl =
-        relayFlagIndex >= 0 ? argv[relayFlagIndex + 1] : undefined;
+      const relayUrl = relayFlagIndex >= 0 ? argv[relayFlagIndex + 1] : undefined;
       if (relayFlagIndex >= 0 && (!relayUrl || relayUrl.trim() === "")) {
         throw new Error("Missing URL after --relay");
       }
@@ -328,18 +306,14 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
     if (command === "status") {
       const tripId = argv[1];
       const trips = host.getStatus(tripId);
-      process.stdout.write(
-        `${JSON.stringify({ count: trips.length, trips }, null, 2)}\n`,
-      );
+      process.stdout.write(`${JSON.stringify({ count: trips.length, trips }, null, 2)}\n`);
       return true;
     }
 
     if (command === "sync") {
       const tripId = argv[1];
       const trips = await host.syncNow(tripId);
-      process.stdout.write(
-        `${JSON.stringify({ count: trips.length, trips }, null, 2)}\n`,
-      );
+      process.stdout.write(`${JSON.stringify({ count: trips.length, trips }, null, 2)}\n`);
       return true;
     }
 
@@ -363,10 +337,7 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  const run =
-    args.length > 0
-      ? runCliCommand(args).then(() => undefined)
-      : runMcpStdio();
+  const run = args.length > 0 ? runCliCommand(args).then(() => undefined) : runMcpStdio();
   run.catch((error: unknown) => {
     console.error("Waybook MCP server failed", error);
     process.exitCode = 1;

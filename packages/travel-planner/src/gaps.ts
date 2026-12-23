@@ -9,17 +9,8 @@ const ENTRY_KIND_LEG: Kind = "leg";
 const ENTRY_KIND_GROUP: Kind = "group";
 const ENTRY_KIND_NOTE: Kind = "note";
 const STOP_KINDS: ReadonlySet<Kind> = new Set<Kind>(["visit", "meal"]);
-const TRAVEL_OR_ACTIVITY_KINDS: ReadonlySet<Kind> = new Set<Kind>([
-  "leg",
-  "visit",
-  "meal",
-]);
-const TRANSIT_MODES: ReadonlySet<Mode> = new Set<Mode>([
-  "flight",
-  "train",
-  "ferry",
-  "bus",
-]);
+const TRAVEL_OR_ACTIVITY_KINDS: ReadonlySet<Kind> = new Set<Kind>(["leg", "visit", "meal"]);
+const TRANSIT_MODES: ReadonlySet<Mode> = new Set<Mode>(["flight", "train", "ferry", "bus"]);
 const MISSING_LEG_KM = 40;
 const INTERCITY_STATION_RADIUS_KM = 60;
 const MINUTES_PER_DAY = 24 * 60;
@@ -186,8 +177,7 @@ function entryTimeWindow(
 }
 
 function timeWindowsOverlap(left: TimeWindow, right: TimeWindow): boolean {
-  const sharedStart =
-    left.startDate > right.startDate ? left.startDate : right.startDate;
+  const sharedStart = left.startDate > right.startDate ? left.startDate : right.startDate;
   const sharedEnd = left.endDate < right.endDate ? left.endDate : right.endDate;
   if (sharedStart > sharedEnd) {
     return false;
@@ -216,16 +206,8 @@ function placeNameFor(trip: Trip, entry: Partial<Entry>): string {
   return (place?.name ?? entry.title ?? "").trim().toLowerCase();
 }
 
-function sameStayPlace(
-  trip: Trip,
-  left: Partial<Entry>,
-  right: Partial<Entry>,
-): boolean {
-  if (
-    left.placeId !== undefined &&
-    right.placeId !== undefined &&
-    left.placeId === right.placeId
-  ) {
+function sameStayPlace(trip: Trip, left: Partial<Entry>, right: Partial<Entry>): boolean {
+  if (left.placeId !== undefined && right.placeId !== undefined && left.placeId === right.placeId) {
     return true;
   }
   const leftName = placeNameFor(trip, left);
@@ -233,10 +215,7 @@ function sameStayPlace(
   return leftName !== "" && leftName === rightName;
 }
 
-function locateEntry(
-  trip: Trip,
-  entry: Partial<Entry>,
-): LocatedPoint | undefined {
+function locateEntry(trip: Trip, entry: Partial<Entry>): LocatedPoint | undefined {
   const place = placeFor(trip, entry.placeId);
   if (!place) {
     return undefined;
@@ -252,8 +231,7 @@ function locateEntry(
   ) {
     return undefined;
   }
-  const label =
-    place.name.trim() !== "" ? place.name : (entry.title ?? place.id);
+  const label = place.name.trim() !== "" ? place.name : (entry.title ?? place.id);
   return { placeId: place.id, label, lat, lon };
 }
 
@@ -340,11 +318,7 @@ function bookedClashesFor(
   }
 
   if (candidate.kind === ENTRY_KIND_STAY) {
-    const candidateRange = resolveStayRange(
-      trip,
-      candidate,
-      requireExplicitCandidateDate,
-    );
+    const candidateRange = resolveStayRange(trip, candidate, requireExplicitCandidateDate);
     if (!candidateRange) {
       return [];
     }
@@ -360,15 +334,7 @@ function bookedClashesFor(
       if (sameStayPlace(trip, candidate, booked)) {
         continue;
       }
-      clashes.push(
-        makeBookedClashGap(
-          trip,
-          candidate,
-          candidateId,
-          candidate.dayId,
-          booked,
-        ),
-      );
+      clashes.push(makeBookedClashGap(trip, candidate, candidateId, candidate.dayId, booked));
     }
     return clashes;
   }
@@ -377,11 +343,7 @@ function bookedClashesFor(
     return [];
   }
 
-  const candidateWindow = entryTimeWindow(
-    trip,
-    candidate,
-    requireExplicitCandidateDate,
-  );
+  const candidateWindow = entryTimeWindow(trip, candidate, requireExplicitCandidateDate);
   if (!candidateWindow) {
     return [];
   }
@@ -394,18 +356,13 @@ function bookedClashesFor(
     if (!bookedWindow || !timeWindowsOverlap(candidateWindow, bookedWindow)) {
       continue;
     }
-    clashes.push(
-      makeBookedClashGap(trip, candidate, candidateId, candidate.dayId, booked),
-    );
+    clashes.push(makeBookedClashGap(trip, candidate, candidateId, candidate.dayId, booked));
   }
   return clashes;
 }
 
 // Checks an unsaved draft against booked stays and booked travel/activity entries.
-export function checkDraftClashes(
-  trip: Trip,
-  draft: Partial<Entry>,
-): TimelineGap[] {
+export function checkDraftClashes(trip: Trip, draft: Partial<Entry>): TimelineGap[] {
   if (draft.kind === undefined) {
     return [];
   }
@@ -416,11 +373,7 @@ export function checkDraftClashes(
   return bookedClashesFor(trip, draft, draft.id, bookedEntries, false);
 }
 
-function pushDayGap(
-  gaps: TimelineGap[],
-  gap: TimelineGap,
-  dayId: string | undefined,
-): void {
+function pushDayGap(gaps: TimelineGap[], gap: TimelineGap, dayId: string | undefined): void {
   if (dayId !== undefined) {
     gap.dayId = dayId;
   }
@@ -456,11 +409,7 @@ function collectDayLocations(
   return stopsByDay;
 }
 
-function missingLegGap(
-  from: DayLocation,
-  to: DayLocation,
-  dayId: string,
-): TimelineGap {
+function missingLegGap(from: DayLocation, to: DayLocation, dayId: string): TimelineGap {
   const km = distanceKm(from.point, to.point);
   return {
     id: `missing-leg:${from.entry.id}:${to.entry.id}`,
@@ -485,18 +434,13 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
   const usable = usableEntries(trip, bucketIds);
   const bookedEntries = usable.filter(
     (entry) =>
-      entry.booked === true &&
-      entry.kind !== ENTRY_KIND_GROUP &&
-      entry.kind !== ENTRY_KIND_NOTE,
+      entry.booked === true && entry.kind !== ENTRY_KIND_GROUP && entry.kind !== ENTRY_KIND_NOTE,
   );
 
   // Report clashes between scheduled or explicitly dated idea entries and booked items.
   const seenClashes = new Set<string>();
   for (const candidate of usable) {
-    if (
-      candidate.kind === ENTRY_KIND_GROUP ||
-      candidate.kind === ENTRY_KIND_NOTE
-    ) {
+    if (candidate.kind === ENTRY_KIND_GROUP || candidate.kind === ENTRY_KIND_NOTE) {
       continue;
     }
     const requireExplicitDate = candidate.isIdea === true;
@@ -516,12 +460,8 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
     }
   }
 
-  const stays = usable.filter(
-    (entry) => entry.kind === ENTRY_KIND_STAY && entry.isIdea !== true,
-  );
-  const legs = usable.filter(
-    (entry) => entry.kind === ENTRY_KIND_LEG && entry.isIdea !== true,
-  );
+  const stays = usable.filter((entry) => entry.kind === ENTRY_KIND_STAY && entry.isIdea !== true);
+  const legs = usable.filter((entry) => entry.kind === ENTRY_KIND_LEG && entry.isIdea !== true);
 
   // Warn when a scheduled non-transit day before the final day has no stay covering that night.
   for (let index = 0; index < days.length - 1; index += 1) {
@@ -610,10 +550,7 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
     toDayId: string,
   ): boolean =>
     locatedLegs.some(({ leg, from: legFrom, to: legTo }) => {
-      if (
-        leg.placeId === from.point.placeId &&
-        leg.toPlaceId === to.point.placeId
-      ) {
+      if (leg.placeId === from.point.placeId && leg.toPlaceId === to.point.placeId) {
         return true;
       }
       // Accept an inter-city leg whose station endpoints sit within the same cities as the stops.
@@ -627,17 +564,14 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
       }
       // Accept an explicit transit leg scheduled on either transition day that departs near `from` or arrives near `to`.
       const isTransit = leg.mode !== undefined && TRANSIT_MODES.has(leg.mode);
-      const onTransitionDay =
-        leg.dayId === fromDayId || leg.dayId === toDayId;
+      const onTransitionDay = leg.dayId === fromDayId || leg.dayId === toDayId;
       if (!isTransit || !onTransitionDay) {
         return false;
       }
       const nearFrom =
-        legFrom !== undefined &&
-        distanceKm(legFrom, from.point) <= INTERCITY_STATION_RADIUS_KM;
+        legFrom !== undefined && distanceKm(legFrom, from.point) <= INTERCITY_STATION_RADIUS_KM;
       const nearTo =
-        legTo !== undefined &&
-        distanceKm(legTo, to.point) <= INTERCITY_STATION_RADIUS_KM;
+        legTo !== undefined && distanceKm(legTo, to.point) <= INTERCITY_STATION_RADIUS_KM;
       return nearFrom && (legTo === undefined || nearTo);
     });
 
@@ -684,11 +618,7 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
     }
     const timed: TimedEntry[] = [];
     for (const entry of usable) {
-      if (
-        entry.dayId !== day.id ||
-        entry.isIdea === true ||
-        entry.kind === ENTRY_KIND_GROUP
-      ) {
+      if (entry.dayId !== day.id || entry.isIdea === true || entry.kind === ENTRY_KIND_GROUP) {
         continue;
       }
       const startMin = parseTimeMinutes(entry.time);

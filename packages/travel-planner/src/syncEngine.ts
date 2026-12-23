@@ -20,19 +20,14 @@ import {
   type WebSocketLike,
 } from "./syncClient.ts";
 import { buildShareLink, generateShareKey } from "./syncCrypto.ts";
-import {
-  applyPatch,
-  diffTrips,
-  isEmptyPatch,
-  type TripPatch,
-} from "./tripPatch.ts";
+import { applyPatch, diffTrips, isEmptyPatch, type TripPatch } from "./tripPatch.ts";
 import type { Trip } from "./types.ts";
 
 export const COMPACT_EVERY_OPS = 40;
-export const SYNC_RECORD_PREFIX = "waybook-sync:";
+const SYNC_RECORD_PREFIX = "waybook-sync:";
 // Wait for the undo graph write that follows each store write, because the
 // graph names the author of the edit.
-export const LOCAL_CHANGE_SETTLE_MS = 100;
+const LOCAL_CHANGE_SETTLE_MS = 100;
 
 const MAX_SEEN_OP_IDS = 500;
 const MAX_WRITE_ATTEMPTS = 5;
@@ -49,19 +44,17 @@ const INVALID_SHARE_LINK_ERROR = "Invalid share link";
 const MALFORMED_PAYLOAD_ERROR = "Received a malformed sync payload";
 const MISMATCHED_TRIP_ERROR = "Sync payload belongs to a different trip";
 const WRITE_CONTENTION_ERROR = "Trip changed too quickly to sync; retrying";
-const REJECTED_EDIT_ERROR =
-  "An edit conflicted with another device and was skipped";
+const REJECTED_EDIT_ERROR = "An edit conflicted with another device and was skipped";
 const SYNC_STOPPED_ERROR = "Sync stopped before the shared trip arrived";
 const MISSING_TRIP_ERROR = "Trip not found locally";
 const MISSING_SYNC_CONFIG_ERROR = "Trip is not currently synced";
-const ROTATE_TIMEOUT_ERROR =
-  "Could not confirm new shared room before rotating link";
+const ROTATE_TIMEOUT_ERROR = "Could not confirm new shared room before rotating link";
 const RESTORE_LABEL = "Restored version";
 const REMOTE_EDIT_LABEL = "Synced edit";
 const JOINED_LABEL = "Joined shared trip";
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
 
-export type SyncAuthor = "user" | "agent";
+type SyncAuthor = "user" | "agent";
 
 interface OpAttribution {
   author: SyncAuthor;
@@ -128,7 +121,7 @@ export interface SyncManagerOptions {
   onRevoked?: (tripId: string) => void;
 }
 
-export interface JoinSharedTripInput {
+interface JoinSharedTripInput {
   tripId: string;
   shareKey: string;
   relayUrl: string;
@@ -217,25 +210,18 @@ export function loadSyncConfig(
     const config = parsed as unknown as PersistedSyncConfig;
     return {
       ...config,
-      confirmed:
-        config.confirmed === null ? null : validateTrip(config.confirmed),
+      confirmed: config.confirmed === null ? null : validateTrip(config.confirmed),
     };
   } catch {
     return null;
   }
 }
 
-export function saveSyncConfig(
-  storage: KeyValueStorage,
-  config: PersistedSyncConfig,
-): void {
+function saveSyncConfig(storage: KeyValueStorage, config: PersistedSyncConfig): void {
   storage.setItem(syncConfigKey(config.tripId), JSON.stringify(config));
 }
 
-export function removeSyncConfig(
-  storage: KeyValueStorage,
-  tripId: string,
-): void {
+export function removeSyncConfig(storage: KeyValueStorage, tripId: string): void {
   storage.removeItem(syncConfigKey(tripId));
 }
 
@@ -268,8 +254,7 @@ export function defaultRelayUrlFromLocation(loc: {
   hostname: string;
 }): string {
   const hostname = loc.hostname.toLowerCase();
-  const isLocal =
-    LOCAL_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost");
+  const isLocal = LOCAL_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost");
   if (loc.protocol !== "https:" || hostname === "" || isLocal) {
     return "";
   }
@@ -319,11 +304,7 @@ function parsePayload(plaintext: string): SyncPayload | null {
     }
 
     const op = parsed.op;
-    if (
-      parsed.kind !== OP_KIND ||
-      !isRecord(op) ||
-      !isNonEmptyString(op.opId)
-    ) {
+    if (parsed.kind !== OP_KIND || !isRecord(op) || !isNonEmptyString(op.opId)) {
       return null;
     }
 
@@ -364,10 +345,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   }
 
   // Runs a task after all earlier work for the trip and reports its failure.
-  function enqueue(
-    runtime: TripRuntime,
-    task: () => Promise<unknown>,
-  ): Promise<void> {
+  function enqueue(runtime: TripRuntime, task: () => Promise<unknown>): Promise<void> {
     runtime.queue = runtime.queue
       .then(async () => {
         if (runtime.isActive) {
@@ -416,9 +394,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
     return {
       author: head.author === "agent" ? "agent" : "user",
-      ...(head.authorLabel === undefined
-        ? {}
-        : { authorLabel: head.authorLabel }),
+      ...(head.authorLabel === undefined ? {} : { authorLabel: head.authorLabel }),
       label: head.label,
     };
   }
@@ -428,9 +404,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     const { config, client } = runtime;
     const payload: SyncPayload = { kind: OP_KIND, tripId: config.tripId, op };
     const localId = await client.push(JSON.stringify(payload));
-    const queued = client
-      .getOutbox()
-      .find((candidate) => candidate.localId === localId);
+    const queued = client.getOutbox().find((candidate) => candidate.localId === localId);
     config.pending.push({
       localId,
       ciphertext: queued?.ciphertext ?? "",
@@ -460,11 +434,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   }
 
   // Publishes the difference between two trips as one op.
-  async function publishDiff(
-    runtime: TripRuntime,
-    before: Trip,
-    after: Trip,
-  ): Promise<void> {
+  async function publishDiff(runtime: TripRuntime, before: Trip, after: Trip): Promise<void> {
     const patch = diffTrips(before, after);
     if (isEmptyPatch(patch)) {
       return;
@@ -525,11 +495,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
   // Applies one op at its relay position. Own ops arrive here once the relay
   // has ordered them, through an ack or through catch-up.
-  async function confirmOp(
-    runtime: TripRuntime,
-    op: SyncOp,
-    seq: number,
-  ): Promise<void> {
+  async function confirmOp(runtime: TripRuntime, op: SyncOp, seq: number): Promise<void> {
     const { config } = runtime;
     if (seq <= config.confirmedSeq) {
       return;
@@ -561,8 +527,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     const attribution: OpAttribution = {
       author: op.author,
       ...(op.authorLabel === undefined ? {} : { authorLabel: op.authorLabel }),
-      label:
-        op.label ?? (op.trip === undefined ? REMOTE_EDIT_LABEL : JOINED_LABEL),
+      label: op.label ?? (op.trip === undefined ? REMOTE_EDIT_LABEL : JOINED_LABEL),
     };
     const didChange = await writeView(runtime, captured, attribution);
     save(runtime);
@@ -623,9 +588,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     config.confirmedSeq = seq;
     config.compactedSeq = seq;
     config.seenOpIds = payload.seenOpIds;
-    config.pending = config.pending.filter(
-      (item) => !included.has(item.op.opId),
-    );
+    config.pending = config.pending.filter((item) => !included.has(item.op.opId));
 
     const attribution: OpAttribution = {
       author: "user",
@@ -654,11 +617,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   }
 
   // Routes one decrypted payload to its handler.
-  async function receive(
-    runtime: TripRuntime,
-    plaintext: string,
-    seq: number,
-  ): Promise<void> {
+  async function receive(runtime: TripRuntime, plaintext: string, seq: number): Promise<void> {
     const { tripId } = runtime.config;
     const payload = parsePayload(plaintext);
     if (payload === null) {
@@ -839,10 +798,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   }
 
   // Polls until a condition holds or the timeout elapses.
-  async function waitUntil(
-    condition: () => boolean,
-    timeoutMs: number,
-  ): Promise<boolean> {
+  async function waitUntil(condition: () => boolean, timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (!condition()) {
       if (Date.now() >= deadline) {
@@ -901,10 +857,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     },
 
     async joinSharedTrip(input) {
-      if (
-        !isNonEmptyString(input.tripId) ||
-        !isNonEmptyString(input.shareKey)
-      ) {
+      if (!isNonEmptyString(input.tripId) || !isNonEmptyString(input.shareKey)) {
         throw new Error(INVALID_SHARE_LINK_ERROR);
       }
 
@@ -955,10 +908,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       if (live !== undefined && live.client.getStatus().state === "synced") {
         const sent = await live.client.revoke();
         if (sent) {
-          await waitUntil(
-            () => live.client.getStatus().revoked === true,
-            REVOKE_TIMEOUT_MS,
-          );
+          await waitUntil(() => live.client.getStatus().revoked === true, REVOKE_TIMEOUT_MS);
         } else {
           await revokeMailbox(config);
         }
@@ -973,9 +923,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       void origin;
       const oldLive = runtimes.get(tripId);
       const oldConfig =
-        oldLive === undefined
-          ? loadSyncConfig(storage, tripId)
-          : structuredClone(oldLive.config);
+        oldLive === undefined ? loadSyncConfig(storage, tripId) : structuredClone(oldLive.config);
       if (oldConfig === null) {
         throw new Error(MISSING_SYNC_CONFIG_ERROR);
       }
@@ -1080,7 +1028,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         captureTimer = null;
       }
 
-      for (const runtime of [...runtimes.values()]) {
+      for (const runtime of Array.from(runtimes.values())) {
         stop(runtime);
       }
     },
@@ -1091,17 +1039,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
     getConfig(tripId) {
       const live = runtimes.get(tripId)?.config;
-      return live === undefined
-        ? loadSyncConfig(storage, tripId)
-        : structuredClone(live);
+      return live === undefined ? loadSyncConfig(storage, tripId) : structuredClone(live);
     },
 
     getShareLink(tripId, origin) {
-      const config =
-        runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
-      return config === null
-        ? null
-        : buildShareLink(origin, tripId, config.shareKey);
+      const config = runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
+      return config === null ? null : buildShareLink(origin, tripId, config.shareKey);
     },
   };
 }

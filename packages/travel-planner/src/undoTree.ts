@@ -10,13 +10,7 @@ import type { Trip } from "./types.ts";
 
 export type UndoAuthor = "user" | "agent" | "system";
 
-export type UndoNodeKind =
-  | "root"
-  | "edit"
-  | "checkpoint"
-  | "branch"
-  | "restore"
-  | "promote";
+export type UndoNodeKind = "root" | "edit" | "checkpoint" | "branch" | "restore" | "promote";
 
 export interface TripMetrics {
   days: number;
@@ -88,10 +82,8 @@ export function computeTripMetrics(trip: Trip): TripMetrics {
     if (!isActiveEntry(trip, entry)) {
       continue;
     }
-    const day =
-      entry.dayId !== undefined ? dayById.get(entry.dayId) : undefined;
-    const scheduled =
-      entry.isIdea !== true && day !== undefined && day.kind !== "bucket";
+    const day = entry.dayId !== undefined ? dayById.get(entry.dayId) : undefined;
+    const scheduled = entry.isIdea !== true && day !== undefined && day.kind !== "bucket";
     if (!scheduled) {
       ideas += 1;
       continue;
@@ -180,10 +172,7 @@ function branchForHead(graph: UndoGraph): string {
 }
 
 // Builds a fresh graph whose root node holds the supplied trip snapshot.
-export function createUndoGraph(
-  trip: Trip,
-  author: UndoAuthor = DEFAULT_AUTHOR,
-): UndoGraph {
+export function createUndoGraph(trip: Trip, author: UndoAuthor = DEFAULT_AUTHOR): UndoGraph {
   const root = createNode(
     ROOT_NODE_ID,
     null,
@@ -227,9 +216,7 @@ function trimUndoGraph(graph: UndoGraph): UndoGraph {
   let nodes = { ...graph.nodes };
 
   while (Object.keys(nodes).length > MAX_AUTO_NODES) {
-    const insertionOrder = new Map(
-      Object.keys(nodes).map((id, index) => [id, index]),
-    );
+    const insertionOrder = new Map(Object.keys(nodes).map((id, index) => [id, index]));
     const candidate = Object.values(nodes)
       .filter((node) => !protectedIds.has(node.id))
       .sort((left, right) => {
@@ -237,10 +224,7 @@ function trimUndoGraph(graph: UndoGraph): UndoGraph {
         if (timeOrder !== 0) {
           return timeOrder;
         }
-        return (
-          (insertionOrder.get(left.id) ?? 0) -
-          (insertionOrder.get(right.id) ?? 0)
-        );
+        return (insertionOrder.get(left.id) ?? 0) - (insertionOrder.get(right.id) ?? 0);
       })[0];
     if (candidate === undefined) {
       break;
@@ -274,11 +258,7 @@ function isFreshBranchNode(graph: UndoGraph, node: UndoNode): boolean {
   return parent.snapshot.revision === node.snapshot.revision;
 }
 
-function hasChildInBranch(
-  graph: UndoGraph,
-  parentId: string,
-  branch: string,
-): boolean {
+function hasChildInBranch(graph: UndoGraph, parentId: string, branch: string): boolean {
   for (const node of Object.values(graph.nodes)) {
     if (node.parentId === parentId && node.branch === branch) {
       return true;
@@ -304,9 +284,7 @@ function latestBranchTipId(
   branch: string,
   excludeId: string,
 ): string | undefined {
-  const insertionOrder = new Map(
-    Object.keys(graph.nodes).map((id, index) => [id, index]),
-  );
+  const insertionOrder = new Map(Object.keys(graph.nodes).map((id, index) => [id, index]));
   const leaves = Object.values(graph.nodes)
     .filter((node) => node.branch === branch && node.id !== excludeId)
     .filter((node) => !hasChildInBranch(graph, node.id, branch))
@@ -315,19 +293,13 @@ function latestBranchTipId(
       if (timeOrder !== 0) {
         return timeOrder;
       }
-      return (
-        (insertionOrder.get(left.id) ?? 0) - (insertionOrder.get(right.id) ?? 0)
-      );
+      return (insertionOrder.get(left.id) ?? 0) - (insertionOrder.get(right.id) ?? 0);
     });
   return leaves.at(-1)?.id;
 }
 
 // Appends a node to the active branch without deleting sibling branches.
-export function appendUndoNode(
-  graph: UndoGraph,
-  trip: Trip,
-  meta: AppendUndoMeta,
-): UndoGraph {
+export function appendUndoNode(graph: UndoGraph, trip: Trip, meta: AppendUndoMeta): UndoGraph {
   const kind = meta.kind ?? "edit";
   let branch = meta.branch ?? branchForHead(graph);
   let parentId: string;
@@ -368,8 +340,7 @@ export function appendUndoNode(
   const parentBranchHeadId = graph.branches[branch];
   const parentAlreadyBranched =
     parentBranchHeadId !== parentId ||
-    (parentBranchHeadId === parentId &&
-      hasChildInBranch(graph, parentId, branch));
+    (parentBranchHeadId === parentId && hasChildInBranch(graph, parentId, branch));
   let branches = graph.branches;
   if (kind === "edit" && meta.branch === undefined && parentAlreadyBranched) {
     if (parentBranchHeadId === parentId) {
@@ -515,18 +486,14 @@ export function compareUndoNodes(
 
 // Lists every node newest-first, breaking timestamp ties by insertion order.
 export function listUndoTimeline(graph: UndoGraph): UndoNode[] {
-  const insertionOrder = new Map(
-    Object.keys(graph.nodes).map((id, index) => [id, index]),
-  );
+  const insertionOrder = new Map(Object.keys(graph.nodes).map((id, index) => [id, index]));
   return Object.values(graph.nodes)
     .sort((left, right) => {
       const timeOrder = right.createdAt.localeCompare(left.createdAt);
       if (timeOrder !== 0) {
         return timeOrder;
       }
-      return (
-        (insertionOrder.get(right.id) ?? 0) - (insertionOrder.get(left.id) ?? 0)
-      );
+      return (insertionOrder.get(right.id) ?? 0) - (insertionOrder.get(left.id) ?? 0);
     })
     .map((node) => structuredClone(node));
 }

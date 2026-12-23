@@ -6,17 +6,8 @@ import type { Agent, MutationMeta } from "./agent.ts";
 import { describeChanges, summarizeChanges } from "./changes.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import type { DayDisplayLabel } from "./dayLabels.ts";
-import {
-  formatBranchLabel,
-  previewDetour,
-  previewRouteBranch,
-} from "./detour.ts";
-import type {
-  BranchMode,
-  DetourCandidate,
-  RouteBranchInput,
-  RouteBranchStop,
-} from "./detour.ts";
+import { formatBranchLabel, previewDetour, previewRouteBranch } from "./detour.ts";
+import type { BranchMode, DetourCandidate, RouteBranchInput, RouteBranchStop } from "./detour.ts";
 import { convertMinor, formatMoney } from "./fx.ts";
 import { checkDraftClashes, timelineGaps } from "./gaps.ts";
 import type { GapKind, TimelineGap } from "./gaps.ts";
@@ -54,14 +45,7 @@ const MAX_PLACES_LIMIT = 500;
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SEARCH_LIMIT = 20;
 const DIACRITIC_PATTERN = /[\u0300-\u036f]/g;
-const ENTRY_KIND_VALUES: readonly Kind[] = [
-  "note",
-  "visit",
-  "stay",
-  "leg",
-  "meal",
-  "group",
-];
+const ENTRY_KIND_VALUES: readonly Kind[] = ["note", "visit", "stay", "leg", "meal", "group"];
 const ENTRY_KIND_SET: ReadonlySet<string> = new Set<string>(ENTRY_KIND_VALUES);
 const DAY_KIND_VALUES = ["day", "bucket"] as const;
 const TRANSPORT_MODE_VALUES = [
@@ -77,11 +61,7 @@ const TRANSPORT_MODE_VALUES = [
 const GAP_FILTER_ALL = "all";
 const GAP_FILTER_GAPS = "gaps";
 const GAP_FILTER_UNBOOKED = "unbooked";
-const GAP_FILTER_VALUES = new Set<string>([
-  GAP_FILTER_ALL,
-  GAP_FILTER_GAPS,
-  GAP_FILTER_UNBOOKED,
-]);
+const GAP_FILTER_VALUES = new Set<string>([GAP_FILTER_ALL, GAP_FILTER_GAPS, GAP_FILTER_UNBOOKED]);
 const REAL_GAP_KINDS: ReadonlySet<GapKind> = new Set<GapKind>([
   "missing-stay",
   "missing-leg",
@@ -129,15 +109,13 @@ export interface SyncTripStatusSummary {
 
 export interface WaybookSyncApi {
   getStatus(tripId?: string): SyncTripStatusSummary[];
-  joinTrip(input: {
-    shareLink: string;
-    relayUrl?: string;
-  }): Promise<SyncTripStatusSummary>;
+  joinTrip(input: { shareLink: string; relayUrl?: string }): Promise<SyncTripStatusSummary>;
   enableSync(input: {
     tripId: string;
     relayUrl?: string;
   }): Promise<SyncTripStatusSummary & { shareLink: string }>;
   disableSync(tripId: string): void;
+  stopSharingForEveryone?(tripId: string): Promise<void>;
   syncNow(tripId?: string): Promise<SyncTripStatusSummary[]>;
   syncBeforeRead?(tripId?: string): Promise<void>;
   flushAfterWrite?(tripId?: string): Promise<void>;
@@ -184,10 +162,7 @@ function requireString(record: Record<string, unknown>, key: string): string {
   return value;
 }
 
-function optionalString(
-  record: Record<string, unknown>,
-  key: string,
-): string | undefined {
+function optionalString(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key];
   if (value === undefined || value === null) {
     return undefined;
@@ -225,10 +200,7 @@ function requireNumber(record: Record<string, unknown>, key: string): number {
   return value;
 }
 
-function optionalNumber(
-  record: Record<string, unknown>,
-  key: string,
-): number | undefined {
+function optionalNumber(record: Record<string, unknown>, key: string): number | undefined {
   const value = record[key];
   if (value === undefined || value === null) {
     return undefined;
@@ -239,10 +211,7 @@ function optionalNumber(
   return value;
 }
 
-function optionalBoolean(
-  record: Record<string, unknown>,
-  key: string,
-): boolean | undefined {
+function optionalBoolean(record: Record<string, unknown>, key: string): boolean | undefined {
   const value = record[key];
   if (value === undefined || value === null) {
     return undefined;
@@ -260,9 +229,7 @@ function optionalAgentName(
 ): string {
   const raw =
     optionalString(record, "agentName") ??
-    (fallback !== undefined
-      ? optionalString(fallback, "agentName")
-      : undefined);
+    (fallback !== undefined ? optionalString(fallback, "agentName") : undefined);
   if (raw !== undefined) {
     const trimmed = raw.trim();
     if (trimmed !== "") {
@@ -270,9 +237,7 @@ function optionalAgentName(
     }
   }
   const fallbackTrimmed = sessionDefault?.trim();
-  return fallbackTrimmed && fallbackTrimmed !== ""
-    ? fallbackTrimmed
-    : DEFAULT_AGENT_NAME;
+  return fallbackTrimmed && fallbackTrimmed !== "" ? fallbackTrimmed : DEFAULT_AGENT_NAME;
 }
 
 function optionalNonNegativeInteger(
@@ -300,22 +265,14 @@ function optionalPositiveInteger(
   if (value === undefined || value === null) {
     return defaultValue;
   }
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value <= 0
-  ) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
     throw new Error(`Argument "${key}" must be a positive integer`);
   }
   return Math.min(value, maxValue);
 }
 
 function normalizeFold(value: string): string {
-  return value
-    .normalize("NFKD")
-    .replace(DIACRITIC_PATTERN, "")
-    .toLowerCase()
-    .trim();
+  return value.normalize("NFKD").replace(DIACRITIC_PATTERN, "").toLowerCase().trim();
 }
 
 function placesReferencedBy(trip: Trip, entries: readonly Entry[]) {
@@ -376,10 +333,7 @@ async function bestEffortFlushSync(
   }
 }
 
-async function bestEffortSyncBeforeRead(
-  api: WaybookToolApi,
-  tripId: string,
-): Promise<void> {
+async function bestEffortSyncBeforeRead(api: WaybookToolApi, tripId: string): Promise<void> {
   if (!api.sync?.syncBeforeRead) {
     return;
   }
@@ -500,10 +454,7 @@ function activeBranchForGraph(graph: UndoGraph): string {
   return graph.mainBranch;
 }
 
-function attributionForGraph(
-  graph: UndoGraph,
-  authorLabel: string,
-): MutationAttribution {
+function attributionForGraph(graph: UndoGraph, authorLabel: string): MutationAttribution {
   const headNode = graph.nodes[graph.headId];
   if (headNode === undefined) {
     throw new Error(`Undo graph head "${graph.headId}" is missing`);
@@ -531,9 +482,7 @@ function parseGapFilter(record: Record<string, unknown>): GapFilter {
     return GAP_FILTER_ALL;
   }
   if (!GAP_FILTER_VALUES.has(raw)) {
-    throw new Error(
-      'Argument "filter" must be one of "all", "gaps" or "unbooked"',
-    );
+    throw new Error('Argument "filter" must be one of "all", "gaps" or "unbooked"');
   }
   return raw as GapFilter;
 }
@@ -588,10 +537,7 @@ function dayLabelList(trip: Trip): DayDisplayLabel[] {
   return result;
 }
 
-async function graphIfExists(
-  api: WaybookToolApi,
-  tripId: string,
-): Promise<UndoGraph | null> {
+async function graphIfExists(api: WaybookToolApi, tripId: string): Promise<UndoGraph | null> {
   if (!api.store.getGraph) {
     return null;
   }
@@ -602,16 +548,12 @@ async function graphIfExists(
 function parseBranchMode(record: Record<string, unknown>): BranchMode {
   const raw = requireString(record, "mode");
   if (!BRANCH_MODES.has(raw as BranchMode)) {
-    throw new Error(
-      'Argument "mode" must be one of "replace-start", "splice" or "replace-end"',
-    );
+    throw new Error('Argument "mode" must be one of "replace-start", "splice" or "replace-end"');
   }
   return raw as BranchMode;
 }
 
-function parseRouteBranchInput(
-  record: Record<string, unknown>,
-): RouteBranchInput {
+function parseRouteBranchInput(record: Record<string, unknown>): RouteBranchInput {
   const mode = parseBranchMode(record);
   const rawStops = record.stops;
   if (!Array.isArray(rawStops)) {
@@ -623,8 +565,7 @@ function parseRouteBranchInput(
     const name = requireString(stopRecord, "name");
     const lat = requireNumber(stopRecord, "lat");
     const lon = requireNumber(stopRecord, "lon");
-    const nights =
-      optionalNumber(stopRecord, "nights") ?? DEFAULT_ROUTE_STOP_NIGHTS;
+    const nights = optionalNumber(stopRecord, "nights") ?? DEFAULT_ROUTE_STOP_NIGHTS;
     stops.push({ name, lat, lon, nights });
   }
   const input: RouteBranchInput = { mode, stops };
@@ -639,9 +580,7 @@ function parseRouteBranchInput(
   return input;
 }
 
-function parseDetourCandidate(
-  record: Record<string, unknown>,
-): DetourCandidate {
+function parseDetourCandidate(record: Record<string, unknown>): DetourCandidate {
   const name = requireString(record, "name");
   const lat = requireNumber(record, "lat");
   const lon = requireNumber(record, "lon");
@@ -671,10 +610,7 @@ function uniqueBranchName(graph: UndoGraph, baseName: string): string {
   return branchName;
 }
 
-function stripUndoSnapshot(
-  node: UndoNode,
-  includeSnapshots: boolean,
-): Record<string, unknown> {
+function stripUndoSnapshot(node: UndoNode, includeSnapshots: boolean): Record<string, unknown> {
   const { snapshot, ...rest } = node;
   if (includeSnapshots) {
     return { ...rest, snapshot };
@@ -1032,8 +968,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_list_places",
-    description:
-      "List saved places in a trip, optionally filtered by name, address or ID.",
+    description: "List saved places in a trip, optionally filtered by name, address or ID.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1091,8 +1026,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_create_trip",
-    description:
-      "Create a new blank local trip with an optional title, currency and trip window.",
+    description: "Create a new blank local trip with an optional title, currency and trip window.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1115,8 +1049,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_duplicate_trip",
-    description:
-      "Duplicate an existing trip into a new trip with fresh IDs.",
+    description: "Duplicate an existing trip into a new trip with fresh IDs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1183,8 +1116,7 @@ const TOOLS: WaybookToolDefinition[] = [
         tripId: { type: "string", description: "Trip ID to summarize." },
         displayCurrency: {
           type: "string",
-          description:
-            "Optional three-letter currency code for converted totals.",
+          description: "Optional three-letter currency code for converted totals.",
         },
         fxRates: {
           type: "object",
@@ -1238,8 +1170,7 @@ const TOOLS: WaybookToolDefinition[] = [
         },
         includeTrip: {
           type: "boolean",
-          description:
-            "Include the full updated trip document in the response (default: false).",
+          description: "Include the full updated trip document in the response (default: false).",
         },
       },
       required: ["tripId", "revision", "actions"],
@@ -1248,8 +1179,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_undo",
-    description:
-      "Revert the last applied batch for a trip at the given current revision.",
+    description: "Revert the last applied batch for a trip at the given current revision.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1264,8 +1194,7 @@ const TOOLS: WaybookToolDefinition[] = [
         },
         includeTrip: {
           type: "boolean",
-          description:
-            "Include the full restored trip document in the response (default: false).",
+          description: "Include the full restored trip document in the response (default: false).",
         },
       },
       required: ["tripId", "revision"],
@@ -1274,8 +1203,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_export_trip",
-    description:
-      "Export a trip as a versioned Waybook backup JSON string for round-trip import.",
+    description: "Export a trip as a versioned Waybook backup JSON string for round-trip import.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1287,15 +1215,13 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_import_trip",
-    description:
-      "Import a Waybook backup JSON string as a new trip with fresh IDs.",
+    description: "Import a Waybook backup JSON string as a new trip with fresh IDs.",
     inputSchema: {
       type: "object",
       properties: {
         json: {
           type: "string",
-          description:
-            "Waybook backup JSON text produced by waybook_export_trip.",
+          description: "Waybook backup JSON text produced by waybook_export_trip.",
         },
         agentName: {
           type: "string",
@@ -1350,8 +1276,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_preview_detour",
-    description:
-      "Preview inserting a candidate city into a trip's route as a ranked detour.",
+    description: "Preview inserting a candidate city into a trip's route as a ranked detour.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1431,8 +1356,7 @@ const TOOLS: WaybookToolDefinition[] = [
         agentName: { type: "string" },
         includeTrip: {
           type: "boolean",
-          description:
-            "Include the full updated trip document in the response (default: false).",
+          description: "Include the full updated trip document in the response (default: false).",
         },
       },
       required: ["tripId", "revision", "mode", "stops"],
@@ -1449,8 +1373,7 @@ const TOOLS: WaybookToolDefinition[] = [
         tripId: { type: "string" },
         includeSnapshots: {
           type: "boolean",
-          description:
-            "Include full trip snapshots on timeline nodes when true.",
+          description: "Include full trip snapshots on timeline nodes when true.",
         },
       },
       required: ["tripId"],
@@ -1488,8 +1411,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_checkout",
-    description:
-      "Non-destructively check out an existing undo node and restore its trip snapshot.",
+    description: "Non-destructively check out an existing undo node and restore its trip snapshot.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1499,8 +1421,7 @@ const TOOLS: WaybookToolDefinition[] = [
         agentName: { type: "string" },
         includeTrip: {
           type: "boolean",
-          description:
-            "Include the full restored trip document in the response (default: false).",
+          description: "Include the full restored trip document in the response (default: false).",
         },
       },
       required: ["tripId", "revision", "nodeId"],
@@ -1509,8 +1430,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_compare_branches",
-    description:
-      "Compare metrics between two undo nodes as right-minus-left deltas.",
+    description: "Compare metrics between two undo nodes as right-minus-left deltas.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1534,8 +1454,7 @@ const TOOLS: WaybookToolDefinition[] = [
         agentName: { type: "string" },
         includeTrip: {
           type: "boolean",
-          description:
-            "Include the full restored trip document in the response (default: false).",
+          description: "Include the full restored trip document in the response (default: false).",
         },
       },
       required: ["tripId", "revision"],
@@ -1556,8 +1475,7 @@ const TOOLS: WaybookToolDefinition[] = [
         },
         relayUrl: {
           type: "string",
-          description:
-            "Optional relay URL override (derived from shareLink origin when omitted).",
+          description: "Optional relay URL override (derived from shareLink origin when omitted).",
         },
       },
       required: ["shareLink"],
@@ -1566,16 +1484,14 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_enable_sync",
-    description:
-      "Enable E2EE relay sync for an existing local trip and return its share link.",
+    description: "Enable E2EE relay sync for an existing local trip and return its share link.",
     inputSchema: {
       type: "object",
       properties: {
         tripId: { type: "string", description: "Local trip ID to share." },
         relayUrl: {
           type: "string",
-          description:
-            "Optional relay URL (defaults to WAYBOOK_RELAY_URL environment variable).",
+          description: "Optional relay URL (defaults to WAYBOOK_RELAY_URL environment variable).",
         },
       },
       required: ["tripId"],
@@ -1584,8 +1500,7 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_sync_status",
-    description:
-      "Inspect sync status for one or all paired trips without exposing share keys.",
+    description: "Inspect sync status for one or all paired trips without exposing share keys.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1609,11 +1524,19 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_disable_sync",
     description:
-      "Disconnect this device from a synced trip and remove its local sync record (keeps local trip data).",
+      "Disconnect this device from a synced trip and remove its local sync record (keeps local trip data). When revokeForEveryone is true, also revokes the shared room on the relay and disconnects all peers.",
     inputSchema: {
       type: "object",
       properties: {
-        tripId: { type: "string", description: "Trip ID to unsync locally." },
+        tripId: {
+          type: "string",
+          description: "Trip ID to unsync locally or revoke for everyone.",
+        },
+        revokeForEveryone: {
+          type: "boolean",
+          description:
+            "When true, stop sharing for everyone by wiping the relay mailbox and kicking all peers (local trip copies remain safe).",
+        },
       },
       required: ["tripId"],
       additionalProperties: false,
@@ -1665,35 +1588,19 @@ const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_disable_sync",
 ]);
 
-export const MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  "waybook_create_trip",
-  "waybook_duplicate_trip",
-  "waybook_remove_trip",
-  "waybook_apply_batch",
-  "waybook_undo",
-  "waybook_import_trip",
-  "waybook_apply_route_branch",
-  "waybook_checkpoint",
-  "waybook_fork_branch",
-  "waybook_checkout",
-  "waybook_undo_last_agent",
-]);
-
-export const WAYBOOK_TOOLS: readonly WaybookToolDefinition[] = TOOLS.map(
-  (tool) => {
-    const definition: WaybookToolDefinition = { ...tool };
-    if (READ_ONLY_TOOL_NAMES.has(tool.name)) {
-      definition.readOnlyHint = true;
-    }
-    if (CONSEQUENTIAL_TOOL_NAMES.has(tool.name)) {
-      definition.consequentialHint = true;
-    }
-    if (DESTRUCTIVE_TOOL_NAMES.has(tool.name)) {
-      definition.destructiveHint = true;
-    }
-    return definition;
-  },
-);
+export const WAYBOOK_TOOLS: readonly WaybookToolDefinition[] = TOOLS.map((tool) => {
+  const definition: WaybookToolDefinition = { ...tool };
+  if (READ_ONLY_TOOL_NAMES.has(tool.name)) {
+    definition.readOnlyHint = true;
+  }
+  if (CONSEQUENTIAL_TOOL_NAMES.has(tool.name)) {
+    definition.consequentialHint = true;
+  }
+  if (DESTRUCTIVE_TOOL_NAMES.has(tool.name)) {
+    definition.destructiveHint = true;
+  }
+  return definition;
+});
 
 async function handleDescribe(api: WaybookToolApi): Promise<unknown> {
   const agent = createAgent(api.store);
@@ -1713,10 +1620,7 @@ async function handleListTrips(api: WaybookToolApi): Promise<unknown> {
   };
 }
 
-async function handleGetTrip(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleGetTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   await bestEffortSyncBeforeRead(api, tripId);
@@ -1725,10 +1629,7 @@ async function handleGetTrip(
   return { trip };
 }
 
-async function handleGetDay(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleGetDay(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const dayId = requireString(record, "dayId");
@@ -1752,26 +1653,16 @@ async function handleGetDay(
   };
 }
 
-async function handleGetEntries(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleGetEntries(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const dayId = optionalString(record, "dayId");
   const kind = optionalString(record, "kind");
   const unscheduled = optionalBoolean(record, "unscheduled");
   const offset = optionalNonNegativeInteger(record, "offset", 0);
-  const limit = optionalPositiveInteger(
-    record,
-    "limit",
-    DEFAULT_ENTRIES_LIMIT,
-    MAX_ENTRIES_LIMIT,
-  );
+  const limit = optionalPositiveInteger(record, "limit", DEFAULT_ENTRIES_LIMIT, MAX_ENTRIES_LIMIT);
   if (kind !== undefined && !ENTRY_KIND_SET.has(kind)) {
-    throw new Error(
-      `Argument "kind" must be one of ${ENTRY_KIND_VALUES.join(", ")}`,
-    );
+    throw new Error(`Argument "kind" must be one of ${ENTRY_KIND_VALUES.join(", ")}`);
   }
   await bestEffortSyncBeforeRead(api, tripId);
   const agent = createAgent(api.store);
@@ -1804,19 +1695,11 @@ async function handleGetEntries(
   };
 }
 
-async function handleListPlaces(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleListPlaces(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const query = optionalString(record, "query");
-  const limit = optionalPositiveInteger(
-    record,
-    "limit",
-    DEFAULT_PLACES_LIMIT,
-    MAX_PLACES_LIMIT,
-  );
+  const limit = optionalPositiveInteger(record, "limit", DEFAULT_PLACES_LIMIT, MAX_PLACES_LIMIT);
   await bestEffortSyncBeforeRead(api, tripId);
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
@@ -1825,9 +1708,7 @@ async function handleListPlaces(
     foldedQuery === ""
       ? trip.places
       : trip.places.filter((place) => {
-          const haystack = normalizeFold(
-            `${place.id} ${place.name} ${place.address ?? ""}`,
-          );
+          const haystack = normalizeFold(`${place.id} ${place.name} ${place.address ?? ""}`);
           return haystack.includes(foldedQuery);
         });
   return {
@@ -1838,10 +1719,7 @@ async function handleListPlaces(
   };
 }
 
-async function handleSearchPlaces(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleSearchPlaces(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const query = requireString(record, "query");
   const tripId = optionalString(record, "tripId");
@@ -1849,12 +1727,7 @@ async function handleSearchPlaces(
   const biasLon = optionalNumber(record, "biasLon");
   const biasZoom = optionalNumber(record, "biasZoom");
   const includeRemote = optionalBoolean(record, "includeRemote") ?? true;
-  const limit = optionalPositiveInteger(
-    record,
-    "limit",
-    DEFAULT_SEARCH_LIMIT,
-    MAX_SEARCH_LIMIT,
-  );
+  const limit = optionalPositiveInteger(record, "limit", DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT);
 
   let localResults: ReturnType<typeof searchLocalPlaces> = [];
   if (tripId !== undefined) {
@@ -1876,10 +1749,7 @@ async function handleSearchPlaces(
     remoteResults = await searchPhoton(query, api.fetchImpl, bias);
   }
 
-  const merged = mergeSearchResults(localResults, remoteResults).slice(
-    0,
-    limit,
-  );
+  const merged = mergeSearchResults(localResults, remoteResults).slice(0, limit);
   return {
     query,
     count: merged.length,
@@ -1888,10 +1758,7 @@ async function handleSearchPlaces(
   };
 }
 
-async function handleCreateTrip(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleCreateTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const title = optionalString(record, "title");
   const currency = optionalString(record, "currency");
@@ -1918,10 +1785,7 @@ async function handleCreateTrip(
   return { trip: canonical, ...attribution };
 }
 
-async function handleDuplicateTrip(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleDuplicateTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
@@ -1949,10 +1813,7 @@ async function handleDuplicateTrip(
   return result;
 }
 
-async function handleRemoveTrip(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleRemoveTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
@@ -1973,10 +1834,7 @@ async function handleRemoveTrip(
   };
 }
 
-async function handleResolve(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleResolve(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const query = record.query;
@@ -1999,17 +1857,12 @@ function readFxRate(
     return undefined;
   }
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    throw new Error(
-      `Argument "fxRates.${sourceCurrency}" must be a positive finite number`,
-    );
+    throw new Error(`Argument "fxRates.${sourceCurrency}" must be a positive finite number`);
   }
   return value;
 }
 
-async function handleQuerySummary(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const displayCurrency = optionalString(record, "displayCurrency");
@@ -2025,9 +1878,7 @@ async function handleQuerySummary(
   };
   const days = trip.days.map((day) => {
     const summary = daySummary(trip, day.id);
-    const entries = trip.entries
-      .filter((entry) => entry.dayId === day.id)
-      .map(compactEntryOutline);
+    const entries = trip.entries.filter((entry) => entry.dayId === day.id).map(compactEntryOutline);
     const item: Record<string, unknown> = {
       id: day.id,
       title: day.title,
@@ -2077,9 +1928,7 @@ async function handleQuerySummary(
   }
   if (displayCurrency !== undefined) {
     if (!CURRENCY_CODE_PATTERN.test(displayCurrency)) {
-      throw new Error(
-        'Argument "displayCurrency" must be a three-letter uppercase currency code',
-      );
+      throw new Error('Argument "displayCurrency" must be a three-letter uppercase currency code');
     }
     let rate: number | undefined;
     let rateSource: "caller" | "trip" | "identity" = "caller";
@@ -2106,24 +1955,9 @@ async function handleQuerySummary(
       );
     }
     const converted = {
-      bookedMinor: convertMinor(
-        budget.bookedMinor,
-        trip.currency,
-        displayCurrency,
-        rate,
-      ),
-      plannedMinor: convertMinor(
-        budget.plannedMinor,
-        trip.currency,
-        displayCurrency,
-        rate,
-      ),
-      ideasMinor: convertMinor(
-        budget.ideasMinor,
-        trip.currency,
-        displayCurrency,
-        rate,
-      ),
+      bookedMinor: convertMinor(budget.bookedMinor, trip.currency, displayCurrency, rate),
+      plannedMinor: convertMinor(budget.plannedMinor, trip.currency, displayCurrency, rate),
+      ideasMinor: convertMinor(budget.ideasMinor, trip.currency, displayCurrency, rate),
     };
     result.fx = {
       fromCurrency: trip.currency,
@@ -2141,10 +1975,7 @@ async function handleQuerySummary(
   return result;
 }
 
-async function handlePreviewBatch(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handlePreviewBatch(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const batch = parseBatchArguments(args);
   const agent = createAgent(api.store);
   const before = await agent.read(batch.tripId);
@@ -2158,10 +1989,7 @@ async function handlePreviewBatch(
   };
 }
 
-async function handleApplyBatch(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleApplyBatch(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const batch = parseBatchArguments(args);
   const record = asRecord(args, "Tool arguments");
   const source = isRecord(record.batch) ? record.batch : record;
@@ -2173,11 +2001,7 @@ async function handleApplyBatch(
   const agent = agentFor(api, args);
   const before = await agent.read(batch.tripId);
   const applied = await agent.apply(batch, mutationMeta(agentName, label));
-  const attribution = await attributionAfterMutation(
-    agent,
-    batch.tripId,
-    agentName,
-  );
+  const attribution = await attributionAfterMutation(agent, batch.tripId, agentName);
   const syncWarning = await bestEffortFlushSync(api, batch.tripId);
   notifyMutation(api, {
     toolName: "waybook_apply_batch",
@@ -2204,10 +2028,7 @@ async function handleApplyBatch(
   return result;
 }
 
-async function handleUndo(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleUndo(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
@@ -2242,10 +2063,7 @@ async function handleUndo(
   return result;
 }
 
-async function handleExportTrip(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleExportTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const agent = createAgent(api.store);
@@ -2253,10 +2071,7 @@ async function handleExportTrip(
   return { tripId, json };
 }
 
-async function handleImportTrip(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleImportTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const json = requireString(record, "json");
   const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
@@ -2274,10 +2089,7 @@ async function handleImportTrip(
   return { trip, ...attribution };
 }
 
-async function handleGetGaps(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleGetGaps(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const filter = parseGapFilter(record);
@@ -2294,26 +2106,17 @@ async function handleGetGaps(
   };
 }
 
-async function handleCheckDraftClashes(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleCheckDraftClashes(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
-  const draft = asRecord(
-    record.draft,
-    'Argument "draft"',
-  ) as unknown as Partial<Entry>;
+  const draft = asRecord(record.draft, 'Argument "draft"') as unknown as Partial<Entry>;
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
   const clashes = checkDraftClashes(trip, draft);
   return { tripId, clashes };
 }
 
-async function handlePreviewDetour(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handlePreviewDetour(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const candidate = parseDetourCandidate(record);
@@ -2323,10 +2126,7 @@ async function handlePreviewDetour(
   return { tripId, slots };
 }
 
-async function handlePreviewRouteBranch(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handlePreviewRouteBranch(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const input = parseRouteBranchInput(record);
@@ -2336,10 +2136,7 @@ async function handlePreviewRouteBranch(
   return { tripId, label: formatBranchLabel(input.stops), preview };
 }
 
-async function handleApplyRouteBranch(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleApplyRouteBranch(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
@@ -2352,15 +2149,10 @@ async function handleApplyRouteBranch(
 
   const preview = previewRouteBranch(before, input);
   if (preview === null) {
-    throw new Error(
-      "Route branch preview failed; check mode, stops, fromDayId and rejoinDayId",
-    );
+    throw new Error("Route branch preview failed; check mode, stops, fromDayId and rejoinDayId");
   }
   const graphBefore = await agent.getHistoryGraph(tripId);
-  const branchName = uniqueBranchName(
-    graphBefore,
-    formatBranchLabel(input.stops),
-  );
+  const branchName = uniqueBranchName(graphBefore, formatBranchLabel(input.stops));
   const attributionMeta = mutationMeta(agentName);
   await agent.forkBranch(tripId, branchName, undefined, attributionMeta);
   const actions = buildRouteBranchActions(before, preview, input);
@@ -2398,18 +2190,13 @@ async function handleApplyRouteBranch(
   return result;
 }
 
-async function handleGetHistory(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleGetHistory(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const includeSnapshots = optionalBoolean(record, "includeSnapshots") === true;
   const agent = createAgent(api.store);
   const graph = await agent.getHistoryGraph(tripId);
-  const nodes = listUndoTimeline(graph).map((node) =>
-    stripUndoSnapshot(node, includeSnapshots),
-  );
+  const nodes = listUndoTimeline(graph).map((node) => stripUndoSnapshot(node, includeSnapshots));
   return {
     tripId,
     headId: graph.headId,
@@ -2420,10 +2207,7 @@ async function handleGetHistory(
   };
 }
 
-async function handleCheckpoint(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleCheckpoint(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const label = requireString(record, "label");
@@ -2442,22 +2226,14 @@ async function handleCheckpoint(
   return { tripId, label, ...attribution };
 }
 
-async function handleForkBranch(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleForkBranch(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const name = requireString(record, "name");
   const fromNodeId = optionalString(record, "fromNodeId");
   const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
   const agent = agentFor(api, args);
-  const graph = await agent.forkBranch(
-    tripId,
-    name,
-    fromNodeId,
-    mutationMeta(agentName),
-  );
+  const graph = await agent.forkBranch(tripId, name, fromNodeId, mutationMeta(agentName));
   const attribution = attributionForGraph(graph, agentName);
   notifyMutation(api, {
     toolName: "waybook_fork_branch",
@@ -2470,10 +2246,7 @@ async function handleForkBranch(
   return { tripId, name, ...attribution };
 }
 
-async function handleCheckout(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleCheckout(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
@@ -2482,12 +2255,7 @@ async function handleCheckout(
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
-  const restored = await agent.checkout(
-    tripId,
-    revision,
-    nodeId,
-    mutationMeta(agentName),
-  );
+  const restored = await agent.checkout(tripId, revision, nodeId, mutationMeta(agentName));
   const attribution = await attributionAfterMutation(agent, tripId, agentName);
   const syncWarning = await bestEffortFlushSync(api, tripId);
   notifyMutation(api, {
@@ -2514,10 +2282,7 @@ async function handleCheckout(
   return result;
 }
 
-async function handleCompareBranches(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleCompareBranches(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const leftNodeId = requireString(record, "leftNodeId");
@@ -2527,10 +2292,7 @@ async function handleCompareBranches(
   return { tripId, leftNodeId, rightNodeId, ...deltas };
 }
 
-async function handleUndoLastAgent(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleUndoLastAgent(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
@@ -2538,11 +2300,7 @@ async function handleUndoLastAgent(
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
-  const restored = await agent.undoLastAgent(
-    tripId,
-    revision,
-    mutationMeta(agentName),
-  );
+  const restored = await agent.undoLastAgent(tripId, revision, mutationMeta(agentName));
   const attribution = await attributionAfterMutation(agent, tripId, agentName);
   const syncWarning = await bestEffortFlushSync(api, tripId);
   notifyMutation(api, {
@@ -2569,10 +2327,7 @@ async function handleUndoLastAgent(
   return result;
 }
 
-async function handleJoinTrip(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleJoinTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const shareLink = requireString(record, "shareLink");
   const relayUrl = optionalString(record, "relayUrl");
@@ -2583,10 +2338,7 @@ async function handleJoinTrip(
   });
 }
 
-async function handleEnableSync(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleEnableSync(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const relayUrl = optionalString(record, "relayUrl");
@@ -2597,10 +2349,7 @@ async function handleEnableSync(
   });
 }
 
-async function handleSyncStatus(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleSyncStatus(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = optionalString(record, "tripId");
   const sync = requireSyncApi(api);
@@ -2608,10 +2357,7 @@ async function handleSyncStatus(
   return { count: trips.length, trips };
 }
 
-async function handleSyncNow(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleSyncNow(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = optionalString(record, "tripId");
   const sync = requireSyncApi(api);
@@ -2619,21 +2365,25 @@ async function handleSyncNow(
   return { count: trips.length, trips };
 }
 
-async function handleDisableSync(
-  api: WaybookToolApi,
-  args: unknown,
-): Promise<unknown> {
+async function handleDisableSync(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
+  const revokeForEveryone = optionalBoolean(record, "revokeForEveryone") ?? false;
   const sync = requireSyncApi(api);
+  if (revokeForEveryone) {
+    if (sync.stopSharingForEveryone === undefined) {
+      throw new Error(
+        "This Waybook sync runtime does not support revoking a shared trip for everyone.",
+      );
+    }
+    await sync.stopSharingForEveryone(tripId);
+    return { tripId, disabled: true, revokedForEveryone: true };
+  }
   sync.disableSync(tripId);
-  return { tripId, disabled: true };
+  return { tripId, disabled: true, revokedForEveryone: false };
 }
 
-const TOOL_HANDLERS: Record<
-  string,
-  (api: WaybookToolApi, args: unknown) => Promise<unknown>
-> = {
+const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Promise<unknown>> = {
   waybook_describe: handleDescribe,
   waybook_list_trips: handleListTrips,
   waybook_get_trip: handleGetTrip,

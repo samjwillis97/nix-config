@@ -29,16 +29,8 @@ function approx(actual: number, expected: number, epsilon = 1e-3): void {
 
 // Haversine distance matches known city pairs, wraps the dateline, and treats a point as zero distance.
 test("distanceKm computes great-circle kilometers across cities and the dateline", () => {
-  approx(
-    distanceKm({ lat: 48.8566, lon: 2.3522 }, { lat: 45.764, lon: 4.8357 }),
-    392.3,
-    1,
-  );
-  approx(
-    distanceKm({ lat: 51.5074, lon: -0.1278 }, { lat: 40.7128, lon: -74.006 }),
-    5570,
-    10,
-  );
+  approx(distanceKm({ lat: 48.8566, lon: 2.3522 }, { lat: 45.764, lon: 4.8357 }), 392.3, 1);
+  approx(distanceKm({ lat: 51.5074, lon: -0.1278 }, { lat: 40.7128, lon: -74.006 }), 5570, 10);
   approx(distanceKm({ lat: 0, lon: 179 }, { lat: 0, lon: -179 }), 222.4, 1);
   approx(
     distanceKm({ lat: 0, lon: 179 }, { lat: 0, lon: -179 }),
@@ -99,15 +91,9 @@ test("googlePlaceUrl and applePlaceUrl encode coordinates and labels", () => {
     googlePlaceUrl(48.8566, 2.3522, "Louvre Museum"),
     "https://www.google.com/maps/search/?api=1&query=Louvre%20Museum%2048.8566%2C2.3522",
   );
-  assert.equal(
-    googlePlaceUrl(10, 190),
-    "https://www.google.com/maps/search/?api=1&query=10%2C190",
-  );
+  assert.equal(googlePlaceUrl(10, 190), "https://www.google.com/maps/search/?api=1&query=10%2C190");
 
-  assert.equal(
-    applePlaceUrl(48.8566, 2.3522),
-    "https://maps.apple.com/?ll=48.8566,2.3522",
-  );
+  assert.equal(applePlaceUrl(48.8566, 2.3522), "https://maps.apple.com/?ll=48.8566,2.3522");
   assert.equal(
     applePlaceUrl(48.8566, 2.3522, "Café & Bar"),
     "https://maps.apple.com/?ll=48.8566,2.3522&q=Caf%C3%A9%20%26%20Bar",
@@ -134,8 +120,7 @@ test("googleLegUrl maps modes to travelmode and coordinates", () => {
 test("appleLegUrl maps modes to dirflg and coordinates", () => {
   const from = { lat: 48.8566, lon: 2.3522 };
   const to = { lat: 45.764, lon: 4.8357 };
-  const base =
-    "https://maps.apple.com/?saddr=48.8566,2.3522&daddr=45.764,4.8357";
+  const base = "https://maps.apple.com/?saddr=48.8566,2.3522&daddr=45.764,4.8357";
   assert.equal(appleLegUrl(from, to, "walk"), `${base}&dirflg=w`);
   assert.equal(appleLegUrl(from, to, "drive"), `${base}&dirflg=d`);
   assert.equal(appleLegUrl(from, to, "bus"), `${base}&dirflg=r`);

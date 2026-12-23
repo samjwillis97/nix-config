@@ -6,11 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createBlindSyncClient } from "../src/syncClient.ts";
-import type {
-  OutboxItem,
-  SyncStatus,
-  WebSocketLike,
-} from "../src/syncClient.ts";
+import type { OutboxItem, SyncStatus, WebSocketLike } from "../src/syncClient.ts";
 import {
   decryptEnvelope,
   deriveAuthToken,
@@ -25,11 +21,7 @@ import {
   type ClientFrame,
   type ServerFrame,
 } from "../src/syncProtocol.ts";
-import {
-  describeStorageSafety,
-  isIosDevice,
-  isSafariBrowser,
-} from "../src/storageStatus.ts";
+import { describeStorageSafety, isIosDevice, isSafariBrowser } from "../src/storageStatus.ts";
 
 const SOCKET_CONNECTING = 0;
 const SOCKET_OPEN = 1;
@@ -228,11 +220,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
     assert.deepEqual(outboxChanges.at(-1), []);
 
     // Incoming events with seq <= lastSeq are ignored even if decryptable.
-    const duplicateCiphertext = await encryptEnvelope(
-      SHARE_KEY,
-      "duplicate edit",
-      derivedRoomId,
-    );
+    const duplicateCiphertext = await encryptEnvelope(SHARE_KEY, "duplicate edit", derivedRoomId);
     socket.receive({
       type: "event",
       item: {
@@ -246,11 +234,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
     assert.equal(plaintexts.length, 0);
 
     // A new event is decrypted locally and delivered with its metadata.
-    const remoteCiphertext = await encryptEnvelope(
-      SHARE_KEY,
-      "remote edit",
-      derivedRoomId,
-    );
+    const remoteCiphertext = await encryptEnvelope(SHARE_KEY, "remote edit", derivedRoomId);
     socket.receive({
       type: "event",
       item: {
@@ -284,10 +268,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
 
     // Relay presence updates the displayed peer count.
     socket.receive({ type: "peers", count: 3 });
-    await waitFor(
-      () => client.getStatus().peerCount === 3,
-      "peer count update",
-    );
+    await waitFor(() => client.getStatus().peerCount === 3, "peer count update");
 
     // Compaction encrypts and sends a snapshot frame while connected.
     const compacted = await client.compact(2, "snapshot body");
@@ -298,11 +279,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
       assert.equal(compactFrame.snapshotSeq, 2);
       assert.equal(compactFrame.clientId, CLIENT_ID);
       assert.equal(
-        await decryptEnvelope(
-          SHARE_KEY,
-          compactFrame.ciphertext,
-          derivedRoomId,
-        ),
+        await decryptEnvelope(SHARE_KEY, compactFrame.ciphertext, derivedRoomId),
         "snapshot body",
       );
     }
@@ -367,8 +344,7 @@ test("describeStorageSafety selects persisted, Safari-tab, and best-effort notic
   assert.deepEqual(describeStorageSafety({ userAgent: DESKTOP_CHROME_UA }), {
     level: "best-effort",
     shortLabel: "On device · best-effort",
-    advice:
-      "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
+    advice: "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
   });
 
   // iPadOS desktop-mode UA reports Macintosh + MacIntel + maxTouchPoints > 1.
@@ -440,9 +416,7 @@ test("blind sync client buffers pre-sync events and applies snapshot first", asy
       protocol: SYNC_PROTOCOL_VERSION,
       latestSeq: 3,
       snapshot: { seq: 1, ciphertext: snap1 },
-      items: [
-        { seq: 2, clientId: PEER_CLIENT_ID, ciphertext: event2, createdAt: 2 },
-      ],
+      items: [{ seq: 2, clientId: PEER_CLIENT_ID, ciphertext: event2, createdAt: 2 }],
       peerCount: 2,
     });
     await waitFor(() => applied.length === 2, "snapshot + item + buffered event");
@@ -486,14 +460,10 @@ test("blind sync client requests resync instead of jumping cursor on lagging com
     });
     await waitFor(() => client.getStatus().state === "synced", "synced");
 
-    const hellosBefore = socket
-      .sentFrames()
-      .filter((frame) => frame.type === "hello").length;
+    const hellosBefore = socket.sentFrames().filter((frame) => frame.type === "hello").length;
     socket.receive({ type: "compacted", snapshotSeq: 10 });
     await waitFor(
-      () =>
-        socket.sentFrames().filter((frame) => frame.type === "hello").length >
-        hellosBefore,
+      () => socket.sentFrames().filter((frame) => frame.type === "hello").length > hellosBefore,
       "resync hello",
     );
     assert.equal(client.getStatus().lastSeq, 2);

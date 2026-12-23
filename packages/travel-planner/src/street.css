@@ -103,15 +103,9 @@
   --street-idea-size: min(30px, calc(var(--street-pin-size, 30px) + 2px));
   width: var(--street-idea-size);
   height: var(--street-idea-size);
-  margin: calc(
-    (var(--street-pin-size, 30px) + 2px - var(--street-idea-size)) / 2
-  );
+  margin: calc((var(--street-pin-size, 30px) + 2px - var(--street-idea-size)) / 2);
   border: 2.5px dashed var(--pin-color, var(--wb-place));
-  background: color-mix(
-    in srgb,
-    var(--pin-color, var(--wb-place)) 14%,
-    var(--wb-paper)
-  );
+  background: color-mix(in srgb, var(--pin-color, var(--wb-place)) 14%, var(--wb-paper));
   color: var(--wb-ink);
   box-shadow:
     0 0 0 2.5px #fcfbf8,
@@ -167,17 +161,13 @@
 
 /* Hide unselected idea pills and de-emphasize loose idea pins when zoomed out so numbered stops stay readable. */
 .street-map--zoomed-out
-  .street-marker--idea:not(.street-marker--selected):not(:hover):not(
-    :focus-visible
-  )
+  .street-marker--idea:not(.street-marker--selected):not(:hover):not(:focus-visible)
   .street-pin-label {
   display: none;
 }
 
 .street-map--zoomed-out
-  .street-marker--idea:not(.street-marker--selected):not(:hover):not(
-    :focus-visible
-  )
+  .street-marker--idea:not(.street-marker--selected):not(:hover):not(:focus-visible)
   .street-pin--idea {
   width: 14px;
   height: 14px;
@@ -187,9 +177,7 @@
 }
 
 .street-map--zoomed-out
-  .street-marker--idea:not(.street-marker--selected):not(:hover):not(
-    :focus-visible
-  )
+  .street-marker--idea:not(.street-marker--selected):not(:hover):not(:focus-visible)
   .street-pin__emoji {
   display: none;
 }
@@ -375,11 +363,7 @@
   height: 15px;
   border: 2px dashed var(--street-detour-color);
   border-radius: var(--wb-r-pill);
-  background: color-mix(
-    in srgb,
-    var(--street-detour-color) 14%,
-    var(--wb-paper)
-  );
+  background: color-mix(in srgb, var(--street-detour-color) 14%, var(--wb-paper));
   box-shadow:
     0 0 0 2px #fcfbf8,
     var(--wb-shadow-sm);
@@ -473,63 +457,41 @@
 }
 
 .street-map .maplibregl-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip,
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-top-left
-  .maplibregl-popup-tip,
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-top-right
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.street-map .maplibregl-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
   border-bottom-color: var(--wb-elevated);
   border-top-color: transparent;
 }
 
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-top-left
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-top-left .maplibregl-popup-tip {
   border-left-color: transparent;
 }
 
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-top-right
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
   border-right-color: transparent;
 }
 
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-bottom
-  .maplibregl-popup-tip,
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-bottom-left
-  .maplibregl-popup-tip,
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-bottom-right
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.street-map .maplibregl-popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.street-map .maplibregl-popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
   border-top-color: var(--wb-elevated);
   border-bottom-color: transparent;
 }
 
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-bottom-left
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip {
   border-left-color: transparent;
 }
 
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-bottom-right
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
   border-right-color: transparent;
 }
 
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-left
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip {
   border-right-color: var(--wb-elevated);
   border-left-color: transparent;
 }
 
-.street-map
-  .maplibregl-popup.maplibregl-popup-anchor-right
-  .maplibregl-popup-tip {
+.street-map .maplibregl-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip {
   border-left-color: var(--wb-elevated);
   border-right-color: transparent;
 }

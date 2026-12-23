@@ -12,10 +12,7 @@ import {
   mergeSearchResults,
 } from "../src/photon.ts";
 
-function feature(
-  coordinates: unknown,
-  properties: Record<string, unknown>,
-): unknown {
+function feature(coordinates: unknown, properties: Record<string, unknown> | null): unknown {
   return {
     type: "Feature",
     geometry: { type: "Point", coordinates },
@@ -169,10 +166,7 @@ test("parsePhotonResponse deduplicates ids and caps results at six", () => {
   assert.equal(results[0]?.name, "Stop 0");
   assert.equal(results[1]?.name, "Stop 1");
   assert.equal(results[5]?.name, "Stop 5");
-  assert.equal(
-    results.filter((result) => result.name === "Duplicate stop").length,
-    0,
-  );
+  assert.equal(results.filter((result) => result.name === "Duplicate stop").length, 0);
 });
 
 test("parsePhotonResponse rejects payloads that are not feature collections", () => {
@@ -274,10 +268,7 @@ test("searchPhoton fetches exactly the explicit URL once and parses its response
   });
 
   assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0]?.url,
-    "https://photon.komoot.io/api/?q=Eiffel+Tower&limit=6",
-  );
+  assert.equal(calls[0]?.url, "https://photon.komoot.io/api/?q=Eiffel+Tower&limit=6");
   assert.equal(calls[0]?.headers.Accept, "application/json");
   assert.equal(results.length, 1);
   assert.equal(results[0]?.name, "Eiffel Tower");

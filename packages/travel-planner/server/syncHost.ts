@@ -19,10 +19,7 @@ import {
   type SyncEngineEvent,
   type SyncManager,
 } from "../src/syncEngine.ts";
-import type {
-  SyncTripStatusSummary,
-  WaybookSyncApi,
-} from "../src/toolRegistry.ts";
+import type { SyncTripStatusSummary, WaybookSyncApi } from "../src/toolRegistry.ts";
 import { FileStore, FileSyncStorage, withFileLock } from "./fileStore.ts";
 
 const RELAY_URL_ENV = "WAYBOOK_RELAY_URL";
@@ -87,15 +84,10 @@ export function parseShareTarget(
 
   const parsedHash = parseShareLink(hash);
   if (parsedHash === null) {
-    throw new Error(
-      "Invalid share link fragment; expected #share/<tripId>/<key>",
-    );
+    throw new Error("Invalid share link fragment; expected #share/<tripId>/<key>");
   }
 
-  const relayUrl = defaultRelayUrl(
-    relayUrlOverride,
-    originRelay || fallbackRelayUrl,
-  );
+  const relayUrl = defaultRelayUrl(relayUrlOverride, originRelay || fallbackRelayUrl);
   if (relayUrl === "") {
     throw new Error(
       "Relay URL is required when pairing from a bare #share/ fragment (pass relayUrl or set WAYBOOK_RELAY_URL)",
@@ -208,10 +200,7 @@ async function waitForTripsSynced(
   return results;
 }
 
-export function createSyncHost(
-  store: FileStore,
-  options: SyncHostOptions = {},
-): SyncHost {
+export function createSyncHost(store: FileStore, options: SyncHostOptions = {}): SyncHost {
   const storage = new FileSyncStorage(store.dataDir);
   const leaderLockPath = path.join(store.dataDir, SYNC_LEADER_LOCK_FILE);
   const syncTimeoutMs = options.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS;
@@ -252,8 +241,7 @@ export function createSyncHost(
   }
 
   function getStatus(tripId?: string): SyncTripStatusSummary[] {
-    const ids =
-      tripId !== undefined ? [tripId] : listSyncedTripIds(storage).sort();
+    const ids = tripId !== undefined ? [tripId] : listSyncedTripIds(storage).sort();
     const summaries: SyncTripStatusSummary[] = [];
     for (const id of ids) {
       const config = loadSyncConfig(storage, id);
@@ -262,7 +250,10 @@ export function createSyncHost(
       }
       const status = activeManager?.getStatus(id);
       const error =
-        status !== null && status !== undefined && "error" in status && typeof status.error === "string"
+        status !== null &&
+        status !== undefined &&
+        "error" in status &&
+        typeof status.error === "string"
           ? status.error
           : undefined;
       summaries.push(summarizeConfig(config, status?.state ?? "idle", error));
@@ -274,28 +265,18 @@ export function createSyncHost(
     shareLink: string;
     relayUrl?: string;
   }): Promise<SyncTripStatusSummary> {
-    const target = parseShareTarget(
-      input.shareLink,
-      input.relayUrl,
-      options.defaultRelayUrl,
-    );
+    const target = parseShareTarget(input.shareLink, input.relayUrl, options.defaultRelayUrl);
     return withLeaderManager(async (manager, errors) => {
       await manager.joinSharedTrip({
         tripId: target.tripId,
         shareKey: target.shareKey,
         relayUrl: target.relayUrl,
       });
-      const states = await waitForTripsSynced(
-        manager,
-        [target.tripId],
-        syncTimeoutMs,
-        true,
-      );
+      const states = await waitForTripsSynced(manager, [target.tripId], syncTimeoutMs, true);
       const config = manager.getConfig(target.tripId);
       if (config === null) {
         throw new Error(
-          errors.get(target.tripId) ??
-            `Failed to persist sync state for trip "${target.tripId}"`,
+          errors.get(target.tripId) ?? `Failed to persist sync state for trip "${target.tripId}"`,
         );
       }
       const stateInfo = states.get(target.tripId);
@@ -310,31 +291,17 @@ export function createSyncHost(
   }): Promise<SyncTripStatusSummary & { shareLink: string }> {
     const relayUrl = defaultRelayUrl(input.relayUrl, options.defaultRelayUrl);
     if (relayUrl === "") {
-      throw new Error(
-        "Relay URL is required (pass relayUrl or set WAYBOOK_RELAY_URL)",
-      );
+      throw new Error("Relay URL is required (pass relayUrl or set WAYBOOK_RELAY_URL)");
     }
     return withLeaderManager(async (manager, errors) => {
       const trip = await store.get(input.tripId);
       await manager.enableTripSync(trip, relayUrl);
-      const states = await waitForTripsSynced(
-        manager,
-        [trip.id],
-        syncTimeoutMs,
-        true,
-      );
+      const states = await waitForTripsSynced(manager, [trip.id], syncTimeoutMs, true);
       const config = manager.getConfig(trip.id);
       if (config === null) {
-        throw new Error(
-          errors.get(trip.id) ??
-            `Failed to enable sync for trip "${trip.id}"`,
-        );
+        throw new Error(errors.get(trip.id) ?? `Failed to enable sync for trip "${trip.id}"`);
       }
-      const shareLink = buildShareLink(
-        relayOriginForShareLink(relayUrl),
-        trip.id,
-        config.shareKey,
-      );
+      const shareLink = buildShareLink(relayOriginForShareLink(relayUrl), trip.id, config.shareKey);
       const stateInfo = states.get(trip.id);
       const error = errors.get(trip.id) ?? stateInfo?.error;
       return {
@@ -374,12 +341,7 @@ export function createSyncHost(
 
     return withLeaderManager(async (manager, errors) => {
       await manager.resumeAll();
-      const states = await waitForTripsSynced(
-        manager,
-        targetIds,
-        timeoutMs,
-        false,
-      );
+      const states = await waitForTripsSynced(manager, targetIds, timeoutMs, false);
       const summaries: SyncTripStatusSummary[] = [];
       for (const id of targetIds) {
         const config = manager.getConfig(id);
@@ -388,9 +350,7 @@ export function createSyncHost(
         }
         const stateInfo = states.get(id);
         const error = errors.get(id) ?? stateInfo?.error;
-        summaries.push(
-          summarizeConfig(config, stateInfo?.state ?? "idle", error),
-        );
+        summaries.push(summarizeConfig(config, stateInfo?.state ?? "idle", error));
       }
       return summaries;
     });

@@ -150,8 +150,6 @@ stdenvNoCC.mkDerivation {
       };
     };
 
-    # Ready-to-wire checks for Wave 2 once existing files are formatted and
-    # baseline oxlint/knip/test-tsconfig issues are cleaned up.
     tests = {
       lint =
         runCommand "travel-planner-lint"

@@ -2,13 +2,7 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import type { Kind, Mode } from "./types.ts";
 
-export const SOFT_TIME_OPTIONS = [
-  "",
-  "morning",
-  "afternoon",
-  "evening",
-  "night",
-] as const;
+export const SOFT_TIME_OPTIONS = ["", "morning", "afternoon", "evening", "night"] as const;
 
 export const SOFT_TIME_CHOICES = [
   { value: "morning", label: "Morning" },
@@ -67,11 +61,7 @@ export const MODE_LABELS: Record<Mode, string> = {
 
 export const PHOTON_SEARCH_ERROR = "Photon search failed.";
 
-export function formatPhotonError(error: unknown): string {
-  return error instanceof Error ? error.message : PHOTON_SEARCH_ERROR;
-}
-
-export const PlaceOriginSchema = Schema.Literals(["local", "remote"]);
+const PlaceOriginSchema = Schema.Literals(["local", "remote"]);
 
 export const FoundPlaceBaseSchema = Schema.Struct({
   id: Schema.String,
@@ -85,7 +75,6 @@ export const FoundPlaceSchema = Schema.Struct({
   ...FoundPlaceBaseSchema.fields,
   origin: PlaceOriginSchema,
 });
-export type FoundPlace = typeof FoundPlaceSchema.Type;
 
 export const RemoteSearchStateSchema = UiSchema.TaggedEnum({
   Idle: {},

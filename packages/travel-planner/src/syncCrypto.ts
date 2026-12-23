@@ -34,10 +34,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
     binary += String.fromCharCode(bytes[index]);
   }
 
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
 // Decodes unpadded base64url, rejecting characters outside the alphabet and oversized lengths.
@@ -55,8 +52,7 @@ function base64UrlToBytes(encoded: string): Uint8Array<ArrayBuffer> {
   }
 
   let padded = encoded.replaceAll("-", "+").replaceAll("_", "/");
-  const paddingChars =
-    (BASE64_PAD_MOD - (padded.length % BASE64_PAD_MOD)) % BASE64_PAD_MOD;
+  const paddingChars = (BASE64_PAD_MOD - (padded.length % BASE64_PAD_MOD)) % BASE64_PAD_MOD;
   padded += "=".repeat(paddingChars);
 
   const binary = atob(padded);
@@ -70,13 +66,10 @@ function base64UrlToBytes(encoded: string): Uint8Array<ArrayBuffer> {
 
 // Imports the share key as HKDF key material with raw UTF-8 bytes.
 async function importHkdfKey(shareKey: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    "raw",
-    textEncoder.encode(shareKey),
-    "HKDF",
-    false,
-    ["deriveBits", "deriveKey"],
-  );
+  return crypto.subtle.importKey("raw", textEncoder.encode(shareKey), "HKDF", false, [
+    "deriveBits",
+    "deriveKey",
+  ]);
 }
 
 // Derives the public room identifier from the share key; the 24-byte output can never equal the 32-byte key.
@@ -116,18 +109,12 @@ export async function deriveAuthToken(shareKey: string): Promise<string> {
 
 // Hashes a UTF-8 string with SHA-256 and returns unpadded base64url.
 export async function sha256Base64Url(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    textEncoder.encode(value),
-  );
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(value));
   return bytesToBase64Url(new Uint8Array(digest));
 }
 
 // Derives and caches the AES-256-GCM envelope key, binding the room identifier into HKDF info.
-function deriveEnvelopeKey(
-  shareKey: string,
-  roomId: string,
-): Promise<CryptoKey> {
+function deriveEnvelopeKey(shareKey: string, roomId: string): Promise<CryptoKey> {
   const cacheKey = `${shareKey}:${roomId}`;
   const cached = envelopeKeyCache.get(cacheKey);
   if (cached !== undefined) {
@@ -211,18 +198,13 @@ async function readStreamBytes(
 
 // Gzip-compresses large plaintexts before encryption, falling back to raw text when smaller or unsupported.
 export async function compressPlaintext(plaintext: string): Promise<string> {
-  if (
-    typeof CompressionStream === "undefined" ||
-    plaintext.length < MIN_COMPRESS_BYTES
-  ) {
+  if (typeof CompressionStream === "undefined" || plaintext.length < MIN_COMPRESS_BYTES) {
     return plaintext;
   }
 
   try {
     const rawBytes = textEncoder.encode(plaintext);
-    const stream = new Blob([rawBytes])
-      .stream()
-      .pipeThrough(new CompressionStream("gzip"));
+    const stream = new Blob([rawBytes]).stream().pipeThrough(new CompressionStream("gzip"));
     const compressed = await readStreamBytes(stream, MAX_DECOMPRESSED_BYTES);
     const encoded = `${GZIP_ENVELOPE_PREFIX}${bytesToBase64Url(compressed)}`;
     return encoded.length < plaintext.length ? encoded : plaintext;
@@ -241,12 +223,8 @@ export async function decompressPlaintext(payload: string): Promise<string> {
     throw new Error("DecompressionStream is unavailable in this environment");
   }
 
-  const compressed = base64UrlToBytes(
-    payload.slice(GZIP_ENVELOPE_PREFIX.length),
-  );
-  const stream = new Blob([compressed])
-    .stream()
-    .pipeThrough(new DecompressionStream("gzip"));
+  const compressed = base64UrlToBytes(payload.slice(GZIP_ENVELOPE_PREFIX.length));
+  const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
   const decompressed = await readStreamBytes(stream, MAX_DECOMPRESSED_BYTES);
   return textDecoder.decode(decompressed);
 }
@@ -261,14 +239,9 @@ export function generateShareKey(): string {
 // Pads plaintext to 256-byte buckets after a 4-byte big-endian length prefix so ciphertext length hides small edits.
 function padPlaintext(plainBytes: Uint8Array): Uint8Array<ArrayBuffer> {
   const totalBytes = LENGTH_PREFIX_BYTES + plainBytes.length;
-  const paddedLength =
-    Math.ceil(totalBytes / PADDING_BUCKET_BYTES) * PADDING_BUCKET_BYTES;
+  const paddedLength = Math.ceil(totalBytes / PADDING_BUCKET_BYTES) * PADDING_BUCKET_BYTES;
   const padded = new Uint8Array(paddedLength);
-  const view = new DataView(
-    padded.buffer,
-    padded.byteOffset,
-    padded.byteLength,
-  );
+  const view = new DataView(padded.buffer, padded.byteOffset, padded.byteLength);
   view.setUint32(0, plainBytes.length, false);
   padded.set(plainBytes, LENGTH_PREFIX_BYTES);
   return padded;
@@ -340,39 +313,26 @@ export async function decryptEnvelope(
     throw new Error("Decrypted envelope is missing length prefix");
   }
 
-  const view = new DataView(
-    padded.buffer,
-    padded.byteOffset,
-    padded.byteLength,
-  );
+  const view = new DataView(padded.buffer, padded.byteOffset, padded.byteLength);
   const plainLength = view.getUint32(0, false);
   const bodyLength = padded.length - LENGTH_PREFIX_BYTES;
   if (plainLength > bodyLength) {
     throw new Error("Decrypted envelope length exceeds payload");
   }
 
-  const plainBytes = padded.subarray(
-    LENGTH_PREFIX_BYTES,
-    LENGTH_PREFIX_BYTES + plainLength,
-  );
+  const plainBytes = padded.subarray(LENGTH_PREFIX_BYTES, LENGTH_PREFIX_BYTES + plainLength);
   return textDecoder.decode(plainBytes);
 }
 
 // Builds a share URL with the key strictly inside the URL fragment.
-export function buildShareLink(
-  origin: string,
-  tripId: string,
-  shareKey: string,
-): string {
+export function buildShareLink(origin: string, tripId: string, shareKey: string): string {
   const encodedTripId = encodeURIComponent(tripId);
   const encodedKey = encodeURIComponent(shareKey);
   return `${origin}/${SHARE_HASH_PREFIX}${encodedTripId}/${encodedKey}`;
 }
 
 // Parses an exact "#share/<encodedTripId>/<encodedKey>" fragment, returning null for anything malformed.
-export function parseShareLink(
-  hash: string,
-): { tripId: string; key: string } | null {
+export function parseShareLink(hash: string): { tripId: string; key: string } | null {
   if (!hash.startsWith(SHARE_HASH_PREFIX)) {
     return null;
   }

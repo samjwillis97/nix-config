@@ -82,8 +82,7 @@ select:focus-visible {
   height: 22px;
   border-radius: 6px;
   background:
-    radial-gradient(circle at 72% 30%, var(--wb-active) 2.5px, transparent 3px),
-    var(--wb-ink);
+    radial-gradient(circle at 72% 30%, var(--wb-active) 2.5px, transparent 3px), var(--wb-ink);
   position: relative;
 }
 
@@ -336,8 +335,7 @@ select:focus-visible {
 .wb-error {
   margin: 0;
   padding: 8px 20px;
-  border-bottom: 1px solid
-    color-mix(in srgb, var(--wb-danger) 25%, var(--wb-line));
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-danger) 25%, var(--wb-line));
   background: var(--wb-danger-soft);
   color: var(--wb-danger);
   font-size: 13px;
@@ -1713,8 +1711,7 @@ select:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 6px 20px;
-  border-bottom: 1px solid
-    color-mix(in srgb, var(--wb-place) 22%, var(--wb-line));
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-place) 22%, var(--wb-line));
   background: var(--wb-place-soft);
   color: var(--wb-ink-2);
   font-size: 12px;

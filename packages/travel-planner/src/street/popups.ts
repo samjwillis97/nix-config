@@ -40,15 +40,11 @@ export function buildLegPopupContent(
   const fromLabel = legLabel(leg.fromLabel, LEG_ORIGIN_FALLBACK);
   const toLabel = legLabel(leg.toLabel, LEG_DESTINATION_FALLBACK);
   const distance = leg.distanceKm ?? distanceKm(from, to);
-  const minutes =
-    leg.estimatedMin ?? estimateLegMinutes(distance, leg.mode);
+  const minutes = leg.estimatedMin ?? estimateLegMinutes(distance, leg.mode);
   const root = doc.createElement("article");
   root.className = LEG_POPUP_CLASS;
   root.setAttribute("role", "group");
-  root.setAttribute(
-    "aria-label",
-    `Route leg from ${fromLabel} to ${toLabel}`,
-  );
+  root.setAttribute("aria-label", `Route leg from ${fromLabel} to ${toLabel}`);
 
   const header = doc.createElement("header");
   header.className = "street-popup__head";
@@ -74,8 +70,7 @@ export function buildLegPopupContent(
   const actions = doc.createElement("div");
   actions.className = "street-popup__actions";
   const googleLink = doc.createElement("a");
-  googleLink.className =
-    "street-popup__action street-popup__action--primary";
+  googleLink.className = "street-popup__action street-popup__action--primary";
   googleLink.href = googleLegUrl(from, to, leg.mode);
   googleLink.target = "_blank";
   googleLink.rel = "noopener noreferrer";
@@ -93,10 +88,7 @@ export function buildLegPopupContent(
   appleLink.href = appleLegUrl(from, to, leg.mode);
   appleLink.target = "_blank";
   appleLink.rel = "noopener noreferrer";
-  appleLink.setAttribute(
-    "aria-label",
-    `Directions from ${fromLabel} to ${toLabel} in Apple Maps`,
-  );
+  appleLink.setAttribute("aria-label", `Directions from ${fromLabel} to ${toLabel} in Apple Maps`);
   appleLink.appendChild(createPopupIcon(doc, "external"));
   const appleText = doc.createElement("span");
   appleText.textContent = LEG_ACTION_APPLE;
@@ -126,12 +118,7 @@ export function buildPlacePopupContent(
   onZoomToStreet: (pin: ProjectedPin) => void,
 ): HTMLElement {
   const visitCount = group?.visitIds.length ?? pin.visitIds.length;
-  const details = describeProjectedPin(
-    trip,
-    pin,
-    selectedId,
-    visitCount,
-  );
+  const details = describeProjectedPin(trip, pin, selectedId, visitCount);
   const root = doc.createElement("article");
   root.className = `street-popup street-popup--${pin.role}`;
   root.setAttribute("role", "group");
@@ -192,15 +179,11 @@ export function buildPlacePopupContent(
   zoomButton.addEventListener("click", () => onZoomToStreet(pin));
 
   const directions = doc.createElement("a");
-  directions.className =
-    "street-popup__action street-popup__action--primary";
+  directions.className = "street-popup__action street-popup__action--primary";
   directions.href = details.directions;
   directions.target = "_blank";
   directions.rel = "noopener noreferrer";
-  directions.setAttribute(
-    "aria-label",
-    `Directions to ${details.title} in Google Maps`,
-  );
+  directions.setAttribute("aria-label", `Directions to ${details.title} in Google Maps`);
   directions.appendChild(createPopupIcon(doc, "external"));
   const directionsText = doc.createElement("span");
   directionsText.textContent = PLACE_ACTION_GOOGLE;
@@ -212,17 +195,10 @@ export function buildPlacePopupContent(
   };
   const apple = doc.createElement("a");
   apple.className = "street-popup__action";
-  apple.href = applePlaceUrl(
-    placeCoords.lat,
-    placeCoords.lon,
-    details.title,
-  );
+  apple.href = applePlaceUrl(placeCoords.lat, placeCoords.lon, details.title);
   apple.target = "_blank";
   apple.rel = "noopener noreferrer";
-  apple.setAttribute(
-    "aria-label",
-    `Open ${details.title} in Apple Maps`,
-  );
+  apple.setAttribute("aria-label", `Open ${details.title} in Apple Maps`);
   apple.appendChild(createPopupIcon(doc, "external"));
   const appleText = doc.createElement("span");
   appleText.textContent = PLACE_ACTION_APPLE;
@@ -257,4 +233,3 @@ export function placePopupKeyFor(
     details.directions,
   ]);
 }
-

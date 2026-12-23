@@ -1,13 +1,5 @@
 export type Id = string;
-export type Mode =
-  | "walk"
-  | "cycle"
-  | "drive"
-  | "train"
-  | "flight"
-  | "ferry"
-  | "bus"
-  | "other";
+export type Mode = "walk" | "cycle" | "drive" | "train" | "flight" | "ferry" | "bus" | "other";
 export type Kind = "note" | "visit" | "stay" | "leg" | "meal" | "group";
 export type DayKind = "day" | "bucket";
 
@@ -83,10 +75,7 @@ export type Action =
   | {
       op: "trip.edit";
       fields: Partial<
-        Pick<
-          Trip,
-          "title" | "currency" | "startDate" | "source" | "window" | "fxRates"
-        >
+        Pick<Trip, "title" | "currency" | "startDate" | "source" | "window" | "fxRates">
       >;
     }
   | { op: "day.add"; day: Day; beforeId?: Id }
@@ -109,4 +98,3 @@ export interface Batch {
   revision: number;
   actions: Action[];
 }
-export type Commit = (actions: Action[]) => Promise<void>;

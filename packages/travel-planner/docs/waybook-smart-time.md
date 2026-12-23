@@ -20,13 +20,7 @@ Pin `chrono-node@2.10.3` (import `chrono-node/en`) + `parse-duration@2.2.0`. Pip
 ## Data/UI contract
 
 ```ts
-type TokenKind =
-  | "date"
-  | "time"
-  | "datetime"
-  | "duration"
-  | "recurrence"
-  | "location";
+type TokenKind = "date" | "time" | "datetime" | "duration" | "recurrence" | "location";
 interface SmartToken {
   id: string;
   kind: TokenKind;

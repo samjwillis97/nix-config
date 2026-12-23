@@ -18,8 +18,7 @@ import { startE2eServer, type E2eServerHandle } from "./server.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DIST = path.resolve(HERE, "../dist");
 const SYNC_TIMEOUT_MS = 20_000;
-const REVOKED_PEER_NOTICE =
-  "Sharing was stopped for everyone. Your local copy is safe.";
+const REVOKED_PEER_NOTICE = "Sharing was stopped for everyone. Your local copy is safe.";
 
 function isExpectedOfflineNoise(message: string): boolean {
   // Never ignore localhost bridge (127.0.0.1:4181) or CORS errors.
@@ -182,16 +181,11 @@ async function enableSyncFromUi(page: PlaywrightPage, relayUrl: string): Promise
   );
   // Wait for sync enablement to finish (Done enabled) then close Share dialog cleanly.
   await page.getByRole("button", { name: "Done" }).click();
-  await page
-    .locator("dialog[aria-label='share']")
-    .waitFor({ state: "detached", timeout: 10_000 });
+  await page.locator("dialog[aria-label='share']").waitFor({ state: "detached", timeout: 10_000 });
   return shareLink;
 }
 
-async function runDesktopSmoke(
-  browser: PlaywrightBrowser,
-  server: E2eServerHandle,
-): Promise<void> {
+async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHandle): Promise<void> {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     ignoreHTTPSErrors: true,
@@ -224,7 +218,11 @@ async function runDesktopSmoke(
     const inSettingsDialog = await page.evaluate(
       () => document.querySelector("dialog[aria-label='settings']") !== null,
     );
-    assert.equal(inSettingsDialog, false, "Share should open dedicated Share modal, not Trip settings");
+    assert.equal(
+      inSettingsDialog,
+      false,
+      "Share should open dedicated Share modal, not Trip settings",
+    );
     await page.keyboard.press("Escape");
 
     // Verify Try a city panel opens and History panel opens.
@@ -285,10 +283,7 @@ async function runDesktopSmoke(
   }
 }
 
-async function runMobileSmoke(
-  browser: PlaywrightBrowser,
-  server: E2eServerHandle,
-): Promise<void> {
+async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandle): Promise<void> {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     isMobile: true,
@@ -452,10 +447,7 @@ async function runMultiDeviceSync(
   }
 }
 
-async function runMultiTabSync(
-  browser: PlaywrightBrowser,
-  server: E2eServerHandle,
-): Promise<void> {
+async function runMultiTabSync(browser: PlaywrightBrowser, server: E2eServerHandle): Promise<void> {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     ignoreHTTPSErrors: true,
@@ -575,9 +567,7 @@ async function runRevocationTest(
     await pageA.getByRole("button", { name: "Rotate link" }).click();
     await pageA.waitForFunction(
       (prevLink) => {
-        const input = document.querySelector<HTMLInputElement>(
-          "input[aria-label='Invite link']",
-        );
+        const input = document.querySelector<HTMLInputElement>("input[aria-label='Invite link']");
         return input !== null && input.value.includes("#share/") && input.value !== prevLink;
       },
       initialLink,
@@ -595,11 +585,10 @@ async function runRevocationTest(
       .getByText(REVOKED_PEER_NOTICE)
       .first()
       .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
-    await pageB.waitForFunction(
-      () => document.querySelector(".wb-sync-pill") === null,
-      undefined,
-      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
-    );
+    await pageB.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
+      timeout: SYNC_TIMEOUT_MS,
+      polling: 150,
+    });
     const bStillHasTrip = await pageB.evaluate(async (id) => {
       const trip = await window.waybook.read(id);
       return trip.entries.some((entry) => entry.title === "Shared stop");
@@ -618,11 +607,10 @@ async function runRevocationTest(
     // Device A clicks "Stop sharing for everyone" -> wipes mailbox & kicks Device C.
     await pageA.getByRole("button", { name: /^Share$/i }).click();
     await pageA.getByRole("button", { name: "Stop sharing for everyone" }).click();
-    await pageA.waitForFunction(
-      () => document.querySelector(".wb-sync-pill") === null,
-      undefined,
-      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
-    );
+    await pageA.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
+      timeout: SYNC_TIMEOUT_MS,
+      polling: 150,
+    });
     await pageA.getByRole("button", { name: "Done" }).click();
     await pageA
       .locator("dialog[aria-label='share']")
@@ -633,11 +621,10 @@ async function runRevocationTest(
       .getByText(REVOKED_PEER_NOTICE)
       .first()
       .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
-    await pageC.waitForFunction(
-      () => document.querySelector(".wb-sync-pill") === null,
-      undefined,
-      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
-    );
+    await pageC.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
+      timeout: SYNC_TIMEOUT_MS,
+      polling: 150,
+    });
     const cStillHasTrip = await pageC.evaluate(async (id) => {
       const trip = await window.waybook.read(id);
       return trip.entries.some((entry) => entry.title === "Shared stop");

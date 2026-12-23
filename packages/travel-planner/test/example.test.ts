@@ -61,22 +61,15 @@ test("exampleTrip places cover real landmarks with distinct names and GPS coordi
   assert.equal(names.size, trip.places.length, "place names must be unique");
   const coordinates = new Set<string>();
   for (const place of trip.places) {
-    assert.equal(
-      typeof place.lat,
-      "number",
-      `missing latitude on ${place.name}`,
-    );
-    assert.equal(
-      typeof place.lon,
-      "number",
-      `missing longitude on ${place.name}`,
-    );
+    assert.equal(typeof place.lat, "number", `missing latitude on ${place.name}`);
+    assert.equal(typeof place.lon, "number", `missing longitude on ${place.name}`);
+    const { lat, lon } = place;
     assert.ok(
-      Number.isFinite(place.lat) && place.lat >= -90 && place.lat <= 90,
+      typeof lat === "number" && Number.isFinite(lat) && lat >= -90 && lat <= 90,
       `invalid latitude on ${place.name}`,
     );
     assert.ok(
-      Number.isFinite(place.lon) && place.lon >= -180 && place.lon <= 180,
+      typeof lon === "number" && Number.isFinite(lon) && lon >= -180 && lon <= 180,
       `invalid longitude on ${place.name}`,
     );
     coordinates.add(`${place.lat},${place.lon}`);
@@ -110,8 +103,7 @@ test("exampleTrip places cover real landmarks with distinct names and GPS coordi
 test("exampleTrip uses fresh UUIDs on every load", () => {
   const first = exampleTrip();
   const second = exampleTrip();
-  const uuid =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const firstIds = allIds(first);
   const secondIds = allIds(second);
 
@@ -164,16 +156,10 @@ test("exampleTrip follows Sydney to Paris, all 15 tour days, and back to Sydney"
   assert.equal(trip.days[15]?.title, tourDays[14]?.title);
 
   const arrivalFlight = trip.entries.find(
-    (entry) =>
-      entry.kind === "leg" &&
-      entry.mode === "flight" &&
-      entry.dayId === arrivalDay.id,
+    (entry) => entry.kind === "leg" && entry.mode === "flight" && entry.dayId === arrivalDay.id,
   );
   const departureFlight = trip.entries.find(
-    (entry) =>
-      entry.kind === "leg" &&
-      entry.mode === "flight" &&
-      entry.dayId === departureDay.id,
+    (entry) => entry.kind === "leg" && entry.mode === "flight" && entry.dayId === departureDay.id,
   );
   assert.equal(arrivalFlight?.placeId, sydney);
   assert.equal(arrivalFlight?.toPlaceId, paris);
@@ -189,34 +175,18 @@ test("exampleTrip links every reference and nests children within their parent's
 
   for (const entry of trip.entries) {
     if (entry.dayId !== undefined) {
-      assert.equal(
-        dayIds.has(entry.dayId),
-        true,
-        `unknown day on ${entry.title}`,
-      );
+      assert.equal(dayIds.has(entry.dayId), true, `unknown day on ${entry.title}`);
     }
     if (entry.placeId !== undefined) {
-      assert.equal(
-        placeIds.has(entry.placeId),
-        true,
-        `unknown place on ${entry.title}`,
-      );
+      assert.equal(placeIds.has(entry.placeId), true, `unknown place on ${entry.title}`);
     }
     if (entry.toPlaceId !== undefined) {
-      assert.equal(
-        placeIds.has(entry.toPlaceId),
-        true,
-        `unknown destination on ${entry.title}`,
-      );
+      assert.equal(placeIds.has(entry.toPlaceId), true, `unknown destination on ${entry.title}`);
     }
     if (entry.parentId !== undefined) {
       const parent = entriesById.get(entry.parentId);
       assert.ok(parent, `unknown parent on ${entry.title}`);
-      assert.equal(
-        parent.dayId,
-        entry.dayId,
-        `parent and child must share a day: ${entry.title}`,
-      );
+      assert.equal(parent.dayId, entry.dayId, `parent and child must share a day: ${entry.title}`);
     }
     if (entry.kind === "leg") {
       assert.ok(entry.mode, `leg without a mode: ${entry.title}`);
@@ -230,9 +200,7 @@ test("exampleTrip links every reference and nests children within their parent's
   assert.equal(walk?.costMinor, 5500);
   assert.equal(walk?.placeId, placeId(trip, "Paris"));
   assert.ok(notebook.some((entry) => entry.title === "Extra night in Paris"));
-  assert.ok(
-    notebook.some((entry) => entry.title === "Stay longer in Istanbul"),
-  );
+  assert.ok(notebook.some((entry) => entry.title === "Stay longer in Istanbul"));
 });
 
 test("exampleTrip models rich ideas inside days and as loose thoughts across cities", () => {
@@ -247,18 +215,13 @@ test("exampleTrip models rich ideas inside days and as loose thoughts across cit
   assert.ok(ideas.some((entry) => entry.kind === "meal"));
   assert.ok(ideas.some((entry) => entry.kind === "visit"));
 
-  const loosePlaces = new Set(
-    looseIdeas.map((entry) => placeName(trip, entry.placeId)),
-  );
+  const loosePlaces = new Set(looseIdeas.map((entry) => placeName(trip, entry.placeId)));
   const cityLooseIdeas: Array<[string, string[]]> = [
     ["Paris", ["Paris", "Musée d'Orsay", "Café de Flore", "Sacré-Cœur"]],
     ["Munich", ["Café Tambosi", "Isar River"]],
     ["Vienna", ["Kunsthistorisches Museum", "Donaukanal"]],
     ["Budapest", ["Citadella", "Rudas Baths", "Instant-Fogas"]],
-    [
-      "Belgrade",
-      ["Ada Ciganlija", "Zemun", "Museum of Contemporary Art Belgrade"],
-    ],
+    ["Belgrade", ["Ada Ciganlija", "Zemun", "Museum of Contemporary Art Belgrade"]],
     ["Istanbul", ["Ortaköy Mosque", "Moda Çay Bahçesi", "Topkapi Palace"]],
   ];
   for (const [city, candidates] of cityLooseIdeas) {
@@ -269,9 +232,7 @@ test("exampleTrip models rich ideas inside days and as loose thoughts across cit
   }
 
   // Idea pins cluster by neighbourhood across the expanded fixture.
-  const ideaPins = buildMapProjection(trip).pins.filter(
-    (pin) => pin.role === "idea",
-  );
+  const ideaPins = buildMapProjection(trip).pins.filter((pin) => pin.role === "idea");
   assert.ok(ideaPins.length >= 18);
   assert.ok(ideaPins.every((pin) => pin.number === undefined));
   assert.ok(ideaPins.every((pin) => pin.color !== undefined));
@@ -285,9 +246,7 @@ test("exampleTrip models cities, legs, stays, meals, visits and all rich modes",
   for (const kind of ["note", "visit", "stay", "leg", "meal", "group"]) {
     assert.equal(kinds.has(kind as never), true, `missing ${kind} entry`);
   }
-  const modes = new Set(
-    trip.entries.flatMap((entry) => (entry.mode ? [entry.mode] : [])),
-  );
+  const modes = new Set(trip.entries.flatMap((entry) => (entry.mode ? [entry.mode] : [])));
   for (const mode of ["walk", "cycle", "train", "bus", "ferry", "flight"]) {
     assert.equal(modes.has(mode as never), true, `missing ${mode} mode`);
   }
@@ -319,9 +278,7 @@ test("exampleTrip models cities, legs, stays, meals, visits and all rich modes",
   assert.equal(timed[0]?.title, "Welcome meeting");
   assert.equal(timed[0]?.time, "18:00");
 
-  const sleeper = trip.entries.find((entry) =>
-    entry.title.toLowerCase().includes("sleeper"),
-  );
+  const sleeper = trip.entries.find((entry) => entry.title.toLowerCase().includes("sleeper"));
   assert.equal(sleeper?.kind, "leg");
   assert.equal(sleeper?.mode, "train");
   assert.equal(sleeper?.placeId, placeId(trip, "Plovdiv"));
@@ -332,9 +289,7 @@ test("exampleTrip compares two priced Paris options in a group", () => {
   const trip = exampleTrip();
   const groups = trip.entries.filter((entry) => entry.kind === "group");
   assert.ok(groups.length >= 1);
-  const compare = groups.find((entry) =>
-    entry.title.includes("Compare options"),
-  );
+  const compare = groups.find((entry) => entry.title.includes("Compare options"));
   assert.ok(compare, "expected a Compare options group");
   const options = trip.entries.filter((entry) => entry.parentId === compare.id);
   assert.ok(options.length >= 2, "expected two or more options");
@@ -359,21 +314,14 @@ test("exampleTrip uses valid FX rates and mixed fixed and dynamic foreign costs"
   for (const code of ["HUF", "RSD", "TRY", "AUD"]) {
     const rate = trip.fxRates[code];
     assert.ok(rate, `missing FX rate for ${code}`);
-    assert.ok(
-      Number.isFinite(rate.rate) && rate.rate > 0,
-      `invalid FX rate for ${code}`,
-    );
+    assert.ok(Number.isFinite(rate.rate) && rate.rate > 0, `invalid FX rate for ${code}`);
     assert.ok(rate.source === "manual" || rate.source === "live");
     assert.ok(rate.updatedAt.length > 0);
   }
 
-  const costEntries = trip.entries.filter(
-    (entry) => entry.costMinor !== undefined,
-  );
+  const costEntries = trip.entries.filter((entry) => entry.costMinor !== undefined);
   assert.ok(costEntries.length >= 10);
-  const currencies = new Set(
-    costEntries.map((entry) => entry.costCurrency ?? trip.currency),
-  );
+  const currencies = new Set(costEntries.map((entry) => entry.costCurrency ?? trip.currency));
   for (const code of ["EUR", "HUF", "RSD", "TRY", "AUD"]) {
     assert.ok(currencies.has(code), `expected a cost in ${code}`);
   }
@@ -381,20 +329,14 @@ test("exampleTrip uses valid FX rates and mixed fixed and dynamic foreign costs"
   const modes = new Set<string>();
   for (const entry of costEntries) {
     const resolved = resolveEntryCost(trip, entry);
-    assert.notEqual(
-      resolved.mode,
-      "missing",
-      `missing FX rate for ${entry.title}`,
-    );
+    assert.notEqual(resolved.mode, "missing", `missing FX rate for ${entry.title}`);
     modes.add(resolved.mode);
   }
   assert.ok(modes.has("same"));
   assert.ok(modes.has("fixed"));
   assert.ok(modes.has("dynamic"));
 
-  const fixedEntries = costEntries.filter(
-    (entry) => entry.fxRateFixed !== undefined,
-  );
+  const fixedEntries = costEntries.filter((entry) => entry.fxRateFixed !== undefined);
   assert.ok(fixedEntries.length >= 5);
   assert.ok(
     fixedEntries.some((entry) => entry.booked === true),
@@ -407,11 +349,7 @@ test("exampleTrip uses valid FX rates and mixed fixed and dynamic foreign costs"
       entry.fxRateFixed === undefined,
   );
   assert.ok(dynamicForeign.length >= 5);
-  assert.ok(
-    dynamicForeign.every(
-      (entry) => resolveEntryCost(trip, entry).baseMinor !== null,
-    ),
-  );
+  assert.ok(dynamicForeign.every((entry) => resolveEntryCost(trip, entry).baseMinor !== null));
 });
 
 test("exampleTrip adds a flexible trip window and realistic visit durations", () => {
@@ -421,19 +359,8 @@ test("exampleTrip adds a flexible trip window and realistic visit durations", ()
   const visits = trip.entries.filter((entry) => entry.kind === "visit");
   assert.ok(visits.length > 0);
   for (const visit of visits) {
-    assert.equal(
-      typeof visit.durationMin,
-      "number",
-      `missing duration on ${visit.title}`,
-    );
-    assert.ok(
-      (visit.durationMin ?? 0) > 0,
-      `invalid duration on ${visit.title}`,
-    );
+    assert.equal(typeof visit.durationMin, "number", `missing duration on ${visit.title}`);
+    assert.ok((visit.durationMin ?? 0) > 0, `invalid duration on ${visit.title}`);
   }
-  assert.equal(
-    trip.entries.find((entry) => entry.title === "Welcome meeting")
-      ?.durationMin,
-    60,
-  );
+  assert.equal(trip.entries.find((entry) => entry.title === "Welcome meeting")?.durationMin, 60);
 });

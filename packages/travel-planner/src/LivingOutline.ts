@@ -21,21 +21,16 @@ import {
   DROP_POSITION_BEFORE,
   GAP_FILTER_ALL,
   LivingOutlineComponent,
-  LivingOutlineEvents,
   LivingOutlineMessage,
-  LivingOutlineProps,
   NO_DAY_VALUE,
   WARNING_EMOJI,
   emptyModel,
   type DropPosition,
   type GapFilterValue,
-  type LivingOutlineModel,
   type OutlineViewState,
 } from "./outline/types.ts";
 import { livingOutlineUpdate } from "./outline/update.ts";
 import "./outline.css";
-
-export { LivingOutlineEvents, LivingOutlineProps, type LivingOutlineModel };
 
 export const LivingOutline = LivingOutlineComponent.make({
   init: () => emptyModel(),
@@ -48,10 +43,7 @@ export const LivingOutline = LivingOutlineComponent.make({
         ? undefined
         : LivingOutlineMessage.RevealSelected({ id: props.selectedId });
     }
-    if (
-      props.trip.days !== previous.trip.days ||
-      props.trip.entries !== previous.trip.entries
-    ) {
+    if (props.trip.days !== previous.trip.days || props.trip.entries !== previous.trip.entries) {
       return LivingOutlineMessage.ClearedStaleRefs();
     }
     if (props.scopeId !== previous.scopeId) {
@@ -66,10 +58,7 @@ export const LivingOutline = LivingOutlineComponent.make({
     const scope = resolveScope(trip, h.props.scopeId);
     const gapFilter: GapFilterValue = h.props.gapFilter ?? GAP_FILTER_ALL;
     const gapFilterActive = gapFilter !== GAP_FILTER_ALL;
-    const gapFilterCache = new Map<
-      Id,
-      { matches: boolean; entryIds: Set<Id> }
-    >();
+    const gapFilterCache = new Map<Id, { matches: boolean; entryIds: Set<Id> }>();
     const gapInfoForDay = (dayId: Id) => {
       const cached = gapFilterCache.get(dayId);
       if (cached !== undefined) {
@@ -94,9 +83,7 @@ export const LivingOutline = LivingOutlineComponent.make({
       if (info.entryIds.has(entry.id)) {
         return true;
       }
-      return descendantEntriesOf(trip, entry.id).some((child) =>
-        info.entryIds.has(child.id),
-      );
+      return descendantEntriesOf(trip, entry.id).some((child) => info.entryIds.has(child.id));
     };
     const dayMatchesGapFilter = (day: Day): boolean =>
       !gapFilterActive || gapInfoForDay(day.id).matches;
@@ -113,15 +100,10 @@ export const LivingOutline = LivingOutlineComponent.make({
     const normalDays = trip.days.filter((day) => !isBucketDay(day));
     const dayChoiceOptions = () =>
       normalDays.map((day) =>
-        h.option
-          .key(day.id)
-          .attr("value", day.id)
-          .children(dayLabelFor(dayLabels, day).chipLabel),
+        h.option.key(day.id).attr("value", day.id).children(dayLabelFor(dayLabels, day).chipLabel),
       );
     const dropPositionAt = (y: number, height: number): DropPosition =>
-      height > 0 && y >= height / 2
-        ? DROP_POSITION_AFTER
-        : DROP_POSITION_BEFORE;
+      height > 0 && y >= height / 2 ? DROP_POSITION_AFTER : DROP_POSITION_BEFORE;
 
     const state: OutlineViewState = {
       h,
@@ -143,43 +125,35 @@ export const LivingOutline = LivingOutlineComponent.make({
 
     const capture = createCaptureRenderers(state);
     const row = createRowRenderers(state, capture);
-    const { showFullInbox, renderDaySection, renderInboxSection } =
-      createSectionRenderers(state, capture, row);
+    const { showFullInbox, renderDaySection, renderInboxSection } = createSectionRenderers(
+      state,
+      capture,
+      row,
+    );
     const { renderEntryNode } = row;
 
-    
     const windowLabel =
       trip.window !== undefined && trip.window.trim() !== ""
         ? trip.window.trim()
         : trip.startDate !== undefined
           ? `Starts ${formatShortDate(trip.startDate)}`
           : "";
-    
+
     const scopeTitle =
-      scope.kind === "day"
-        ? scope.day.title
-        : scope.kind === "entry"
-          ? scope.entry.title
-          : "";
-    
+      scope.kind === "day" ? scope.day.title : scope.kind === "entry" ? scope.entry.title : "";
+
     const topbar = h.div.class("wb-out__topbar").children(
       h.div.class("wb-out__summary-row").children(
         h.div.class("wb-out__summary").children(
           h.span
             .class("wb-out__budget-booked")
             .children(`Booked ${formatCost(trip, budget.bookedMinor)}`),
-          h.span
-            .class("wb-out__dot-sep")
-            .attr("aria-hidden", "true")
-            .children("·"),
+          h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·"),
           h.span
             .class("wb-out__budget-planned")
             .children(`Planned ${formatCost(trip, budget.plannedMinor)}`),
           budget.ideasMinor > 0
-            ? h.span
-                .class("wb-out__dot-sep")
-                .attr("aria-hidden", "true")
-                .children("·")
+            ? h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·")
             : null,
           budget.ideasMinor > 0
             ? h.span
@@ -187,22 +161,15 @@ export const LivingOutline = LivingOutlineComponent.make({
                 .children(`Ideas ${formatCost(trip, budget.ideasMinor)}`)
             : null,
           windowLabel !== ""
-            ? h.span
-                .class("wb-out__dot-sep")
-                .attr("aria-hidden", "true")
-                .children("·")
+            ? h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·")
             : null,
-          windowLabel !== ""
-            ? h.span.class("wb-out__window").children(windowLabel)
-            : null,
+          windowLabel !== "" ? h.span.class("wb-out__window").children(windowLabel) : null,
           tripWarningList.length > 0
             ? h.span
                 .class("wb-out__warn-count")
                 .attr("title", tripWarningList.join("\n"))
                 .children(
-                  tripWarningList.length === 1
-                    ? "1 note"
-                    : `${tripWarningList.length} notes`,
+                  tripWarningList.length === 1 ? "1 note" : `${tripWarningList.length} notes`,
                 )
             : null,
           budget.missingCurrencies.length > 0
@@ -212,9 +179,7 @@ export const LivingOutline = LivingOutlineComponent.make({
                   "title",
                   `No FX rate set for ${budget.missingCurrencies.join(", ")}. Add rates in Trip settings.`,
                 )
-                .children(
-                  `${WARNING_EMOJI} Missing FX: ${budget.missingCurrencies.join(", ")}`,
-                )
+                .children(`${WARNING_EMOJI} Missing FX: ${budget.missingCurrencies.join(", ")}`)
             : null,
         ),
         h.div
@@ -245,10 +210,7 @@ export const LivingOutline = LivingOutlineComponent.make({
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__crumb-link")
-                      .on(
-                        "click",
-                        LivingOutlineMessage.ClickedScope({ id: scope.day.id }),
-                      )
+                      .on("click", LivingOutlineMessage.ClickedScope({ id: scope.day.id }))
                       .children(scope.day.title)
                   : null,
                 scope.kind === "entry" && scope.day !== undefined
@@ -278,10 +240,7 @@ export const LivingOutline = LivingOutlineComponent.make({
                   .key(`jump:${day.id}`)
                   .attr("type", "button")
                   .class("wb-out__jump", active && "is-active")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }),
-                  )
+                  .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }))
                   .children(
                     bucket
                       ? h.span
@@ -300,7 +259,7 @@ export const LivingOutline = LivingOutlineComponent.make({
             )
         : null,
     );
-    
+
     const visibleDays =
       scope.kind === "all"
         ? trip.days.filter(dayMatchesGapFilter).map((day) =>
@@ -319,7 +278,7 @@ export const LivingOutline = LivingOutlineComponent.make({
               ]
             : []
           : [];
-    
+
     const hoistedEntryView =
       scope.kind === "entry" && entryMatchesGapFilter(scope.entry)
         ? h.section
@@ -327,7 +286,7 @@ export const LivingOutline = LivingOutlineComponent.make({
             .attr("aria-label", scope.entry.title)
             .children(renderEntryNode(scope.entry))
         : null;
-    
+
     const filterEmptyView =
       gapFilterActive && visibleDays.length === 0 && hoistedEntryView === null
         ? h.section
@@ -354,7 +313,7 @@ export const LivingOutline = LivingOutlineComponent.make({
                 : null,
             )
         : null;
-    
+
     const footerTargetDay =
       scope.kind === "day"
         ? scope.day
@@ -366,7 +325,7 @@ export const LivingOutline = LivingOutlineComponent.make({
       footerTargetDay !== undefined
         ? `Add option group to “${footerTargetDay.title}”`
         : "Add option group";
-    
+
     const footer = h.footer.class("wb-out__footer").children(
       h.button
         .attr("type", "button")
@@ -382,13 +341,10 @@ export const LivingOutline = LivingOutlineComponent.make({
         .attr("type", "button")
         .class("wb-out__footer-btn")
         .attr("title", footerCompareTitle)
-        .on(
-          "click",
-          LivingOutlineMessage.ClickedAddGroup({ dayId: footerDayTarget }),
-        )
+        .on("click", LivingOutlineMessage.ClickedAddGroup({ dayId: footerDayTarget }))
         .children("+ Compare (here)"),
     );
-    
+
     return h.div
       .class("wb-out")
       .children(

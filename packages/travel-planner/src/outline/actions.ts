@@ -5,22 +5,11 @@ import {
   parseCostMinor,
   resolveEntryCost,
 } from "../model.ts";
-import {
-  initialEditableLineText,
-  reconcileLivingLineEdit,
-} from "../livingLine.ts";
+import { initialEditableLineText, reconcileLivingLineEdit } from "../livingLine.ts";
 import { reconcilePlaceIdFromText } from "../mentions.ts";
 import type { ParsedMapUrl, Suggestion } from "../recognize.ts";
 import { parseInlineCost } from "../smartTime.ts";
-import type {
-  Action,
-  Day,
-  Entry,
-  Id,
-  Kind,
-  Place,
-  Trip,
-} from "../types.ts";
+import type { Action, Day, Entry, Id, Kind, Place, Trip } from "../types.ts";
 import {
   allocateId,
   descendantEntriesOf,
@@ -68,21 +57,16 @@ export function buildCaptureActions(
   const smart = smartForDraft(draft);
   const trimmed = draft.text.trim();
   const fallbackTitle =
-    draft.pendingPlace?.name ??
-    findPlace(trip, draft.placeId || undefined)?.name ??
-    "";
+    draft.pendingPlace?.name ?? findPlace(trip, draft.placeId || undefined)?.name ?? "";
   const title = trimmed !== "" ? trimmed : fallbackTitle;
   if (title === "") {
     return null;
   }
 
-  const smartTime =
-    draft.time === "" && smart.time !== undefined ? smart.time : undefined;
+  const smartTime = draft.time === "" && smart.time !== undefined ? smart.time : undefined;
   const smartEndTime = smartTime !== undefined ? smart.endTime : undefined;
   const smartDurationMin =
-    draft.durationMin === null && smart.durationMin !== undefined
-      ? smart.durationMin
-      : undefined;
+    draft.durationMin === null && smart.durationMin !== undefined ? smart.durationMin : undefined;
 
   const inlineCost = parseInlineCost(title);
   let captureCostMinor: number | undefined;
@@ -100,8 +84,7 @@ export function buildCaptureActions(
 
   const forbidden = usedIds(trip);
   const actions: Action[] = [];
-  let placeId: Id | undefined =
-    draft.placeId !== "" ? draft.placeId : undefined;
+  let placeId: Id | undefined = draft.placeId !== "" ? draft.placeId : undefined;
 
   if (placeId === undefined && draft.pendingPlace !== null) {
     const newPlaceId = allocateId(forbidden);
@@ -257,17 +240,13 @@ export function buildCaptureActions(
 // Day-root entries render scheduled and idea lists separately, so reordering follows that split.
 export function reorderableSiblingsOf(trip: Trip, entry: Entry): Entry[] {
   const siblings = siblingsOf(trip, entry.dayId, entry.parentId);
-  const day =
-    entry.dayId !== undefined ? findDay(trip, entry.dayId) : undefined;
-  const splitIdeaLists =
-    day !== undefined && !isBucketDay(day) && entry.parentId === undefined;
+  const day = entry.dayId !== undefined ? findDay(trip, entry.dayId) : undefined;
+  const splitIdeaLists = day !== undefined && !isBucketDay(day) && entry.parentId === undefined;
   if (!splitIdeaLists) {
     return siblings;
   }
   const wantsIdea = entry.isIdea === true;
-  return siblings.filter(
-    (candidate) => (candidate.isIdea === true) === wantsIdea,
-  );
+  return siblings.filter((candidate) => (candidate.isIdea === true) === wantsIdea);
 }
 
 export function buildReorderEntryActions(
@@ -337,8 +316,7 @@ export function buildOutdentEntryActions(trip: Trip, entry: Entry): Action[] | n
   }
   const parentSiblings = siblingsOf(trip, parent.dayId, parent.parentId);
   const parentIndex = parentSiblings.findIndex((item) => item.id === parent.id);
-  const afterParent =
-    parentIndex >= 0 ? parentSiblings[parentIndex + 1] : undefined;
+  const afterParent = parentIndex >= 0 ? parentSiblings[parentIndex + 1] : undefined;
   return [
     {
       op: "entry.move",
@@ -350,7 +328,7 @@ export function buildOutdentEntryActions(trip: Trip, entry: Entry): Action[] | n
   ];
 }
 
-export interface EntryDestination {
+interface EntryDestination {
   dayId?: Id;
   parentId?: Id;
   beforeId?: Id;
@@ -359,20 +337,14 @@ export interface EntryDestination {
   reorder?: boolean;
 }
 
-export function isEntryWithin(trip: Trip, ancestorId: Id, candidateId: Id): boolean {
+function isEntryWithin(trip: Trip, ancestorId: Id, candidateId: Id): boolean {
   if (ancestorId === candidateId) {
     return true;
   }
-  return descendantEntriesOf(trip, ancestorId).some(
-    (descendant) => descendant.id === candidateId,
-  );
+  return descendantEntriesOf(trip, ancestorId).some((descendant) => descendant.id === candidateId);
 }
 
-export function siblingAfterId(
-  trip: Trip,
-  target: Entry,
-  draggedId: Id,
-): Id | undefined {
+function siblingAfterId(trip: Trip, target: Entry, draggedId: Id): Id | undefined {
   const siblings = siblingsOf(trip, target.dayId, target.parentId);
   const index = siblings.findIndex((item) => item.id === target.id);
   if (index < 0) {
@@ -387,15 +359,12 @@ export function siblingAfterId(
   return undefined;
 }
 
-export function buildEntryDestinationActions(
+function buildEntryDestinationActions(
   trip: Trip,
   entry: Entry,
   destination: EntryDestination,
 ): Action[] | null {
-  if (
-    destination.dayId !== undefined &&
-    findDay(trip, destination.dayId) === undefined
-  ) {
+  if (destination.dayId !== undefined && findDay(trip, destination.dayId) === undefined) {
     return null;
   }
   if (destination.parentId !== undefined) {
@@ -484,11 +453,7 @@ export function buildMoveEntryToDayIdeasActions(
   });
 }
 
-export function buildScheduledEntryActions(
-  trip: Trip,
-  entry: Entry,
-  dayId: Id,
-): Action[] | null {
+export function buildScheduledEntryActions(trip: Trip, entry: Entry, dayId: Id): Action[] | null {
   const day = findDay(trip, dayId);
   if (day === undefined || isBucketDay(day)) {
     return null;
@@ -501,10 +466,7 @@ export function buildScheduledEntryActions(
   });
 }
 
-export function buildMoveEntryToLooseActions(
-  trip: Trip,
-  entry: Entry,
-): Action[] | null {
+export function buildMoveEntryToLooseActions(trip: Trip, entry: Entry): Action[] | null {
   return buildEntryDestinationActions(trip, entry, {
     dayId: undefined,
     parentId: undefined,
@@ -536,14 +498,11 @@ export function buildDropActions(
         return null;
       }
       const beforeId =
-        position === DROP_POSITION_AFTER
-          ? siblingAfterId(trip, target, entry.id)
-          : target.id;
+        position === DROP_POSITION_AFTER ? siblingAfterId(trip, target, entry.id) : target.id;
       if (beforeId === entry.id) {
         return null;
       }
-      const targetDay =
-        target.dayId !== undefined ? findDay(trip, target.dayId) : undefined;
+      const targetDay = target.dayId !== undefined ? findDay(trip, target.dayId) : undefined;
       const bucketTarget = targetDay !== undefined && isBucketDay(targetDay);
       const idea: IdeaMode =
         target.parentId !== undefined
@@ -625,10 +584,7 @@ export function buildMoveEntryToScopeActions(
   rawDayId: string,
 ): Action[] | null {
   const nextDayId = rawDayId === NO_DAY_VALUE ? undefined : rawDayId;
-  if (
-    (entry.dayId ?? undefined) === nextDayId &&
-    entry.parentId === undefined
-  ) {
+  if ((entry.dayId ?? undefined) === nextDayId && entry.parentId === undefined) {
     return null;
   }
   if (nextDayId === undefined) {
@@ -646,11 +602,7 @@ export function buildMoveEntryToScopeActions(
   });
 }
 
-export function buildMoveDayActions(
-  trip: Trip,
-  dayId: Id,
-  direction: number,
-): Action[] | null {
+export function buildMoveDayActions(trip: Trip, dayId: Id, direction: number): Action[] | null {
   const index = trip.days.findIndex((day) => day.id === dayId);
   if (index === -1) {
     return null;
@@ -702,8 +654,7 @@ export function costDeltaForOption(
   }
   const formatted = formatCost(trip, Math.abs(delta));
   return {
-    label:
-      delta > 0 ? `+${formatted} vs selected` : `-${formatted} vs selected`,
+    label: delta > 0 ? `+${formatted} vs selected` : `-${formatted} vs selected`,
     isCheaper: delta < 0,
     isPricier: delta > 0,
   };
@@ -712,10 +663,7 @@ export function costDeltaForOption(
 export function resolveScope(
   trip: Trip,
   scopeId: string,
-):
-  | { kind: "all" }
-  | { kind: "day"; day: Day }
-  | { kind: "entry"; entry: Entry; day?: Day } {
+): { kind: "all" } | { kind: "day"; day: Day } | { kind: "entry"; entry: Entry; day?: Day } {
   if (scopeId === "") {
     return { kind: "all" };
   }
@@ -749,10 +697,7 @@ export function isEntryInScope(
       return true;
     }
     seen.add(current.id);
-    current =
-      current.parentId !== undefined
-        ? findEntry(trip, current.parentId)
-        : undefined;
+    current = current.parentId !== undefined ? findEntry(trip, current.parentId) : undefined;
   }
   return false;
 }
@@ -765,9 +710,7 @@ export function applySuggestionToDraft(
 ): CaptureDraft {
   const next: CaptureDraft = {
     ...draft,
-    dismissed: draft.dismissed.includes(kind)
-      ? draft.dismissed
-      : [...draft.dismissed, kind],
+    dismissed: draft.dismissed.includes(kind) ? draft.dismissed : [...draft.dismissed, kind],
   };
   switch (kind) {
     case "time":
@@ -807,10 +750,7 @@ export function buildEntrySuggestionActions(
         {
           op: "entry.edit",
           id: entry.id,
-          fields:
-            entry.kind === NOTE_KIND
-              ? { time: value, kind: VISIT_KIND }
-              : { time: value },
+          fields: entry.kind === NOTE_KIND ? { time: value, kind: VISIT_KIND } : { time: value },
         },
       ];
     case "softTime":
@@ -820,9 +760,7 @@ export function buildEntrySuggestionActions(
       if (!Number.isSafeInteger(minutes) || minutes <= 0) {
         return null;
       }
-      return [
-        { op: "entry.edit", id: entry.id, fields: { durationMin: minutes } },
-      ];
+      return [{ op: "entry.edit", id: entry.id, fields: { durationMin: minutes } }];
     }
     case "cost": {
       const [currencyRaw, amountRaw = ""] = value.split("|");
@@ -902,8 +840,7 @@ export function reconcileEntryTitleFields(
   }
   const result = reconcileLivingLineEdit(entry, trimmed, trip.places, {
     referenceDate,
-    inlinePlaceShown:
-      initialEditableLineText(entry, trip.places) !== entry.title,
+    inlinePlaceShown: initialEditableLineText(entry, trip.places) !== entry.title,
   });
   return { fields: result.fields, changed: result.changed };
 }
@@ -931,11 +868,7 @@ export function entryEditActionFromValues(
   return changed ? { op: "entry.edit", id: entry.id, fields } : null;
 }
 
-export function dayEditActionFromTitle(
-  trip: Trip,
-  id: string,
-  title: string,
-): Action | null {
+function dayEditActionFromTitle(trip: Trip, id: string, title: string): Action | null {
   const day = findDay(trip, id);
   const nextTitle = title.trim();
   if (day === undefined || nextTitle === "" || nextTitle === day.title) {
@@ -944,10 +877,7 @@ export function dayEditActionFromTitle(
   return { op: "day.edit", id: day.id, fields: { title: nextTitle } };
 }
 
-export function buildPendingCommitActions(
-  trip: Trip,
-  model: LivingOutlineModel,
-): Action[] {
+export function buildPendingCommitActions(trip: Trip, model: LivingOutlineModel): Action[] {
   const actions: Action[] = [];
   const pendingEntry = model.pendingEntryCommit;
 
@@ -967,11 +897,7 @@ export function buildPendingCommitActions(
   // Flush an inline day title edit captured when the input lost focus.
   const pendingDay = model.pendingDayCommit;
   if (pendingDay !== null) {
-    const action = dayEditActionFromTitle(
-      trip,
-      pendingDay.id,
-      pendingDay.title,
-    );
+    const action = dayEditActionFromTitle(trip, pendingDay.id, pendingDay.title);
     if (action !== null) {
       actions.push(action);
     }
@@ -981,10 +907,7 @@ export function buildPendingCommitActions(
 }
 
 // Commits whichever inline title/note editor is still open (used when a title click skips blur).
-export function buildActiveEditActions(
-  trip: Trip,
-  model: LivingOutlineModel,
-): Action[] {
+export function buildActiveEditActions(trip: Trip, model: LivingOutlineModel): Action[] {
   const actions: Action[] = [];
   if (model.editingEntry !== null) {
     const action = entryEditActionFromValues(
@@ -998,11 +921,7 @@ export function buildActiveEditActions(
     }
   }
   if (model.editingDay !== null) {
-    const action = dayEditActionFromTitle(
-      trip,
-      model.editingDay.id,
-      model.editingDay.title,
-    );
+    const action = dayEditActionFromTitle(trip, model.editingDay.id, model.editingDay.title);
     if (action !== null) {
       actions.push(action);
     }
@@ -1017,9 +936,7 @@ export function modelAfterPendingFlush(model: LivingOutlineModel): LivingOutline
     pendingDayCommit: null,
     pendingEntryCommit: null,
     editingDay:
-      pendingDay !== null && model.editingDay?.id === pendingDay.id
-        ? null
-        : model.editingDay,
+      pendingDay !== null && model.editingDay?.id === pendingDay.id ? null : model.editingDay,
   };
 }
 
@@ -1031,10 +948,7 @@ export function modelWithActionsClosed(model: LivingOutlineModel): LivingOutline
   return { ...model, openActionsEntryId: "" };
 }
 
-export function entryWithPendingEdit(
-  entry: Entry,
-  pending: PendingEntryCommit,
-): Entry {
+export function entryWithPendingEdit(entry: Entry, pending: PendingEntryCommit): Entry {
   const next: Entry = { ...entry };
   const nextTitle = pending.title.trim();
   if (nextTitle !== "" && nextTitle !== entry.title) {
@@ -1051,16 +965,10 @@ export function entryWithPendingEdit(
   return next;
 }
 
-export function dayMarginalia(
-  trip: Trip,
-  day: Day,
-): { text: string; warnings: string[] } {
+export function dayMarginalia(trip: Trip, day: Day): { text: string; warnings: string[] } {
   if (isBucketDay(day)) {
     const count = trip.entries.filter(
-      (entry) =>
-        entry.dayId === day.id &&
-        entry.kind !== GROUP_KIND &&
-        isActiveEntry(trip, entry),
+      (entry) => entry.dayId === day.id && entry.kind !== GROUP_KIND && isActiveEntry(trip, entry),
     ).length;
     return {
       text: count === 1 ? "1 item" : `${count} items`,
@@ -1071,11 +979,7 @@ export function dayMarginalia(
   let stopCount = 0;
   let noteCount = 0;
   for (const entry of trip.entries) {
-    if (
-      entry.dayId !== day.id ||
-      entry.isIdea === true ||
-      !isActiveEntry(trip, entry)
-    ) {
+    if (entry.dayId !== day.id || entry.isIdea === true || !isActiveEntry(trip, entry)) {
       continue;
     }
     // Option-group containers are not stops themselves; their active option is counted below.
@@ -1094,9 +998,7 @@ export function dayMarginalia(
     parts.push(noteCount === 1 ? "1 note" : `${noteCount} notes`);
   }
   if (summary.ideaCount > 0) {
-    parts.push(
-      summary.ideaCount === 1 ? "1 idea" : `${summary.ideaCount} ideas`,
-    );
+    parts.push(summary.ideaCount === 1 ? "1 idea" : `${summary.ideaCount} ideas`);
   }
   const dur = formatDuration(summary.durationMin);
   if (dur !== "") {
@@ -1115,4 +1017,3 @@ export function mapUrlChipLabel(parsed: ParsedMapUrl): string {
   }
   return `Pin ${formatCoords(parsed.lat, parsed.lon)}`;
 }
-

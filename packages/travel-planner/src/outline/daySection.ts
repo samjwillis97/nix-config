@@ -53,16 +53,8 @@ export function createSectionRenderers(
   capture: CaptureRenderers,
   row: RowRenderers,
 ) {
-  const {
-    h,
-    model,
-    trip,
-    scope,
-    gapFilter,
-    gapFilterActive,
-    dayLabels,
-    entryMatchesGapFilter,
-  } = state;
+  const { h, model, trip, scope, gapFilter, gapFilterActive, dayLabels, entryMatchesGapFilter } =
+    state;
   const { renderCaptureRow, renderDayPopover } = capture;
   const { renderChevronIcon, renderEntryNode } = row;
 
@@ -83,17 +75,11 @@ export function createSectionRenderers(
             ? ""
             : "Undated";
     const marginalia = dayMarginalia(trip, day);
-    const entries = rootDayEntries(trip, day.id).filter(
-      entryMatchesGapFilter,
-    );
+    const entries = rootDayEntries(trip, day.id).filter(entryMatchesGapFilter);
     const dayLabel = dayLabelFor(dayLabels, day);
     const transitDay = !bucket && isTransitDay(trip, day);
-    const scheduledEntries = bucket
-      ? entries
-      : entries.filter((entry) => entry.isIdea !== true);
-    const ideaEntries = bucket
-      ? []
-      : entries.filter((entry) => entry.isIdea === true);
+    const scheduledEntries = bucket ? entries : entries.filter((entry) => entry.isIdea !== true);
+    const ideaEntries = bucket ? [] : entries.filter((entry) => entry.isIdea === true);
     const hasIdeas = ideaEntries.length > 0;
     // Empty idea trays rest as a tiny "+ idea" link; non-empty trays use the normal collapse toggle.
     const ideasCollapsed = hasIdeas
@@ -102,13 +88,10 @@ export function createSectionRenderers(
     const dayIdeasZone = `${DAY_IDEAS_ZONE_PREFIX}${day.id}`;
     const dropHover = model.dropHover;
     const scheduleDropActive =
-      dropHover !== null &&
-      dropHover.zone === DROP_ZONE_DAY &&
-      dropHover.targetId === day.id;
+      dropHover !== null && dropHover.zone === DROP_ZONE_DAY && dropHover.targetId === day.id;
     const ideasDropActive =
       dropHover !== null &&
-      ((dropHover.zone === DROP_ZONE_DAY_IDEAS &&
-        dropHover.targetId === day.id) ||
+      ((dropHover.zone === DROP_ZONE_DAY_IDEAS && dropHover.targetId === day.id) ||
         (dropHover.zone === DROP_ZONE_ROW &&
           ideaEntries.some((entry) => entry.id === dropHover.targetId)));
     const dayGaps = bucket
@@ -128,76 +111,65 @@ export function createSectionRenderers(
     const gapsNode =
       dayGaps.length === 0
         ? null
-        : h.div
-            .class("wb-out__gaps", !hasRealGap && "wb-out__gaps--unbooked")
-            .children(
-              h.button
-                .attr("type", "button")
-                .class("wb-out__gap-toggle")
-                .attr("aria-expanded", gapsExpanded ? "true" : "false")
-                .attr(
-                  "aria-label",
-                  gapsExpanded
-                    ? `Hide ${hasRealGap ? "gaps" : "unbooked items"} for ${day.title}`
-                    : `Show ${hasRealGap ? "gaps" : "unbooked items"} for ${day.title}`,
+        : h.div.class("wb-out__gaps", !hasRealGap && "wb-out__gaps--unbooked").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-out__gap-toggle")
+              .attr("aria-expanded", gapsExpanded ? "true" : "false")
+              .attr(
+                "aria-label",
+                gapsExpanded
+                  ? `Hide ${hasRealGap ? "gaps" : "unbooked items"} for ${day.title}`
+                  : `Show ${hasRealGap ? "gaps" : "unbooked items"} for ${day.title}`,
+              )
+              .on(
+                "click",
+                LivingOutlineMessage.ClickedToggleDayGaps({
+                  dayId: day.id,
+                }),
+              )
+              .children(
+                h.span
+                  .class("wb-out__gap-chevron", gapsExpanded && "is-open")
+                  .attr("aria-hidden", "true")
+                  .children(renderChevronIcon()),
+                h.span
+                  .class("wb-out__gap-mark")
+                  .attr("aria-hidden", "true")
+                  .children(hasRealGap ? WARNING_EMOJI : "⏳"),
+                h.span.class("wb-out__gap-summary").children(gapSummaryText),
+              ),
+            gapsExpanded
+              ? h.ul.class("wb-out__gap-list").children(
+                  dayGaps.map((gap, idx) =>
+                    h.li
+                      .key(`gap:${day.id}:${idx}`)
+                      .class("wb-out__gap-item")
+                      .children(
+                        h.span.class("wb-out__gap-message").children(gap.message),
+                        gap.hint !== ""
+                          ? h.span.class("wb-out__gap-hint").children(gap.hint)
+                          : null,
+                        gap.action !== ""
+                          ? h.button
+                              .attr("type", "button")
+                              .class("wb-out__ghost-btn", "wb-out__gap-action")
+                              .on(
+                                "click",
+                                LivingOutlineMessage.ClickedGapQuickAction({
+                                  dayId: day.id,
+                                  action: gap.action,
+                                  entryId: gap.entryId,
+                                }),
+                              )
+                              .children(GAP_ACTION_LABELS[gap.action])
+                          : null,
+                      ),
+                  ),
                 )
-                .on(
-                  "click",
-                  LivingOutlineMessage.ClickedToggleDayGaps({
-                    dayId: day.id,
-                  }),
-                )
-                .children(
-                  h.span
-                    .class("wb-out__gap-chevron", gapsExpanded && "is-open")
-                    .attr("aria-hidden", "true")
-                    .children(renderChevronIcon()),
-                  h.span
-                    .class("wb-out__gap-mark")
-                    .attr("aria-hidden", "true")
-                    .children(hasRealGap ? WARNING_EMOJI : "⏳"),
-                  h.span
-                    .class("wb-out__gap-summary")
-                    .children(gapSummaryText),
-                ),
-              gapsExpanded
-                ? h.ul.class("wb-out__gap-list").children(
-                    dayGaps.map((gap, idx) =>
-                      h.li
-                        .key(`gap:${day.id}:${idx}`)
-                        .class("wb-out__gap-item")
-                        .children(
-                          h.span
-                            .class("wb-out__gap-message")
-                            .children(gap.message),
-                          gap.hint !== ""
-                            ? h.span
-                                .class("wb-out__gap-hint")
-                                .children(gap.hint)
-                            : null,
-                          gap.action !== ""
-                            ? h.button
-                                .attr("type", "button")
-                                .class(
-                                  "wb-out__ghost-btn",
-                                  "wb-out__gap-action",
-                                )
-                                .on(
-                                  "click",
-                                  LivingOutlineMessage.ClickedGapQuickAction({
-                                    dayId: day.id,
-                                    action: gap.action,
-                                    entryId: gap.entryId,
-                                  }),
-                                )
-                                .children(GAP_ACTION_LABELS[gap.action])
-                            : null,
-                        ),
-                    ),
-                  )
-                : null,
-            );
-  
+              : null,
+          );
+
     return h.section
       .key(`day:${day.id}`)
       .ref(SectionRef.at(day.id))
@@ -211,34 +183,20 @@ export function createSectionRenderers(
         h.header
           .class("wb-out__section-head")
           .on("focusout", ({ within }) =>
-            within
-              ? undefined
-              : LivingOutlineMessage.LeftDayHead({ dayId: day.id }),
+            within ? undefined : LivingOutlineMessage.LeftDayHead({ dayId: day.id }),
           )
           .children(
             h.button
               .attr("type", "button")
               .class("wb-out__chevron", collapsed && "is-collapsed")
               .attr("aria-expanded", collapsed ? "false" : "true")
-              .attr(
-                "aria-label",
-                collapsed ? `Expand ${day.title}` : `Collapse ${day.title}`,
-              )
-              .on(
-                "click",
-                LivingOutlineMessage.ClickedToggleDay({ dayId: day.id }),
-              )
+              .attr("aria-label", collapsed ? `Expand ${day.title}` : `Collapse ${day.title}`)
+              .on("click", LivingOutlineMessage.ClickedToggleDay({ dayId: day.id }))
               .children(renderChevronIcon()),
             bucket
-              ? h.span
-                  .class("wb-out__emoji")
-                  .attr("aria-hidden", "true")
-                  .children(BUCKET_EMOJI)
+              ? h.span.class("wb-out__emoji").attr("aria-hidden", "true").children(BUCKET_EMOJI)
               : resolvedDate !== ""
-                ? h.span
-                    .class("wb-out__emoji")
-                    .attr("aria-hidden", "true")
-                    .children(DATE_EMOJI)
+                ? h.span.class("wb-out__emoji").attr("aria-hidden", "true").children(DATE_EMOJI)
                 : null,
             h.span.class("wb-out__day-index").children(dayLabel.shortLabel),
             h.div.class("wb-out__section-head-main").children(
@@ -288,13 +246,10 @@ export function createSectionRenderers(
                     .children(
                       (() => {
                         const raw =
-                          day.title.trim() ||
-                          (bucket ? DEFAULT_BUCKET_TITLE : DEFAULT_DAY_TITLE);
+                          day.title.trim() || (bucket ? DEFAULT_BUCKET_TITLE : DEFAULT_DAY_TITLE);
                         const sep = dayLabel.chipLabel.indexOf(" · ");
                         if (sep >= 0) {
-                          const stripped = dayLabel.chipLabel
-                            .slice(sep + 3)
-                            .trim();
+                          const stripped = dayLabel.chipLabel.slice(sep + 3).trim();
                           if (stripped !== "") {
                             return stripped;
                           }
@@ -311,10 +266,7 @@ export function createSectionRenderers(
               dateBadgeText !== ""
                 ? h.button
                     .attr("type", "button")
-                    .class(
-                      "wb-out__date-badge",
-                      formattedDate === "" && "wb-out__date-badge--flex",
-                    )
+                    .class("wb-out__date-badge", formattedDate === "" && "wb-out__date-badge--flex")
                     .on(
                       "click",
                       LivingOutlineMessage.OpenedDayPopover({
@@ -327,9 +279,7 @@ export function createSectionRenderers(
                 .class("wb-out__marginalia")
                 .attr(
                   "title",
-                  marginalia.warnings.length > 0
-                    ? marginalia.warnings.join("\n")
-                    : undefined,
+                  marginalia.warnings.length > 0 ? marginalia.warnings.join("\n") : undefined,
                 )
                 .children(
                   marginalia.text,
@@ -337,109 +287,92 @@ export function createSectionRenderers(
                     ? h.span
                         .class("wb-out__warn-mark")
                         .attr("aria-hidden", "true")
-                        .attr(
-                          "title",
-                          `${marginalia.warnings.length} warnings`,
-                        )
+                        .attr("title", `${marginalia.warnings.length} warnings`)
                         .children(WARNING_EMOJI)
                     : null,
                 ),
             ),
-            h.div
-              .class(
-                "wb-out__section-actions",
-                isConfirmingDelete && "is-open",
-              )
-              .children(
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn", isHoisted && "is-active")
-                  .attr(
-                    "title",
-                    isHoisted ? "Show all trip" : "Focus this section",
-                  )
-                  .on(
-                    "click",
-                    LivingOutlineMessage.ClickedScope({
-                      id: isHoisted ? "" : day.id,
-                    }),
-                  )
-                  .children(isHoisted ? "Unfocus" : "Focus"),
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .attr("title", "Edit date / flex / note")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.OpenedDayPopover({ dayId: day.id }),
-                  )
-                  .children("Date"),
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .attr("title", "Add option group to compare alternatives")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.ClickedAddGroup({ dayId: day.id }),
-                  )
-                  .children("+ Compare"),
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .disabled(dayIdx === 0)
-                  .attr("aria-label", "Move section up")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.ClickedMoveDay({
-                      dayId: day.id,
-                      direction: MOVE_UP,
-                    }),
-                  )
-                  .children("↑"),
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .disabled(dayIdx >= trip.days.length - 1)
-                  .attr("aria-label", "Move section down")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.ClickedMoveDay({
-                      dayId: day.id,
-                      direction: MOVE_DOWN,
-                    }),
-                  )
-                  .children("↓"),
-                isConfirmingDelete
-                  ? h.span.class("wb-out__confirm").children(
-                      "Delete?",
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-out__ghost-btn")
-                        .on("click", LivingOutlineMessage.CanceledDeleteDay())
-                        .children("Cancel"),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-out__btn-danger")
-                        .on(
-                          "click",
-                          LivingOutlineMessage.ConfirmedDeleteDay({
-                            dayId: day.id,
-                          }),
-                        )
-                        .children("Delete"),
-                    )
-                  : h.button
+            h.div.class("wb-out__section-actions", isConfirmingDelete && "is-open").children(
+              h.button
+                .attr("type", "button")
+                .class("wb-out__ghost-btn", isHoisted && "is-active")
+                .attr("title", isHoisted ? "Show all trip" : "Focus this section")
+                .on(
+                  "click",
+                  LivingOutlineMessage.ClickedScope({
+                    id: isHoisted ? "" : day.id,
+                  }),
+                )
+                .children(isHoisted ? "Unfocus" : "Focus"),
+              h.button
+                .attr("type", "button")
+                .class("wb-out__ghost-btn")
+                .attr("title", "Edit date / flex / note")
+                .on("click", LivingOutlineMessage.OpenedDayPopover({ dayId: day.id }))
+                .children("Date"),
+              h.button
+                .attr("type", "button")
+                .class("wb-out__ghost-btn")
+                .attr("title", "Add option group to compare alternatives")
+                .on("click", LivingOutlineMessage.ClickedAddGroup({ dayId: day.id }))
+                .children("+ Compare"),
+              h.button
+                .attr("type", "button")
+                .class("wb-out__ghost-btn")
+                .disabled(dayIdx === 0)
+                .attr("aria-label", "Move section up")
+                .on(
+                  "click",
+                  LivingOutlineMessage.ClickedMoveDay({
+                    dayId: day.id,
+                    direction: MOVE_UP,
+                  }),
+                )
+                .children("↑"),
+              h.button
+                .attr("type", "button")
+                .class("wb-out__ghost-btn")
+                .disabled(dayIdx >= trip.days.length - 1)
+                .attr("aria-label", "Move section down")
+                .on(
+                  "click",
+                  LivingOutlineMessage.ClickedMoveDay({
+                    dayId: day.id,
+                    direction: MOVE_DOWN,
+                  }),
+                )
+                .children("↓"),
+              isConfirmingDelete
+                ? h.span.class("wb-out__confirm").children(
+                    "Delete?",
+                    h.button
                       .attr("type", "button")
-                      .class("wb-out__ghost-btn", "wb-out__ghost-btn--danger")
-                      .attr("aria-label", `Delete ${day.title}`)
+                      .class("wb-out__ghost-btn")
+                      .on("click", LivingOutlineMessage.CanceledDeleteDay())
+                      .children("Cancel"),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-out__btn-danger")
                       .on(
                         "click",
-                        LivingOutlineMessage.RequestedDeleteDay({
+                        LivingOutlineMessage.ConfirmedDeleteDay({
                           dayId: day.id,
                         }),
                       )
-                      .children("×"),
-              ),
+                      .children("Delete"),
+                  )
+                : h.button
+                    .attr("type", "button")
+                    .class("wb-out__ghost-btn", "wb-out__ghost-btn--danger")
+                    .attr("aria-label", `Delete ${day.title}`)
+                    .on(
+                      "click",
+                      LivingOutlineMessage.RequestedDeleteDay({
+                        dayId: day.id,
+                      }),
+                    )
+                    .children("×"),
+            ),
           ),
         renderDayPopover(day.id),
         day.note !== undefined && day.note.trim() !== ""
@@ -449,10 +382,7 @@ export function createSectionRenderers(
         !collapsed
           ? h.div.class("wb-out__rows").children(
               h.div
-                .class(
-                  "wb-out__schedule",
-                  scheduleDropActive && "is-drop-target",
-                )
+                .class("wb-out__schedule", scheduleDropActive && "is-drop-target")
                 .dropTarget({
                   accepts: [DRAG_TYPE],
                   dropEffect: DROP_EFFECT_MOVE,
@@ -485,10 +415,7 @@ export function createSectionRenderers(
                 .children(
                   scheduledEntries.map((entry) => renderEntryNode(entry)),
                   !gapFilterActive
-                    ? renderCaptureRow(
-                        day.id,
-                        "Add a thought, @place, or stop…",
-                      )
+                    ? renderCaptureRow(day.id, "Add a thought, @place, or stop…")
                     : null,
                 ),
               bucket || (gapFilterActive && ideaEntries.length === 0)
@@ -547,10 +474,7 @@ export function createSectionRenderers(
                               h.button
                                 .attr("type", "button")
                                 .class("wb-out__ideas-toggle")
-                                .attr(
-                                  "aria-expanded",
-                                  ideasCollapsed ? "false" : "true",
-                                )
+                                .attr("aria-expanded", ideasCollapsed ? "false" : "true")
                                 .on(
                                   "click",
                                   LivingOutlineMessage.ClickedToggleDayIdeas({
@@ -566,17 +490,12 @@ export function createSectionRenderers(
                                     .attr("aria-hidden", "true")
                                     .children(renderChevronIcon()),
                                   h.span
-                                    .class(
-                                      "wb-out__emoji",
-                                      "wb-out__emoji--ideas",
-                                    )
+                                    .class("wb-out__emoji", "wb-out__emoji--ideas")
                                     .attr("aria-hidden", "true")
                                     .children(BUCKET_EMOJI),
                                   h.span
                                     .class("wb-out__ideas-label")
-                                    .children(
-                                      `${DAY_IDEAS_LABEL} · ${ideaEntries.length}`,
-                                    ),
+                                    .children(`${DAY_IDEAS_LABEL} · ${ideaEntries.length}`),
                                 ),
                             ),
                             !ideasCollapsed
@@ -585,14 +504,9 @@ export function createSectionRenderers(
                                   .children(
                                     ideaEntries.length > 0
                                       ? h.div
-                                          .class(
-                                            "wb-out__rows",
-                                            "wb-out__rows--ideas",
-                                          )
+                                          .class("wb-out__rows", "wb-out__rows--ideas")
                                           .children(
-                                            ideaEntries.map((entry) =>
-                                              renderEntryNode(entry),
-                                            ),
+                                            ideaEntries.map((entry) => renderEntryNode(entry)),
                                           )
                                       : null,
                                     !gapFilterActive
@@ -610,24 +524,19 @@ export function createSectionRenderers(
           : null,
       );
   };
-  
-  
+
   const inboxEntriesList = rootInboxEntries(trip);
   const looseDropActive =
     model.dropHover !== null &&
     ((model.dropHover.zone === DROP_ZONE_LOOSE &&
       model.dropHover.targetId === LOOSE_DROP_TARGET_ID) ||
       (model.dropHover.zone === DROP_ZONE_ROW &&
-        inboxEntriesList.some(
-          (entry) => entry.id === model.dropHover?.targetId,
-        )));
+        inboxEntriesList.some((entry) => entry.id === model.dropHover?.targetId)));
   const showFullInbox =
     !gapFilterActive &&
     scope.kind === "all" &&
-    (trip.days.length === 0 ||
-      inboxEntriesList.length > 0 ||
-      model.inboxExpanded);
-  
+    (trip.days.length === 0 || inboxEntriesList.length > 0 || model.inboxExpanded);
+
   const renderInboxSection = () => {
     if (scope.kind !== "all") {
       return null;
@@ -637,11 +546,7 @@ export function createSectionRenderers(
     }
     return h.section
       .key("inbox")
-      .class(
-        "wb-out__section",
-        "wb-out__section--inbox",
-        looseDropActive && "is-drop-target",
-      )
+      .class("wb-out__section", "wb-out__section--inbox", looseDropActive && "is-drop-target")
       .attr("aria-label", "Loose thoughts")
       .dropTarget({ accepts: [DRAG_TYPE], dropEffect: DROP_EFFECT_MOVE })
       .on("dragenter", () =>
@@ -673,16 +578,11 @@ export function createSectionRenderers(
         h.header
           .class("wb-out__section-head")
           .children(
-            h.span
-              .class("wb-out__emoji")
-              .attr("aria-hidden", "true")
-              .children(INBOX_EMOJI),
+            h.span.class("wb-out__emoji").attr("aria-hidden", "true").children(INBOX_EMOJI),
             h.div
               .class("wb-out__section-head-main")
               .children(
-                h.span
-                  .class("wb-out__section-label")
-                  .children("Loose thoughts"),
+                h.span.class("wb-out__section-label").children("Loose thoughts"),
                 inboxEntriesList.length > 0
                   ? h.span
                       .class("wb-out__marginalia")
@@ -696,10 +596,7 @@ export function createSectionRenderers(
           ),
         h.div.class("wb-out__rows").children(
           inboxEntriesList.map((entry) => renderEntryNode(entry)),
-          renderCaptureRow(
-            INBOX_ZONE,
-            "Jot a thought, @place, or paste a Maps link…",
-          ),
+          renderCaptureRow(INBOX_ZONE, "Jot a thought, @place, or paste a Maps link…"),
         ),
       );
   };

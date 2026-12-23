@@ -2,8 +2,7 @@
 
 const IOS_USER_AGENT_PATTERN = /iPad|iPhone|iPod/i;
 const SAFARI_USER_AGENT_PATTERN = /Safari/i;
-const NON_SAFARI_USER_AGENT_PATTERN =
-  /Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg|OPR|Android/i;
+const NON_SAFARI_USER_AGENT_PATTERN = /Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg|OPR|Android/i;
 
 export interface StorageEnvironment {
   userAgent?: string;
@@ -13,10 +12,7 @@ export interface StorageEnvironment {
   persisted?: boolean;
 }
 
-export type StorageSafetyLevel =
-  | "persisted"
-  | "warn-safari-tab"
-  | "best-effort";
+type StorageSafetyLevel = "persisted" | "warn-safari-tab" | "best-effort";
 
 export interface StorageSafetyDescription {
   level: StorageSafetyLevel;
@@ -47,9 +43,7 @@ export function isSafariBrowser(userAgent: string): boolean {
 }
 
 // Chooses the storage warning shown in settings; persisted storage always wins over UA heuristics.
-export function describeStorageSafety(
-  env: StorageEnvironment,
-): StorageSafetyDescription {
+export function describeStorageSafety(env: StorageEnvironment): StorageSafetyDescription {
   if (env.persisted === true) {
     return {
       level: "persisted",
@@ -76,7 +70,6 @@ export function describeStorageSafety(
   return {
     level: "best-effort",
     shortLabel: "On device · best-effort",
-    advice:
-      "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
+    advice: "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
   };
 }

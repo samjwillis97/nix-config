@@ -43,9 +43,7 @@ export function tileLoaded(): TileHealthState {
   return INITIAL_TILE_HEALTH;
 }
 
-export function pinOpacity(
-  pin: Pick<ProjectedPin, "role" | "inScope">,
-): number {
+export function pinOpacity(pin: Pick<ProjectedPin, "role" | "inScope">): number {
   if (!pin.inScope) {
     return OUT_OF_SCOPE_OPACITY;
   }
@@ -58,11 +56,7 @@ export function pinOpacity(
 export function legVisualStyle(
   leg: Pick<ProjectedLeg, "mode" | "ghost" | "inScope">,
 ): LegVisualStyle {
-  const opacity = !leg.inScope
-    ? OUT_OF_SCOPE_OPACITY
-    : leg.ghost
-      ? GHOST_OPACITY
-      : 0.92;
+  const opacity = !leg.inScope ? OUT_OF_SCOPE_OPACITY : leg.ghost ? GHOST_OPACITY : 0.92;
   const scopeClass = leg.inScope ? "is-in-scope" : "is-out-of-scope";
   const ghostClass = leg.ghost ? "is-ghost" : "";
 
@@ -136,7 +130,6 @@ export function legVisualStyle(
     className: `street-leg street-leg--${leg.mode} ${scopeClass}`,
   };
 }
-
 
 export function dashArrayForLayer(dash: string, weight: number): number[] {
   const values = dash

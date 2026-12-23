@@ -1,16 +1,5 @@
-import type {
-  LatLon,
-  MapStop,
-  ProjectedLeg,
-  ProjectedPin,
-  ProjectedPinRole,
-} from "../geo.ts";
-import {
-  distanceKm,
-  estimateLegMinutes,
-  formatDurationMin,
-  modeLabel,
-} from "../mapsLinks.ts";
+import type { LatLon, MapStop, ProjectedLeg, ProjectedPin, ProjectedPinRole } from "../geo.ts";
+import { distanceKm, estimateLegMinutes, formatDurationMin, modeLabel } from "../mapsLinks.ts";
 import type { Mode, Trip } from "../types.ts";
 import {
   alignLonToReference,
@@ -92,9 +81,7 @@ export function groupMapStops(
     }
   }
   return buckets.map((bucket, index) => {
-    const selectedIndex = bucket.stops.findIndex(
-      (item) => item.id === selectedId,
-    );
+    const selectedIndex = bucket.stops.findIndex((item) => item.id === selectedId);
     const selected = selectedIndex >= 0 ? bucket.stops[selectedIndex]! : null;
     const target =
       selectedIndex >= 0
@@ -129,9 +116,7 @@ export function groupProjectedPins(
           (candidate) =>
             candidate.anchor.role === pin.role &&
             candidate.anchor.inScope === pin.inScope &&
-            (candidate.pins.some(
-              (existing) => existing.placeId === pin.placeId,
-            ) ||
+            (candidate.pins.some((existing) => existing.placeId === pin.placeId) ||
               haversineMeters(candidate.anchor, pin) <= nearbyMeters),
         )
       : undefined;
@@ -151,8 +136,7 @@ export function groupProjectedPins(
         }
       }
     }
-    const selectedVisitIndex =
-      selectedId === "" ? -1 : visitIds.indexOf(selectedId);
+    const selectedVisitIndex = selectedId === "" ? -1 : visitIds.indexOf(selectedId);
     const activePin =
       selectedVisitIndex >= 0
         ? bucket.pins.find((pin) => pin.visitIds.includes(selectedId))
@@ -213,16 +197,12 @@ export function describeProjectedPin(
   selectedId: string = "",
   visitCount: number = pin.visitIds.length,
 ): StopDetails {
-  const entryId =
-    selectedId !== "" && pin.visitIds.includes(selectedId)
-      ? selectedId
-      : pin.entryId;
+  const entryId = selectedId !== "" && pin.visitIds.includes(selectedId) ? selectedId : pin.entryId;
   const entry = trip.entries.find((item) => item.id === entryId);
   const place = trip.places.find((item) => item.id === pin.placeId);
   const placeName = place?.name?.trim() ?? "";
   const entryTitle = entry?.title?.trim() ?? "";
-  const title =
-    placeName || entryTitle || pin.title.trim() || pin.label.trim() || "Place";
+  const title = placeName || entryTitle || pin.title.trim() || pin.label.trim() || "Place";
   const visit = entryTitle !== "" && entryTitle !== title ? entryTitle : "";
   const note = entry?.note?.trim() ?? "";
   const address = place?.address?.trim() ?? "";
@@ -256,12 +236,7 @@ export function describeStop(trip: Trip, stop: MapStop): StopDetails {
   const place = trip.places.find((item) => item.id === stop.placeId);
   const placeName = place?.name?.trim() ?? "";
   const entryTitle = entry?.title?.trim() ?? "";
-  const title =
-    placeName ||
-    entryTitle ||
-    stop.title.trim() ||
-    stop.label.trim() ||
-    "Place";
+  const title = placeName || entryTitle || stop.title.trim() || stop.label.trim() || "Place";
   const visit = entryTitle !== "" && entryTitle !== title ? entryTitle : "";
   const note = entry?.note?.trim() ?? "";
   const address = place?.address?.trim() ?? "";
@@ -318,7 +293,7 @@ export function legPopupContentKeyFor(leg: ProjectedLeg): string {
   ]);
 }
 
-export function legTravelMinutes(leg: ProjectedLeg): number {
+function legTravelMinutes(leg: ProjectedLeg): number {
   if (leg.estimatedMin !== undefined && Number.isFinite(leg.estimatedMin)) {
     return leg.estimatedMin;
   }
@@ -336,9 +311,7 @@ export function emptyLegLabelCollection(): StreetLegLabelCollection {
 }
 
 // Keeps only finite, in-range waypoints while preserving their route order.
-export function validDetourWaypoints(
-  detour: StreetDetour,
-): StreetDetourWaypoint[] {
+function validDetourWaypoints(detour: StreetDetour): StreetDetourWaypoint[] {
   const waypoints = detour.waypoints;
   if (waypoints === undefined) {
     return [];
@@ -360,10 +333,7 @@ export function validDetourWaypoints(
 }
 
 // Aligns waypoint or legacy detour vertices into one continuous longitude frame.
-export function detourLinePoints(
-  detour: StreetDetour,
-  referenceLon: number,
-): LatLon[] | null {
+export function detourLinePoints(detour: StreetDetour, referenceLon: number): LatLon[] | null {
   const waypoints = validDetourWaypoints(detour);
   if (waypoints.length >= DETOUR_MIN_WAYPOINTS) {
     const aligned: LatLon[] = [];
@@ -418,7 +388,7 @@ export function detourCandidateKeyFor(detour: StreetDetour | null): string {
   return parts.join(":");
 }
 
-export function maybeMarkerLabel(text: string): string {
+function maybeMarkerLabel(text: string): string {
   const label = text.trim();
   if (label === "") {
     return DETOUR_FALLBACK_LABEL;
@@ -426,7 +396,7 @@ export function maybeMarkerLabel(text: string): string {
   return `${DETOUR_MAYBE_PREFIX}${label}`;
 }
 
-export function numberedMaybeMarkerLabel(stopNumber: number, text: string): string {
+function numberedMaybeMarkerLabel(stopNumber: number, text: string): string {
   const label = text.trim();
   const prefix = `${DETOUR_NUMBERED_MAYBE_PREFIX}${stopNumber}`;
   if (label === "") {
@@ -435,19 +405,15 @@ export function numberedMaybeMarkerLabel(stopNumber: number, text: string): stri
   return `${prefix}${DETOUR_NUMBER_LABEL_SEPARATOR}${label}`;
 }
 
-export function detourMarkerLabel(detour: StreetDetour): string {
+function detourMarkerLabel(detour: StreetDetour): string {
   return maybeMarkerLabel(detour.label);
 }
 
 // Builds one stop marker per route stop, carrying the delta only on the first stop.
-export function detourStopMarkers(
-  detour: StreetDetour,
-): StreetDetourStopMarker[] {
+export function detourStopMarkers(detour: StreetDetour): StreetDetourStopMarker[] {
   const waypoints = validDetourWaypoints(detour);
   if (waypoints.length >= DETOUR_MIN_WAYPOINTS) {
-    const stops = waypoints.filter(
-      (waypoint) => waypoint.kind === DETOUR_WAYPOINT_KIND_STOP,
-    );
+    const stops = waypoints.filter((waypoint) => waypoint.kind === DETOUR_WAYPOINT_KIND_STOP);
     const delta = detour.delta.trim();
     return stops.map((stop, index) => ({
       key: `${DETOUR_STOP_MARKER_KEY_PREFIX}${index}`,
@@ -455,10 +421,7 @@ export function detourStopMarkers(
       lon: stop.lon,
       label:
         stops.length > DETOUR_FIRST_STOP_NUMBER
-          ? numberedMaybeMarkerLabel(
-              index + DETOUR_FIRST_STOP_NUMBER,
-              stop.label,
-            )
+          ? numberedMaybeMarkerLabel(index + DETOUR_FIRST_STOP_NUMBER, stop.label)
           : maybeMarkerLabel(stop.label),
       delta: index === 0 ? delta : "",
     }));
@@ -479,10 +442,7 @@ export function detourStopMarkers(
 }
 
 // Replaces generic "other" mode on derived link: legs using a matching explicit transit leg in the trip.
-export function resolveDerivedLegModes(
-  legs: readonly ProjectedLeg[],
-  trip: Trip,
-): ProjectedLeg[] {
+export function resolveDerivedLegModes(legs: readonly ProjectedLeg[], trip: Trip): ProjectedLeg[] {
   const placeById = new Map<string, { lat: number; lon: number }>();
   for (const place of trip.places) {
     if (
@@ -537,8 +497,7 @@ export function resolveDerivedLegModes(
     const legTo = { lat: toPt[0], lon: toPt[1] };
     const match = explicitLegs.find(
       (candidate) =>
-        (candidate.fromPlaceId === leg.fromPlaceId &&
-          candidate.toPlaceId === leg.toPlaceId) ||
+        (candidate.fromPlaceId === leg.fromPlaceId && candidate.toPlaceId === leg.toPlaceId) ||
         (distanceKm(candidate.from, legFrom) <= INTERCITY_MODE_MATCH_KM &&
           distanceKm(candidate.to, legTo) <= INTERCITY_MODE_MATCH_KM),
     );
@@ -560,18 +519,9 @@ export function legVisualFeatures(
     const style = legVisualStyle(leg);
     const fromLatLng = worldPointToLatLng({ x: leg.fromX, y: leg.fromY });
     const toLatLng = worldPointToLatLng({ x: leg.toX, y: leg.toY });
-    const points = style.curved
-      ? arcLatLngs(fromLatLng, toLatLng)
-      : [fromLatLng, toLatLng];
-    const coordinates = points.map(([lat, lon]): [number, number] => [
-      lon,
-      lat,
-    ]);
-    const dashKey = style.ghost
-      ? "ghost"
-      : leg.mode === "drive"
-        ? "solid"
-        : leg.mode;
+    const points = style.curved ? arcLatLngs(fromLatLng, toLatLng) : [fromLatLng, toLatLng];
+    const coordinates = points.map(([lat, lon]): [number, number] => [lon, lat]);
+    const dashKey = style.ghost ? "ghost" : leg.mode === "drive" ? "solid" : leg.mode;
     const active = leg.id === activeLegId ? 1 : 0;
     const hovered = leg.id === hoveredLegId ? 1 : 0;
     legFeatures.push({
@@ -592,15 +542,11 @@ export function legVisualFeatures(
 
     const midPoint = style.curved
       ? (points[Math.floor(points.length / 2)] ?? fromLatLng)
-      : ([
-          (fromLatLng[0] + toLatLng[0]) / 2,
-          (fromLatLng[1] + toLatLng[1]) / 2,
-        ] as [number, number]);
-    const labelOpacity = !leg.inScope
-      ? OUT_OF_SCOPE_OPACITY
-      : leg.ghost
-        ? GHOST_OPACITY
-        : 1;
+      : ([(fromLatLng[0] + toLatLng[0]) / 2, (fromLatLng[1] + toLatLng[1]) / 2] as [
+          number,
+          number,
+        ]);
+    const labelOpacity = !leg.inScope ? OUT_OF_SCOPE_OPACITY : leg.ghost ? GHOST_OPACITY : 1;
     const labelPriority =
       active === 1
         ? 60
@@ -614,8 +560,7 @@ export function legVisualFeatures(
                 ? 20
                 : 30;
     const minutesLabel = formatDurationMin(legTravelMinutes(leg));
-    const isUnresolvedLink =
-      leg.mode === "other" && leg.id.startsWith("link:");
+    const isUnresolvedLink = leg.mode === "other" && leg.id.startsWith("link:");
     if (!isUnresolvedLink || active === 1 || hovered === 1) {
       labelFeatures.push({
         type: "Feature",
@@ -626,9 +571,7 @@ export function legVisualFeatures(
         properties: {
           legId: leg.id,
           // OpenFreeMap SDF glyphs omit color emoji; keep text crisp with zero 404s.
-          label: isUnresolvedLink
-            ? minutesLabel
-            : `${modeLabel(leg.mode)} ${minutesLabel}`,
+          label: isUnresolvedLink ? minutesLabel : `${modeLabel(leg.mode)} ${minutesLabel}`,
           opacity: labelOpacity,
           sortKey: labelPriority,
         },

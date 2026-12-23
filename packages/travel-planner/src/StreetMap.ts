@@ -3,21 +3,9 @@ import { Mount } from "effect/ui";
 import { Html } from "effect/ui/html";
 import type * as Maplibre from "maplibre-gl";
 import { bindPinMenu } from "./pinMenu.ts";
-import type {
-  LatLon,
-  MapCameraState,
-  ProjectedLeg,
-  ProjectedPin,
-} from "./geo.ts";
+import type { LatLon, MapCameraState, ProjectedLeg, ProjectedPin } from "./geo.ts";
 import { shouldFitMapCamera } from "./geo.ts";
-import {
-  AREA_PALETTE,
-  DAY_PALETTE,
-  legColor,
-  legDash,
-  modeEmoji,
-  modeLabel,
-} from "./mapsLinks.ts";
+import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeEmoji, modeLabel } from "./mapsLinks.ts";
 import type { Trip } from "./types.ts";
 import {
   alignLonToReference,
@@ -45,11 +33,7 @@ import {
   projectedPinLabel,
   resolveDerivedLegModes,
 } from "./street/geometry.ts";
-import {
-  fillPinDisc,
-  markerZOffset,
-  pinGroupLabel,
-} from "./street/markers.ts";
+import { fillPinDisc, markerZOffset, pinGroupLabel } from "./street/markers.ts";
 import {
   buildLegPopupContent as buildLegPopupDom,
   buildPlacePopupContent as buildPlacePopupDom,
@@ -85,7 +69,6 @@ import {
   DETOUR_MARKER_BOX,
   DETOUR_MARKER_Z,
   DETOUR_SOURCE_ID,
-  FIT_MAX_ZOOM,
   FLY_DURATION_MS,
   FOCUS_DURATION_MS,
   GHOST_DASH_ARRAY,
@@ -155,33 +138,11 @@ import {
 } from "./street/types.ts";
 
 // Re-export pure helpers and schemas for consumers and tests.
-export {
-  GHOST_OPACITY,
-  OUT_OF_SCOPE_OPACITY,
-  StreetDetourSchema,
-  StreetDetourWaypointSchema,
-  StreetMapEvents,
-  TILE_ERROR_THRESHOLD,
-  type LegVisualStyle,
-  type MapFitPadding,
-  type ProjectedPinGroup,
-  type ScreenOffset,
-  type StopDetails,
-  type StopGroup,
-  type StreetDetour,
-  type StreetDetourStopMarker,
-  type StreetDetourWaypoint,
-  type TileErrorOutcome,
-  type TileHealthState,
-} from "./street/types.ts";
+export { GHOST_OPACITY, OUT_OF_SCOPE_OPACITY, TILE_ERROR_THRESHOLD } from "./street/types.ts";
 export {
   alignLonToReference,
   arcLatLngs,
   directionsUrl,
-  fitPaddingForWidth,
-  haversineMeters,
-  ideaPinNudge,
-  popupMaxWidthForCanvas,
   validCoordinates,
   worldPointToLatLng,
 } from "./street/camera.ts";
@@ -195,17 +156,9 @@ export {
 export {
   describeProjectedPin,
   describeStop,
-  detourCandidateKeyFor,
-  detourLinePoints,
-  detourMarkerLabel,
-  detourStopMarkers,
   groupMapStops,
   groupProjectedPins,
-  legSelectionTargetId,
-  pinIsNearby,
-  projectedPinLabel,
   resolveDerivedLegModes,
-  validDetourWaypoints,
 } from "./street/geometry.ts";
 
 let runtimePromise: Promise<MapLibreLib> | null = null;
@@ -313,8 +266,7 @@ const StreetMapMount = Mount.makeStream(
         };
         const reducedMotion = (): boolean =>
           win?.matchMedia("(prefers-reduced-motion: reduce)").matches ?? false;
-        const hasUsableSize = (): boolean =>
-          node.clientWidth > 0 && node.clientHeight > 0;
+        const hasUsableSize = (): boolean => node.clientWidth > 0 && node.clientHeight > 0;
 
         if (win?.navigator?.onLine === false) {
           emitOffline();
@@ -354,9 +306,7 @@ const StreetMapMount = Mount.makeStream(
           if (disposed) {
             return;
           }
-          const error = event.error as
-            | (Error & { url?: string; status?: number })
-            | undefined;
+          const error = event.error as (Error & { url?: string; status?: number }) | undefined;
           const message = error?.message ?? "";
           const url = error?.url ?? "";
           if (/glyph/i.test(message) || url.includes("/fonts/")) {
@@ -415,14 +365,7 @@ const StreetMapMount = Mount.makeStream(
             "line-width": [
               "+",
               ["get", "weight"],
-              [
-                "case",
-                ["==", ["get", "active"], 1],
-                1.8,
-                ["==", ["get", "hovered"], 1],
-                1,
-                0,
-              ],
+              ["case", ["==", ["get", "active"], 1], 1.8, ["==", ["get", "hovered"], 1], 1, 0],
             ],
           };
           if (dash !== undefined) {
@@ -493,11 +436,7 @@ const StreetMapMount = Mount.makeStream(
                 },
               } as unknown as Maplibre.LineLayerSpecification);
             }
-            addLineLayer(LEGS_LINE_LAYER, [
-              "==",
-              ["get", MAP_LAYER_PROPERTY_DASH_KEY],
-              "solid",
-            ]);
+            addLineLayer(LEGS_LINE_LAYER, ["==", ["get", MAP_LAYER_PROPERTY_DASH_KEY], "solid"]);
             for (const mode of DASHED_MODES) {
               const dash = legDash(mode) ?? "6 6";
               const baseStyle = legVisualStyle({
@@ -618,10 +557,7 @@ const StreetMapMount = Mount.makeStream(
                 type: "Feature",
                 geometry: {
                   type: "LineString",
-                  coordinates: points.map((point): [number, number] => [
-                    point.lon,
-                    point.lat,
-                  ]),
+                  coordinates: points.map((point): [number, number] => [point.lon, point.lat]),
                 },
                 properties: {},
               },
@@ -642,17 +578,11 @@ const StreetMapMount = Mount.makeStream(
         }
 
         const publishLegData = (): void => {
-          legCollections = legVisualFeatures(
-            visibleLegs,
-            activeLegId,
-            hoveredLegId,
-          );
+          legCollections = legVisualFeatures(visibleLegs, activeLegId, hoveredLegId);
           if (!routeLayersInstalled) {
             return;
           }
-          const legSource = map.getSource(LEGS_SOURCE_ID) as
-            | Maplibre.GeoJSONSource
-            | undefined;
+          const legSource = map.getSource(LEGS_SOURCE_ID) as Maplibre.GeoJSONSource | undefined;
           if (legSource !== undefined) {
             legSource.setData(legCollections.legs);
           }
@@ -665,10 +595,7 @@ const StreetMapMount = Mount.makeStream(
         };
 
         const updateZoomClass = (): void => {
-          node.classList.toggle(
-            "street-map--zoomed-out",
-            map.getZoom() < IDEA_LABEL_MIN_ZOOM,
-          );
+          node.classList.toggle("street-map--zoomed-out", map.getZoom() < IDEA_LABEL_MIN_ZOOM);
         };
 
         const featureLegId = (event: Maplibre.MapLayerMouseEvent): string => {
@@ -687,10 +614,7 @@ const StreetMapMount = Mount.makeStream(
           }
         };
 
-        const openLegPopup = (
-          leg: ProjectedLeg,
-          anchor?: Maplibre.LngLatLike,
-        ): void => {
+        const openLegPopup = (leg: ProjectedLeg, anchor?: Maplibre.LngLatLike): void => {
           if (disposed) {
             return;
           }
@@ -728,9 +652,7 @@ const StreetMapMount = Mount.makeStream(
           schedulePopupPan();
         };
 
-        const handleLegLayerClick = (
-          event: Maplibre.MapLayerMouseEvent,
-        ): void => {
+        const handleLegLayerClick = (event: Maplibre.MapLayerMouseEvent): void => {
           const legId = featureLegId(event);
           if (legId === "") {
             return;
@@ -740,9 +662,7 @@ const StreetMapMount = Mount.makeStream(
             openLegPopup(leg, event.lngLat);
           }
         };
-        const handleLegLayerMove = (
-          event: Maplibre.MapLayerMouseEvent,
-        ): void => {
+        const handleLegLayerMove = (event: Maplibre.MapLayerMouseEvent): void => {
           const legId = featureLegId(event);
           if (legId !== "") {
             setHoveredLeg(legId);
@@ -843,9 +763,7 @@ const StreetMapMount = Mount.makeStream(
           event.preventDefault();
           emitOffline();
         };
-        map
-          .getCanvas()
-          .addEventListener("webglcontextlost", handleWebglContextLost);
+        map.getCanvas().addEventListener("webglcontextlost", handleWebglContextLost);
 
         // Theme switches swap between OpenFreeMap light and dark vector styles.
         const handleThemeMutation = (): void => {
@@ -905,10 +823,7 @@ const StreetMapMount = Mount.makeStream(
         doc.addEventListener(
           "keydown",
           (event) => {
-            if (
-              event.key !== "Escape" ||
-              doc.querySelector("dialog[open]") !== null
-            ) {
+            if (event.key !== "Escape" || doc.querySelector("dialog[open]") !== null) {
               return;
             }
             if (legPopupOpen) {
@@ -950,9 +865,7 @@ const StreetMapMount = Mount.makeStream(
             map.off("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerLeave);
             map.off("mouseenter", LEG_INTERACTIVE_LAYERS, handleLegLayerEnter);
             map.off("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerExit);
-            map
-              .getCanvas()
-              .removeEventListener("webglcontextlost", handleWebglContextLost);
+            map.getCanvas().removeEventListener("webglcontextlost", handleWebglContextLost);
             if (popupPanFrame && win) {
               win.cancelAnimationFrame(popupPanFrame);
               popupPanFrame = 0;
@@ -985,11 +898,7 @@ const StreetMapMount = Mount.makeStream(
           }),
         );
 
-        function fitToBounds(
-          bounds: ViewBounds | null,
-          animate: boolean,
-          target: FitTarget,
-        ): void {
+        function fitToBounds(bounds: ViewBounds | null, animate: boolean, target: FitTarget): void {
           if (disposed) {
             return;
           }
@@ -1003,23 +912,14 @@ const StreetMapMount = Mount.makeStream(
             map.jumpTo({ center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM });
             return;
           }
-          const padding = fitPaddingForWidth(
-            node.clientWidth,
-            node.clientHeight,
-          );
+          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
           const maxZoom =
-            target === "focus" || target === "detour"
-              ? SCOPE_FIT_MAX_ZOOM
-              : ALL_FIT_MAX_ZOOM;
-          const duration =
-            target === "detour" ? FLY_DURATION_MS : FOCUS_DURATION_MS;
+            target === "focus" || target === "detour" ? SCOPE_FIT_MAX_ZOOM : ALL_FIT_MAX_ZOOM;
+          const duration = target === "detour" ? FLY_DURATION_MS : FOCUS_DURATION_MS;
           // Extra top headroom clears the search dock and Maybe-city readout pill.
           const topPad =
             target === "detour"
-              ? Math.max(
-                  padding.topLeft[1],
-                  Math.min(148, Math.round(node.clientHeight * 0.28)),
-                )
+              ? Math.max(padding.topLeft[1], Math.min(148, Math.round(node.clientHeight * 0.28)))
               : padding.topLeft[1];
           map.fitBounds(boundsToLngLatBounds(bounds), {
             padding: {
@@ -1060,10 +960,7 @@ const StreetMapMount = Mount.makeStream(
           if (coords === null) {
             return;
           }
-          const targetLon = alignLonToReference(
-            coords.lon,
-            map.getCenter().lng,
-          );
+          const targetLon = alignLonToReference(coords.lon, map.getCenter().lng);
           pendingPopupClamp = true;
           map.flyTo({
             center: [targetLon, coords.lat],
@@ -1112,7 +1009,7 @@ const StreetMapMount = Mount.makeStream(
           pendingPopupClamp = true;
           map.fitBounds(boundsToLngLatBounds(bounds), {
             padding: LEG_FIT_PADDING,
-            maxZoom: FIT_MAX_ZOOM,
+            maxZoom: SCOPE_FIT_MAX_ZOOM,
             duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
           });
         }
@@ -1199,10 +1096,7 @@ const StreetMapMount = Mount.makeStream(
           }
           const compact = mapRect.height < POPUP_COMPACT_HEIGHT;
           const sidePad = compact
-            ? Math.min(
-                POPUP_COMPACT_SIDE_PADDING,
-                mapRect.width * POPUP_COMPACT_SIDE_RATIO,
-              )
+            ? Math.min(POPUP_COMPACT_SIDE_PADDING, mapRect.width * POPUP_COMPACT_SIDE_RATIO)
             : POPUP_PADDING_SIDE;
           // Keep the readout clear of the sticky search dock at the top and map switches at the bottom.
           const dockTopPad = RESERVED_TOP + POPUP_DOCK_GAP;
@@ -1216,28 +1110,22 @@ const StreetMapMount = Mount.makeStream(
           const bottomPad = compact
             ? Math.min(
                 POPUP_PADDING_BOTTOM,
-                Math.max(
-                  dockBottomPad,
-                  mapRect.height * POPUP_COMPACT_BOTTOM_RATIO,
-                ),
+                Math.max(dockBottomPad, mapRect.height * POPUP_COMPACT_BOTTOM_RATIO),
               )
             : POPUP_PADDING_BOTTOM;
           const availableHeight = Math.max(
             POPUP_MIN_VISIBLE_HEIGHT,
             mapRect.height - topPad - bottomPad,
           );
-          const popupContent =
-            popupElement.querySelector<HTMLElement>(".street-popup");
+          const popupContent = popupElement.querySelector<HTMLElement>(".street-popup");
           if (popupContent !== null) {
             popupContent.style.maxHeight = `${Math.floor(availableHeight)}px`;
           }
           const rect = popupElement.getBoundingClientRect();
           const availableWidth = mapRect.width - sidePad * 2;
           const fitSlotHeight = mapRect.height - topPad - bottomPad;
-          const canFitHorizontally =
-            rect.width <= availableWidth + POPUP_PAN_EPSILON_PX;
-          const canFitVertically =
-            rect.height <= fitSlotHeight + POPUP_PAN_EPSILON_PX;
+          const canFitHorizontally = rect.width <= availableWidth + POPUP_PAN_EPSILON_PX;
+          const canFitVertically = rect.height <= fitSlotHeight + POPUP_PAN_EPSILON_PX;
           let dx = 0;
           let dy = 0;
           // MapLibre panBy moves map content by the offset, so clamp by shifting the popup toward the pane.
@@ -1255,10 +1143,7 @@ const StreetMapMount = Mount.makeStream(
               dy = mapRect.bottom - bottomPad - rect.bottom;
             }
           }
-          if (
-            Math.abs(dx) >= POPUP_PAN_EPSILON_PX ||
-            Math.abs(dy) >= POPUP_PAN_EPSILON_PX
-          ) {
+          if (Math.abs(dx) >= POPUP_PAN_EPSILON_PX || Math.abs(dy) >= POPUP_PAN_EPSILON_PX) {
             map.panBy([Math.round(dx), Math.round(dy)], {
               duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
             });
@@ -1281,12 +1166,8 @@ const StreetMapMount = Mount.makeStream(
           const selectedPin =
             selectedId === ""
               ? undefined
-              : pins.find(
-                  (pin) =>
-                    pin.id === selectedId || pin.visitIds.includes(selectedId),
-                );
-          const legSelectionSettled =
-            legPopupOpen && selectedId === legPopupSelectedId;
+              : pins.find((pin) => pin.id === selectedId || pin.visitIds.includes(selectedId));
+          const legSelectionSettled = legPopupOpen && selectedId === legPopupSelectedId;
           if (
             selectedPin === undefined ||
             selectedId === suppressedPopupSelection ||
@@ -1336,9 +1217,7 @@ const StreetMapMount = Mount.makeStream(
           if (!popupOpen) {
             popup
               .setLngLat(lngLat)
-              .setDOMContent(
-                buildPopupContent(trip, selectedPin, group, selectedId),
-              )
+              .setDOMContent(buildPopupContent(trip, selectedPin, group, selectedId))
               .addTo(map);
             popupOpen = true;
             popupKey = key;
@@ -1349,9 +1228,7 @@ const StreetMapMount = Mount.makeStream(
           const contentChanged = key !== popupKey;
           const locationChanged = latlngKey !== popupLatLngKey;
           if (contentChanged) {
-            popup.setDOMContent(
-              buildPopupContent(trip, selectedPin, group, selectedId),
-            );
+            popup.setDOMContent(buildPopupContent(trip, selectedPin, group, selectedId));
             popupKey = key;
           }
           if (locationChanged || pinChanged) {
@@ -1407,9 +1284,7 @@ const StreetMapMount = Mount.makeStream(
           record.delta.hidden = spec.delta === "";
           record.element.setAttribute(
             "aria-label",
-            spec.delta === ""
-              ? spec.label
-              : `${spec.label}${LEG_DISTANCE_SEPARATOR}${spec.delta}`,
+            spec.delta === "" ? spec.label : `${spec.label}${LEG_DISTANCE_SEPARATOR}${spec.delta}`,
           );
         }
 
@@ -1508,14 +1383,11 @@ const StreetMapMount = Mount.makeStream(
           const active = group.selectedId !== null;
           const label = pinGroupLabel(group);
           const primaryPin = group.primaryPin;
-          const ideaLabel =
-            group.role === "idea" ? projectedPinLabel(primaryPin) : "";
+          const ideaLabel = group.role === "idea" ? projectedPinLabel(primaryPin) : "";
           const labelPinned =
             group.role === "idea" &&
             ideaLabel !== "" &&
-            (pinIsNearby(primaryPin) ||
-              (group.inScope && focusedScope) ||
-              active);
+            (pinIsNearby(primaryPin) || (group.inScope && focusedScope) || active);
           const signature = JSON.stringify([
             group.role,
             group.number ?? null,
@@ -1548,36 +1420,15 @@ const StreetMapMount = Mount.makeStream(
           }
           record.element.setAttribute("aria-label", label);
           record.element.setAttribute("title", label);
-          record.element.setAttribute(
-            "aria-pressed",
-            active ? "true" : "false",
-          );
+          record.element.setAttribute("aria-pressed", active ? "true" : "false");
           record.element.setAttribute("data-role", group.role);
-          record.element.setAttribute(
-            "data-in-scope",
-            group.inScope ? "true" : "false",
-          );
+          record.element.setAttribute("data-in-scope", group.inScope ? "true" : "false");
           record.element.classList.toggle("street-marker--selected", active);
-          record.element.classList.toggle(
-            "street-marker--out-of-scope",
-            !group.inScope,
-          );
-          record.element.classList.toggle(
-            "street-marker--stay",
-            group.role === "stay",
-          );
-          record.element.classList.toggle(
-            "street-marker--idea",
-            group.role === "idea",
-          );
-          record.element.classList.toggle(
-            "street-marker--idea-labeled",
-            labelPinned,
-          );
-          record.element.classList.toggle(
-            "street-marker--ghost",
-            group.role === "option-inactive",
-          );
+          record.element.classList.toggle("street-marker--out-of-scope", !group.inScope);
+          record.element.classList.toggle("street-marker--stay", group.role === "stay");
+          record.element.classList.toggle("street-marker--idea", group.role === "idea");
+          record.element.classList.toggle("street-marker--idea-labeled", labelPinned);
+          record.element.classList.toggle("street-marker--ghost", group.role === "option-inactive");
           record.element.style.opacity = String(
             pinOpacity({ role: group.role, inScope: group.inScope }),
           );
@@ -1685,20 +1536,14 @@ const StreetMapMount = Mount.makeStream(
             return;
           }
           searchLabelElement.textContent = label;
-          searchMarkerElement.classList.toggle(
-            "street-search-marker--labeled",
-            label !== "",
-          );
+          searchMarkerElement.classList.toggle("street-search-marker--labeled", label !== "");
         }
 
         function repositionSearchMarker(): void {
           if (searchMarker === null || searchCoords === null) {
             return;
           }
-          const aligned = alignLonToReference(
-            searchCoords.lon,
-            map.getCenter().lng,
-          );
+          const aligned = alignLonToReference(searchCoords.lon, map.getCenter().lng);
           const current = searchMarker.getLngLat();
           if (Math.abs(current.lng - aligned) > COORD_EPSILON) {
             searchMarker.setLngLat([aligned, searchCoords.lat]);
@@ -1733,11 +1578,7 @@ const StreetMapMount = Mount.makeStream(
           searchLabel = "";
         }
 
-        function syncSearch(
-          lat: number | null,
-          lon: number | null,
-          label: string,
-        ): void {
+        function syncSearch(lat: number | null, lon: number | null, label: string): void {
           const coords = validCoordinates(lat, lon);
           if (coords === null) {
             cancelSearch();
@@ -1754,8 +1595,7 @@ const StreetMapMount = Mount.makeStream(
             repositionSearchMarker();
             return;
           }
-          const coordsChanged =
-            searchMarker === null || searchCoordKey !== coordKey;
+          const coordsChanged = searchMarker === null || searchCoordKey !== coordKey;
           searchCoords = coords;
           searchCoordKey = coordKey;
           const aligned = alignLonToReference(coords.lon, map.getCenter().lng);
@@ -1798,10 +1638,8 @@ const StreetMapMount = Mount.makeStream(
           }
           const previousScopeId = lastScopeId;
           const scopeChanged = args.scopeId !== lastScopeId;
-          const scopeCleared =
-            scopeChanged && args.scopeId === "" && previousScopeId !== "";
-          const selectionCleared =
-            args.selectedId === "" && lastSelectedId !== "";
+          const scopeCleared = scopeChanged && args.scopeId === "" && previousScopeId !== "";
+          const selectionCleared = args.selectedId === "" && lastSelectedId !== "";
           lastScopeId = args.scopeId;
           if (scopeCleared) {
             closePopupProgrammatically();
@@ -1827,11 +1665,7 @@ const StreetMapMount = Mount.makeStream(
             map.zoomOut({ duration: ZOOM_BUTTON_DURATION_MS });
           }
 
-          const projection = getCachedMapProjection(
-            args.trip,
-            args.scopeId,
-            args.flights,
-          );
+          const projection = getCachedMapProjection(args.trip, args.scopeId, args.flights);
           pins = projection.pins;
 
           const nextAllPoints: LatLon[] = [];
@@ -1860,26 +1694,16 @@ const StreetMapMount = Mount.makeStream(
           // Drop derived generic links when an explicit mode leg connects the same endpoints.
           const explicitLegPairs = new Set<string>();
           for (const leg of projection.legs) {
-            if (
-              !leg.id.startsWith("link:") &&
-              leg.fromPlaceId &&
-              leg.toPlaceId
-            ) {
+            if (!leg.id.startsWith("link:") && leg.fromPlaceId && leg.toPlaceId) {
               explicitLegPairs.add(`${leg.fromPlaceId}->${leg.toPlaceId}`);
             }
           }
           const visibleLegsNext = resolveDerivedLegModes(
             projection.legs.filter((leg) => {
-              if (
-                !leg.id.startsWith("link:") ||
-                !leg.fromPlaceId ||
-                !leg.toPlaceId
-              ) {
+              if (!leg.id.startsWith("link:") || !leg.fromPlaceId || !leg.toPlaceId) {
                 return true;
               }
-              return !explicitLegPairs.has(
-                `${leg.fromPlaceId}->${leg.toPlaceId}`,
-              );
+              return !explicitLegPairs.has(`${leg.fromPlaceId}->${leg.toPlaceId}`);
             }),
             args.trip,
           );
@@ -1906,8 +1730,7 @@ const StreetMapMount = Mount.makeStream(
           };
           const fitRequested = args.fit !== lastFit;
           const fitFocusRequested = args.fitFocus !== lastFitFocus;
-          const flightsChanged =
-            cameraState !== null && cameraState.flights !== nextCamera.flights;
+          const flightsChanged = cameraState !== null && cameraState.flights !== nextCamera.flights;
           if (fitRequested) {
             lastFit = args.fit;
           }
@@ -1924,16 +1747,10 @@ const StreetMapMount = Mount.makeStream(
               fitToBounds(scopeBounds, true, "focus");
             } else if (args.scopeId === "" && allBounds !== null) {
               fitToBounds(allBounds, true, "all");
-            } else if (
-              shouldFitMapCamera(cameraState, nextCamera) ||
-              fitRequested
-            ) {
+            } else if (shouldFitMapCamera(cameraState, nextCamera) || fitRequested) {
               fitToBounds(allBounds, fitRequested || flightsChanged, "all");
             }
-          } else if (
-            shouldFitMapCamera(cameraState, nextCamera) ||
-            fitRequested
-          ) {
+          } else if (shouldFitMapCamera(cameraState, nextCamera) || fitRequested) {
             fitToBounds(allBounds, fitRequested || flightsChanged, "all");
           }
           cameraState = nextCamera;
@@ -1942,9 +1759,7 @@ const StreetMapMount = Mount.makeStream(
         }
 
         apply(initialArgs);
-        yield* Stream.runForEach(changes, (args) =>
-          Effect.sync(() => apply(args)),
-        );
+        yield* Stream.runForEach(changes, (args) => Effect.sync(() => apply(args)));
       }),
     ),
 );
@@ -1976,11 +1791,7 @@ export const StreetMap = Html.component({
   view: (h, model) => {
     const trip = h.props.trip;
     const scopeId = h.props.scopeId;
-    const projection = getCachedMapProjection(
-      trip,
-      scopeId,
-      h.props.flights,
-    );
+    const projection = getCachedMapProjection(trip, scopeId, h.props.flights);
     const showFitFocus = scopeId !== "" && projection.scopeBounds !== null;
     const title = trip.title.trim();
     const mapLabel = title === "" ? "Street map" : `Street map for ${title}`;
@@ -2068,17 +1879,13 @@ export const StreetMap = Html.component({
               .class("street-legend__section")
               .children(
                 h.div.class("street-legend__heading").children("Day stops"),
-                h.div
-                  .class("street-legend__swatches")
-                  .children(legendDaySwatches),
+                h.div.class("street-legend__swatches").children(legendDaySwatches),
               ),
             h.div
               .class("street-legend__section")
               .children(
                 h.div.class("street-legend__heading").children("Loose ideas"),
-                h.div
-                  .class("street-legend__swatches")
-                  .children(legendIdeaSwatches),
+                h.div.class("street-legend__swatches").children(legendIdeaSwatches),
               ),
             h.div
               .class("street-legend__section")
@@ -2100,10 +1907,7 @@ export const StreetMap = Html.component({
       .key("legend-toggle")
       .attr("type", "button")
       .class("street-control", "street-map__legend-toggle")
-      .attr(
-        "aria-label",
-        model.legendOpen ? "Hide map legend" : "Show map legend",
-      )
+      .attr("aria-label", model.legendOpen ? "Hide map legend" : "Show map legend")
       .attr("aria-expanded", model.legendOpen ? "true" : "false")
       .attr("aria-controls", LEGEND_ID)
       .attr("title", "Map legend")
@@ -2152,23 +1956,14 @@ export const StreetMap = Html.component({
         .class("street-map__actions")
         .attrs({ role: "group", "aria-label": "Map controls" })
         .children(
-          control("Zoom in", "zoom-in", StreetMapMessage.ClickedZoomIn(), [
-            "M8 3v10",
-            "M3 8h10",
-          ]),
-          control("Zoom out", "zoom-out", StreetMapMessage.ClickedZoomOut(), [
-            "M3 8h10",
-          ]),
+          control("Zoom in", "zoom-in", StreetMapMessage.ClickedZoomIn(), ["M8 3v10", "M3 8h10"]),
+          control("Zoom out", "zoom-out", StreetMapMessage.ClickedZoomOut(), ["M3 8h10"]),
           showFitFocus
             ? control(
                 "Fit focus on map",
                 "fit-focus",
                 StreetMapMessage.ClickedFitFocus(),
-                [
-                  "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11",
-                  "M8 5.5v5",
-                  "M5.5 8h5",
-                ],
+                ["M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11", "M8 5.5v5", "M5.5 8h5"],
                 "street-control--focus",
               )
             : null,

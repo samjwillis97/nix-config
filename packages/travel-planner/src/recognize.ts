@@ -19,28 +19,17 @@ const CURRENCY_BY_SYMBOL: Record<string, string> = {
 
 // Dollar symbols are used by several currencies; honor the trip currency when
 // it is one of them.
-const DOLLAR_CURRENCIES = new Set([
-  "USD",
-  "CAD",
-  "AUD",
-  "NZD",
-  "HKD",
-  "SGD",
-  "MXN",
-]);
+const DOLLAR_CURRENCIES = new Set(["USD", "CAD", "AUD", "NZD", "HKD", "SGD", "MXN"]);
 
 const PLACE_LABEL_PATTERN = /(?:^|\/)place\/([^/@?#]+)/i;
-const GOOGLE_AT_PATTERN =
-  /\/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,[\d.]+[a-z]?)?/i;
+const GOOGLE_AT_PATTERN = /\/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,[\d.]+[a-z]?)?/i;
 const GOOGLE_Q_COORD_PATTERN =
   /[?&]q=(-?\d+(?:\.\d+)?)(?:,|%2c)(-?\d+(?:\.\d+)?)(?:(?:\s|%20)*\(([^)]*)\))?/i;
 const MAP_LL_PATTERN = /[?&]ll=(-?\d+(?:\.\d+)?)(?:,|%2c)(-?\d+(?:\.\d+)?)/i;
-const OSM_HASH_PATTERN =
-  /#map=\d+(?:\.\d+)?\/(?<lat>-?\d+(?:\.\d+)?)\/(?<lon>-?\d+(?:\.\d+)?)/i;
+const OSM_HASH_PATTERN = /#map=\d+(?:\.\d+)?\/(?<lat>-?\d+(?:\.\d+)?)\/(?<lon>-?\d+(?:\.\d+)?)/i;
 const OSM_MLAT_PATTERN = /[?&#]mlat=(-?\d+(?:\.\d+)?)/i;
 const OSM_MLON_PATTERN = /[?&#]mlon=(-?\d+(?:\.\d+)?)/i;
-const PLAIN_COORD_PATTERN =
-  /(?<![\d.])(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?![\d.])/;
+const PLAIN_COORD_PATTERN = /(?<![\d.])(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?![\d.])/;
 const COORD_PAIR_PATTERN = /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/;
 
 const WORD_CHAR_PATTERN = /[\p{L}\p{N}_]/u;
@@ -48,13 +37,6 @@ const MENTION_BREAK_PATTERN = /[\r\n]/;
 
 const TIME_PATTERN =
   /(?<![\d:])(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])/gi;
-export const SOFT_TIME_VALUES = [
-  "morning",
-  "afternoon",
-  "evening",
-  "night",
-] as const;
-export type SoftTimeValue = (typeof SOFT_TIME_VALUES)[number];
 
 // Canonicalizes part-of-day values so legacy "late" maps cleanly to "night".
 export function normalizeSoftTime(value: string): string {
@@ -108,11 +90,7 @@ interface IndexedSuggestion {
 }
 
 // Validates and converts numeric latitude and longitude captures.
-function coordinates(
-  latText: string,
-  lonText: string,
-  label?: string,
-): ParsedMapUrl | null {
+function coordinates(latText: string, lonText: string, label?: string): ParsedMapUrl | null {
   const lat = Number(latText);
   const lon = Number(lonText);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
@@ -260,10 +238,7 @@ function formatTwelveHour(
 }
 
 // Normalizes a 24-hour clock reading into HH:MM.
-function formatTwentyFourHour(
-  hourText: string,
-  minuteText: string,
-): string | null {
+function formatTwentyFourHour(hourText: string, minuteText: string): string | null {
   const hour = Number(hourText);
   const minute = Number(minuteText);
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
@@ -372,11 +347,7 @@ function collectDurations(text: string, candidates: IndexedSuggestion[]): void {
 }
 
 // Collects currency-symbol costs in prose.
-function collectCosts(
-  text: string,
-  currency: string,
-  candidates: IndexedSuggestion[],
-): void {
+function collectCosts(text: string, currency: string, candidates: IndexedSuggestion[]): void {
   COST_PATTERN.lastIndex = 0;
   let match = COST_PATTERN.exec(text);
   while (match) {
@@ -428,10 +399,7 @@ function collectHedges(text: string, candidates: IndexedSuggestion[]): void {
   });
 }
 
-export function recognizeSuggestions(
-  text: string,
-  currency: string,
-): Suggestion[] {
+export function recognizeSuggestions(text: string, currency: string): Suggestion[] {
   if (!text || !text.trim()) {
     return [];
   }

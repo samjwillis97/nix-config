@@ -391,9 +391,7 @@ test("backup round-trips isIdea and treats omitted values as planned", () => {
       title: "Legacy without idea status",
       currency: "EUR",
       days: [{ id: DAY_ID, title: "Day" }],
-      entries: [
-        { id: NOTE_ID, kind: "visit", title: "Old visit", dayId: DAY_ID },
-      ],
+      entries: [{ id: NOTE_ID, kind: "visit", title: "Old visit", dayId: DAY_ID }],
       places: [],
     },
   };
@@ -558,9 +556,7 @@ test("IndexedDbStore deleteGraph and remove delete graph:<tripId> records", asyn
     const store = await openStore();
     assert.equal(typeof store.deleteGraph, "function");
     await store.deleteGraph!(trip.id);
-    assert.deepEqual(deletedKeys, [
-      { storeName: "undo", key: `graph:${trip.id}` },
-    ]);
+    assert.deepEqual(deletedKeys, [{ storeName: "undo", key: `graph:${trip.id}` }]);
 
     deletedKeys.length = 0;
     await store.remove(trip.id, trip.revision);

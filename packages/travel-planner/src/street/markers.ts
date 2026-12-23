@@ -12,7 +12,7 @@ import {
   type ProjectedPinGroup,
 } from "./types.ts";
 
-export function createSvgIcon(
+function createSvgIcon(
   doc: Document,
   paths: readonly string[],
   size: number,
@@ -41,11 +41,7 @@ export function createPopupIcon(doc: Document, icon: PopupIcon): SVGSVGElement {
   return createSvgIcon(doc, POPUP_ICON_PATHS[icon], 14, "1.5");
 }
 
-export function fillPinDisc(
-  doc: Document,
-  disc: HTMLElement,
-  group: ProjectedPinGroup,
-): void {
+export function fillPinDisc(doc: Document, disc: HTMLElement, group: ProjectedPinGroup): void {
   const pin = group.primaryPin;
   disc.textContent = "";
   disc.className = `street-pin street-pin--${group.role}`;
@@ -79,8 +75,7 @@ export function fillPinDisc(
 export function pinGroupLabel(group: ProjectedPinGroup): string {
   const pin = group.primaryPin;
   const place = pin.label.trim() || pin.title.trim() || "Place";
-  const count =
-    group.visitIds.length > 1 ? `, ${group.visitIds.length} visits` : "";
+  const count = group.visitIds.length > 1 ? `, ${group.visitIds.length} visits` : "";
   const dimmed = group.inScope ? "" : " (out of focus)";
   switch (group.role) {
     case "stop": {

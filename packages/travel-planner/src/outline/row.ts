@@ -1,10 +1,5 @@
-import {
-  buildLiveHighlightRuns,
-  buildLivingLineDisplay,
-} from "../livingLine.ts";
-import {
-  activeOptionOf,
-} from "../model.ts";
+import { buildLiveHighlightRuns, buildLivingLineDisplay } from "../livingLine.ts";
+import { activeOptionOf } from "../model.ts";
 import { tokenizeMentions } from "../mentions.ts";
 import { normalizeSoftTime, parseMapUrl } from "../recognize.ts";
 import type { SmartToken } from "../smartTime.ts";
@@ -27,11 +22,7 @@ import {
   suggestionChipLabel,
   suggestionChipValue,
 } from "./helpers.ts";
-import {
-  costDeltaForOption,
-  mapUrlChipLabel,
-  reorderableSiblingsOf,
-} from "./actions.ts";
+import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
 import {
   ACTIONS_ID_PREFIX,
@@ -78,10 +69,7 @@ import {
   type OutlineViewState,
 } from "./types.ts";
 
-export function createRowRenderers(
-  state: OutlineViewState,
-  capture: CaptureRenderers,
-) {
+export function createRowRenderers(state: OutlineViewState, capture: CaptureRenderers) {
   const {
     h,
     model,
@@ -95,12 +83,7 @@ export function createRowRenderers(
     dayChoiceOptions,
     dropPositionAt,
   } = state;
-  const {
-    renderAtMenu,
-    renderCaptureRow,
-    renderTimePopover,
-    renderCostPopover,
-  } = capture;
+  const { renderAtMenu, renderCaptureRow, renderTimePopover, renderCostPopover } = capture;
 
   const renderChevronIcon = () =>
     h.svg
@@ -121,13 +104,8 @@ export function createRowRenderers(
           "stroke-linejoin": "round",
         }),
       );
-  
-  
-  const renderInlineMention = (
-    name: string,
-    entryId: Id,
-    isSynthetic = false,
-  ) =>
+
+  const renderInlineMention = (name: string, entryId: Id, isSynthetic = false) =>
     h.button
       .attr("type", "button")
       .class("wb-out__mention", isSynthetic && "wb-out__mention--synthetic")
@@ -135,13 +113,9 @@ export function createRowRenderers(
       .attr("aria-label", `Show ${name} on map`)
       .on("click", LivingOutlineMessage.ClickedSelectEntry({ id: entryId }))
       .children(`@${name}`);
-  
+
   // Calm inline smart time/duration/date token: keeps the written line intact and opens time editing.
-  const renderInlineSmartToken = (
-    entryId: Id,
-    token: SmartToken,
-    text: string,
-  ) => {
+  const renderInlineSmartToken = (entryId: Id, token: SmartToken, text: string) => {
     const loadedTitle = `${INLINE_TIME_LOADED_PREFIX}${inlineSmartLoadedLabel(token)}${INLINE_TIME_LOADED_SUFFIX}`;
     return h.button
       .attr("type", "button")
@@ -152,8 +126,7 @@ export function createRowRenderers(
       .on("click", LivingOutlineMessage.OpenedTimePopover({ entryId }))
       .children(text);
   };
-  
-  
+
   const renderEntryRow = (
     entry: Entry,
     options?: {
@@ -169,16 +142,11 @@ export function createRowRenderers(
     const isSelected = selectedId === entry.id;
     const isEditing = model.editingEntry?.id === entry.id;
     const isConfirmingDelete = model.confirmDeleteEntryId === entry.id;
-    const isInactive =
-      options?.inGroup !== undefined && options.isActiveOption === false;
-    const entryDay =
-      entry.dayId !== undefined ? findDay(trip, entry.dayId) : undefined;
+    const isInactive = options?.inGroup !== undefined && options.isActiveOption === false;
+    const entryDay = entry.dayId !== undefined ? findDay(trip, entry.dayId) : undefined;
     const isNormalDayRoot =
-      entryDay !== undefined &&
-      !isBucketDay(entryDay) &&
-      entry.parentId === undefined;
-    const isLooseRoot =
-      entry.dayId === undefined && entry.parentId === undefined;
+      entryDay !== undefined && !isBucketDay(entryDay) && entry.parentId === undefined;
+    const isLooseRoot = entry.dayId === undefined && entry.parentId === undefined;
     const isDayIdea = isNormalDayRoot && entry.isIdea === true;
     const isScheduledDayRoot = isNormalDayRoot && entry.isIdea !== true;
     const dropHover = model.dropHover;
@@ -194,16 +162,12 @@ export function createRowRenderers(
       dropHover.position === DROP_POSITION_AFTER;
     const source = `${ENTRY_SOURCE_PREFIX}${entry.id}`;
     const editingTitle = isEditing ? model.editingEntry!.title : entry.title;
-    const editingNote = isEditing
-      ? model.editingEntry!.note
-      : (entry.note ?? "");
+    const editingNote = isEditing ? model.editingEntry!.note : (entry.note ?? "");
     const lineDisplay = buildLivingLineDisplay(entry, trip.places, undefined, {
       matchEntryFields: true,
     });
     const mapParsed = isEditing ? parseMapUrl(editingTitle) : null;
-    const rowSuggestions = isEditing
-      ? filteredSuggestionsForEntry(trip, entry, editingTitle)
-      : [];
+    const rowSuggestions = isEditing ? filteredSuggestionsForEntry(trip, entry, editingTitle) : [];
     const legHasTimingInput =
       entry.kind === "leg" &&
       (entry.time !== undefined ||
@@ -222,8 +186,7 @@ export function createRowRenderers(
         })
       : null;
     const legTimingText =
-      legTiming !== null &&
-      (!legTiming.invalidOrder || entry.zone || entry.endZone)
+      legTiming !== null && (!legTiming.invalidOrder || entry.zone || entry.endZone)
         ? legTimingLabel(entry, legTiming)
         : "";
     const durationFact =
@@ -233,11 +196,7 @@ export function createRowRenderers(
         ? `~${formatDuration(entry.durationMin)}`
         : "";
     const timeFactParts: string[] = [];
-    if (
-      !lineDisplay.hasInlineTime &&
-      entry.time !== undefined &&
-      entry.time !== ""
-    ) {
+    if (!lineDisplay.hasInlineTime && entry.time !== undefined && entry.time !== "") {
       timeFactParts.push(entry.time);
     }
     if (!lineDisplay.hasInlineDuration && durationFact !== "") {
@@ -252,13 +211,11 @@ export function createRowRenderers(
         ? normalizeSoftTime(entry.softTime)
         : "";
     const actionsOpen = model.openActionsEntryId === entry.id;
-    const entryClashes =
-      entry.isIdea === true ? entryClashesFor(trip, entry) : [];
+    const entryClashes = entry.isIdea === true ? entryClashesFor(trip, entry) : [];
     const siblings = reorderableSiblingsOf(trip, entry);
     const siblingIndex = siblings.findIndex((item) => item.id === entry.id);
     const canMoveUp = siblingIndex > 0;
-    const canMoveDown =
-      siblingIndex >= 0 && siblingIndex < siblings.length - 1;
+    const canMoveDown = siblingIndex >= 0 && siblingIndex < siblings.length - 1;
     const hasFacts =
       timeLabel !== "" ||
       legTimingText !== "" ||
@@ -268,18 +225,15 @@ export function createRowRenderers(
       entry.booked === true ||
       entryClashes.length > 0;
     const children = childrenOf(trip, entry.id).filter(entryMatchesGapFilter);
-  
+
     const dragHandle = h.span
       .class("wb-out__grip")
       .attr("aria-hidden", "true")
       .attr("title", "Drag to reorder or move")
-      .draggable(
-        { [DRAG_TYPE]: entry.id },
-        { effectAllowed: EFFECT_ALLOWED_MOVE },
-      )
+      .draggable({ [DRAG_TYPE]: entry.id }, { effectAllowed: EFFECT_ALLOWED_MOVE })
       .on("dragend", LivingOutlineMessage.DragEnded())
       .children("⋮⋮");
-  
+
     const bulletControl =
       options?.inGroup !== undefined
         ? h.button
@@ -300,28 +254,17 @@ export function createRowRenderers(
                 optionId: entry.id,
               }),
             )
-            .children(
-              h.span.class("wb-out__radio-ring").attr("aria-hidden", "true"),
-            )
+            .children(h.span.class("wb-out__radio-ring").attr("aria-hidden", "true"))
         : h.button
             .attr("type", "button")
             .class("wb-out__bullet")
             .attr("title", entryKindLabel(entry.kind))
-            .attr(
-              "aria-label",
-              `${entryKindLabel(entry.kind)}: ${entry.title}`,
-            )
-            .on(
-              "click",
-              LivingOutlineMessage.ClickedSelectEntry({ id: entry.id }),
-            )
+            .attr("aria-label", `${entryKindLabel(entry.kind)}: ${entry.title}`)
+            .on("click", LivingOutlineMessage.ClickedSelectEntry({ id: entry.id }))
             .children(
-              h.span
-                .class("wb-out__emoji")
-                .attr("aria-hidden", "true")
-                .children(entryEmoji(entry)),
+              h.span.class("wb-out__emoji").attr("aria-hidden", "true").children(entryEmoji(entry)),
             );
-  
+
     const moveSelect = h.select
       .class("wb-out__move-select")
       .attr("aria-label", ACTION_MOVE_TO_LABEL)
@@ -339,7 +282,7 @@ export function createRowRenderers(
             .children(dayLabelFor(dayLabels, day).chipLabel),
         ),
       );
-  
+
     const actionStrip: OutlineNode | null = actionsOpen
       ? h.div
           .class("wb-out__actions")
@@ -351,9 +294,7 @@ export function createRowRenderers(
             h.label
               .class("wb-out__action-field")
               .children(
-                h.span
-                  .class("wb-out__action-label")
-                  .children(ACTION_MOVE_TO_LABEL),
+                h.span.class("wb-out__action-label").children(ACTION_MOVE_TO_LABEL),
                 moveSelect,
               ),
             isLooseRoot && normalDays.length > 0
@@ -371,9 +312,7 @@ export function createRowRenderers(
                         }),
                   )
                   .children(
-                    h.option
-                      .attr("value", NO_DAY_VALUE)
-                      .children("Schedule…"),
+                    h.option.attr("value", NO_DAY_VALUE).children("Schedule…"),
                     ...dayChoiceOptions(),
                   )
               : null,
@@ -396,24 +335,16 @@ export function createRowRenderers(
                   .attr("type", "button")
                   .class("wb-out__ghost-btn")
                   .attr("title", "Make this a day idea")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.MadeEntryIdea({ id: entry.id }),
-                  )
+                  .on("click", LivingOutlineMessage.MadeEntryIdea({ id: entry.id }))
                   .children(ACTION_MAKE_IDEA_LABEL)
               : null,
             h.button
               .attr("type", "button")
               .class("wb-out__ghost-btn")
               .attr("aria-pressed", entry.booked === true ? "true" : "false")
-              .on(
-                "click",
-                LivingOutlineMessage.ClickedToggleBooked({ id: entry.id }),
-              )
+              .on("click", LivingOutlineMessage.ClickedToggleBooked({ id: entry.id }))
               .children(
-                entry.booked === true
-                  ? ACTION_UNMARK_BOOKED_LABEL
-                  : ACTION_MARK_BOOKED_LABEL,
+                entry.booked === true ? ACTION_UNMARK_BOOKED_LABEL : ACTION_MARK_BOOKED_LABEL,
               ),
             h.button
               .attr("type", "button")
@@ -480,7 +411,7 @@ export function createRowRenderers(
                   .children(ACTION_DELETE_LABEL),
           )
       : null;
-  
+
     const moreActionsButton = h.button
       .attr("type", "button")
       .class("wb-out__more-btn", actionsOpen && "is-open")
@@ -488,12 +419,9 @@ export function createRowRenderers(
       .attr("title", MORE_ACTIONS_LABEL)
       .attr("aria-expanded", actionsOpen ? "true" : "false")
       .attr("aria-controls", `${ACTIONS_ID_PREFIX}${entry.id}`)
-      .on(
-        "click",
-        LivingOutlineMessage.ClickedToggleEntryActions({ id: entry.id }),
-      )
+      .on("click", LivingOutlineMessage.ClickedToggleEntryActions({ id: entry.id }))
       .children(MORE_ACTIONS_GLYPH);
-  
+
     const titleEditingInput = h.input
       .attr("type", "text")
       .class("wb-out__title-input")
@@ -533,7 +461,7 @@ export function createRowRenderers(
         },
         { preventDefault: true },
       );
-  
+
     const titleEditingField: OutlineNode = h.div
       .class("wb-out__live-field")
       .onMount(SyncLiveBackdropScroll())
@@ -542,31 +470,24 @@ export function createRowRenderers(
           .class("wb-out__live-backdrop", "wb-out__live-backdrop--title")
           .attr("aria-hidden", "true")
           .children(
-            buildLiveHighlightRuns(editingTitle, trip.places).map(
-              (run, idx) => {
-                if (run.kind === "mention") {
-                  return h.mark
-                    .key(`elm:${idx}`)
-                    .class("wb-out__live-mention")
-                    .children(`@${run.label}`);
-                }
-                if (run.kind === "smart") {
-                  return h.mark
-                    .key(`els:${idx}`)
-                    .class("wb-out__live-smart")
-                    .children(run.text);
-                }
-                return h.span.key(`elt:${idx}`).children(run.text);
-              },
-            ),
+            buildLiveHighlightRuns(editingTitle, trip.places).map((run, idx) => {
+              if (run.kind === "mention") {
+                return h.mark
+                  .key(`elm:${idx}`)
+                  .class("wb-out__live-mention")
+                  .children(`@${run.label}`);
+              }
+              if (run.kind === "smart") {
+                return h.mark.key(`els:${idx}`).class("wb-out__live-smart").children(run.text);
+              }
+              return h.span.key(`elt:${idx}`).children(run.text);
+            }),
           ),
         titleEditingInput,
       );
-  
+
     const titleLine = isEditing
-      ? h.div
-          .class("wb-out__line", "wb-out__title-line")
-          .children(titleEditingField)
+      ? h.div.class("wb-out__line", "wb-out__title-line").children(titleEditingField)
       : h.div
           .class("wb-out__line", "wb-out__title-line")
           .attr("title", "Click to rename")
@@ -575,17 +496,11 @@ export function createRowRenderers(
             h.span.class("wb-out__title-text").children(
               lineDisplay.runs.map((run, idx) => {
                 if (run.kind === "mention") {
-                  const name = run.label.startsWith("@")
-                    ? run.label.slice(1)
-                    : run.label;
+                  const name = run.label.startsWith("@") ? run.label.slice(1) : run.label;
                   return renderInlineMention(name, entry.id).key(`m:${idx}`);
                 }
                 if (run.kind === "smart") {
-                  return renderInlineSmartToken(
-                    entry.id,
-                    run.token,
-                    run.text,
-                  ).key(`s:${idx}`);
+                  return renderInlineSmartToken(entry.id, run.token, run.text).key(`s:${idx}`);
                 }
                 return h.button
                   .key(`t:${idx}`)
@@ -595,21 +510,15 @@ export function createRowRenderers(
                   .on("mousedown", () => undefined, {
                     preventDefault: "always",
                   })
-                  .on("click", ({ x, y }) =>
-                    startedEditAtPointer(entry.id, x, y),
-                  )
+                  .on("click", ({ x, y }) => startedEditAtPointer(entry.id, x, y))
                   .children(run.text);
               }),
               lineDisplay.syntheticPlace !== null
-                ? renderInlineMention(
-                    lineDisplay.syntheticPlace.name,
-                    entry.id,
-                    true,
-                  )
+                ? renderInlineMention(lineDisplay.syntheticPlace.name, entry.id, true)
                 : null,
             ),
           );
-  
+
     const row: OutlineNode = h.div
       .key(`row:${entry.id}`)
       .class(
@@ -681,9 +590,7 @@ export function createRowRenderers(
                 .key(`edit-group:${entry.id}`)
                 .class("wb-out__edit-group")
                 .on("focusout", ({ within }) =>
-                  within
-                    ? undefined
-                    : LivingOutlineMessage.LeftEntryRow({ id: entry.id }),
+                  within ? undefined : LivingOutlineMessage.LeftEntryRow({ id: entry.id }),
                 )
                 .children(
                   titleLine,
@@ -713,10 +620,7 @@ export function createRowRenderers(
                         if (key === KEY_ESCAPE) {
                           return LivingOutlineMessage.CanceledEditEntry();
                         }
-                        if (
-                          alt &&
-                          (key === KEY_ARROW_UP || key === KEY_ARROW_DOWN)
-                        ) {
+                        if (alt && (key === KEY_ARROW_UP || key === KEY_ARROW_DOWN)) {
                           return LivingOutlineMessage.PressedEntryTitleKey({
                             id: entry.id,
                             key,
@@ -738,9 +642,7 @@ export function createRowRenderers(
                   tokenizeMentions(entry.note, trip.places).map((run, idx) =>
                     run.kind === "mention"
                       ? renderInlineMention(
-                          run.label.startsWith("@")
-                            ? run.label.slice(1)
-                            : run.label,
+                          run.label.startsWith("@") ? run.label.slice(1) : run.label,
                           entry.id,
                         ).key(`nm:${idx}`)
                       : run.text,
@@ -829,10 +731,7 @@ export function createRowRenderers(
                   h.span
                     .key(`clash:${entry.id}:${idx}`)
                     .class("wb-out__clash-badge")
-                    .attr(
-                      "title",
-                      clash.hint !== "" ? clash.hint : clash.label,
-                    )
+                    .attr("title", clash.hint !== "" ? clash.hint : clash.label)
                     .children(clash.label),
                 ),
               )
@@ -878,7 +777,7 @@ export function createRowRenderers(
         ),
         h.div.class("wb-out__row-rail").children(moreActionsButton),
       );
-  
+
     const siblingCapture =
       !gapFilterActive && model.siblingAfterEntryId === entry.id
         ? renderCaptureRow(
@@ -887,7 +786,7 @@ export function createRowRenderers(
             "wb-out__sibling-capture",
           )
         : null;
-  
+
     if (children.length === 0) {
       return h.div
         .key(`tree:${entry.id}`)
@@ -901,13 +800,11 @@ export function createRowRenderers(
       .ref(EntryRowRef.at(entry.id))
       .children(
         row,
-        h.div
-          .class("wb-out__children")
-          .children(children.map((child) => renderEntryNode(child))),
+        h.div.class("wb-out__children").children(children.map((child) => renderEntryNode(child))),
         siblingCapture,
       );
   };
-  
+
   const renderOptionGroup = (group: Entry): OutlineNode => {
     const isSelected = selectedId === group.id;
     const isEditing = model.editingEntry?.id === group.id;
@@ -926,29 +823,21 @@ export function createRowRenderers(
     const dropHover = model.dropHover;
     const groupDropActive =
       dropHover !== null &&
-      ((dropHover.zone === DROP_ZONE_GROUP &&
-        dropHover.targetId === group.id) ||
+      ((dropHover.zone === DROP_ZONE_GROUP && dropHover.targetId === group.id) ||
         (dropHover.zone === DROP_ZONE_ROW &&
           options.some((option) => option.id === dropHover.targetId)));
     const groupDragHandle = h.span
       .class("wb-out__grip")
       .attr("aria-hidden", "true")
       .attr("title", "Drag to reorder or move")
-      .draggable(
-        { [DRAG_TYPE]: group.id },
-        { effectAllowed: EFFECT_ALLOWED_MOVE },
-      )
+      .draggable({ [DRAG_TYPE]: group.id }, { effectAllowed: EFFECT_ALLOWED_MOVE })
       .on("dragend", LivingOutlineMessage.DragEnded())
       .children("⋮⋮");
-  
+
     return h.div
       .key(`group:${group.id}`)
       .ref(EntryRowRef.at(group.id))
-      .class(
-        "wb-out__group",
-        isSelected && "is-selected",
-        groupDropActive && "is-drop-target",
-      )
+      .class("wb-out__group", isSelected && "is-selected", groupDropActive && "is-drop-target")
       .attr("role", "radiogroup")
       .attr("aria-label", group.title)
       .dropTarget({ accepts: [DRAG_TYPE], dropEffect: DROP_EFFECT_MOVE })
@@ -996,17 +885,13 @@ export function createRowRenderers(
         });
       })
       .on("focusout", ({ within }) =>
-        within
-          ? undefined
-          : LivingOutlineMessage.LeftEntryRow({ id: group.id }),
+        within ? undefined : LivingOutlineMessage.LeftEntryRow({ id: group.id }),
       )
       .children(
         h.div.class("wb-out__group-head").children(
           h.div.class("wb-out__group-title-wrap").children(
             groupDragHandle,
-            h.span
-              .class("wb-out__group-tag")
-              .children("🔀 OPTIONS · pick one"),
+            h.span.class("wb-out__group-tag").children("🔀 OPTIONS · pick one"),
             isEditing
               ? h.input
                   .attr("type", "text")
@@ -1030,8 +915,7 @@ export function createRowRenderers(
                       if (
                         key === KEY_ENTER ||
                         key === KEY_ESCAPE ||
-                        (alt &&
-                          (key === KEY_ARROW_UP || key === KEY_ARROW_DOWN))
+                        (alt && (key === KEY_ARROW_UP || key === KEY_ARROW_DOWN))
                       ) {
                         return LivingOutlineMessage.PressedEntryTitleKey({
                           id: group.id,
@@ -1051,10 +935,7 @@ export function createRowRenderers(
                   .on("mousedown", () => undefined, {
                     preventDefault: "always",
                   })
-                  .on(
-                    "click",
-                    LivingOutlineMessage.StartedEditEntry({ id: group.id }),
-                  )
+                  .on("click", LivingOutlineMessage.StartedEditEntry({ id: group.id }))
                   .children(group.title),
           ),
           h.div.class("wb-out__group-actions").children(
@@ -1070,10 +951,7 @@ export function createRowRenderers(
               .children("🔀 + Option"),
             h.button
               .attr("type", "button")
-              .class(
-                "wb-out__ghost-btn",
-                h.props.scopeId === group.id && "is-active",
-              )
+              .class("wb-out__ghost-btn", h.props.scopeId === group.id && "is-active")
               .on(
                 "click",
                 LivingOutlineMessage.ClickedScope({
@@ -1105,10 +983,7 @@ export function createRowRenderers(
               : h.button
                   .attr("type", "button")
                   .class("wb-out__ghost-btn", "wb-out__ghost-btn--danger")
-                  .attr(
-                    "aria-label",
-                    `Delete option group ${group.title} and its options`,
-                  )
+                  .attr("aria-label", `Delete option group ${group.title} and its options`)
                   .on(
                     "click",
                     LivingOutlineMessage.RequestedDeleteEntry({
@@ -1127,10 +1002,7 @@ export function createRowRenderers(
             }),
           ),
           showOptionCapture
-            ? renderCaptureRow(
-                optionZone,
-                `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`,
-              )
+            ? renderCaptureRow(optionZone, `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`)
             : null,
         ),
         model.siblingAfterEntryId === group.id && !gapFilterActive
@@ -1142,12 +1014,9 @@ export function createRowRenderers(
           : null,
       );
   };
-  
+
   const renderEntryNode = (entry: Entry): OutlineNode =>
-    entry.kind === GROUP_KIND
-      ? renderOptionGroup(entry)
-      : renderEntryRow(entry);
-  
+    entry.kind === GROUP_KIND ? renderOptionGroup(entry) : renderEntryRow(entry);
 
   return {
     renderChevronIcon,

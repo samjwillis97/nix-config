@@ -118,10 +118,7 @@ export function bindPinMenu(
     (event) => {
       if (
         event.target !== surface ||
-        !(
-          event.key === "ContextMenu" ||
-          (event.shiftKey && event.key === "F10")
-        )
+        !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
       ) {
         return;
       }
@@ -137,11 +134,7 @@ export function bindPinMenu(
   node.addEventListener(
     "pointerdown",
     (event) => {
-      if (
-        event.pointerType !== "touch" ||
-        !event.isPrimary ||
-        !background(event)
-      ) {
+      if (event.pointerType !== "touch" || !event.isPrimary || !background(event)) {
         return;
       }
       origin = { x: event.clientX, y: event.clientY };
@@ -152,10 +145,7 @@ export function bindPinMenu(
   node.addEventListener(
     "pointermove",
     (event) => {
-      if (
-        Math.hypot(event.clientX - origin.x, event.clientY - origin.y) >
-        MOVE_TOLERANCE
-      ) {
+      if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > MOVE_TOLERANCE) {
         cancelHold();
       }
     },
