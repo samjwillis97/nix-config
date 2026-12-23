@@ -53,6 +53,7 @@ export interface Store {
   putHistory?(tripId: string, record: HistoryRecord): Promise<void>;
   getGraph?(tripId: string): Promise<UndoGraph | null>;
   putGraph?(tripId: string, graph: UndoGraph): Promise<void>;
+  deleteGraph?(tripId: string): Promise<void>;
 }
 
 // Versioned backup envelope. Optional fields are explicit nulls on the wire so
@@ -240,7 +241,7 @@ export async function openStore(): Promise<Store> {
   const listeners = new Set<() => void>();
 
   const notify = () => {
-    for (const listener of [...listeners]) {
+    for (const listener of Array.from(listeners)) {
       try {
         listener();
       } catch (error) {
@@ -442,13 +443,17 @@ export async function openStore(): Promise<Store> {
 
         let transaction: IDBTransaction;
         try {
-          transaction = db.transaction(TRIP_STORE_NAME, "readwrite");
+          transaction = db.transaction(
+            [TRIP_STORE_NAME, UNDO_STORE_NAME],
+            "readwrite",
+          );
         } catch (error) {
           reject(toError(error));
           return;
         }
 
         const store = transaction.objectStore(TRIP_STORE_NAME);
+        const undoStore = transaction.objectStore(UNDO_STORE_NAME);
         let failure: Error | null = null;
         let settled = false;
 
@@ -512,6 +517,8 @@ export async function openStore(): Promise<Store> {
 
           try {
             store.delete(id);
+            undoStore.delete(id);
+            undoStore.delete(graphStoreKey(id));
           } catch (error) {
             failure = toError(error);
             transaction.abort();
@@ -534,6 +541,10 @@ export async function openStore(): Promise<Store> {
 
     putGraph(tripId: string, graph: UndoGraph): Promise<void> {
       return writeGraph(db, tripId, graph);
+    },
+
+    deleteGraph(tripId: string): Promise<void> {
+      return deleteGraphRecord(db, tripId);
     },
 
     subscribe(listener: () => void): () => void {
@@ -906,6 +917,53 @@ function writeGraph(
 
     try {
       store.put({ tripId: graphStoreKey(tripId), graph: validated });
+    } catch (error) {
+      failure = toError(error);
+      transaction.abort();
+    }
+  });
+}
+
+function deleteGraphRecord(db: IDBDatabase, tripId: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!isValidId(tripId)) {
+      reject(new Error("Invalid trip ID"));
+      return;
+    }
+
+    let transaction: IDBTransaction;
+    try {
+      transaction = db.transaction(UNDO_STORE_NAME, "readwrite");
+    } catch (error) {
+      reject(toError(error));
+      return;
+    }
+
+    const store = transaction.objectStore(UNDO_STORE_NAME);
+    let failure: Error | null = null;
+
+    transaction.oncomplete = () => {
+      if (failure) {
+        reject(failure);
+        return;
+      }
+      resolve();
+    };
+    transaction.onerror = () => {
+      reject(
+        failure ??
+          toError(transaction.error ?? new Error("Failed to delete undo graph")),
+      );
+    };
+    transaction.onabort = () => {
+      reject(
+        failure ??
+          toError(transaction.error ?? new Error("Failed to delete undo graph")),
+      );
+    };
+
+    try {
+      store.delete(graphStoreKey(tripId));
     } catch (error) {
       failure = toError(error);
       transaction.abort();

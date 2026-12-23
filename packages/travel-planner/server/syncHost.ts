@@ -31,13 +31,6 @@ const DEFAULT_SYNC_TIMEOUT_MS = 10_000;
 const READ_SYNC_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 25;
 
-// SyncManager methods being added in parallel by sync-relay-dev; feature-
-// detected here so Wave 2 merge activates native flush/syncNow automatically.
-interface SyncManagerWithFlush extends SyncManager {
-  flush?(tripId?: string): Promise<void>;
-  syncNow?(tripId?: string): Promise<void>;
-}
-
 export interface SyncHostOptions {
   createSocket?: (url: string) => WebSocketLike;
   defaultRelayUrl?: string;
@@ -48,6 +41,7 @@ export interface SyncHostOptions {
 export interface SyncHost extends WaybookSyncApi {
   readonly dataDir: string;
   readonly storage: FileSyncStorage;
+  stopSharingForEveryone(tripId: string): Promise<void>;
   close(): void;
 }
 
@@ -167,7 +161,7 @@ function isSettled(
 }
 
 async function waitForTripsSynced(
-  manager: SyncManagerWithFlush,
+  manager: SyncManager,
   tripIds: readonly string[],
   timeoutMs: number,
   requireConfirmed: boolean,
@@ -177,19 +171,12 @@ async function waitForTripsSynced(
     return results;
   }
 
-  // Prefer native syncNow/flush when exposed by SyncManager (Wave 2).
-  if (typeof manager.syncNow === "function") {
-    if (tripIds.length === 1) {
-      await manager.syncNow(tripIds[0]);
-    } else {
-      await manager.syncNow();
-    }
-  } else if (typeof manager.flush === "function") {
-    if (tripIds.length === 1) {
-      await manager.flush(tripIds[0]);
-    } else {
-      await manager.flush();
-    }
+  if (tripIds.length === 1) {
+    await manager.syncNow(tripIds[0]);
+    await manager.flush(tripIds[0]);
+  } else {
+    await manager.syncNow();
+    await manager.flush();
   }
 
   const deadline = Date.now() + timeoutMs;
@@ -229,14 +216,11 @@ export function createSyncHost(
   const leaderLockPath = path.join(store.dataDir, SYNC_LEADER_LOCK_FILE);
   const syncTimeoutMs = options.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS;
   const readSyncTimeoutMs = options.readSyncTimeoutMs ?? READ_SYNC_TIMEOUT_MS;
-  let activeManager: SyncManagerWithFlush | null = null;
+  let activeManager: SyncManager | null = null;
   let closed = false;
 
   async function withLeaderManager<T>(
-    run: (
-      manager: SyncManagerWithFlush,
-      errors: Map<string, string>,
-    ) => Promise<T>,
+    run: (manager: SyncManager, errors: Map<string, string>) => Promise<T>,
   ): Promise<T> {
     if (closed) {
       throw new Error("Sync host is closed");
@@ -254,7 +238,7 @@ export function createSyncHost(
             errors.set(event.tripId, event.message);
           }
         },
-      }) as SyncManagerWithFlush;
+      });
       activeManager = manager;
       try {
         return await run(manager, errors);
@@ -361,8 +345,17 @@ export function createSyncHost(
   }
 
   function disableSync(tripId: string): void {
-    activeManager?.disableTripSync(tripId);
+    activeManager?.leaveSharedTrip(tripId);
     removeSyncConfig(storage, tripId);
+  }
+
+  async function stopSharingForEveryone(tripId: string): Promise<void> {
+    if (loadSyncConfig(storage, tripId) === null) {
+      return;
+    }
+    await withLeaderManager(async (manager) => {
+      await manager.stopSharingForEveryone(tripId);
+    });
   }
 
   async function syncNow(
@@ -436,6 +429,7 @@ export function createSyncHost(
     joinTrip,
     enableSync,
     disableSync,
+    stopSharingForEveryone,
     syncNow: (tripId?: string) => syncNow(tripId, syncTimeoutMs),
     syncBeforeRead,
     flushAfterWrite,

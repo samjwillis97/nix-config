@@ -9,7 +9,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
 
 import { createAgent } from "../src/agent.ts";
-import { createTrip, validateTrip } from "../src/model.ts";
+import { validateTrip } from "../src/model.ts";
 import type { HistoryRecord, Store } from "../src/store.ts";
 import type { WebSocketLike } from "../src/syncClient.ts";
 import {
@@ -473,6 +473,75 @@ test("headless MCP syncHost syncs bidirectionally with peer via TripMailbox rela
       { tripId: trip.id },
     );
     assert.equal(afterDisable.count, 0);
+  } finally {
+    peerManager.suspend();
+    syncHost.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("headless MCP syncHost stopSharingForEveryone wipes authenticated relay mailbox and kicks peer", async () => {
+  const dataDir = await makeTempDir();
+  const relay = new MemoryRelay();
+
+  const peerStore = new MemoryStore();
+  const peerStorage = new MemoryStorage();
+  const peerAgent = createAgent(peerStore);
+  let peerRevokedTripId: string | null = null;
+  const peerManager = createSyncManager({
+    store: peerStore,
+    agent: peerAgent,
+    storage: peerStorage,
+    createSocket: relay.createSocket,
+    onRevoked: (revokedTripId) => {
+      peerRevokedTripId = revokedTripId;
+    },
+  });
+
+  const fileStore = new FileStore(dataDir);
+  const syncHost = createSyncHost(fileStore, {
+    createSocket: relay.createSocket,
+    syncTimeoutMs: WAIT_TIMEOUT_MS,
+  });
+  const mcpApi: McpApi = {
+    store: fileStore,
+    dataDir,
+    sync: syncHost,
+  };
+
+  try {
+    const created = await callTool<{ trip: Trip }>(
+      mcpApi,
+      "waybook_create_trip",
+      { title: "Revocable Trip" },
+    );
+    const shared = await callTool<{
+      tripId: string;
+      shareLink: string;
+      state: string;
+    }>(mcpApi, "waybook_enable_sync", {
+      tripId: created.trip.id,
+      relayUrl: RELAY_WS,
+    });
+    assert.equal(shared.state, "synced");
+
+    const hash = new URL(shared.shareLink).hash;
+    const [, tripId, shareKey] = hash.split("/");
+    await peerManager.joinSharedTrip({
+      tripId,
+      shareKey,
+      relayUrl: RELAY_WS,
+    });
+    await waitFor(
+      () => peerManager.getStatus(tripId)?.state === "synced",
+      "peer joined revocable trip",
+    );
+
+    await syncHost.stopSharingForEveryone(tripId);
+    await waitFor(() => peerRevokedTripId === tripId, "peer notified of revocation");
+    assert.equal(syncHost.getStatus(tripId).length, 0);
+    assert.equal((await fileStore.get(tripId)).title, "Revocable Trip");
+    assert.equal((await peerStore.get(tripId)).title, "Revocable Trip");
   } finally {
     peerManager.suspend();
     syncHost.close();

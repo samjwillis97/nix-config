@@ -119,7 +119,11 @@ const SYNC_RELAY_PLACEHOLDER = "wss://waybook.williscloud.org";
 const SYNC_RELAY_INPUT_LABEL = "Relay URL";
 const SYNC_ENABLE_LABEL = "Enable live sync & create link";
 const SYNC_COPY_LINK_LABEL = "Copy link";
-const SYNC_DISABLE_LABEL = "Disable sync";
+const SYNC_ROTATE_LINK_LABEL = "Rotate link";
+const SYNC_STOP_SHARING_LABEL = "Stop sharing for everyone";
+const SYNC_LEAVE_LABEL = "Leave shared trip";
+const SYNC_STOP_SHARING_HINT =
+  "Wipes the relay mailbox and disconnects all peers. Local copies stay safe.";
 const SYNC_INVITE_LINK_LABEL = "Invite link";
 const MIN_MULTI_PEER_COUNT = 2;
 const OPENCODE_JSON_SNIPPET = JSON.stringify(
@@ -160,6 +164,7 @@ const State = Schema.Struct({
   saved: Schema.String,
   savedAgentEdit: Schema.Boolean,
   focus: Schema.NullOr(Schema.Struct(LocationFields)),
+  online: Schema.Boolean,
   street: Schema.Boolean,
   mapOpen: Schema.Boolean,
   mode: ModeSchema,
@@ -228,6 +233,8 @@ export const Message = UiSchema.TaggedEnum({
   SyncSettings: {},
   SyncRelayUrl: { url: Schema.String },
   EnableSync: {},
+  RotateSyncLink: {},
+  StopSharingForEveryone: {},
   DisableSync: {},
   SaveSettings: {},
   Remove: {},
@@ -477,6 +484,10 @@ export const App = Html.component({
             persisted: s.storagePersisted,
             userAgent:
               typeof navigator === "undefined" ? "" : navigator.userAgent,
+            platform:
+              typeof navigator === "undefined" ? "" : navigator.platform,
+            maxTouchPoints:
+              typeof navigator === "undefined" ? 0 : navigator.maxTouchPoints,
             standalone:
               typeof window !== "undefined" &&
               (window.matchMedia?.("(display-mode: standalone)")?.matches ===
@@ -637,7 +648,8 @@ export const App = Html.component({
               ),
         ),
       ),
-      (!s.dialog || (s.dialog === "history" && s.historyGraph === null)) &&
+      (!s.dialog ||
+        (s.dialog === "history" && s.historyGraph === null)) &&
         errorBanner,
       !trip
         ? h.main.class("wb-library").children(
@@ -1015,7 +1027,7 @@ export const App = Html.component({
                       props: {
                         trip,
                         dismiss: s.dismiss,
-                        online: s.street,
+                        online: s.online,
                         busy: s.busy,
                         scopeId: s.scopeId,
                       },
@@ -1179,6 +1191,92 @@ export const App = Html.component({
           .class("wb-dialog")
           .attr("aria-label", s.dialog)
           .children(
+            s.dialog === "share" &&
+              h.div
+                .class("wb-share-dialog")
+                .attrs({ "data-wb-sync-settings": "" })
+                .children(
+                  h.h2(SYNC_SECTION_TITLE),
+                  h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
+                  h.label.class("wb-sync-relay").children(
+                    h.span(SYNC_RELAY_INPUT_LABEL),
+                    h.input
+                      .attr("type", "text")
+                      .attr("inputmode", "url")
+                      .attr("autocomplete", "off")
+                      .attr("spellcheck", "false")
+                      .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
+                      .attr(
+                        "disabled",
+                        s.busy || s.syncEnabled ? "" : undefined,
+                      )
+                      .value(s.syncRelayUrl)
+                      .on("input", ({ value }) =>
+                        Message.SyncRelayUrl({ url: value }),
+                      ),
+                  ),
+                  syncSettingsError !== "" &&
+                    h.p
+                      .class("wb-dialog-hint wb-sync-error")
+                      .attr("role", "alert")
+                      .children(syncSettingsError),
+                  s.syncEnabled
+                    ? h.div.class("wb-sync-active").children(
+                        h.p
+                          .class("wb-sync-status-line")
+                          .attr("role", "status")
+                          .children(syncStatusDetail),
+                        h.div.class("wb-sync-link").children(
+                          h.input
+                            .attr("type", "text")
+                            .attr("readonly", "")
+                            .attr("aria-label", SYNC_INVITE_LINK_LABEL)
+                            .attr("spellcheck", "false")
+                            .value(s.syncShareLink),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--primary wb-btn--small")
+                            .disabled(s.busy || s.syncShareLink === "")
+                            .on("click", Message.Copy({ text: s.syncShareLink }))
+                            .children(SYNC_COPY_LINK_LABEL),
+                        ),
+                        h.div.class("wb-sync-actions").children(
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .disabled(s.busy)
+                            .on("click", Message.RotateSyncLink())
+                            .children(SYNC_ROTATE_LINK_LABEL),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .disabled(s.busy)
+                            .on("click", Message.DisableSync())
+                            .children(SYNC_LEAVE_LABEL),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small wb-sync-disable")
+                            .disabled(s.busy)
+                            .on("click", Message.StopSharingForEveryone())
+                            .children(SYNC_STOP_SHARING_LABEL),
+                        ),
+                        h.p
+                          .class("wb-dialog-hint")
+                          .children(SYNC_STOP_SHARING_HINT),
+                      )
+                    : h.button
+                        .attr("type", "button")
+                        .class("wb-btn wb-btn--primary")
+                        .disabled(s.busy)
+                        .on("click", Message.EnableSync())
+                        .children(SYNC_ENABLE_LABEL),
+                  s.saved !== "" &&
+                    h.p
+                      .class("wb-dialog-hint")
+                      .attr("role", "status")
+                      .children(s.saved),
+                  h.footer(button("Done", Message.Close())),
+                ),
             s.dialog === "settings" &&
               h.form.on("submit", Message.SaveSettings()).children(
                 h.h2("Trip settings"),
@@ -1231,70 +1329,22 @@ export const App = Html.component({
                       .class("wb-sync-heading")
                       .children(
                         h.h3(SYNC_SECTION_TITLE),
-                        h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
-                      ),
-                    h.label.class("wb-sync-relay").children(
-                      h.span(SYNC_RELAY_INPUT_LABEL),
-                      h.input
-                        .attr("type", "text")
-                        .attr("inputmode", "url")
-                        .attr("autocomplete", "off")
-                        .attr("spellcheck", "false")
-                        .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
-                        .attr(
-                          "disabled",
-                          s.busy || s.syncEnabled ? "" : undefined,
-                        )
-                        .value(s.syncRelayUrl)
-                        .on("input", ({ value }) =>
-                          Message.SyncRelayUrl({ url: value }),
-                        ),
-                    ),
-                    syncSettingsError !== "" &&
-                      h.p
-                        .class("wb-dialog-hint wb-sync-error")
-                        .attr("role", "alert")
-                        .children(syncSettingsError),
-                    s.syncEnabled
-                      ? h.div.class("wb-sync-active").children(
-                          h.p
-                            .class("wb-sync-status-line")
-                            .attr("role", "status")
-                            .children(syncStatusDetail),
-                          h.div.class("wb-sync-link").children(
-                            h.input
-                              .attr("type", "text")
-                              .attr("readonly", "")
-                              .attr("aria-label", SYNC_INVITE_LINK_LABEL)
-                              .attr("spellcheck", "false")
-                              .value(s.syncShareLink),
-                            h.button
-                              .attr("type", "button")
-                              .class("wb-btn wb-btn--small")
-                              .disabled(s.busy || s.syncShareLink === "")
-                              .on(
-                                "click",
-                                Message.Copy({ text: s.syncShareLink }),
-                              )
-                              .children(SYNC_COPY_LINK_LABEL),
+                        h.p
+                          .class("wb-dialog-hint")
+                          .children(
+                            s.syncEnabled
+                              ? syncStatusDetail
+                              : "Not shared yet — local to this browser.",
                           ),
-                          h.div
-                            .class("wb-sync-actions")
-                            .children(
-                              h.button
-                                .attr("type", "button")
-                                .class("wb-btn wb-btn--small wb-sync-disable")
-                                .disabled(s.busy)
-                                .on("click", Message.DisableSync())
-                                .children(SYNC_DISABLE_LABEL),
-                            ),
-                        )
-                      : h.button
-                          .attr("type", "button")
-                          .class("wb-btn wb-btn--small")
-                          .disabled(s.busy)
-                          .on("click", Message.EnableSync())
-                          .children(SYNC_ENABLE_LABEL),
+                      ),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-btn wb-btn--small")
+                      .disabled(s.busy)
+                      .on("click", Message.SyncSettings())
+                      .children(
+                        s.syncEnabled ? "Manage sharing…" : "Share trip…",
+                      ),
                   ),
                 h.section
                   .class("wb-fx")
@@ -1609,7 +1659,7 @@ export const App = Html.component({
                   ),
                 ),
               ),
-            errorBanner,
+            s.dialog !== "share" && errorBanner,
           ),
       s.dialog === "commands" &&
         CommandPalette(h, {

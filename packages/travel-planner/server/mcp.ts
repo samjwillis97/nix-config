@@ -343,8 +343,18 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
       return true;
     }
 
+    if (command === "revoke") {
+      const tripId = argv[1];
+      if (tripId === undefined || tripId.trim().length === 0) {
+        throw new Error("Usage: waybook-mcp revoke <tripId>");
+      }
+      await host.stopSharingForEveryone(tripId);
+      process.stdout.write(`${JSON.stringify({ tripId, revoked: true }, null, 2)}\n`);
+      return true;
+    }
+
     throw new Error(
-      `Unknown command "${command}". Expected: pair, status, sync, or no arguments for MCP stdio.`,
+      `Unknown command "${command}". Expected: pair, status, sync, revoke, or no arguments for MCP stdio.`,
     );
   } finally {
     host.close();

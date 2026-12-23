@@ -17,7 +17,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import relayWorker, { TripMailbox, type RelayEnv, type SqlLike } from "../relay/index.ts";
+import relayWorker, {
+  CSP_HEADER_VALUE,
+  TripMailbox,
+  type RelayEnv,
+  type SqlLike,
+} from "../relay/index.ts";
 import { RELAY_WS_PATH_PREFIX } from "../src/syncProtocol.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -156,15 +161,19 @@ class NodeWebSocket {
     this.#stream.write(encodeWsFrame(OPCODE_PONG, payload));
   }
 
-  close(code = 1000): void {
+  close(code = 1000, reason = ""): void {
     if (this.#closed) {
       return;
     }
     this.#closed = true;
     this.readyState = 3;
     if (!this.#stream.destroyed) {
-      const payload = Buffer.alloc(2);
+      const reasonBytes = Buffer.from(reason, "utf8").subarray(0, 123);
+      const payload = Buffer.alloc(2 + reasonBytes.length);
       payload.writeUInt16BE(code, 0);
+      if (reasonBytes.length > 0) {
+        reasonBytes.copy(payload, 2);
+      }
       this.#stream.write(encodeWsFrame(OPCODE_CLOSE, payload));
       this.#stream.end();
     }
@@ -314,6 +323,11 @@ function serveStatic(distDir: string, req: IncomingMessage, res: ServerResponse)
   res.writeHead(200, {
     "content-type": contentType,
     "cache-control": "no-store",
+    "content-security-policy": CSP_HEADER_VALUE,
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "x-frame-options": "DENY",
+    "permissions-policy": "camera=(), microphone=(), geolocation=()",
   });
   res.end(readFileSync(filePath));
 }
