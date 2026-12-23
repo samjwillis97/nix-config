@@ -16,7 +16,7 @@ Synthesis of a 16-agent DeepSeek Flash evaluation and research swarm (live brows
 
 1. **Closed, normalized database records force premature structure (`src/types.ts`, `src/model.ts`)**
    - Trips are three rigid tables (`days[]`, `entries[]`, `places[]`) with closed enums (`Kind`: `note | visit | stay | leg | meal`) and strict unknown-key rejection.
-   - No named idea buckets ("Kyoto if it rains", "Food" exist only in `docs/travel-planner.md`, not code), no rich prose or inline place references, no fuzzy dates ("Late Oct · ~4 days"), and no IANA timezone/duration math (`zone` is unvalidated free text; `warnings()` only checks lexicographic `endTime < time` on matching dates).
+   - No named idea buckets ("Kyoto if it rains", "Food" exist only in `travel-planner.md`, not code), no rich prose or inline place references, no fuzzy dates ("Late Oct · ~4 days"), and no IANA timezone/duration math (`zone` is unvalidated free text; `warnings()` only checks lexicographic `endTime < time` on matching dates).
    - Recording an unbooked hotel contender via `Add idea → Stay` expands a 10-row check-in/check-out/timezone/cost form.
 
 2. **Modal property-sheet gravity and three disconnected capture paths (`src/Editor.ts` 1,736 LoC, `src/Planner.ts` 2,706 LoC, `src/Search.ts` 1,079 LoC)**
@@ -125,4 +125,4 @@ Replace the raw JSON `<textarea>` modal (move raw batch inspection to a develope
 3. **Slice 3 — Tactile Outliner Kernel & Vector Cartography**
    - Constrained ProseMirror kernel via `Mount.makeStream` (Safari/CJK IME verified + built-in Potluck recognizers).
    - MapLibre GL JS online upgrade behind `MapProjection` + Staged Map Tray + clickable basemap POIs.
-   - Allowlist read-only share export + 6-case Automerge concurrency test matrix (`docs/travel-planner.md`).
+   - Allowlist read-only share export + 6-case Automerge concurrency test matrix (`travel-planner.md`).

@@ -8,17 +8,17 @@ bridge plus the $0/month blind mailbox and hibernatable SQLite Durable Object
 relay for live multi-device E2E encrypted sync. Setting
 `enableRelay = false` deploys the assets alone and runs no Worker code.
 
-[`terranix/waybook.nix`](../terranix/waybook.nix) declares only
+[`terranix/waybook.nix`](../../../terranix/waybook.nix) declares only
 `cloudflare_workers_script.waybook` and
 `cloudflare_workers_custom_domain.waybook`. It relies on the Cloudflare
 provider and S3 backend declared by
-[`terranix/cloudflare.nix`](../terranix/cloudflare.nix). Provider 5.30 or later
+[`terranix/cloudflare.nix`](../../../terranix/cloudflare.nix). Provider 5.30 or later
 is required: earlier versions re-send the applied Durable Object migration, so
 every deploy after the first fails with error 10079.
 
 ## Current wiring in flake.nix
 
-The `cloudflare` Terranix configuration in [`flake.nix`](../flake.nix) already
+The `cloudflare` Terranix configuration in [`flake.nix`](../../../flake.nix) already
 imports the module and passes the site package, the Nix-built relay bundle and
 `enableRelay = true`:
 
@@ -126,7 +126,7 @@ the `new_tag = "v1"` migration while leaving the custom domain attached.
 Confirm no pre-existing DNS record exists for `waybook.williscloud.org`,
 because Cloudflare creates the custom-domain record itself. Do not run `apply`
 or `destroy` from a review step; apply is a separate reviewed action, as
-described in the [Terranix guide](../terranix/README.md).
+described in the [Terranix guide](../../../terranix/README.md).
 
 ## Enable live multi-device sync on waybook.williscloud.org
 

@@ -21,11 +21,11 @@ Imagine looking for somewhere to eat near the Louvre on a Paris–Istanbul trip.
 | Check whether the order makes sense | A changed stop sequence can trigger a fit to the entire trip, losing the Paris view. | Update the line and numbers in place. Only change the camera to follow an explicit navigation request.                                       |
 | Check a nearby option on a phone    | The map replaces the itinerary, hiding the list being compared.                      | Test a compact day or results sheet over the map. Keep a full-height reading mode.                                                           |
 
-Code evidence: [search and preview](../packages/travel-planner/src/Search.ts#L255),
-[draft creation](../packages/travel-planner/src/main.ts#L355),
-[ordered geometry key](../packages/travel-planner/src/StreetMap.ts#L806),
-[refit decision](../packages/travel-planner/src/StreetMap.ts#L1118),
-[mobile panes](../packages/travel-planner/src/style.css#L392).
+Code evidence: [search and preview](../src/Search.ts#L255),
+[draft creation](../src/main.ts#L355),
+[ordered geometry key](../src/StreetMap.ts#L806),
+[refit decision](../src/StreetMap.ts#L1118),
+[mobile panes](../src/style.css#L392).
 The app already supports undo, moving entries, nested notes and linked selection.
 Make these capabilities easier to use in context before adding more controls.
 
@@ -79,7 +79,7 @@ each position and for moving visits; don't require dragging. See
 and [WCAG dragging alternatives](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html).
 
 **Offline.** Keep saved-place search available in the atlas. Currently
-[the street-map condition](../packages/travel-planner/src/App.ts#L306)
+[the street-map condition](../src/App.ts#L306)
 hides search altogether. Only remote lookup needs connectivity. Keep query,
 camera and current day local to the viewing session, separate from shared trip edits.
 

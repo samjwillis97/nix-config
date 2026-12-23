@@ -1,6 +1,6 @@
 # Travel planner: from rough notes to a shared itinerary
 
-Design plan for [Waybook](../packages/travel-planner/README.md). Start with a static site that stores trips
+Design plan for [Waybook](../README.md). Start with a static site that stores trips
 in one browser. Make a trip the unit of backup, future sharing and collaboration.
 No account, server or network connection should be required to edit a trip after
 the first successful offline installation.
@@ -69,7 +69,7 @@ currency conversion and Embark's general formula language for demonstrated needs
 ## Agent-first interaction
 
 People and agents use the same trip commands, validation and undo. Start with the
-[browser API](../packages/travel-planner/README.md) for discovery,
+[browser API](../README.md) for discovery,
 structured reads, preview and batch edits. A user can inspect an agent's proposed
 changes without granting it a write or sending the trip to a hosted model.
 
@@ -159,9 +159,9 @@ still requires editor, undo, conflict handling and migration work.
 
 1. **Prove the model.** Run the replica experiment and test outline invariants,
    date changes, cost arithmetic, backup round-trips and schema migration.
-2. **Ship a local vertical slice.** Follow [run-planner](../packages/run-planner/default.nix):
+2. **Ship a local vertical slice.** Follow [run-planner](../../run-planner/default.nix):
    a static Effect UI application built with TypeScript and Vite, Nix-vendored runtime assets, Node
-   tests, install checks, lint and unit checks registered in [flake.nix](../flake.nix).
+   tests, install checks, lint and unit checks registered in [flake.nix](../../../flake.nix).
    Create a trip, capture notes in named lists, schedule and reorder stops,
    close the browser,
    reopen offline and restore a backup into a fresh profile. Exercise quota
@@ -170,7 +170,7 @@ still requires editor, undo, conflict handling and migration work.
    a saved place from its pin, reorder the day and verify that pin numbers,
    booking details and budget totals stay in sync. Check travel-day mode offline.
    Use the existing
-   [design system](../packages/design-system/DESIGN.md) from the first screen:
+   [design system](../../design-system/DESIGN.md) from the first screen:
    Plotter finishes, semantic roles, aligned rows and native controls. Load
    `base.css` then layout, navigation and instrument recipes. Test both finishes,
    keyboard-only moves, reduced motion, 44px targets and 320px width. Check
