@@ -266,6 +266,7 @@ in
       pkgs.bun
       pkgs.python3
       pkgs.anubis-fetch
+      pkgs.waybook-mcp
       inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.agent-browser
       inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.plannotator
     ];

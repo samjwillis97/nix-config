@@ -52,8 +52,8 @@ A local Noctalia plugin reads the same game-mode state marker and displays a
 
 `my.antigravity.enable` installs the Antigravity CLI (`agy`) and, on desktop
 hosts, the desktop app, wrapped with the shared `my.agents.standardPackages`
-`PATH` suffix (`nodejs`, `bun`, `python3`, `anubis-fetch`, `agent-browser`,
-`plannotator`) and `ANTIGRAVITY_PYTHON` pointing at Nix's `python3`. It also
+`PATH` suffix (`nodejs`, `bun`, `python3`, `anubis-fetch`, `waybook-mcp`,
+`agent-browser`, `plannotator`) and `ANTIGRAVITY_PYTHON` pointing at Nix's `python3`. It also
 installs `my.agents.standardPackages` into the user profile so standalone
 Antigravity SSH `language_server` sessions (which bypass the Nix wrappers) have
 `node` for sidecars like `swarm_board` and the other shared agent tools on
