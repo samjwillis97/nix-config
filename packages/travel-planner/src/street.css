@@ -95,8 +95,31 @@
   color: #fcfbf8;
 }
 
+.street-marker--stay-colocated .street-pin--stay {
+  width: 24px;
+  height: 24px;
+  border-width: 1.8px;
+}
+
 [data-finish="dark"] .street-pin--stay {
   background: var(--wb-stay, #6d4996);
+}
+
+/* Gently tighten discs at continent overview zoom so dense European clusters breathe. */
+.street-map--overview
+  .street-marker--stop:not(.street-marker--selected):not(:hover):not(:focus-visible)
+  .street-pin--stop {
+  width: 24px;
+  height: 24px;
+  border-width: 1.5px;
+  font-size: 11px;
+}
+
+[data-finish="dark"]
+  .street-map--overview
+  .street-marker--stop:not(.street-marker--selected)
+  .street-pin--stop {
+  border-color: rgb(252 251 248 / 0.72);
 }
 
 .street-pin--idea {
@@ -787,8 +810,13 @@
   height: 18px;
   border-radius: var(--wb-r-pill);
   background: var(--wb-stay, #6d4996);
+  color: #fcfbf8;
   font-size: 10px;
   line-height: 1;
+}
+
+[data-finish="dark"] .street-legend__line--drive line {
+  stroke: #94a3b8;
 }
 
 .street-legend__lines {
@@ -936,18 +964,53 @@
     bottom: 70px;
   }
 
-  .street-popup {
-    width: 236px;
-    max-width: 100%;
+  .street-map__legend-card {
+    max-height: calc(100vh - 180px);
+    overflow-y: auto;
   }
 
-  .street-map .street-popup__close,
-  .street-map .maplibregl-popup .street-popup__action {
-    min-height: 38px;
+  .street-popup {
+    width: min(296px, calc(100vw - 36px));
+    max-width: 100%;
+    padding: 9px 11px;
+  }
+
+  .street-popup__title {
+    font-size: 16px;
+  }
+
+  .street-map .street-popup .street-popup__meta {
+    margin-top: 4px;
+  }
+
+  .street-map .street-popup .street-popup__note {
+    margin-top: 5px;
+    font-size: 12px;
+    line-height: 1.38;
+  }
+
+  .street-map .street-popup .street-popup__address {
+    margin-top: 4px;
+  }
+
+  .street-popup__actions {
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
   }
 
   .street-map .street-popup__close {
-    min-width: 38px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+
+  .street-map .maplibregl-popup .street-popup__action {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 34px;
+    padding: 0 8px;
+    font-size: 11px;
+    white-space: nowrap;
   }
 }
 

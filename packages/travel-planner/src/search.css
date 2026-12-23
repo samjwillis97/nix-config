@@ -54,24 +54,24 @@
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
   padding: 0;
-  border: 1px solid var(--wb-ink, #17181c);
+  border: 0;
   border-radius: var(--wb-r-md, 10px);
-  background: var(--wb-ink, #17181c);
-  color: var(--wb-paper, #fcfbf8);
+  background: transparent;
+  color: var(--wb-ink-2, #43464f);
   cursor: pointer;
   transition:
     transform var(--wb-transition-fast, 120ms ease),
     background-color var(--wb-transition-base, 180ms ease),
-    border-color var(--wb-transition-base, 180ms ease);
+    color var(--wb-transition-base, 180ms ease);
 }
 
 .wb-search__submit:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--wb-ink, #17181c) 86%, var(--wb-ink-2, #43464f));
-  border-color: color-mix(in srgb, var(--wb-ink, #17181c) 86%, var(--wb-ink-2, #43464f));
+  background: var(--wb-surface, #f2f0e9);
+  color: var(--wb-active, #de4b2b);
 }
 
 .wb-search__submit:active:not(:disabled) {
@@ -79,21 +79,22 @@
 }
 
 .wb-search__submit:disabled {
-  opacity: 0.42;
+  color: var(--wb-muted, #676b76);
+  opacity: 0.48;
   cursor: default;
 }
 
 .wb-search__submit:focus-visible {
   outline: 2px solid var(--wb-active, #de4b2b);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
 .wb-search__spinner {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--wb-paper, #fcfbf8) 32%, transparent);
-  border-top-color: var(--wb-paper, #fcfbf8);
+  border: 2px solid color-mix(in srgb, var(--wb-line-strong, #d4d1c7) 70%, transparent);
+  border-top-color: var(--wb-active, #de4b2b);
   animation: wb-search-spin 700ms linear infinite;
 }
 
@@ -516,27 +517,30 @@
   gap: 8px;
   margin-top: 9px;
   padding-top: 9px;
-  padding-left: 30px;
   border-top: 1px solid var(--wb-line, #e6e4dc);
 }
 
 .wb-search__quick-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 6px;
+}
+
+.wb-search__quick-actions > .wb-search__add {
+  align-self: flex-start;
 }
 
 .wb-search__day {
   display: flex;
-  flex: 1 1 190px;
+  width: 100%;
   align-items: stretch;
   gap: 6px;
   min-width: 0;
 }
 
 .wb-search__day-select {
-  flex: 1 1 90px;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 38px;
   margin: 0;
@@ -609,7 +613,8 @@
 }
 
 .wb-search__add-day {
-  max-width: 55%;
+  flex: 0 0 auto;
+  max-width: 56%;
   border-color: var(--wb-line-strong, #d4d1c7);
   background: var(--wb-elevated, #ffffff);
   color: var(--wb-ink, #17181c);

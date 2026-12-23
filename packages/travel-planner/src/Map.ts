@@ -166,6 +166,11 @@ const LEGEND_ID = "journey-map-legend";
 const LEG_HIT_CLASS = "journey-map__leg-hit";
 const LEG_HIT_WIDTH = 16;
 const IDEA_LABEL_MIN_ZOOM = 11;
+const OVERVIEW_ZOOM_THRESHOLD = 6;
+const OVERVIEW_MIN_PIN_DISTANCE = 22;
+const REGIONAL_MIN_PIN_DISTANCE = 32;
+const MAX_OVERVIEW_SPIDER_RADIUS_PX = 42;
+const MAX_REGIONAL_SPIDER_RADIUS_PX = 72;
 const IDEA_STOP_NUDGE_RADIUS_PX = 18;
 const IDEA_STOP_NUDGE_CLEARANCE_PX = 4;
 const IDEA_NUDGE_EPSILON = 1e-6;
@@ -353,13 +358,9 @@ function legSvgPath(from: ScreenPoint, to: ScreenPoint, mode: Mode): string {
   if (distance < MIN_ARC_DISTANCE) {
     return `M${x1} ${y1} L${x2} ${y2}`;
   }
-  let normalX = -dy / distance;
-  let normalY = dx / distance;
-  // Bias curved flight arcs gracefully upward on screen.
-  if (normalY > 0) {
-    normalX = -normalX;
-    normalY = -normalY;
-  }
+  // Bend left of the travel vector so outbound and return arcs separate cleanly.
+  const normalX = -dy / distance;
+  const normalY = dx / distance;
   const bend = distance * FLIGHT_ARC_BEND;
   const cx = (from.x + to.x) / 2 + normalX * bend;
   const cy = (from.y + to.y) / 2 + normalY * bend;
@@ -842,7 +843,9 @@ function measuredModel(
     scopeId,
     showFlights: flights,
   });
-  const fitBounds = fitDetour ? detourBoundsOf(detourPoints) : projection.bounds;
+  const scopeOrAllBounds =
+    scopeId !== "" ? (projection.scopeBounds ?? projection.bounds) : projection.bounds;
+  const fitBounds = fitDetour ? detourBoundsOf(detourPoints) : scopeOrAllBounds;
   return {
     ...next,
     view: fitView(fitBounds, { width, height }),
@@ -1431,7 +1434,10 @@ export const JourneyMap = Html.component({
         view: fitView(projection.scopeBounds, sizeNow),
       };
     },
-    ClickedStop: ($, { id }) => $.emit(JourneyMapEvents.Select({ id })),
+    ClickedStop: ($, { id }) =>
+      $.set(id !== "" && $.model.legendOpen ? { ...$.model, legendOpen: false } : $.model).emit(
+        JourneyMapEvents.Select({ id }),
+      ),
     ClickedToggleLegend: ($) => ({
       ...$.model,
       legendOpen: !$.model.legendOpen,
@@ -1464,17 +1470,38 @@ export const JourneyMap = Html.component({
       }
     }
 
-    // Order pins so selected and in-scope items claim their true locations before dimmed pins.
+    // Order pins so selected and in-scope items (earlier stops first) claim their true locations before dimmed pins.
     const orderedPins = [...projection.pins].sort((a, b) => {
       const aSel = selectedPin?.id === a.id ? 100 : 0;
       const bSel = selectedPin?.id === b.id ? 100 : 0;
       if (aSel !== bSel) {
         return bSel - aSel;
       }
-      return pinLayerRank(b) - pinLayerRank(a);
+      const rankDiff = pinLayerRank(b) - pinLayerRank(a);
+      if (rankDiff !== 0) {
+        return rankDiff;
+      }
+      if (a.role === "stop" && b.role === "stop") {
+        return (a.number ?? Number.MAX_SAFE_INTEGER) - (b.number ?? Number.MAX_SAFE_INTEGER);
+      }
+      return 0;
     });
 
-    const pinPlacements: PinPlacement[] =
+    const zoomNow = view?.zoom ?? 0;
+    const spacingDistance =
+      zoomNow < OVERVIEW_ZOOM_THRESHOLD
+        ? OVERVIEW_MIN_PIN_DISTANCE
+        : zoomNow < IDEA_LABEL_MIN_ZOOM
+          ? REGIONAL_MIN_PIN_DISTANCE
+          : MIN_PIN_DISTANCE;
+    const maxSpiderRadius =
+      zoomNow < OVERVIEW_ZOOM_THRESHOLD
+        ? MAX_OVERVIEW_SPIDER_RADIUS_PX
+        : zoomNow < IDEA_LABEL_MIN_ZOOM
+          ? MAX_REGIONAL_SPIDER_RADIUS_PX
+          : Number.POSITIVE_INFINITY;
+
+    const rawPinPlacements: PinPlacement[] =
       view === null || size.width <= 0 || size.height <= 0
         ? []
         : layoutPins(
@@ -1484,10 +1511,30 @@ export const JourneyMap = Html.component({
                 return { id: pin.id, x: screen.x, y: screen.y };
               })
               .filter((p) => p.x >= 0 && p.x <= size.width && p.y >= 0 && p.y <= size.height),
-            MIN_PIN_DISTANCE,
+            spacingDistance,
             { width: size.width, height: size.height, margin: PIN_MARGIN },
             selectedPin?.id,
           );
+    // Cap radial spider-ray drift at world/overview zoom so pins stay near their true country.
+    const pinPlacements: PinPlacement[] = Number.isFinite(maxSpiderRadius)
+      ? rawPinPlacements.map((placement) => {
+          const dx = placement.x - placement.originX;
+          const dy = placement.y - placement.originY;
+          const dist = Math.hypot(dx, dy);
+          if (dist <= maxSpiderRadius || dist === 0) {
+            return placement;
+          }
+          const scaleFactor = maxSpiderRadius / dist;
+          const x = placement.originX + dx * scaleFactor;
+          const y = placement.originY + dy * scaleFactor;
+          return {
+            ...placement,
+            x,
+            y,
+            moved: Math.hypot(x - placement.originX, y - placement.originY) > 0.5,
+          };
+        })
+      : rawPinPlacements;
     const placementById = new Map(pinPlacements.map((placement) => [placement.id, placement]));
     const pinById = new Map(projection.pins.map((pin) => [pin.id, pin]));
     const stopScreenPoints: ScreenPoint[] = [];
@@ -2074,7 +2121,7 @@ export const JourneyMap = Html.component({
         .class("journey-legend__line-row")
         .children(
           h.svg
-            .class("journey-legend__line")
+            .class("journey-legend__line", `journey-legend__line--${mode}`)
             .attrs({
               width: "28",
               height: "10",
@@ -2104,19 +2151,29 @@ export const JourneyMap = Html.component({
                 h.div.class("journey-legend__heading").children("Loose ideas"),
                 h.div.class("journey-legend__swatches").children(legendIdeaSwatches),
               ),
-            h.div
-              .class("journey-legend__section")
-              .children(
-                h.div.class("journey-legend__heading").children("Stays"),
-                h.div
-                  .class("journey-legend__swatches")
+            h.div.class("journey-legend__section").children(
+              h.div.class("journey-legend__heading").children("Stays"),
+              h.div.class("journey-legend__swatches").children(
+                h.span
+                  .class("journey-legend__stay-dot")
+                  .attr("aria-hidden", "true")
                   .children(
-                    h.span
-                      .class("journey-legend__stay-dot")
-                      .attr("aria-hidden", "true")
-                      .children("🏨"),
+                    h.svg
+                      .attrs({
+                        width: "12",
+                        height: "12",
+                        viewBox: "0 0 16 16",
+                        "aria-hidden": "true",
+                        fill: "none",
+                        stroke: "currentColor",
+                        "stroke-width": "1.7",
+                        "stroke-linecap": "round",
+                        "stroke-linejoin": "round",
+                      })
+                      .children(STAY_ICON_PATHS.map((d) => h.path.attr("d", d))),
                   ),
               ),
+            ),
             h.ul.class("journey-legend__lines").children(legendLines),
           )
       : null;

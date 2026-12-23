@@ -1,5 +1,11 @@
 import type { LatLon, MapStop, ProjectedLeg, ProjectedPin, ProjectedPinRole } from "../geo.ts";
-import { distanceKm, estimateLegMinutes, formatDurationMin, modeLabel } from "../mapsLinks.ts";
+import {
+  distanceKm,
+  estimateLegMinutes,
+  formatDurationMin,
+  legColor,
+  modeLabel,
+} from "../mapsLinks.ts";
 import type { Mode, Trip } from "../types.ts";
 import {
   alignLonToReference,
@@ -25,6 +31,9 @@ import {
   INTERCITY_MODE_MATCH_KM,
   NEARBY_THRESHOLD_METERS,
   OUT_OF_SCOPE_OPACITY,
+  STAY_COLOCATED_METERS,
+  STAY_COLOCATED_OFFSET,
+  STAY_COLOCATED_OFFSET_COMPACT,
   type GeoFeature,
   type GeoLineString,
   type GeoPoint,
@@ -504,19 +513,49 @@ export function resolveDerivedLegModes(legs: readonly ProjectedLeg[], trip: Trip
     if (match === undefined) {
       return leg;
     }
-    return { ...leg, mode: match.mode };
+    const km = leg.distanceKm ?? distanceKm(legFrom, legTo);
+    return {
+      ...leg,
+      mode: match.mode,
+      color: legColor(match.mode),
+      estimatedMin: estimateLegMinutes(km, match.mode),
+    };
   });
+}
+
+// Offsets a stay marker diagonally when a stop shares the same coordinates so both stay visible and clickable.
+export function stayMarkerOffset(
+  group: ProjectedPinGroup,
+  groups: readonly ProjectedPinGroup[],
+  compact: boolean = false,
+): readonly [number, number] {
+  if (group.role !== "stay") {
+    return [0, 0];
+  }
+  const stayPlaceId = group.primaryPin.placeId;
+  const stayPoint = { lat: group.lat, lon: group.lon };
+  const coLocated = groups.some(
+    (other) =>
+      other.role === "stop" &&
+      (other.primaryPin.placeId === stayPlaceId ||
+        haversineMeters(stayPoint, { lat: other.lat, lon: other.lon }) <= STAY_COLOCATED_METERS),
+  );
+  if (!coLocated) {
+    return [0, 0];
+  }
+  return compact ? STAY_COLOCATED_OFFSET_COMPACT : STAY_COLOCATED_OFFSET;
 }
 
 export function legVisualFeatures(
   legs: readonly ProjectedLeg[],
   activeLegId: string,
   hoveredLegId: string,
+  finish: "light" | "dark" = "light",
 ): StreetLegCollections {
   const legFeatures: Array<GeoFeature<GeoLineString, StreetLegProperties>> = [];
   const labelFeatures: Array<GeoFeature<GeoPoint, StreetLegLabelProperties>> = [];
   for (const leg of legs) {
-    const style = legVisualStyle(leg);
+    const style = legVisualStyle(leg, finish);
     const fromLatLng = worldPointToLatLng({ x: leg.fromX, y: leg.fromY });
     const toLatLng = worldPointToLatLng({ x: leg.toX, y: leg.toY });
     const points = style.curved ? arcLatLngs(fromLatLng, toLatLng) : [fromLatLng, toLatLng];

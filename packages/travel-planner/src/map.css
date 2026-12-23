@@ -101,6 +101,10 @@
   stroke: var(--wb-muted);
 }
 
+[data-finish="dark"] .journey-map__leg--drive {
+  stroke: #94a3b8;
+}
+
 .journey-map__leader {
   stroke: var(--wb-place);
   stroke-width: 1.2;
@@ -354,9 +358,12 @@
   display: none;
 }
 
-/* Hide unselected idea pills and shrink dense pins on the zoomed-out world view to keep it calm. */
+/* Hide unselected idea and inactive-option pills and shrink dense pins on the zoomed-out world view to keep it calm. */
 .journey-map--zoomed-out
   .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
+  .journey-map__pin-label,
+.journey-map--zoomed-out
+  .journey-map__pin--option-inactive:not(.is-active):not(:hover):not(:focus-visible)
   .journey-map__pin-label {
   display: none;
 }
@@ -406,11 +413,11 @@
   transform: none;
 }
 
-/* Minimal elevated controls. */
+/* Minimal elevated controls sit bottom-right to match the Street Map layout. */
 .journey-map__controls {
   position: absolute;
-  top: 14px;
-  right: 14px;
+  right: 12px;
+  bottom: 42px;
   z-index: 6;
   display: flex;
   flex-direction: column;
@@ -475,15 +482,15 @@
 
 .journey-map__hint {
   position: absolute;
-  right: 14px;
-  bottom: 28px;
+  right: 12px;
+  bottom: 8px;
   z-index: 5;
   display: flex;
   align-items: center;
   gap: 6px;
   max-width: calc(100% - 210px);
   margin: 0;
-  padding: 5px 10px;
+  padding: 3px 8px;
   overflow: hidden;
   background: color-mix(in srgb, var(--wb-paper) 92%, transparent);
   backdrop-filter: blur(4px);
@@ -491,7 +498,7 @@
   border-radius: var(--wb-r-sm);
   box-shadow: var(--wb-shadow-sm);
   color: var(--wb-muted);
-  font: 500 11px/1.3 var(--wb-font-mono);
+  font: 500 10px/1.35 var(--wb-font-mono);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -640,8 +647,13 @@
   height: 18px;
   border-radius: var(--wb-r-pill);
   background: var(--wb-stay);
+  color: var(--wb-paper);
   font-size: 10px;
   line-height: 1;
+}
+
+[data-finish="dark"] .journey-legend__line--drive line {
+  stroke: #94a3b8;
 }
 
 .journey-legend__lines {
@@ -712,18 +724,18 @@
 
 @media (max-width: 520px) {
   .journey-map__controls {
-    top: 10px;
     right: 10px;
+    bottom: 40px;
   }
 
   .journey-map__hint {
     right: 10px;
     left: auto;
-    bottom: 24px;
+    bottom: 6px;
     gap: 5px;
     max-width: calc(100% - 170px);
-    padding: 5px 8px;
-    font-size: 10px;
+    padding: 3px 7px;
+    font-size: 9.5px;
   }
 
   .journey-map__legend {

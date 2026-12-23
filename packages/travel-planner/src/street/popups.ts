@@ -97,6 +97,7 @@ export function buildLegPopupContent(
   const zoomButton = doc.createElement("button");
   zoomButton.type = "button";
   zoomButton.className = "street-popup__action";
+  zoomButton.setAttribute("aria-label", "Zoom to leg");
   zoomButton.appendChild(createPopupIcon(doc, "street"));
   const zoomText = doc.createElement("span");
   zoomText.textContent = LEG_ACTION_ZOOM;
@@ -172,9 +173,10 @@ export function buildPlacePopupContent(
   const zoomButton = doc.createElement("button");
   zoomButton.type = "button";
   zoomButton.className = "street-popup__action";
+  zoomButton.setAttribute("aria-label", "Zoom to street");
   zoomButton.appendChild(createPopupIcon(doc, "street"));
   const zoomText = doc.createElement("span");
-  zoomText.textContent = "Zoom to street";
+  zoomText.textContent = "Zoom";
   zoomButton.appendChild(zoomText);
   zoomButton.addEventListener("click", () => onZoomToStreet(pin));
 

@@ -2,6 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Entry, Place, Trip } from "../src/types.ts";
+import { distanceKm, estimateLegMinutes, formatDurationMin } from "../src/mapsLinks.ts";
+import { markerZOffset } from "../src/street/markers.ts";
 import type { MapStop } from "../src/geo.ts";
 import { buildMapData, buildMapProjection, normalizeLon, shouldFitMapCamera } from "../src/geo.ts";
 import {
@@ -19,6 +21,7 @@ import {
   legVisualStyle,
   pinOpacity,
   resolveDerivedLegModes,
+  stayMarkerOffset,
   tileFailed,
   tileLoaded,
   validCoordinates,
@@ -477,4 +480,60 @@ test("resolveDerivedLegModes derives train mode from matching inter-city station
   const resolved = resolveDerivedLegModes(derived, trip);
   assert.ok(resolved.length >= 1);
   assert.equal(resolved[0].mode, "train");
+  // Derived leg duration must be recomputed using train speed (~4h 24m), not "other" speed (~7h 58m).
+  const expectedMin = estimateLegMinutes(
+    distanceKm(
+      { lat: resolved[0].fromLat, lon: resolved[0].fromLon },
+      { lat: resolved[0].toLat, lon: resolved[0].toLon },
+    ),
+    "train",
+  );
+  assert.ok(
+    Math.abs((resolved[0].estimatedMin ?? 0) - expectedMin) < 1,
+    `expected ~${formatDurationMin(expectedMin)}, got ${formatDurationMin(resolved[0].estimatedMin ?? 0)}`,
+  );
+  assert.notEqual(formatDurationMin(resolved[0].estimatedMin ?? 0), "7h 58m");
+});
+
+// Outbound and return flights curve to opposite sides of the chord so round-trip arcs separate cleanly.
+test("arcLatLngs bends outbound and return flights to opposite sides", () => {
+  const sydney: [number, number] = [-33.87, 151.21];
+  const paris: [number, number] = [48.86, 2.35];
+  const outbound = arcLatLngs(sydney, paris, 12);
+  const inbound = arcLatLngs(paris, sydney, 12);
+  const outMid = outbound[6];
+  const inMid = inbound[6];
+  const chordMidLat = (sydney[0] + paris[0]) / 2;
+  assert.ok(
+    (outMid[0] - chordMidLat) * (inMid[0] - chordMidLat) < 0,
+    `expected opposite arc curvature around ${chordMidLat}, got ${outMid[0]} and ${inMid[0]}`,
+  );
+  assert.ok(Math.abs(outMid[0] - inMid[0]) > 10);
+});
+
+// Co-located stays receive a diagonal pixel offset and earlier stops stack above later stops.
+test("stayMarkerOffset nudges co-located stays and markerZOffset prioritizes earlier stops", () => {
+  const trip = makeTrip({
+    days: [{ id: "d1", title: "Day 1 · Paris" }],
+    places: [
+      { id: "hotel", name: "Hotel Paris Lafayette", lat: 48.876, lon: 2.352 },
+      { id: "louvre", name: "Louvre", lat: 48.8606, lon: 2.3376 },
+    ],
+    entries: [
+      { id: "v1", kind: "visit", title: "Check in", dayId: "d1", placeId: "hotel" },
+      { id: "s1", kind: "stay", title: "Night 1", dayId: "d1", placeId: "hotel" },
+      { id: "v2", kind: "visit", title: "Louvre", dayId: "d1", placeId: "louvre" },
+    ],
+  });
+  const projection = buildMapProjection(trip);
+  const groups = groupProjectedPins(projection.pins, "");
+  const stayGroup = groups.find((g) => g.role === "stay")!;
+  const stop1Group = groups.find((g) => g.role === "stop" && g.number === 1)!;
+  const stop2Group = groups.find((g) => g.role === "stop" && g.number === 2)!;
+
+  const offset = stayMarkerOffset(stayGroup, groups);
+  assert.ok(offset[0] !== 0 && offset[1] !== 0);
+  assert.deepEqual(stayMarkerOffset(stop1Group, groups), [0, 0]);
+  assert.ok(markerZOffset(stop1Group) > markerZOffset(stop2Group));
+  assert.ok(markerZOffset(stayGroup, true) > markerZOffset(stop1Group));
 });
