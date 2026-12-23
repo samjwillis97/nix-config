@@ -59,7 +59,7 @@ export const MODE_LABELS: Record<Mode, string> = {
   other: "Other",
 };
 
-export const PHOTON_SEARCH_ERROR = "Photon search failed.";
+export const PHOTON_SEARCH_ERROR = "Online search failed. Please try again.";
 
 const PlaceOriginSchema = Schema.Literals(["local", "remote"]);
 

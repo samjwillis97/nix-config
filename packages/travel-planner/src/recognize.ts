@@ -54,6 +54,98 @@ const COST_PATTERN = /([€$¥£])\s*(\d+(?:\.\d+)?)/g;
 const BOOKED_PATTERN = /\b(booked|confirmed|reserved)\b/gi;
 const HEDGE_PATTERN = /\b(if it rains|rainy|maybe|backup|or instead)\b/gi;
 
+// Natural-language patterns for inferring stay vs transit leg entries during quick capture.
+const STAY_CHECKIN_PATTERN = /\bcheck[-\s]?(?:in|out)\b/i;
+const FLIGHT_CONTEXT_PATTERN = /\b(?:flight|flights|airport|airlines?|boarding|gate|baggage)\b/i;
+const STAY_NOUN_PATTERN =
+  /\b(?:hotel|hotels|hostel|airbnb|ryokan|motel|guesthouse|guest\s+house|b&b|aparthotel|resort|inn|lodge)\b/i;
+const NON_STAY_FOOD_PATTERN =
+  /\b(?:breakfast|brunch|lunch|dinner|coffee|cafe|café|tea|drinks?|cocktails?|bar|restaurant|bistro|bakery)\s+(?:at|near|by|in)\b/i;
+const TRANSIT_TO_FROM_PATTERN =
+  /\b(?:taxi|uber|lyft|cab|tram|bus|coach|train|metro|subway|ferry|shuttle|transfer|walk|drive|cycle|bike)\s+(?:to|from|back\s+to)\b/i;
+const LEG_FLIGHT_PATTERN = /\b(?:flight|flights|fly|flying)\b/i;
+const LEG_TRAIN_PATTERN =
+  /\b(?:train|tram|metro|subway|eurostar|tgv|shinkansen|rail|amtrak|u-?bahn|s-?bahn|tube|underground)\b/i;
+const LEG_FERRY_PATTERN = /\b(?:ferry|catamaran|boat\s+(?:to|from)|cruise\s+(?:to|from))\b/i;
+const LEG_BUS_PATTERN =
+  /\b(?:bus|coach|flixbus|shuttle|airport\s+transfer|transfer\s+(?:to|from))\b/i;
+const LEG_CYCLE_PATTERN =
+  /\b(?:bike\s+ride|cycle\s+(?:to|from)|cycling\s+(?:to|from)|biking\s+(?:to|from)|bicycle\s+(?:to|from))\b/i;
+const LEG_DRIVE_PATTERN =
+  /\b(?:drive\s+(?:to|from)|driving\s+(?:to|from)|road\s+trip\s+(?:to|from)|taxi|uber|lyft|cab\s+(?:to|from))\b/i;
+const LEG_WALK_PATTERN = /\bwalk\s+(?:to|from|back\s+to)\b/i;
+
+export type InferredEntryKind =
+  | { kind: "stay" }
+  | {
+      kind: "leg";
+      mode: "walk" | "cycle" | "drive" | "train" | "flight" | "ferry" | "bus" | "other";
+    };
+
+// Infers an obvious stay or transport leg from quick-capture phrasing without overriding ordinary visits/notes.
+export function inferCaptureKind(text: string): InferredEntryKind | null {
+  const trimmed = text.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  if (STAY_CHECKIN_PATTERN.test(trimmed)) {
+    return FLIGHT_CONTEXT_PATTERN.test(trimmed)
+      ? { kind: "leg", mode: "flight" }
+      : { kind: "stay" };
+  }
+  if (TRANSIT_TO_FROM_PATTERN.test(trimmed)) {
+    if (LEG_FLIGHT_PATTERN.test(trimmed)) {
+      return { kind: "leg", mode: "flight" };
+    }
+    if (LEG_FERRY_PATTERN.test(trimmed)) {
+      return { kind: "leg", mode: "ferry" };
+    }
+    if (LEG_TRAIN_PATTERN.test(trimmed)) {
+      return { kind: "leg", mode: "train" };
+    }
+    if (LEG_BUS_PATTERN.test(trimmed)) {
+      return { kind: "leg", mode: "bus" };
+    }
+    if (LEG_CYCLE_PATTERN.test(trimmed)) {
+      return { kind: "leg", mode: "cycle" };
+    }
+    if (LEG_DRIVE_PATTERN.test(trimmed)) {
+      return { kind: "leg", mode: "drive" };
+    }
+    if (LEG_WALK_PATTERN.test(trimmed)) {
+      return { kind: "leg", mode: "walk" };
+    }
+  }
+  if (STAY_NOUN_PATTERN.test(trimmed) && !NON_STAY_FOOD_PATTERN.test(trimmed)) {
+    return { kind: "stay" };
+  }
+  if (NON_STAY_FOOD_PATTERN.test(trimmed)) {
+    return null;
+  }
+  if (LEG_FLIGHT_PATTERN.test(trimmed)) {
+    return { kind: "leg", mode: "flight" };
+  }
+  if (LEG_TRAIN_PATTERN.test(trimmed)) {
+    return { kind: "leg", mode: "train" };
+  }
+  if (LEG_FERRY_PATTERN.test(trimmed)) {
+    return { kind: "leg", mode: "ferry" };
+  }
+  if (LEG_BUS_PATTERN.test(trimmed)) {
+    return { kind: "leg", mode: "bus" };
+  }
+  if (LEG_CYCLE_PATTERN.test(trimmed)) {
+    return { kind: "leg", mode: "cycle" };
+  }
+  if (LEG_DRIVE_PATTERN.test(trimmed)) {
+    return { kind: "leg", mode: "drive" };
+  }
+  if (LEG_WALK_PATTERN.test(trimmed)) {
+    return { kind: "leg", mode: "walk" };
+  }
+  return null;
+}
+
 const SUGGESTION_KIND_ORDER: Record<Suggestion["kind"], number> = {
   time: 0,
   softTime: 1,

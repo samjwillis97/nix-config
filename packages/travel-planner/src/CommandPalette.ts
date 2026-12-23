@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { Component, UiSchema } from "effect/ui";
+import { Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
 import { filterCommands, type CommandGroup, type WaybookCommand } from "./commands.ts";
 import "./command-palette.css";
@@ -32,6 +32,150 @@ const INITIAL_INDEX = 0;
 const EMPTY_INDEX = -1;
 const ACTIVE_STEP_DOWN = 1;
 const ACTIVE_STEP_UP = -1;
+const CLOSE_LABEL = "Close command palette";
+
+function isApplePlatform(): boolean {
+  if (typeof navigator === "undefined") {
+    return false;
+  }
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const raw = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || "";
+  return /mac|iphone|ipad|ipod/i.test(raw);
+}
+
+// Match modifier glyphs to the user's OS (⌘/⌥/⇧ on Apple, Ctrl/Alt/Shift elsewhere).
+function formatShortcut(shortcut: string): string {
+  if (!isApplePlatform()) {
+    return shortcut;
+  }
+  return shortcut
+    .replace(/\bCtrl\+/gi, "⌘")
+    .replace(/\bAlt\+/gi, "⌥")
+    .replace(/\bShift\+/gi, "⇧");
+}
+
+type PaletteBuilder = View.WithTags<
+  CommandPaletteMessage,
+  typeof CommandPaletteProps.Type,
+  Html.Elements
+>;
+
+function renderCommandIcon(h: PaletteBuilder, id: WaybookCommand["id"]) {
+  const icon = (...children: ReadonlyArray<unknown>) =>
+    h.svg
+      .attrs({
+        width: "15",
+        height: "15",
+        viewBox: "0 0 16 16",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+      })
+      .class("wb-palette__icon-svg")
+      .children(...(children as Parameters<ReturnType<typeof h.svg.class>["children"]>));
+
+  switch (id) {
+    case "add-day":
+      return icon(
+        h.rect.attrs({ x: "2", y: "3", width: "12", height: "11", rx: "2" }),
+        h.path.attrs({ d: "M5 1.8v2.4M11 1.8v2.4M2 6.5h12M8 8.8v3M6.5 10.3h3" }),
+      );
+    case "add-bucket":
+      return icon(
+        h.path.attrs({
+          d: "M8 2a4 4 0 0 0-2.2 7.34c.46.31.7.82.7 1.38V11h3v-.28c0-.56.24-1.07.7-1.38A4 4 0 0 0 8 2z",
+        }),
+        h.path.attrs({ d: "M6.5 13h3M7 14.5h2" }),
+      );
+    case "add-compare":
+      return icon(
+        h.path.attrs({ d: "M2.5 4.5h2.2c1.2 0 1.9.7 2.8 2l1.4 2c.9 1.3 1.6 2 2.8 2h1.8" }),
+        h.path.attrs({ d: "M11.6 8.6l1.9 1.9-1.9 1.9" }),
+        h.path.attrs({ d: "M2.5 11.5h2.2c.8 0 1.4-.3 2-.9" }),
+        h.path.attrs({ d: "M9.3 5.4c.6-.6 1.2-.9 2.2-.9h2" }),
+        h.path.attrs({ d: "M11.6 2.6l1.9 1.9-1.9 1.9" }),
+      );
+    case "add-flight":
+    case "toggle-flights":
+      return icon(
+        h.path.attrs({
+          d: "M14 2.5L9.2 13.8l-1.9-4.5-4.5-1.9z",
+        }),
+        h.path.attrs({ d: "M14 2.5L7.3 9.3" }),
+      );
+    case "add-stay":
+      return icon(
+        h.path.attrs({
+          d: "M2 12.5V5.5M2 9.5h12v3M5 9.5V7.8a1.2 1.2 0 0 1 1.2-1.2h2.4a1.2 1.2 0 0 1 1.2 1.2v1.7M14 9.5V8a1.5 1.5 0 0 0-1.5-1.5H9.8",
+        }),
+      );
+    case "add-note":
+      return icon(
+        h.path.attrs({
+          d: "M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z",
+        }),
+        h.path.attrs({ d: "M5.5 6h5M5.5 8.5h5M5.5 11h3" }),
+      );
+    case "focus-show-all":
+      return icon(
+        h.path.attrs({ d: "M2 4l4-1.5L10 4l4-1.5v9.5L10 13.5 6 12l-4 1.5z" }),
+        h.path.attrs({ d: "M6 2.5V12M10 4v9.5" }),
+      );
+    case "mode-plan":
+      return icon(h.path.attrs({ d: "M4 4h8M4 8h8M4 12h5" }));
+    case "mode-travel":
+      return icon(
+        h.circle.attrs({ cx: "8", cy: "8", r: "5.5" }),
+        h.path.attrs({ d: "M10.5 5.5l-1.8 3.2-3.2 1.8 1.8-3.2z" }),
+      );
+    case "open-history":
+      return icon(
+        h.path.attrs({ d: "M2.8 8a5.2 5.2 0 1 0 1.4-3.5L2.8 6" }),
+        h.path.attrs({ d: "M2.8 2.8V6H6" }),
+        h.path.attrs({ d: "M8 5.2V8l2 1.3" }),
+      );
+    case "open-maybe":
+    case "toggle-map-mode":
+      return icon(
+        h.path.attrs({ d: "M8 14s4.5-4 4.5-7.4a4.5 4.5 0 0 0-9 0C3.5 10 8 14 8 14z" }),
+        h.circle.attrs({ cx: "8", cy: "6.5", r: "1.4" }),
+      );
+    case "try-berlin":
+    case "try-amsterdam":
+      return icon(
+        h.circle.attrs({ cx: "8", cy: "8", r: "5.5" }),
+        h.path.attrs({ d: "M2.5 8h11M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11" }),
+      );
+    case "save-checkpoint":
+      return icon(h.path.attrs({ d: "M4 2.5h8v11L8 11l-4 2.5z" }));
+    case "open-settings":
+      return icon(
+        h.circle.attrs({ cx: "8", cy: "8", r: "2.1" }),
+        h.path.attrs({
+          d: "M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1",
+        }),
+      );
+    case "open-agent":
+      return icon(
+        h.path.attrs({
+          d: "M8 2l1.2 3.6L12.8 7 9.2 8.2 8 11.8 6.8 8.2 3.2 7l3.6-1.4z",
+        }),
+      );
+    case "export-json":
+      return icon(
+        h.path.attrs({ d: "M8 10V2.8M5.2 5.6L8 2.8l2.8 2.8" }),
+        h.path.attrs({ d: "M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2" }),
+      );
+    case "toggle-theme":
+      return icon(
+        h.circle.attrs({ cx: "8", cy: "8", r: "5.2" }),
+        h.path.attrs({ d: "M8 2.8v10.4" }),
+      );
+  }
+}
 
 const InputRef = Html.ref(INPUT_REF_NAME, "input");
 const OptionRef = Html.ref(OPTION_REF_NAME, "button");
@@ -280,9 +424,9 @@ export const CommandPalette = Html.component({
               .on("click", CommandPaletteMessage.ClickedCommand({ id: command.id }))
               .children(
                 h.span
-                  .class("wb-palette__emoji")
+                  .class("wb-palette__icon")
                   .attr("aria-hidden", "true")
-                  .children(command.emoji),
+                  .children(renderCommandIcon(h, command.id)),
                 h.span
                   .class("wb-palette__text")
                   .children(
@@ -290,7 +434,7 @@ export const CommandPalette = Html.component({
                     h.span.class("wb-palette__subtitle").children(command.subtitle),
                   ),
                 command.shortcut !== undefined
-                  ? h.kbd.class("wb-palette__kbd").children(command.shortcut)
+                  ? h.kbd.class("wb-palette__kbd").children(formatShortcut(command.shortcut))
                   : null,
               );
           }),
@@ -339,7 +483,29 @@ export const CommandPalette = Html.component({
           "aria-label": DIALOG_LABEL,
         })
         .children(
-          h.div.class("wb-palette__search").children(input),
+          h.div.class("wb-palette__search").children(
+            input,
+            h.button
+              .attr("type", "button")
+              .class("wb-palette__close")
+              .attr("aria-label", CLOSE_LABEL)
+              .attr("title", CLOSE_LABEL)
+              .on("click", CommandPaletteMessage.Dismissed())
+              .children(
+                h.svg
+                  .attrs({
+                    width: "16",
+                    height: "16",
+                    viewBox: "0 0 16 16",
+                    fill: "none",
+                    stroke: "currentColor",
+                    "stroke-width": "1.6",
+                    "stroke-linecap": "round",
+                    "aria-hidden": "true",
+                  })
+                  .children(h.path.attrs({ d: "M4 4l8 8M12 4l-8 8" })),
+              ),
+          ),
           h.div.class("wb-palette__results").children(
             h.div
               .class("wb-palette__list")

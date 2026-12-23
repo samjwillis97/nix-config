@@ -24,6 +24,7 @@ import {
 } from "./helpers.ts";
 import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
+import { renderSplitIcon } from "./icons.ts";
 import {
   ACTIONS_ID_PREFIX,
   ACTION_CANCEL_LABEL,
@@ -120,6 +121,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     return h.button
       .attr("type", "button")
       .class("wb-out__inline-time")
+      .attr("data-popover-toggle", `time:${entryId}`)
       .attr("title", loadedTitle)
       .attr("aria-label", loadedTitle)
       .on("mousedown", () => undefined, { preventDefault: "always" })
@@ -655,6 +657,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__fact", "wb-out__fact--time")
+                      .attr("data-popover-toggle", `time:${entry.id}`)
                       .on("mousedown", () => undefined, {
                         preventDefault: "always",
                       })
@@ -669,6 +672,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                     ? h.button
                         .attr("type", "button")
                         .class("wb-out__fact", "wb-out__fact--time")
+                        .attr("data-popover-toggle", `time:${entry.id}`)
                         .on("mousedown", () => undefined, {
                           preventDefault: "always",
                         })
@@ -693,6 +697,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__fact", "wb-out__fact--cost")
+                      .attr("data-popover-toggle", `cost:${entry.id}`)
                       .on("mousedown", () => undefined, {
                         preventDefault: "always",
                       })
@@ -891,7 +896,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         h.div.class("wb-out__group-head").children(
           h.div.class("wb-out__group-title-wrap").children(
             groupDragHandle,
-            h.span.class("wb-out__group-tag").children("🔀 OPTIONS · pick one"),
+            h.span.class("wb-out__group-tag").children(renderSplitIcon(h), "OPTIONS · pick one"),
             isEditing
               ? h.input
                   .attr("type", "text")
@@ -948,7 +953,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   groupId: group.id,
                 }),
               )
-              .children("🔀 + Option"),
+              .children("+ Option"),
             h.button
               .attr("type", "button")
               .class("wb-out__ghost-btn", h.props.scopeId === group.id && "is-active")

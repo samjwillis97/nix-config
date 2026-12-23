@@ -15,15 +15,20 @@ import {
 } from "./outline/helpers.ts";
 import { createRowRenderers } from "./outline/row.ts";
 import {
-  BUCKET_EMOJI,
-  DATE_EMOJI,
+  renderAlertIcon,
+  renderCalendarIcon,
+  renderChevronLeftIcon,
+  renderChevronRightIcon,
+  renderIdeaIcon,
+} from "./outline/icons.ts";
+import {
   DROP_POSITION_AFTER,
   DROP_POSITION_BEFORE,
   GAP_FILTER_ALL,
   LivingOutlineComponent,
   LivingOutlineMessage,
   NO_DAY_VALUE,
-  WARNING_EMOJI,
+  SyncJumpsScroll,
   emptyModel,
   type DropPosition,
   type GapFilterValue,
@@ -177,9 +182,14 @@ export const LivingOutline = LivingOutlineComponent.make({
                 .class("wb-out__fx-missing")
                 .attr(
                   "title",
-                  `No FX rate set for ${budget.missingCurrencies.join(", ")}. Add rates in Trip settings.`,
+                  `No exchange rate set for ${budget.missingCurrencies.join(", ")}. Add rates in Trip settings.`,
                 )
-                .children(`${WARNING_EMOJI} Missing FX: ${budget.missingCurrencies.join(", ")}`)
+                .children(
+                  renderAlertIcon(h),
+                  budget.missingCurrencies.length === 1
+                    ? `Add ${budget.missingCurrencies[0]} rate`
+                    : `Add ${budget.missingCurrencies.join(", ")} rates`,
+                )
             : null,
         ),
         h.div
@@ -226,36 +236,48 @@ export const LivingOutline = LivingOutlineComponent.make({
             )
         : null,
       trip.days.length > 1
-        ? h.nav
-            .class("wb-out__jumps")
-            .attr("aria-label", "Jump to day")
+        ? h.div
+            .class("wb-out__jumps-wrap")
+            .attrs({ "data-can-scroll-left": "false", "data-can-scroll-right": "false" })
+            .onMount(SyncJumpsScroll())
             .children(
-              trip.days.filter(dayMatchesGapFilter).map((day) => {
-                const bucket = isBucketDay(day);
-                const dayLabel = dayLabelFor(dayLabels, day);
-                const active =
-                  (scope.kind === "day" && scope.day.id === day.id) ||
-                  (scope.kind === "entry" && scope.day?.id === day.id);
-                return h.button
-                  .key(`jump:${day.id}`)
-                  .attr("type", "button")
-                  .class("wb-out__jump", active && "is-active")
-                  .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }))
-                  .children(
-                    bucket
-                      ? h.span
-                          .class("wb-out__emoji", "wb-out__emoji--jump")
-                          .attr("aria-hidden", "true")
-                          .children(BUCKET_EMOJI)
-                      : dayDate(trip, day.id) !== ""
-                        ? h.span
-                            .class("wb-out__emoji", "wb-out__emoji--jump")
-                            .attr("aria-hidden", "true")
-                            .children(DATE_EMOJI)
-                        : null,
-                    h.span.children(dayLabel.chipLabel),
-                  );
-              }),
+              h.button
+                .attr("type", "button")
+                .attr("data-jump-nudge", "prev")
+                .attr("aria-label", "Scroll days left")
+                .class("wb-out__jump-nudge", "wb-out__jump-nudge--prev")
+                .children(renderChevronLeftIcon(h)),
+              h.nav
+                .class("wb-out__jumps")
+                .attr("aria-label", "Jump to day")
+                .children(
+                  trip.days.filter(dayMatchesGapFilter).map((day) => {
+                    const bucket = isBucketDay(day);
+                    const dayLabel = dayLabelFor(dayLabels, day);
+                    const active =
+                      (scope.kind === "day" && scope.day.id === day.id) ||
+                      (scope.kind === "entry" && scope.day?.id === day.id);
+                    return h.button
+                      .key(`jump:${day.id}`)
+                      .attr("type", "button")
+                      .class("wb-out__jump", active && "is-active")
+                      .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }))
+                      .children(
+                        bucket
+                          ? renderIdeaIcon(h, "12", "wb-out__icon--jump")
+                          : dayDate(trip, day.id) !== ""
+                            ? renderCalendarIcon(h, "11", "wb-out__icon--jump")
+                            : null,
+                        h.span.children(dayLabel.chipLabel),
+                      );
+                  }),
+                ),
+              h.button
+                .attr("type", "button")
+                .attr("data-jump-nudge", "next")
+                .attr("aria-label", "Scroll days right")
+                .class("wb-out__jump-nudge", "wb-out__jump-nudge--next")
+                .children(renderChevronRightIcon(h)),
             )
         : null,
     );
@@ -342,7 +364,7 @@ export const LivingOutline = LivingOutlineComponent.make({
         .class("wb-out__footer-btn")
         .attr("title", footerCompareTitle)
         .on("click", LivingOutlineMessage.ClickedAddGroup({ dayId: footerDayTarget }))
-        .children("+ Compare (here)"),
+        .children("+ Compare options"),
     );
 
     return h.div

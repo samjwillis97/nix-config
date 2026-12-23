@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   detectAtQuery,
+  inferCaptureKind,
   normalizeSoftTime,
   parseMapUrl,
   recognizeSuggestions,
@@ -247,4 +248,32 @@ test("normalizeSoftTime canonicalizes legacy late to night", () => {
   assert.deepEqual(recognizeSuggestions("Jazz bar late", "EUR"), [
     { kind: "softTime", label: "late", value: "night" },
   ]);
+});
+
+test("inferCaptureKind detects stays and transit legs without false positives", () => {
+  assert.deepEqual(inferCaptureKind("Check-in Hotel Bairro Alto €180"), { kind: "stay" });
+  assert.deepEqual(inferCaptureKind("Hotel Paris Lafayette"), { kind: "stay" });
+  assert.deepEqual(inferCaptureKind("Check-out Airbnb 11:00"), { kind: "stay" });
+  assert.deepEqual(inferCaptureKind("Book hostel in Porto"), { kind: "stay" });
+
+  assert.deepEqual(inferCaptureKind("tram 28 ride 30m €3"), { kind: "leg", mode: "train" });
+  assert.deepEqual(inferCaptureKind("train to Lyon 2h"), { kind: "leg", mode: "train" });
+  assert.deepEqual(inferCaptureKind("Eurostar 09:00"), { kind: "leg", mode: "train" });
+  assert.deepEqual(inferCaptureKind("flight AF123 to Lisbon"), { kind: "leg", mode: "flight" });
+  assert.deepEqual(inferCaptureKind("Check-in for flight to Rome"), {
+    kind: "leg",
+    mode: "flight",
+  });
+  assert.deepEqual(inferCaptureKind("bus to Hotel Bairro Alto"), { kind: "leg", mode: "bus" });
+  assert.deepEqual(inferCaptureKind("ferry to Capri 45m"), { kind: "leg", mode: "ferry" });
+  assert.deepEqual(inferCaptureKind("taxi to airport"), { kind: "leg", mode: "drive" });
+  assert.deepEqual(inferCaptureKind("walk to Gare de Lyon 20m"), { kind: "leg", mode: "walk" });
+  assert.deepEqual(inferCaptureKind("cycle to Belém 35m"), { kind: "leg", mode: "cycle" });
+
+  // Non-stay / non-leg prose stays neutral (null).
+  assert.equal(inferCaptureKind("Coffee at hotel lobby"), null);
+  assert.equal(inferCaptureKind("Morning walk along the river"), null);
+  assert.equal(inferCaptureKind("Lunch near the train station"), null);
+  assert.equal(inferCaptureKind("Visit Louvre Museum 2pm"), null);
+  assert.equal(inferCaptureKind(""), null);
 });

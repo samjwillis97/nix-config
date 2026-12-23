@@ -21,6 +21,7 @@ import {
   AFTER_ZONE_PREFIX,
   CAPTURE_SOURCE_PREFIX,
   CaptureInputRef,
+  ClosePopoverOnOutsideClick,
   KEY_ARROW_DOWN,
   KEY_ARROW_UP,
   KEY_BACKSPACE,
@@ -95,7 +96,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
                           ),
                         h.span
                           .class("wb-out__at-origin")
-                          .children(result.origin === "local" ? "Saved" : "Photon"),
+                          .children(result.origin === "local" ? "Saved" : "Online"),
                       ),
                   );
               }),
@@ -117,14 +118,12 @@ export function createCaptureRenderers(state: OutlineViewState) {
               )
           : null,
         h.div.class("wb-out__at-foot").children(
-          h.span.children(
-            "via ",
-            h.a
-              .attr("href", photonAttributionUrl())
-              .attr("target", "_blank")
-              .attr("rel", "noreferrer noopener")
-              .children("Photon"),
-          ),
+          h.a
+            .class("wb-out__at-attr")
+            .attr("href", photonAttributionUrl())
+            .attr("target", "_blank")
+            .attr("rel", "noreferrer noopener")
+            .children("Map data"),
           queryTrimmed !== "" && !loading
             ? h.button
                 .attr("type", "button")
@@ -136,7 +135,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
                   preventDefault: "always",
                 })
                 .on("click", LivingOutlineMessage.RequestedPhotonSearch({ source }))
-                .children("Search Photon online")
+                .children("Search online")
             : null,
         ),
       );
@@ -354,12 +353,8 @@ export function createCaptureRenderers(state: OutlineViewState) {
               ),
             )
           : null,
-        smart.tokens.length > 0
-          ? h.div
-              .class("wb-out__smart-tokens")
-              .children(smart.tokens.map((token) => renderSmartTokenChip(zone, token)))
-          : null,
-        placeLabel !== "" ||
+        smart.tokens.length > 0 ||
+          placeLabel !== "" ||
           draft.time !== "" ||
           draft.softTime !== "" ||
           draft.durationMin !== null ||
@@ -368,6 +363,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
           draft.booked ||
           draft.asGroup
           ? h.div.class("wb-out__capture-meta").children(
+              smart.tokens.map((token) => renderSmartTokenChip(zone, token)),
               placeLabel !== ""
                 ? h.span.class("wb-out__pill", "wb-out__pill--place").children(
                     `@${placeLabel}`,
@@ -452,14 +448,16 @@ export function createCaptureRenderers(state: OutlineViewState) {
     }
     const data = model.popover.data;
     return h.form
-      .class("wb-out__popover")
+      .class("wb-out__popover", "wb-out__popover--time")
+      .attr("data-popover-for", `time:${entryId}`)
+      .onMount(ClosePopoverOnOutsideClick())
       .on("submit", LivingOutlineMessage.SubmittedTimePopover())
       .children(
         h.label.class("wb-out__field").children(
           h.span.class("wb-out__field-label").children("Time"),
           h.input
             .attr("type", "time")
-            .class("wb-out__field-input")
+            .class("wb-out__field-input", "wb-out__field-input--time")
             .ref(PopoverInputRef.at(`time:${entryId}`))
             .value(data.time)
             .on("input", ({ value }) =>
@@ -489,14 +487,14 @@ export function createCaptureRenderers(state: OutlineViewState) {
               ),
             ),
         ),
-        h.label.class("wb-out__field").children(
+        h.label.class("wb-out__field", "wb-out__field--minutes").children(
           h.span.class("wb-out__field-label").children("Minutes"),
           h.input
             .attr("type", "number")
             .attr("min", "0")
             .attr("step", "1")
             .attr("placeholder", "90")
-            .class("wb-out__field-input")
+            .class("wb-out__field-input", "wb-out__field-input--minutes")
             .value(data.duration)
             .on("input", ({ value }) =>
               LivingOutlineMessage.UpdatedTimePopover({
@@ -528,6 +526,8 @@ export function createCaptureRenderers(state: OutlineViewState) {
     const data = model.popover.data;
     return h.form
       .class("wb-out__popover")
+      .attr("data-popover-for", `cost:${entryId}`)
+      .onMount(ClosePopoverOnOutsideClick())
       .on("submit", LivingOutlineMessage.SubmittedCostPopover())
       .children(
         h.label.class("wb-out__field").children(
@@ -564,6 +564,8 @@ export function createCaptureRenderers(state: OutlineViewState) {
     const data = model.popover.data;
     return h.form
       .class("wb-out__popover")
+      .attr("data-popover-for", `day:${dayId}`)
+      .onMount(ClosePopoverOnOutsideClick())
       .on("submit", LivingOutlineMessage.SubmittedDayPopover())
       .children(
         h.label.class("wb-out__field").children(

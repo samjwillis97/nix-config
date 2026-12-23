@@ -59,6 +59,7 @@ import {
   DEFAULT_LEG_TITLE,
   DEFAULT_STAY_TITLE,
   ENTRY_SOURCE_PREFIX,
+  LOOSE_COLLAPSE_THRESHOLD,
   EntryRowRef,
   EntryTitleInputRef,
   GAP_ACTION_ADD_LEG,
@@ -196,6 +197,16 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       changed = true;
     }
 
+    let popover = model.popover;
+    if (
+      (popover._tag === "Day" && !validDayIds.has(popover.data.dayId)) ||
+      ((popover._tag === "Time" || popover._tag === "Cost") &&
+        !validEntryIds.has(popover.data.entryId))
+    ) {
+      popover = InlinePopoverSchema.None();
+      changed = true;
+    }
+
     let siblingAfterEntryId = model.siblingAfterEntryId;
     if (siblingAfterEntryId !== "" && !validEntryIds.has(siblingAfterEntryId)) {
       siblingAfterEntryId = "";
@@ -221,6 +232,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       confirmDeleteDayId,
       confirmDeleteEntryId,
       openOptionGroupId,
+      popover,
       siblingAfterEntryId,
     });
   },
@@ -282,6 +294,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const flushed = {
       ...modelAfterPendingFlush(nextModel),
       collapsedDayIds: nextModel.collapsedDayIds,
+      popover: InlinePopoverSchema.None(),
     };
     if (scope.kind !== "all" && (scope.kind !== "day" || scope.day.id !== dayId)) {
       let step = $.set(flushed).emit(LivingOutlineEvents.Scope({ id: dayId }));
@@ -370,12 +383,14 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
         ? $.model.collapsedDayIdeaIds.filter((candidate) => candidate !== dayId)
         : $.model.collapsedDayIdeaIds;
     const inboxExpanded = dayId === undefined ? true : $.model.inboxExpanded;
+    const inboxToggled = dayId === undefined ? true : $.model.inboxToggled;
     const scope = resolveScope(trip, $.props.scopeId);
     const nextModel: LivingOutlineModel = {
       ...$.model,
       collapsedDayIds,
       collapsedDayIdeaIds,
       inboxExpanded,
+      inboxToggled,
       pendingRevealId: "",
     };
     if (!isEntryInScope(trip, scope, entry)) {
@@ -425,7 +440,10 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
 
   ClickedScope: ($, { id }) => {
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
-    let step = $.set(modelAfterPendingFlush($.model)).emit(LivingOutlineEvents.Scope({ id }));
+    let step = $.set({
+      ...modelAfterPendingFlush($.model),
+      popover: InlinePopoverSchema.None(),
+    }).emit(LivingOutlineEvents.Scope({ id }));
     if (pendingActions.length > 0) {
       step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
     }
@@ -437,11 +455,26 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     let step = $.set({
       ...modelAfterPendingFlush($.model),
       inboxExpanded: true,
+      inboxToggled: true,
+      popover: InlinePopoverSchema.None(),
     });
     if (pendingActions.length > 0) {
       step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
     }
     return step.run(HtmlCommand.focus(CaptureInputRef.at(INBOX_ZONE), silent));
+  },
+
+  ClickedToggleInbox: ($) => {
+    const inboxCount = $.props.trip.entries.filter(
+      (entry) => entry.dayId === undefined && entry.parentId === undefined,
+    ).length;
+    const defaultExpanded =
+      $.props.trip.days.length === 0 || inboxCount <= LOOSE_COLLAPSE_THRESHOLD;
+    const currentlyExpanded = $.model.inboxToggled ?? defaultExpanded;
+    return $.set({
+      ...$.model,
+      inboxToggled: !currentlyExpanded,
+    });
   },
 
   StartedEditDayTitle: ($, { dayId, title }) => {
@@ -525,6 +558,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     }
     let step = $.set({
       ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
       popover: InlinePopoverSchema.Day({
         data: {
           dayId,
@@ -663,6 +697,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
     return $.set({
       ...modelAfterPendingFlush($.model),
+      popover: InlinePopoverSchema.None(),
       editingEntry: {
         id: groupId,
         title: entry.title,
@@ -698,6 +733,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     let step = $.set({
       ...modelAfterPendingFlush($.model),
       openActionsEntryId: nextOpen,
+      popover: nextOpen !== "" ? InlinePopoverSchema.None() : $.model.popover,
     });
     if (pendingActions.length > 0) {
       step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
@@ -1293,6 +1329,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
     const nextModel = {
       ...modelWithActionsClosed(modelAfterPendingFlush($.model)),
+      popover: InlinePopoverSchema.None(),
       editingEntry: $.model.editingEntry?.id === entry.id ? null : $.model.editingEntry,
     };
     let step = $.set(nextModel)
@@ -1409,6 +1446,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     }
     let step = $.set({
       ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
       popover: InlinePopoverSchema.Time({
         data: {
           entryId,
@@ -1511,6 +1549,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       entry.costMinor !== undefined ? costInput(entry.costMinor, $.props.trip.currency) : "";
     let step = $.set({
       ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
       popover: InlinePopoverSchema.Cost({
         data: { entryId, raw, error: "" },
       }),

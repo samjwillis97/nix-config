@@ -61,10 +61,39 @@
   flex: none;
   display: flex;
   align-items: center;
-  padding: 0 16px;
+  gap: 8px;
+  padding: 0 10px 0 16px;
   border-bottom: 1px solid var(--wb-line);
   background: var(--wb-elevated);
   transition: border-color var(--wb-transition-base);
+}
+
+.wb-palette__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wb-r-sm);
+  background: transparent;
+  color: var(--wb-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.wb-palette__close:hover {
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+}
+
+.wb-palette__close:focus-visible {
+  outline: none;
+  box-shadow: var(--wb-focus-ring);
 }
 
 .wb-palette__search:focus-within {
@@ -95,11 +124,14 @@
 
 /* Results */
 .wb-palette__results {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: 8px 8px 20px;
   background: var(--wb-elevated);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 28px), transparent 100%);
 }
 
 .wb-palette__group + .wb-palette__group {
@@ -153,12 +185,23 @@
   box-shadow: var(--wb-focus-ring);
 }
 
-.wb-palette__emoji {
+.wb-palette__icon {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
-  font-size: 16px;
-  line-height: 1;
-  text-align: center;
+  height: 22px;
+  color: var(--wb-muted);
+}
+
+.wb-palette__command:hover .wb-palette__icon,
+.wb-palette__command.is-active .wb-palette__icon {
+  color: var(--wb-ink);
+}
+
+.wb-palette__icon-svg {
+  display: block;
 }
 
 .wb-palette__text {
@@ -216,6 +259,21 @@
 
   .wb-palette__dialog {
     max-height: calc(100dvh - 24px);
+  }
+
+  .wb-palette__close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .wb-palette__kbd {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .wb-palette__kbd {
+    display: none;
   }
 }
 
