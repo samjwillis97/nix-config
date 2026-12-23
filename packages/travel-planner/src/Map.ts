@@ -646,7 +646,7 @@ function detourMarkerLabel(detour: DetourPreview): string {
   return `${DETOUR_MAYBE_PREFIX}${label}`;
 }
 
-export interface ScreenOffset {
+interface ScreenOffset {
   readonly x: number;
   readonly y: number;
 }
@@ -662,18 +662,18 @@ interface PinProximity {
 }
 
 // Legs select the explicit transit entry first, then their endpoint entry fallback.
-export function legSelectionTargetId(leg: ProjectedLeg): string {
+function legSelectionTargetId(leg: ProjectedLeg): string {
   const links = leg as ProjectedLeg & LegEntryLinks;
   return links.entryId ?? links.fromEntryId ?? links.toEntryId ?? "";
 }
 
 // Nearby is optional in the projection model; absent means not marked nearby.
-export function pinIsNearby(pin: ProjectedPin): boolean {
+function pinIsNearby(pin: ProjectedPin): boolean {
   return (pin as ProjectedPin & PinProximity).nearby === true;
 }
 
 // Prefer the place label, then fall back to the entry title.
-export function projectedPinLabel(pin: ProjectedPin): string {
+function projectedPinLabel(pin: ProjectedPin): string {
   const label = pin.label.trim();
   if (label !== "") {
     return label;
@@ -690,7 +690,7 @@ function deterministicSeedAngle(seed: string): number {
 }
 
 // Deterministically nudges an idea pin away from any stop center within the proximity radius.
-export function ideaPinNudge(
+function ideaPinNudge(
   idea: ScreenPoint,
   stops: readonly ScreenPoint[],
   seed: string,

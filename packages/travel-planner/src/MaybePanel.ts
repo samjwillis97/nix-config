@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 import type {
   BranchAnchorDay,
@@ -12,6 +12,10 @@ import { listBranchAnchorDays, suggestRejoinDayId } from "./detour.ts";
 import { searchPhoton } from "./photon.ts";
 import type { Trip } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
+import {
+  BaseRemoteSearchStateSchema,
+  FoundPlaceBaseSchema,
+} from "./uiShared.ts";
 import "./maybe.css";
 
 const HEADER_TITLE = "Try a maybe city";
@@ -230,14 +234,7 @@ export const MaybePanelEvents = UiSchema.TaggedEnum({
   OpenHistory: {},
 });
 
-const SearchResultSchema = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  address: Schema.String,
-  lat: Schema.Number,
-  lon: Schema.Number,
-});
-type SearchResult = typeof SearchResultSchema.Type;
+const SearchResultSchema = FoundPlaceBaseSchema;
 
 const SearchBiasSchema = Schema.Struct({
   lat: Schema.Number,
@@ -245,15 +242,7 @@ const SearchBiasSchema = Schema.Struct({
 });
 type SearchBias = typeof SearchBiasSchema.Type;
 
-const SearchStateSchema = UiSchema.TaggedEnum({
-  Idle: {},
-  Loading: { query: Schema.String },
-  Loaded: {
-    query: Schema.String,
-    results: Schema.Array(SearchResultSchema),
-  },
-  Failed: { query: Schema.String, message: Schema.String },
-});
+const SearchStateSchema = BaseRemoteSearchStateSchema;
 
 const MaybeModelSchema = Schema.Struct({
   query: Schema.String,

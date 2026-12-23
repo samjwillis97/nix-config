@@ -12,6 +12,13 @@ import { formatMoney } from "./fx.ts";
 import { computeLegTiming, type FlightDurationInfo } from "./timezones.ts";
 import { appleLegUrl, googleLegUrl } from "./mapsLinks.ts";
 import { normalizeSoftTime } from "./recognize.ts";
+import {
+  KIND_EMOJI as SHARED_KIND_EMOJI,
+  KIND_LABELS as SHARED_KIND_LABELS,
+  MODE_EMOJI as SHARED_MODE_EMOJI,
+  MODE_LABELS as SHARED_MODE_LABELS,
+  SOFT_TIME_RANK as SHARED_SOFT_TIME_RANK,
+} from "./uiShared.ts";
 import type { LatLon } from "./geo.ts";
 import type {
   Action,
@@ -56,53 +63,22 @@ const SOFT_TIME_OTHER_RANK = 4;
 const MINUTES_PER_HOUR = 60;
 const FALLBACK_ID_ATTEMPTS = 8;
 
-const SOFT_TIME_RANK: Record<string, number> = {
-  morning: 0,
-  afternoon: 1,
-  evening: 2,
-  night: 3,
-};
+const SOFT_TIME_RANK = SHARED_SOFT_TIME_RANK;
 
 const KIND_LABELS: Record<Kind, string> = {
-  visit: "Visit",
-  meal: "Meal",
-  stay: "Stay",
+  ...SHARED_KIND_LABELS,
   leg: "Transit",
-  note: "Note",
   group: "Options",
 };
 
 const MODE_LABELS: Record<Mode, string> = {
-  walk: "Walk",
-  cycle: "Cycle",
-  drive: "Drive",
-  train: "Train",
-  flight: "Flight",
-  ferry: "Ferry",
-  bus: "Bus",
+  ...SHARED_MODE_LABELS,
   other: "Transit",
 };
 
-// Consistent emoji vocabulary mirrors the outline and details drawer.
-const KIND_EMOJI: Record<Kind, string> = {
-  visit: "📍",
-  meal: "🍽️",
-  stay: "🏨",
-  leg: "🧭",
-  note: "📝",
-  group: "🔀",
-};
+const KIND_EMOJI = SHARED_KIND_EMOJI;
 
-const MODE_EMOJI: Record<Mode, string> = {
-  walk: "🚶",
-  cycle: "🚲",
-  drive: "🚗",
-  train: "🚆",
-  flight: "✈️",
-  ferry: "⛴️",
-  bus: "🚌",
-  other: "🧭",
-};
+const MODE_EMOJI = SHARED_MODE_EMOJI;
 
 const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   weekday: "short",

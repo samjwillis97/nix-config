@@ -10,6 +10,10 @@ import {
   searchLocalPlaces,
   searchPhoton,
 } from "./photon.ts";
+import {
+  FoundPlaceSchema,
+  RemoteSearchStateSchema,
+} from "./uiShared.ts";
 import "./search.css";
 
 // Photon is a remote fallback. Local trip places are searched on every keystroke.
@@ -54,15 +58,7 @@ const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   timeZone: "UTC",
 });
 
-const OriginSchema = Schema.Literals(["local", "remote"]);
-const PlaceResultSchema = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  address: Schema.String,
-  lat: Schema.Number,
-  lon: Schema.Number,
-  origin: OriginSchema,
-});
+const PlaceResultSchema = FoundPlaceSchema;
 type PlaceResult = typeof PlaceResultSchema.Type;
 
 const PlaceSearchBiasSchema = Schema.Struct({
@@ -80,16 +76,7 @@ const ResolvedBiasSchema = Schema.Struct({
 });
 type ResolvedBias = typeof ResolvedBiasSchema.Type;
 
-const RemoteStateSchema = UiSchema.TaggedEnum({
-  Idle: {},
-  Loading: { query: Schema.String },
-  Loaded: {
-    query: Schema.String,
-    results: Schema.Array(PlaceResultSchema),
-  },
-  Failed: { query: Schema.String, message: Schema.String },
-});
-type RemoteState = typeof RemoteStateSchema.Type;
+const RemoteStateSchema = RemoteSearchStateSchema;
 
 const PlaceSearchModelSchema = Schema.Struct({
   query: Schema.String,

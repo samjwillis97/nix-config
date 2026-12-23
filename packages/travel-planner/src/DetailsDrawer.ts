@@ -18,6 +18,16 @@ import { normalizeSoftTime, parseMapUrl } from "./recognize.ts";
 import { COMMON_TIMEZONES, computeLegTiming } from "./timezones.ts";
 import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
+import {
+  FoundPlaceSchema,
+  KIND_EMOJI,
+  KIND_LABELS,
+  MODE_EMOJI,
+  MODE_LABELS,
+  PHOTON_SEARCH_ERROR,
+  RemoteSearchStateSchema,
+  SOFT_TIME_CHOICES,
+} from "./uiShared.ts";
 import "./drawer.css";
 
 // Sentinel values keep inbox, unset, and unsaved place states unambiguous.
@@ -105,13 +115,32 @@ const PROPERTY_KEYS = [
 type PropertyKey = (typeof PROPERTY_KEYS)[number];
 const MAX_ID_ATTEMPTS = 100,
   COORD_DECIMALS = 4;
-const PHOTON_ERROR = "Photon search failed.",
+const PHOTON_ERROR = PHOTON_SEARCH_ERROR,
   ZONE_HINT = "Try Europe/Paris or Asia/Tokyo.";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DEC_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/,
   POS_INT_RE = /^\d+$/;
-const CTRL_RE = /[\u0000-\u001f\u007f]/,
-  NOTE_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+function hasNoteControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      (code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      code === 0x7f
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 const LAT_RANGE = { min: -90, max: 90, label: "Latitude" } as const;
 const LON_RANGE = { min: -180, max: 180, label: "Longitude" } as const;
 const TIME_ERROR = "Enter a time like 8:35 AM or 14:00.";
@@ -142,29 +171,30 @@ const MODE_VALUES = [
   "other",
 ] as const;
 const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
-  { value: "visit", emoji: "📍", label: "Visit" },
-  { value: "stay", emoji: "🏨", label: "Stay" },
-  { value: "leg", emoji: "🧭", label: "Leg" },
-  { value: "meal", emoji: "🍽️", label: "Meal" },
-  { value: "note", emoji: "📝", label: "Note" },
-  { value: "group", emoji: "🔀", label: "Group" },
-];
+  "visit",
+  "stay",
+  "leg",
+  "meal",
+  "note",
+  "group",
+].map((value) => {
+  const kind = value as Kind;
+  return { value: kind, emoji: KIND_EMOJI[kind], label: KIND_LABELS[kind] };
+});
 const MODES: ReadonlyArray<{ value: Mode; emoji: string; label: string }> = [
-  { value: "walk", emoji: "🚶", label: "Walk" },
-  { value: "cycle", emoji: "🚲", label: "Cycle" },
-  { value: "train", emoji: "🚆", label: "Train" },
-  { value: "drive", emoji: "🚗", label: "Drive" },
-  { value: "flight", emoji: "✈️", label: "Flight" },
-  { value: "ferry", emoji: "⛴️", label: "Ferry" },
-  { value: "bus", emoji: "🚌", label: "Bus" },
-  { value: "other", emoji: "🧭", label: "Other" },
-];
-const SOFT_TIMES = [
-  { value: "morning", label: "Morning" },
-  { value: "afternoon", label: "Afternoon" },
-  { value: "evening", label: "Evening" },
-  { value: "night", label: "Night" },
-] as const;
+  "walk",
+  "cycle",
+  "train",
+  "drive",
+  "flight",
+  "ferry",
+  "bus",
+  "other",
+].map((value) => {
+  const mode = value as Mode;
+  return { value: mode, emoji: MODE_EMOJI[mode], label: MODE_LABELS[mode] };
+});
+const SOFT_TIMES = SOFT_TIME_CHOICES;
 
 type PlaceSlot = "place" | "destination";
 type PlaceField = "name" | "address" | "lat" | "lon";
@@ -197,20 +227,8 @@ type TextField =
   | "cost"
   | "source";
 
-const PlaceResultSchema = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  address: Schema.String,
-  lat: Schema.Number,
-  lon: Schema.Number,
-  origin: Schema.Literals(["local", "remote"]),
-});
-const RemoteStateSchema = UiSchema.TaggedEnum({
-  Idle: {},
-  Loading: { query: Schema.String },
-  Loaded: { query: Schema.String, results: Schema.Array(PlaceResultSchema) },
-  Failed: { query: Schema.String, message: Schema.String },
-});
+const PlaceResultSchema = FoundPlaceSchema;
+const RemoteStateSchema = RemoteSearchStateSchema;
 const PlaceDraftSchema = Schema.Struct({
   selection: Schema.String,
   newId: Schema.String,
@@ -1009,7 +1027,7 @@ function resolvePlaceDraft(
     errors[`${slot}.name`] = `${label} name is required.`;
   }
   const address = trimOpt(draft.address);
-  if (address !== undefined && CTRL_RE.test(address)) {
+  if (address !== undefined && hasControlChar(address)) {
     errors[`${slot}.address`] = `${label} address has invalid characters.`;
   }
   const latRes = parseCoordinate(draft.lat, LAT_RANGE),
@@ -1149,7 +1167,7 @@ function buildActions(
     ? check(
         m.number,
         "number",
-        (v) => !CTRL_RE.test(v),
+        (v) => !hasControlChar(v),
         "Service number has invalid characters.",
       )
     : undefined;
@@ -1172,11 +1190,11 @@ function buildActions(
   const source = check(
     m.source,
     "source",
-    (v) => !CTRL_RE.test(v),
+    (v) => !hasControlChar(v),
     "Source has invalid characters.",
   );
   const note = m.note.trim() === "" ? undefined : m.note;
-  if (note !== undefined && NOTE_CTRL_RE.test(note)) {
+  if (note !== undefined && hasNoteControlChar(note)) {
     errors.note = "Notes cannot contain control characters.";
   }
 

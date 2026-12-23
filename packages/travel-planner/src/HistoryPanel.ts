@@ -13,7 +13,6 @@ import {
 } from "./undoTree.ts";
 import "./history.css";
 
-const NO_SELECTION = "";
 const CHECKPOINT_PLACEHOLDER = "Before Berlin test";
 const BRANCH_PLACEHOLDER = "With Berlin";
 const FORK_SELECT_LABEL = "Fork from version";
