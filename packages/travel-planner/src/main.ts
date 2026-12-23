@@ -387,7 +387,6 @@ function run(store: Store) {
   const acknowledgedAgentHeads = new Map<string, string>();
   let pendingAgentCheckTripId: string | null = null;
   let pendingShareJoinTripId: string | null = null;
-  let syncStatusTimer: number | undefined;
 
   const current = () => state.trips.find((t) => t.id === state.id);
 
@@ -809,6 +808,7 @@ function run(store: Store) {
   // sync records, so the tab in use takes over and the previous tab goes quiet.
   // Browsers without Web Locks sync from every tab.
   let isSyncLeader = false;
+  let releaseSyncLock: () => void = () => undefined;
   async function leadSync(): Promise<void> {
     if (isSyncLeader) {
       return;
@@ -820,7 +820,9 @@ function run(store: Store) {
         navigator.locks
           .request(SYNC_LOCK_NAME, { steal: true }, () => {
             resolve();
-            return new Promise<void>(() => undefined);
+            return new Promise<void>((release) => {
+              releaseSyncLock = release;
+            });
           })
           .catch((error: unknown) => {
             // Another tab stole the lock.
@@ -833,6 +835,24 @@ function run(store: Store) {
 
     await syncManager.resumeAll();
     updateSyncStateFromManager();
+  }
+
+  // Stops syncing while the page is unloaded or kept for the Back button, which
+  // closes sockets without restarting them. wakeSync starts again.
+  function pauseSync(): void {
+    isSyncLeader = false;
+    syncManager.suspend();
+    releaseSyncLock();
+  }
+
+  // Takes over syncing in the visible tab and replaces dead connections.
+  function wakeSync(): void {
+    if (document.visibilityState !== "visible") {
+      return;
+    }
+
+    void leadSync().catch(() => undefined);
+    syncManager.wake();
   }
 
   // Rewrites the URL bar from a secret share fragment to the plain trip route.
@@ -2365,14 +2385,7 @@ function run(store: Store) {
     },
   });
   set({ webmcpStatus: webmcp.status });
-  window.addEventListener("beforeunload", () => {
-    webmcp.unregister();
-    syncManager.suspend();
-    if (syncStatusTimer !== undefined) {
-      window.clearInterval(syncStatusTimer);
-      syncStatusTimer = undefined;
-    }
-  });
+  window.addEventListener("pagehide", pauseSync);
 
   Effect.runFork(
     Effect.scoped(
@@ -2385,10 +2398,7 @@ function run(store: Store) {
         window.addEventListener("keydown", handleGlobalKeydown);
         window.addEventListener("online", updateSyncStateFromManager);
         window.addEventListener("offline", updateSyncStateFromManager);
-        syncStatusTimer = window.setInterval(
-          updateSyncStateFromManager,
-          SYNC_STATUS_POLL_MS,
-        );
+        window.setInterval(updateSyncStateFromManager, SYNC_STATUS_POLL_MS);
         void requestStoragePersistence().then((storagePersisted) => {
           set({ storagePersisted });
         });
@@ -2404,9 +2414,10 @@ function run(store: Store) {
           void refresh().catch(fail);
         }
         void bootBridge();
-        window.addEventListener("focus", () => {
-          void leadSync().catch(() => undefined);
-        });
+        window.addEventListener("focus", wakeSync);
+        window.addEventListener("pageshow", wakeSync);
+        window.addEventListener("online", wakeSync);
+        document.addEventListener("visibilitychange", wakeSync);
         void leadSync().catch(() => undefined);
         yield* Effect.never;
       }),

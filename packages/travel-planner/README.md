@@ -192,7 +192,10 @@ replays its unsent edits on top, so all devices end up with the same trip:
 - **Undo** reverts your edit and keeps the edits that arrived after it.
 
 Tabs in one browser share a single connection, held by the tab last in focus.
-History, checkpoints and branches stay on each device. The stdio MCP server syncs
+The client
+pings the relay every 25 seconds and whenever the page is shown or focused, and
+reconnects when no reply arrives, so a device recovers after sleep or a network
+change. History, checkpoints and branches stay on each device. The stdio MCP server syncs
 through the localhost bridge, so it needs a browser tab open.
 
 `npm test` runs the sync scenarios against the relay class in memory. To run them
