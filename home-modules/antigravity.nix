@@ -94,11 +94,17 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       {
+        # Antigravity SSH sessions download and run a standalone language_server
+        # outside the Nix store, bypassing wrapAntigravityPackage. Installing
+        # the shared agent packages in the user profile puts node (required by
+        # sidecars such as swarm_board) and the other shared tools on SSH PATH
+        # while still letting project devShells prepend and take precedence.
         home.packages = filterPackages (
           [
             cliPackage
           ]
           ++ lib.optional cfg.desktop.enable desktopPackage
+          ++ config.my.agents.standardPackages
         );
 
         home.sessionVariables = antigravityEnvironment;
