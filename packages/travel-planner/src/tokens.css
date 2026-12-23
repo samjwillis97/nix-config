@@ -1,7 +1,8 @@
 /*
- * Waybook 2.0 — Field & Atlas (Topographic Studio)
- * Unboxed, calm, human, tactile cartographic stationery.
- * Color carries meaning: places, focus, bookings, stays, tentative, danger.
+ * Waybook 2.0 — Calm Notion Canvas
+ * Pure white light canvas, calm charcoal dark canvas, quiet 1px hairlines.
+ * Color carries meaning: blue for primary actions & places, coral-red sparingly
+ * for active selection & focal pins, calm semantics for booked/warn/danger.
  */
 
 :root,
@@ -9,73 +10,82 @@
   color-scheme: light;
 
   /* Canvas, paper, and control surfaces */
-  --wb-bg: #f5f4ef;
-  --wb-paper: #fcfbf8;
-  --wb-surface: #f2f0e9;
+  --wb-bg: #f7f7f6;
+  --wb-paper: #ffffff;
+  --wb-surface: #f7f7f6;
+  --wb-recessed: #efefef;
   --wb-elevated: #ffffff;
+  --wb-hover: rgb(25 25 24 / 0.035);
 
   /* Ink hierarchy */
-  --wb-ink: #17181c;
-  --wb-ink-2: #43464f;
-  --wb-muted: #676b76;
-  --wb-faint: #9296a1;
+  --wb-ink: #191918;
+  --wb-ink-2: #373632;
+  --wb-muted: #6f6e69;
+  --wb-faint: #9a9992;
 
   /* Layout */
   --wb-bar-height: 46px;
   --wb-doc-width: clamp(430px, 46vw, 640px);
 
   /* Hairlines and dividers */
-  --wb-line: #e6e4dc;
-  --wb-line-strong: #d4d1c7;
+  --wb-line-subtle: #ebebea;
+  --wb-line: #ebebea;
+  --wb-line-strong: #d7d6d2;
+  --wb-border-strong: #191918;
 
   /* Unified disabled button surfaces */
-  --wb-disabled-bg: #ebe9e2;
-  --wb-disabled-border: #dcd9cf;
-  --wb-disabled-ink: #8f939e;
+  --wb-disabled-bg: #f1f1ef;
+  --wb-disabled-border: #e5e5e2;
+  --wb-disabled-ink: #9a9992;
+
+  /* Primary action / focus blue */
+  --wb-action: #2563eb;
+  --wb-action-hover: #1d4ed8;
+  --wb-action-ink: #ffffff;
 
   /* Semantic travel accents */
-  --wb-place: #2456a6;
-  --wb-place-soft: #eaf1fc;
-  --wb-mention: #1a5fc9;
-  --wb-mention-soft: #e8f1fd;
-  --wb-active: #de4b2b;
-  --wb-active-soft: #fdeee9;
-  --wb-booked: #1a6e53;
-  --wb-booked-soft: #e6f4ee;
+  --wb-place: #2563eb;
+  --wb-place-soft: #eff6ff;
+  --wb-mention: #2563eb;
+  --wb-mention-soft: #eff6ff;
+  --wb-active: #d9463e;
+  --wb-active-soft: #fdf2f1;
+  --wb-booked: #16794f;
+  --wb-booked-soft: #ecfdf3;
   --wb-stay: #6d4996;
-  --wb-stay-soft: #f2ecf9;
-  --wb-warn: #a66914;
-  --wb-warn-soft: #fcf3e3;
-  --wb-danger: #c4322b;
-  --wb-danger-soft: #fceceb;
+  --wb-stay-soft: #f5f1fa;
+  --wb-warn: #9a5b13;
+  --wb-warn-soft: #fef6e7;
+  --wb-danger: #c8372d;
+  --wb-danger-soft: #fef1f0;
 
-  /* Typography — zero serif */
+  /* Typography — Archivo / IBM Plex Sans / Inconsolata */
   --wb-font-display: "Archivo", "IBM Plex Sans", sans-serif;
   --wb-font-sans: "IBM Plex Sans", system-ui, sans-serif;
   --wb-font-mono: "Inconsolata", ui-monospace, monospace;
 
-  /* Radii */
-  --wb-r-sm: 6px;
-  --wb-r-md: 10px;
-  --wb-r-lg: 14px;
-  --wb-r-xl: 20px;
+  /* Refined calm radii: 5px controls, 8px panels/cards/dialogs */
+  --wb-r-sm: 5px;
+  --wb-r-md: 8px;
+  --wb-r-lg: 8px;
+  --wb-r-xl: 12px;
   --wb-r-pill: 999px;
 
-  /* Calm elevation */
-  --wb-shadow-sm: 0 1px 2px rgb(23 24 28 / 0.05), 0 1px 3px rgb(23 24 28 / 0.04);
-  --wb-shadow-md: 0 8px 24px -12px rgb(23 24 28 / 0.16), 0 2px 6px rgb(23 24 28 / 0.05);
-  --wb-shadow-lg: 0 24px 56px -24px rgb(23 24 28 / 0.22), 0 4px 12px rgb(23 24 28 / 0.06);
+  /* Calm flat elevation */
+  --wb-shadow-sm: 0 1px 2px rgb(25 25 24 / 0.04);
+  --wb-shadow-md: 0 4px 16px -4px rgb(25 25 24 / 0.08), 0 1px 3px rgb(25 25 24 / 0.04);
+  --wb-shadow-lg: 0 16px 40px -12px rgb(25 25 24 / 0.14), 0 2px 6px rgb(25 25 24 / 0.05);
 
   /* Motion */
   --wb-transition-fast: 120ms ease;
   --wb-transition-base: 180ms ease;
-  --wb-transition-slow: 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  --wb-transition-slow: 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
   --wb-transition: var(--wb-transition-base);
 
   /* Focus treatment */
-  --wb-focus-ring: 0 0 0 3px color-mix(in srgb, var(--wb-active) 28%, transparent);
+  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-action) 28%, transparent);
 
-  /* Legacy aliases — keep existing components unified with Field & Atlas */
+  /* Legacy aliases — keep existing components unified with Calm Notion Canvas */
   --bg: var(--wb-bg);
   --paper: var(--wb-paper);
   --panel: var(--wb-surface);
@@ -86,25 +96,25 @@
   --line: var(--wb-line);
   --line-strong: var(--wb-line-strong);
   --blue: var(--wb-place);
-  --blue-deep: color-mix(in srgb, var(--wb-place) 82%, var(--wb-ink));
+  --blue-deep: var(--wb-action-hover);
   --blue-soft: var(--wb-place-soft);
   --soft: var(--wb-surface);
   --accent: var(--wb-active);
   --accent-deep: color-mix(in srgb, var(--wb-active) 84%, var(--wb-ink));
   --accent-soft: var(--wb-active-soft);
   --success: var(--wb-booked);
-  --on-primary: var(--wb-paper);
+  --on-primary: var(--wb-action-ink);
   --sans: var(--wb-font-sans);
   --serif: var(--wb-font-display);
   --mono: var(--wb-font-mono);
   --lift: var(--wb-shadow-sm);
   --lift-md: var(--wb-shadow-md);
   --lift-lg: var(--wb-shadow-lg);
-  --sh-action: var(--wb-ink);
-  --sh-action-hover: var(--wb-ink-2);
+  --sh-action: var(--wb-action);
+  --sh-action-hover: var(--wb-action-hover);
   --sh-surface-page: var(--wb-paper);
   --sh-surface-panel: var(--wb-surface);
-  --sh-surface-recessed: var(--wb-surface);
+  --sh-surface-recessed: var(--wb-recessed);
   --sh-border-subtle: var(--wb-line);
   --sh-text-primary: var(--wb-ink);
   --sh-text-secondary: var(--wb-muted);
@@ -114,50 +124,59 @@
 [data-finish="dark"] {
   color-scheme: dark;
 
-  /* Obsidian Atlas — canvas, paper, and surfaces */
-  --wb-bg: #0f1115;
-  --wb-paper: #15181e;
-  --wb-surface: #1d2129;
-  --wb-elevated: #232833;
+  /* Calm Charcoal Canvas — page, panels, and overlay surfaces */
+  --wb-bg: #141414;
+  --wb-paper: #191919;
+  --wb-surface: #202020;
+  --wb-recessed: #141414;
+  --wb-elevated: #252525;
+  --wb-hover: rgb(255 255 255 / 0.045);
 
-  /* Luminous ink hierarchy */
-  --wb-ink: #f1efe9;
-  --wb-ink-2: #c5c7ce;
-  --wb-muted: #9397a3;
-  --wb-faint: #6c717d;
+  /* Calm neutral ink hierarchy */
+  --wb-ink: #ebebea;
+  --wb-ink-2: #c9c8c3;
+  --wb-muted: #9b9a95;
+  --wb-faint: #73726d;
 
-  /* Obsidian hairlines */
-  --wb-line: #272b34;
-  --wb-line-strong: #373c48;
+  /* Charcoal hairlines */
+  --wb-line-subtle: #2b2b2a;
+  --wb-line: #2b2b2a;
+  --wb-line-strong: #3e3e3c;
+  --wb-border-strong: #ebebea;
 
   /* Unified disabled button surfaces */
-  --wb-disabled-bg: #20242d;
-  --wb-disabled-border: #2e3340;
-  --wb-disabled-ink: #6f7584;
+  --wb-disabled-bg: #262625;
+  --wb-disabled-border: #333332;
+  --wb-disabled-ink: #6e6d68;
 
-  /* Luminous WCAG-safe semantic accents */
-  --wb-place: #75a8ff;
-  --wb-place-soft: #18263d;
-  --wb-mention: #7eb2ff;
-  --wb-mention-soft: rgba(126, 178, 255, 0.16);
-  --wb-active: #ff7757;
-  --wb-active-soft: #34211d;
-  --wb-booked: #49c496;
-  --wb-booked-soft: #152a24;
-  --wb-stay: #b794e8;
-  --wb-stay-soft: #241f33;
-  --wb-warn: #e5aa4c;
-  --wb-warn-soft: #302616;
-  --wb-danger: #f0716a;
-  --wb-danger-soft: #331b1b;
+  /* Primary action / focus blue */
+  --wb-action: #60a5fa;
+  --wb-action-hover: #93c5fd;
+  --wb-action-ink: #111827;
+
+  /* WCAG-safe semantic accents */
+  --wb-place: #60a5fa;
+  --wb-place-soft: rgb(96 165 250 / 0.14);
+  --wb-mention: #60a5fa;
+  --wb-mention-soft: rgb(96 165 250 / 0.15);
+  --wb-active: #f87171;
+  --wb-active-soft: rgb(248 113 113 / 0.14);
+  --wb-booked: #4ade80;
+  --wb-booked-soft: rgb(74 222 128 / 0.13);
+  --wb-stay: #c4b5fd;
+  --wb-stay-soft: rgb(196 181 253 / 0.13);
+  --wb-warn: #fbbf24;
+  --wb-warn-soft: rgb(251 191 36 / 0.13);
+  --wb-danger: #f87171;
+  --wb-danger-soft: rgb(248 113 113 / 0.14);
 
   /* Dark elevation */
-  --wb-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.32), 0 1px 3px rgb(0 0 0 / 0.24);
-  --wb-shadow-md: 0 10px 28px -14px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.26);
-  --wb-shadow-lg: 0 28px 60px -28px rgb(0 0 0 / 0.68), 0 4px 12px rgb(0 0 0 / 0.3);
+  --wb-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.28);
+  --wb-shadow-md: 0 6px 18px -6px rgb(0 0 0 / 0.46), 0 1px 3px rgb(0 0 0 / 0.24);
+  --wb-shadow-lg: 0 18px 44px -14px rgb(0 0 0 / 0.58), 0 2px 6px rgb(0 0 0 / 0.28);
 
   /* Dark focus treatment */
-  --wb-focus-ring: 0 0 0 3px color-mix(in srgb, var(--wb-active) 38%, transparent);
+  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-action) 38%, transparent);
 
   /* Legacy aliases re-resolve in dark mode */
   --bg: var(--wb-bg);
@@ -170,25 +189,25 @@
   --line: var(--wb-line);
   --line-strong: var(--wb-line-strong);
   --blue: var(--wb-place);
-  --blue-deep: color-mix(in srgb, var(--wb-place) 86%, #ffffff);
+  --blue-deep: var(--wb-action-hover);
   --blue-soft: var(--wb-place-soft);
   --soft: var(--wb-surface);
   --accent: var(--wb-active);
   --accent-deep: color-mix(in srgb, var(--wb-active) 86%, #ffffff);
   --accent-soft: var(--wb-active-soft);
   --success: var(--wb-booked);
-  --on-primary: var(--wb-paper);
+  --on-primary: var(--wb-action-ink);
   --sans: var(--wb-font-sans);
   --serif: var(--wb-font-display);
   --mono: var(--wb-font-mono);
   --lift: var(--wb-shadow-sm);
   --lift-md: var(--wb-shadow-md);
   --lift-lg: var(--wb-shadow-lg);
-  --sh-action: var(--wb-ink);
-  --sh-action-hover: var(--wb-ink-2);
+  --sh-action: var(--wb-action);
+  --sh-action-hover: var(--wb-action-hover);
   --sh-surface-page: var(--wb-paper);
   --sh-surface-panel: var(--wb-surface);
-  --sh-surface-recessed: var(--wb-surface);
+  --sh-surface-recessed: var(--wb-recessed);
   --sh-border-subtle: var(--wb-line);
   --sh-text-primary: var(--wb-ink);
   --sh-text-secondary: var(--wb-muted);

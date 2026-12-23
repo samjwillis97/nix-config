@@ -1,5 +1,5 @@
 /*
- * Waybook 2.0 — Maybe panel (Field & Atlas)
+ * Waybook 2.0 — Maybe panel (Calm Notion Canvas)
  * Non-blocking left drawer matching tokens.css so the map stays fully visible.
  */
 
@@ -253,7 +253,7 @@
 
 .wb-maybe__input:focus-visible {
   outline: none;
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
 }
 
@@ -287,14 +287,14 @@
 }
 
 .wb-maybe__btn--primary {
-  border-color: var(--wb-ink);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  border-color: var(--wb-action);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 .wb-maybe__btn--primary:hover:not(:disabled) {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .wb-maybe__btn:disabled,
@@ -875,7 +875,7 @@
 
 .wb-maybe__select:focus-visible {
   outline: none;
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
 }
 

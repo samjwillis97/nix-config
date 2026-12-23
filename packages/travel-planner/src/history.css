@@ -1,5 +1,5 @@
 /*
- * Waybook 2.0 — History panel (Field & Atlas)
+ * Waybook 2.0 — History panel (Calm Notion Canvas)
  * Non-blocking left drawer matching tokens.css so the map stays fully visible.
  */
 
@@ -247,7 +247,7 @@
 .wb-history__input:focus-visible,
 .wb-history__select:focus-visible {
   outline: none;
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
 }
 
@@ -288,14 +288,14 @@
 }
 
 .wb-history__btn--primary {
-  border-color: var(--wb-ink);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  border-color: var(--wb-action);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 .wb-history__btn--primary:hover:not(:disabled) {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .wb-history__btn--quiet {
@@ -643,7 +643,11 @@
   padding: 12px 20px 14px;
   border-top: 1px solid var(--wb-line-strong);
   background: var(--wb-paper);
-  box-shadow: 0 -10px 24px -16px rgb(15 17 21 / 0.16);
+  box-shadow: 0 -8px 20px -14px rgb(25 25 24 / 0.12);
+}
+
+[data-finish="dark"] .wb-history__compare-dock {
+  box-shadow: 0 -10px 24px -14px rgb(0 0 0 / 0.48);
 }
 
 .wb-history__compare-dock .wb-history__section {

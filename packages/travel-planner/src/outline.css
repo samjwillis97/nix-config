@@ -1,7 +1,7 @@
 /*
- * Waybook 2.0 — Living Outline (Field & Atlas)
- * Unboxed continuous travel document: warm bone paper, obsidian ink,
- * hairlines, and color reserved strictly for travel semantics.
+ * Waybook 2.0 — Living Outline (Calm Notion Canvas)
+ * Unboxed continuous travel document: crisp white / calm charcoal canvas,
+ * whisper-quiet 1px hairlines, and color reserved strictly for travel semantics.
  */
 
 .wb-out {
@@ -340,8 +340,9 @@
 }
 
 .wb-out__jump.is-active {
-  background: var(--wb-active-soft);
-  color: var(--wb-active);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  font-weight: 600;
 }
 
 .wb-out__jump-num {
@@ -349,6 +350,53 @@
   font-size: 0.72rem;
   font-variant-numeric: tabular-nums;
   opacity: 0.85;
+}
+
+/* Compact city-grouped day rail chips with subtle day-range suffix (e.g. D1–2) */
+.wb-out__city-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wb-muted);
+  padding: 0.22rem 0.52rem;
+  border-radius: var(--wb-r-sm);
+  font-family: var(--wb-font-sans);
+  font-size: 0.77rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--wb-transition-fast),
+    border-color var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.wb-out__city-chip:hover {
+  background: var(--wb-hover);
+  color: var(--wb-ink);
+}
+
+.wb-out__city-chip.is-active {
+  background: var(--wb-surface);
+  border-color: var(--wb-line-strong);
+  color: var(--wb-ink);
+  font-weight: 600;
+}
+
+.wb-out__city-days {
+  color: var(--wb-faint);
+  font-family: var(--wb-font-mono);
+  font-size: 0.69rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.wb-out__city-chip.is-active .wb-out__city-days {
+  color: var(--wb-muted);
 }
 
 .wb-out__emoji {
@@ -378,7 +426,7 @@
 .wb-out__doc {
   display: flex;
   flex-direction: column;
-  gap: 1.9rem;
+  gap: 2.1rem;
   max-width: 46rem;
   margin: 0 auto;
 }
@@ -997,7 +1045,7 @@
 }
 
 .wb-out__row:hover {
-  background: color-mix(in srgb, var(--wb-surface) 58%, transparent);
+  background: var(--wb-hover);
 }
 
 .wb-out__row.is-selected {
@@ -2175,10 +2223,10 @@
 
 .wb-out__at-search-btn {
   border: 0;
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
   padding: 0.25rem 0.65rem;
-  border-radius: var(--wb-r-pill);
+  border-radius: var(--wb-r-sm);
   font-family: var(--wb-font-sans);
   font-size: 0.74rem;
   font-weight: 600;
@@ -2187,7 +2235,7 @@
 }
 
 .wb-out__at-search-btn:hover {
-  opacity: 0.9;
+  background: var(--wb-action-hover);
 }
 
 .wb-out__at-status {
@@ -2248,8 +2296,42 @@
 }
 
 .wb-out__slash-option:hover,
-.wb-out__slash-option.is-active {
+.wb-out__slash-option.is-active,
+.wb-out__slash-item:hover,
+.wb-out__slash-item.is-active {
   background: var(--wb-surface);
+}
+
+.wb-out__slash-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--wb-ink);
+  padding: 0.4rem 0.55rem;
+  border-radius: var(--wb-r-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--wb-transition-fast);
+}
+
+.wb-out__slash-cmd {
+  font-family: var(--wb-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--wb-ink);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wb-out__slash-desc {
+  font-size: 0.75rem;
+  color: var(--wb-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wb-out__slash-emoji {
@@ -2385,8 +2467,8 @@
 
 .wb-out__btn-primary {
   border: 0;
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
   padding: 0.32rem 0.7rem;
   border-radius: var(--wb-r-sm);
   font-family: var(--wb-font-sans);
@@ -2396,7 +2478,99 @@
 }
 
 .wb-out__btn-primary:hover {
-  background: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+}
+
+/* Inline agent suggestion card — calm dashed Notion-style callout */
+.wb-out__proposal {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0.5rem 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px dashed color-mix(in srgb, var(--wb-place) 48%, var(--wb-line-strong));
+  border-left: 3px solid var(--wb-place);
+  border-radius: var(--wb-r-md);
+  background: color-mix(in srgb, var(--wb-place-soft) 60%, var(--wb-paper));
+}
+
+.wb-out__proposal.is-focal {
+  border-color: color-mix(in srgb, var(--wb-active) 48%, var(--wb-line-strong));
+  border-left-color: var(--wb-active);
+  background: color-mix(in srgb, var(--wb-active-soft) 55%, var(--wb-paper));
+}
+
+.wb-out__proposal-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.55rem;
+  min-width: 0;
+}
+
+.wb-out__proposal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.12rem 0.48rem;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-place-soft);
+  color: var(--wb-place);
+  border: 1px solid color-mix(in srgb, var(--wb-place) 28%, transparent);
+  font-family: var(--wb-font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.wb-out__proposal.is-focal .wb-out__proposal-badge {
+  background: var(--wb-active-soft);
+  color: var(--wb-active);
+  border-color: color-mix(in srgb, var(--wb-active) 28%, transparent);
+}
+
+.wb-out__proposal-title {
+  margin: 0;
+  color: var(--wb-ink);
+  font-family: var(--wb-font-sans);
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.wb-out__proposal-rationale {
+  margin: 0;
+  color: var(--wb-muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.wb-out__proposal-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.1rem;
+}
+
+.wb-out__proposal-actions .wb-out__btn-primary {
+  min-height: 28px;
+  padding: 0.26rem 0.68rem;
+}
+
+.wb-out__proposal-actions .wb-out__ghost-btn {
+  min-height: 28px;
+  border: 1px solid var(--wb-line-strong);
+  background: var(--wb-elevated);
+  color: var(--wb-ink-2);
+  padding: 0.22rem 0.6rem;
+}
+
+.wb-out__proposal-actions .wb-out__ghost-btn:hover:not(:disabled) {
+  background: var(--wb-surface);
+  color: var(--wb-ink);
 }
 
 .wb-out__btn-danger {
@@ -2496,6 +2670,7 @@
 
   .wb-out__ghost-btn,
   .wb-out__jump,
+  .wb-out__city-chip,
   .wb-out__show-all,
   .wb-out__footer-btn,
   .wb-out__bullet,
@@ -2505,6 +2680,7 @@
   .wb-out__gap-toggle,
   .wb-out__at-option,
   .wb-out__slash-option,
+  .wb-out__slash-item,
   .wb-out__btn-primary,
   .wb-out__btn-danger {
     min-height: 44px;
@@ -2571,7 +2747,9 @@
     min-height: 44px;
   }
 
-  .wb-out__actions .wb-out__ghost-btn {
+  .wb-out__actions .wb-out__ghost-btn,
+  .wb-out__proposal-actions .wb-out__ghost-btn,
+  .wb-out__proposal-actions .wb-out__btn-primary {
     min-height: 44px;
   }
 

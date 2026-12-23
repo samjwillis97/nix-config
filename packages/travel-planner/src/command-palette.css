@@ -1,5 +1,5 @@
 /*
- * Waybook 2.0 — Command Palette (Field & Atlas)
+ * Waybook 2.0 — Command Palette (Calm Notion Canvas)
  * Centered, calm modal palette using only tokens.css custom properties.
  */
 
@@ -27,7 +27,11 @@
 .wb-palette__backdrop {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--wb-ink) 32%, transparent);
+  background: rgb(25 25 24 / 0.36);
+}
+
+[data-finish="dark"] .wb-palette__backdrop {
+  background: rgb(0 0 0 / 0.56);
 }
 
 .wb-palette__dialog {
@@ -97,7 +101,7 @@
 }
 
 .wb-palette__search:focus-within {
-  border-bottom-color: var(--wb-active);
+  border-bottom-color: var(--wb-action);
 }
 
 .wb-palette__input {
@@ -173,10 +177,11 @@
 
 .wb-palette__command:hover,
 .wb-palette__command.is-active {
-  background: var(--wb-surface);
+  background: var(--wb-hover);
 }
 
 .wb-palette__command.is-active {
+  background: var(--wb-surface);
   box-shadow: inset 2px 0 0 var(--wb-active);
 }
 

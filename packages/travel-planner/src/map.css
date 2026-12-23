@@ -1,4 +1,4 @@
-/* Waybook 2.0 — Field & Atlas local journey map styling (light + obsidian dark). */
+/* Waybook 2.0 — Calm Notion Canvas local journey map styling (light + dark). */
 .journey-map {
   --journey-ocean: var(--wb-bg);
   --journey-land: var(--wb-paper);
@@ -108,7 +108,7 @@
 }
 
 [data-finish="dark"] .journey-map__leg--drive {
-  stroke: #94a3b8;
+  stroke: var(--wb-muted);
 }
 
 .journey-map__leader {
@@ -656,7 +656,7 @@
 }
 
 [data-finish="dark"] .journey-legend__line--drive line {
-  stroke: #94a3b8;
+  stroke: var(--wb-muted);
 }
 
 .journey-legend__lines {

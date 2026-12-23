@@ -1,6 +1,6 @@
 /*
- * TravelDay — Field & Atlas execution view
- * Calm bone paper, hairline rhythm, one-thumb 44px+ controls, light & obsidian dark.
+ * TravelDay — Calm Notion Canvas execution view
+ * Pure white / calm charcoal canvas, hairline rhythm, one-thumb 44px+ controls.
  */
 
 .td-shell {
@@ -74,9 +74,9 @@
 }
 
 .td-day-chip.is-active {
-  background: var(--wb-ink);
-  border-color: var(--wb-ink);
-  color: var(--wb-paper);
+  background: var(--wb-action);
+  border-color: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 .td-day-chip__top {
@@ -111,7 +111,7 @@
 }
 
 .td-day-chip.is-active .td-day-chip__date {
-  color: color-mix(in srgb, var(--wb-paper) 74%, transparent);
+  color: color-mix(in srgb, var(--wb-action-ink) 78%, transparent);
 }
 
 /* Active day summary header */
@@ -317,14 +317,14 @@
 }
 
 .td-done-btn {
-  border: 1px solid var(--wb-ink);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  border: 1px solid var(--wb-action);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 .td-done-btn:hover {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .td-dir-btn {
@@ -779,18 +779,18 @@
   justify-content: center;
   min-height: 44px;
   padding: 0 18px;
-  border: 1px solid var(--wb-ink);
+  border: 1px solid var(--wb-action);
   border-radius: var(--wb-r-pill);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
   font-family: var(--wb-font-sans);
   font-size: 14px;
   font-weight: 600;
 }
 
 .td-primary-btn:hover {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .td-primary-btn:focus-visible {
@@ -871,9 +871,9 @@
 }
 
 .td-impromptu__field:focus-within {
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
-  color: var(--wb-active);
+  color: var(--wb-action);
 }
 
 .td-impromptu__icon {
@@ -906,10 +906,10 @@
   flex: 0 0 auto;
   min-height: 44px;
   padding: 0 16px;
-  border: 1px solid var(--wb-ink);
+  border: 1px solid var(--wb-action);
   border-radius: var(--wb-r-pill);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
   font-family: var(--wb-font-sans);
   font-size: 13.5px;
   font-weight: 600;
@@ -928,8 +928,8 @@
 }
 
 .td-impromptu__submit:not(:disabled):hover {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .td-impromptu__submit:focus-visible {

@@ -1,5 +1,5 @@
 /*
- * Waybook 2.0 — Details Drawer (Field & Atlas)
+ * Waybook 2.0 — Details Drawer (Calm Notion Canvas)
  * Non-blocking slide-over anchored to the left edge so the map stays visible.
  * Uses only tokens.css custom properties for full light and dark parity.
  */
@@ -362,7 +362,7 @@
 .wb-drawer__select:focus,
 .wb-drawer__textarea:focus {
   outline: none;
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
 }
 
@@ -615,8 +615,8 @@
   padding: 4px 8px;
   border: 0;
   border-radius: var(--wb-r-sm);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
@@ -967,7 +967,11 @@
   padding: 12px 20px;
   border-top: 1px solid var(--wb-line-strong);
   background: var(--wb-paper);
-  box-shadow: 0 -10px 24px -16px rgb(23 24 28 / 0.16);
+  box-shadow: 0 -8px 20px -14px rgb(25 25 24 / 0.12);
+}
+
+[data-finish="dark"] .wb-drawer__foot {
+  box-shadow: 0 -10px 24px -14px rgb(0 0 0 / 0.48);
 }
 
 .wb-drawer__spacer {
@@ -1014,14 +1018,14 @@
 }
 
 .wb-drawer__btn--primary {
-  border-color: var(--wb-ink);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  border-color: var(--wb-action);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 .wb-drawer__btn--primary:hover:not(:disabled) {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .wb-drawer__btn--danger {
