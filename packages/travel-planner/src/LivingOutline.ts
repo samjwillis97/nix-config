@@ -30,6 +30,7 @@ import {
 import type { FoundPlace } from "./photon.ts";
 import {
   detectAtQuery,
+  normalizeSoftTime,
   parseMapUrl,
   recognizeSuggestions,
 } from "./recognize.ts";
@@ -1357,33 +1358,55 @@ function filteredSuggestionsForDraft(
   smart: SmartParseResult,
 ): Suggestion[] {
   const all = recognizeSuggestions(draft.text, currency);
-  const hasActiveSmartTokens = smart.tokens.some((token) => !token.dismissed);
+  const inlineCost = parseInlineCost(draft.text);
   return all.filter((suggestion) => {
     if (draft.dismissed.includes(suggestion.kind)) {
       return false;
     }
-    if (hasActiveSmartTokens) {
-      if (suggestion.kind === "time" && smart.time !== undefined) {
-        return false;
-      }
-      if (suggestion.kind === "duration" && smart.durationMin !== undefined) {
+    // Suppress legacy recognizer duplicates for both active and user-dismissed smart tokens.
+    if (suggestion.kind === "time") {
+      if (smart.time !== undefined) {
         return false;
       }
       if (
-        suggestion.kind === "softTime" &&
-        (smart.time !== undefined || smart.date !== undefined)
+        smart.tokens.some(
+          (token) => token.dismissed && token.time === suggestion.value,
+        )
       ) {
         return false;
       }
+    }
+    if (suggestion.kind === "duration") {
+      if (smart.durationMin !== undefined) {
+        return false;
+      }
+      if (
+        smart.tokens.some(
+          (token) =>
+            token.dismissed && token.durationMin === suggestion.minutes,
+        )
+      ) {
+        return false;
+      }
+    }
+    if (
+      suggestion.kind === "softTime" &&
+      (smart.time !== undefined || smart.date !== undefined)
+    ) {
+      return false;
     }
     switch (suggestion.kind) {
       case "time":
         return draft.time !== suggestion.value;
       case "softTime":
-        return draft.softTime !== suggestion.value;
+        return normalizeSoftTime(draft.softTime) !== suggestion.value;
       case "duration":
         return draft.durationMin !== suggestion.minutes;
       case "cost": {
+        // Inline currency costs already auto-apply on commit; avoid showing an opposite-polarity "Add $X" chip.
+        if (inlineCost !== null && draft.costMinor === null) {
+          return false;
+        }
         if (!suggestionMatchesInlineCost(draft.text, suggestion, currency)) {
           return false;
         }
@@ -4591,7 +4614,10 @@ const LivingOutlineDefinition = Html.component({
           data: {
             entryId,
             time: entry.time ?? "",
-            softTime: entry.softTime ?? "",
+            softTime:
+              entry.softTime !== undefined && entry.softTime !== ""
+                ? normalizeSoftTime(entry.softTime)
+                : "",
             duration:
               entry.durationMin !== undefined ? String(entry.durationMin) : "",
             error: "",
@@ -5522,6 +5548,7 @@ const LivingOutlineDefinition = Html.component({
         draft.placeId !== "" ? findPlace(trip, draft.placeId) : undefined;
       const placeLabel = draft.pendingPlace?.name ?? linkedPlace?.name ?? "";
       const mapParsed = parseMapUrl(draft.text);
+      const inlineCost = parseInlineCost(draft.text);
       const smart = smartForDraft(draft);
       const suggestions = filteredSuggestionsForDraft(
         draft,
@@ -5620,7 +5647,12 @@ const LivingOutlineDefinition = Html.component({
           .class("wb-out__live-backdrop", extraClass)
           .attr("aria-hidden", "true")
           .children(
-            buildLiveHighlightRuns(text, trip.places).map((run, idx) => {
+            buildLiveHighlightRuns(
+              text,
+              trip.places,
+              undefined,
+              draft.dismissedTokenKeys,
+            ).map((run, idx) => {
               if (run.kind === "mention") {
                 return h.mark
                   .key(`lm:${idx}`)
@@ -5664,7 +5696,7 @@ const LivingOutlineDefinition = Html.component({
                   .attr("placeholder", placeholder)
                   .attr("aria-label", placeholder)
                   .attr("autocomplete", "off")
-                  .attr("spellcheck", "true")
+                  .attr("spellcheck", "false")
                   .value(draft.text)
                   .on("input", ({ value, selectionStart }) =>
                     LivingOutlineMessage.UpdatedCapture({
@@ -5734,6 +5766,7 @@ const LivingOutlineDefinition = Html.component({
             draft.softTime !== "" ||
             draft.durationMin !== null ||
             draft.costMinor !== null ||
+            inlineCost !== null ||
             draft.booked ||
             draft.asGroup
             ? h.div.class("wb-out__capture-meta").children(
@@ -5774,7 +5807,16 @@ const LivingOutlineDefinition = Html.component({
                   ? h.span
                       .class("wb-out__pill", "wb-out__pill--cost")
                       .children(draftCostLabel(trip, draft))
-                  : null,
+                  : inlineCost !== null
+                    ? h.span
+                        .class("wb-out__pill", "wb-out__pill--cost")
+                        .children(
+                          formatMoney(
+                            inlineCost.costMinor,
+                            inlineCost.costCurrency,
+                          ),
+                        )
+                    : null,
                 draft.booked
                   ? h.span
                       .class("wb-out__pill", "wb-out__pill--booked")
@@ -6050,6 +6092,7 @@ const LivingOutlineDefinition = Html.component({
         .class("wb-out__inline-time")
         .attr("title", loadedTitle)
         .attr("aria-label", loadedTitle)
+        .on("mousedown", () => undefined, { preventDefault: "always" })
         .on("click", LivingOutlineMessage.OpenedTimePopover({ entryId }))
         .children(text);
     };
@@ -6105,7 +6148,9 @@ const LivingOutlineDefinition = Html.component({
       const editingNote = isEditing
         ? model.editingEntry!.note
         : (entry.note ?? "");
-      const lineDisplay = buildLivingLineDisplay(entry, trip.places);
+      const lineDisplay = buildLivingLineDisplay(entry, trip.places, undefined, {
+        matchEntryFields: true,
+      });
       const mapParsed = isEditing ? parseMapUrl(editingTitle) : null;
       const rowSuggestions = isEditing
         ? filteredSuggestionsForEntry(trip, entry, editingTitle)
@@ -6155,7 +6200,7 @@ const LivingOutlineDefinition = Html.component({
         entry.time === undefined &&
         entry.softTime !== undefined &&
         entry.softTime !== ""
-          ? entry.softTime
+          ? normalizeSoftTime(entry.softTime)
           : "";
       const actionsOpen = model.openActionsEntryId === entry.id;
       const entryClashes =
@@ -6405,6 +6450,7 @@ const LivingOutlineDefinition = Html.component({
         .class("wb-out__title-input")
         .ref(EntryTitleInputRef.at(entry.id))
         .attr("aria-label", "Entry title")
+        .attr("spellcheck", "false")
         .value(editingTitle)
         .on("input", ({ value, selectionStart }) =>
           LivingOutlineMessage.UpdatedEntryTitle({
@@ -6658,6 +6704,9 @@ const LivingOutlineDefinition = Html.component({
                     ? h.button
                         .attr("type", "button")
                         .class("wb-out__fact", "wb-out__fact--time")
+                        .on("mousedown", () => undefined, {
+                          preventDefault: "always",
+                        })
                         .on(
                           "click",
                           LivingOutlineMessage.OpenedTimePopover({
@@ -6669,6 +6718,9 @@ const LivingOutlineDefinition = Html.component({
                       ? h.button
                           .attr("type", "button")
                           .class("wb-out__fact", "wb-out__fact--time")
+                          .on("mousedown", () => undefined, {
+                            preventDefault: "always",
+                          })
                           .on(
                             "click",
                             LivingOutlineMessage.OpenedTimePopover({
@@ -6690,6 +6742,9 @@ const LivingOutlineDefinition = Html.component({
                     ? h.button
                         .attr("type", "button")
                         .class("wb-out__fact", "wb-out__fact--cost")
+                        .on("mousedown", () => undefined, {
+                          preventDefault: "always",
+                        })
                         .on(
                           "click",
                           LivingOutlineMessage.OpenedCostPopover({
@@ -7861,6 +7916,33 @@ const LivingOutlineDefinition = Html.component({
             .children(renderEntryNode(scope.entry))
         : null;
 
+    const filterEmptyView =
+      gapFilterActive && visibleDays.length === 0 && hoistedEntryView === null
+        ? h.section
+            .class("wb-out__section", "wb-out__filter-empty")
+            .attr("aria-live", "polite")
+            .children(
+              h.p
+                .class("wb-out__filter-empty-title")
+                .children(
+                  scope.kind === "all"
+                    ? gapFilter === "unbooked"
+                      ? "No unbooked items in this trip"
+                      : "No gaps in this trip"
+                    : gapFilter === "unbooked"
+                      ? "No unbooked items in this day"
+                      : "No gaps in this day",
+                ),
+              scope.kind !== "all"
+                ? h.button
+                    .attr("type", "button")
+                    .class("wb-out__show-all")
+                    .on("click", LivingOutlineMessage.ClickedScope({ id: "" }))
+                    .children("Show all")
+                : null,
+            )
+        : null;
+
     const footerTargetDay =
       scope.kind === "day"
         ? scope.day
@@ -7908,6 +7990,7 @@ const LivingOutlineDefinition = Html.component({
                 renderInboxSection(),
                 visibleDays,
                 hoistedEntryView,
+                filterEmptyView,
                 footer,
               ),
           ),

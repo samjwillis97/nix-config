@@ -66,6 +66,7 @@ const VAGUE_WORD_PATTERN =
   /\b(?:next|sometime|soon|later|around|roughly|maybe|someday)\b/i;
 const LEADING_PREPOSITION_PATTERN = /(?:^|\s)((?:at|on)\s+)$/i;
 const WHITESPACE_PATTERN = /\s+/g;
+const UNICODE_WORD_CHAR_PATTERN = /[\p{L}\p{N}]/u;
 const LEADING_SEPARATOR_PATTERN = /^[\s,;:\-–—]+/u;
 const TRAILING_SEPARATOR_PATTERN = /[\s,;:\-–—]+$/u;
 const TRAILING_CONNECTOR_PATTERN = /\s+(?:at|on|for|in|by)$/i;
@@ -142,13 +143,30 @@ function addDays(date: Date, days: number): Date {
   return copy;
 }
 
+function normalizeTokenRaw(raw: string): string {
+  return raw.trim().toLowerCase().replace(WHITESPACE_PATTERN, " ");
+}
+
 function tokenKey(
   kind: SmartTokenKind,
+  raw: string,
+  occurrence = 0,
+): string {
+  return `${kind}:${normalizeTokenRaw(raw)}:${occurrence}`;
+}
+
+function hasWholeWordBoundaries(
+  raw: string,
   start: number,
   end: number,
-  raw: string,
-): string {
-  return `${kind}:${start}:${end}:${raw}`;
+): boolean {
+  if (start > 0 && UNICODE_WORD_CHAR_PATTERN.test(raw[start - 1])) {
+    return false;
+  }
+  if (end < raw.length && UNICODE_WORD_CHAR_PATTERN.test(raw[end])) {
+    return false;
+  }
+  return true;
 }
 
 export function formatDurationCompact(minutes: number): string {
@@ -301,7 +319,7 @@ function dateLabelFor(date: Date, refDate: Date): string {
 }
 
 function buildToken(fields: TokenFields): SmartToken {
-  const key = tokenKey(fields.kind, fields.start, fields.end, fields.raw);
+  const key = tokenKey(fields.kind, fields.raw);
   const token: SmartToken = {
     id: key,
     key,
@@ -328,14 +346,8 @@ function buildToken(fields: TokenFields): SmartToken {
   return token;
 }
 
-function buildDurationToken(
-  raw: string,
-  match: DurationMatch,
-  dismissedKeys: ReadonlySet<string> | undefined,
-): SmartToken {
+function buildDurationToken(raw: string, match: DurationMatch): SmartToken {
   const tokenRaw = raw.slice(match.start, match.end);
-  const key = tokenKey("duration", match.start, match.end, tokenRaw);
-  const dismissed = dismissedKeys?.has(key) ?? false;
   return buildToken({
     kind: "duration",
     start: match.start,
@@ -343,7 +355,7 @@ function buildDurationToken(
     raw: tokenRaw,
     label: `~${formatDurationCompact(match.durationMin)}`,
     confidence: "certain",
-    dismissed,
+    dismissed: false,
     durationMin: match.durationMin,
   });
 }
@@ -352,7 +364,6 @@ function buildChronoToken(
   raw: string,
   refDate: Date,
   result: chrono.ParsedResult,
-  dismissedKeys: ReadonlySet<string> | undefined,
 ): SmartToken | null {
   const start = absorbLeadingPreposition(raw, result.index);
   const end = result.index + result.text.length;
@@ -395,8 +406,6 @@ function buildChronoToken(
     label = `${dateLabelFor(startDate, refDate)} ${timeLabel ?? ""}`.trim();
   }
 
-  const key = tokenKey(kind, start, end, tokenRaw);
-  const dismissed = dismissedKeys?.has(key) ?? false;
   return buildToken({
     kind,
     start,
@@ -404,7 +413,7 @@ function buildChronoToken(
     raw: tokenRaw,
     label,
     confidence: VAGUE_WORD_PATTERN.test(tokenRaw) ? "ambiguous" : "certain",
-    dismissed,
+    dismissed: false,
     date,
     time,
     endTime,
@@ -540,16 +549,19 @@ export function parseSmartInput(
   const tokens: SmartToken[] = [];
 
   for (const match of durationMatches) {
-    tokens.push(buildDurationToken(raw, match, dismissedKeys));
+    tokens.push(buildDurationToken(raw, match));
   }
 
   for (const result of chronoResults) {
     const rawStart = result.index;
     const rawEnd = rawStart + result.text.length;
+    if (!hasWholeWordBoundaries(raw, rawStart, rawEnd)) {
+      continue;
+    }
     if (overlapsAny(rawStart, rawEnd, durationMatches)) {
       continue;
     }
-    const token = buildChronoToken(raw, reference, result, dismissedKeys);
+    const token = buildChronoToken(raw, reference, result);
     if (token === null) {
       continue;
     }
@@ -562,6 +574,18 @@ export function parseSmartInput(
   tokens.sort((left, right) => {
     return left.start - right.start;
   });
+
+  // Assign resilient occurrence-based keys after sorting so prepending text never un-dismisses a token.
+  const occurrences = new Map<string, number>();
+  for (const token of tokens) {
+    const base = `${token.kind}:${normalizeTokenRaw(token.raw)}`;
+    const occurrence = occurrences.get(base) ?? 0;
+    occurrences.set(base, occurrence + 1);
+    const key = tokenKey(token.kind, token.raw, occurrence);
+    token.id = key;
+    token.key = key;
+    token.dismissed = dismissedKeys?.has(key) ?? false;
+  }
 
   const activeTokens = tokens.filter((token) => {
     return !token.dismissed;

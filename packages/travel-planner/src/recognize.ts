@@ -48,7 +48,24 @@ const MENTION_BREAK_PATTERN = /[\r\n]/;
 
 const TIME_PATTERN =
   /(?<![\d:])(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])/gi;
-const SOFT_TIME_PATTERN = /\b(morning|afternoon|evening|night)\b/gi;
+export const SOFT_TIME_VALUES = [
+  "morning",
+  "afternoon",
+  "evening",
+  "night",
+] as const;
+export type SoftTimeValue = (typeof SOFT_TIME_VALUES)[number];
+
+// Canonicalizes part-of-day values so legacy "late" maps cleanly to "night".
+export function normalizeSoftTime(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "late") {
+    return "night";
+  }
+  return normalized;
+}
+
+const SOFT_TIME_PATTERN = /\b(morning|afternoon|evening|night|late)\b/gi;
 const DURATION_PATTERN =
   /(?<![\w.])(?:(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b(?:\s*(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|m)\b)?|(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|m)\b)/gi;
 const COST_PATTERN = /([€$¥£])\s*(\d+(?:\.\d+)?)/g;
@@ -319,7 +336,7 @@ function collectSoftTimes(text: string, candidates: IndexedSuggestion[]): void {
   if (!match) {
     return;
   }
-  const value = match[1].toLowerCase();
+  const value = normalizeSoftTime(match[1]);
   pushCandidate(candidates, match.index, {
     kind: "softTime",
     label: match[0].trim(),

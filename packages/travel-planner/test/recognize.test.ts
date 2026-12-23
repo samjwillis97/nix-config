@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   detectAtQuery,
+  normalizeSoftTime,
   parseMapUrl,
   recognizeSuggestions,
 } from "../src/recognize.ts";
@@ -266,4 +267,14 @@ test("recognizeSuggestions returns nothing for empty or quiet text", () => {
     recognizeSuggestions("Stroll through the old town", "EUR"),
     [],
   );
+});
+
+test("normalizeSoftTime canonicalizes legacy late to night", () => {
+  assert.equal(normalizeSoftTime("late"), "night");
+  assert.equal(normalizeSoftTime("  Late "), "night");
+  assert.equal(normalizeSoftTime("Night"), "night");
+  assert.equal(normalizeSoftTime("morning"), "morning");
+  assert.deepEqual(recognizeSuggestions("Jazz bar late", "EUR"), [
+    { kind: "softTime", label: "late", value: "night" },
+  ]);
 });

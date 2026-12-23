@@ -2,6 +2,7 @@
 .street-map {
   --street-detour-color: #7c3aed;
   position: relative;
+  z-index: 1;
   box-sizing: border-box;
   width: 100%;
   height: 100%;
@@ -11,6 +12,11 @@
   background: var(--wb-bg);
   color: var(--wb-ink);
   font-family: var(--wb-font-sans);
+}
+
+/* Lift the map stacking context while a popup is open so popups always sit above map controls and search. */
+.street-map:has(.maplibregl-popup) {
+  z-index: 40;
 }
 
 [data-finish="dark"] .street-map {
@@ -159,12 +165,32 @@
   display: none;
 }
 
-/* Hide unselected idea pills when zoomed far out to keep the regional view calm. */
+/* Hide unselected idea pills and de-emphasize loose idea pins when zoomed out so numbered stops stay readable. */
 .street-map--zoomed-out
   .street-marker--idea:not(.street-marker--selected):not(:hover):not(
     :focus-visible
   )
   .street-pin-label {
+  display: none;
+}
+
+.street-map--zoomed-out
+  .street-marker--idea:not(.street-marker--selected):not(:hover):not(
+    :focus-visible
+  )
+  .street-pin--idea {
+  width: 14px;
+  height: 14px;
+  border-width: 1.5px;
+  box-shadow: 0 0 0 1.5px #fcfbf8;
+  opacity: 0.72;
+}
+
+.street-map--zoomed-out
+  .street-marker--idea:not(.street-marker--selected):not(:hover):not(
+    :focus-visible
+  )
+  .street-pin__emoji {
   display: none;
 }
 
@@ -428,7 +454,7 @@
 }
 
 .street-map .maplibregl-popup {
-  z-index: 1100;
+  z-index: 40;
 }
 
 .street-map .maplibregl-popup-content {
@@ -943,7 +969,7 @@
   }
 
   .street-map__legend {
-    left: 8px;
+    left: 10px;
     bottom: 70px;
   }
 

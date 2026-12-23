@@ -599,3 +599,48 @@ test("timelineGaps skips bucket days and inactive branches and flag empty schedu
   assert.equal(empty[0].message, "Nothing planned yet");
   assert.equal(empty[0].actionLabel, "Add stop");
 });
+
+// Inter-city transit legs whose station pins sit near the attractions suppress false-positive missing-leg gaps.
+test("timelineGaps accepts nearby station legs for inter-city transitions", () => {
+  const places: Place[] = [
+    { id: "p-louvre", name: "Louvre Museum", lat: 48.8606, lon: 2.3376 },
+    { id: "p-est", name: "Gare de l'Est", lat: 48.8768, lon: 2.3592 },
+    { id: "p-stras-gare", name: "Gare de Strasbourg", lat: 48.5851, lon: 7.734 },
+    { id: "p-cath", name: "Strasbourg Cathedral", lat: 48.5819, lon: 7.751 },
+  ];
+  const days: Day[] = [
+    { id: "d1", title: "Day 1 · Paris", date: "2026-10-12" },
+    { id: "d2", title: "Day 2 · Strasbourg", date: "2026-10-13" },
+  ];
+  const entries: Entry[] = [
+    {
+      id: "v1",
+      kind: "visit",
+      title: "Louvre",
+      dayId: "d1",
+      placeId: "p-louvre",
+    },
+    {
+      id: "leg-train",
+      kind: "leg",
+      title: "High-speed train",
+      dayId: "d2",
+      placeId: "p-est",
+      toPlaceId: "p-stras-gare",
+      mode: "train",
+      booked: true,
+    },
+    {
+      id: "v2",
+      kind: "visit",
+      title: "Cathedral",
+      dayId: "d2",
+      placeId: "p-cath",
+    },
+  ];
+  const trip = makeTrip(days, entries, places);
+  assert.equal(
+    timelineGaps(trip).filter((gap) => gap.kind === "missing-leg").length,
+    0,
+  );
+});

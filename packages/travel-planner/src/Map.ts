@@ -2214,8 +2214,11 @@ export const JourneyMap = Html.component({
           .attr("aria-hidden", "true")
           .children("·"),
         h.span
-          .class("journey-map__hint-action")
+          .class("journey-map__hint-action", "journey-map__hint-action--desktop")
           .children("Right-click or hold to pin"),
+        h.span
+          .class("journey-map__hint-action", "journey-map__hint-action--touch")
+          .children("Hold to pin"),
       );
 
     const legendDaySwatches = DAY_PALETTE.map((color, index) =>

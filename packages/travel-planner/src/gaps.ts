@@ -21,6 +21,7 @@ const TRANSIT_MODES: ReadonlySet<Mode> = new Set<Mode>([
   "bus",
 ]);
 const MISSING_LEG_KM = 40;
+const INTERCITY_STATION_RADIUS_KM = 60;
 const MINUTES_PER_DAY = 24 * 60;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_PATTERN = /^(\d{1,2}):(\d{2})$/;
@@ -595,12 +596,50 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
     );
   }
 
-  // Warn when far-apart stops have no active leg bridging their places.
+  // Warn when far-apart stops have no active leg bridging their places or nearby stations.
   const stopsByDay = collectDayLocations(trip, days, usable);
-  const hasBridgingLeg = (fromPlaceId: string, toPlaceId: string): boolean =>
-    legs.some(
-      (leg) => leg.placeId === fromPlaceId && leg.toPlaceId === toPlaceId,
-    );
+  const locatedLegs = legs.map((leg) => ({
+    leg,
+    from: locateEntry(trip, { placeId: leg.placeId }),
+    to: locateEntry(trip, { placeId: leg.toPlaceId }),
+  }));
+  const hasBridgingLeg = (
+    from: DayLocation,
+    to: DayLocation,
+    fromDayId: string,
+    toDayId: string,
+  ): boolean =>
+    locatedLegs.some(({ leg, from: legFrom, to: legTo }) => {
+      if (
+        leg.placeId === from.point.placeId &&
+        leg.toPlaceId === to.point.placeId
+      ) {
+        return true;
+      }
+      // Accept an inter-city leg whose station endpoints sit within the same cities as the stops.
+      if (
+        legFrom !== undefined &&
+        legTo !== undefined &&
+        distanceKm(legFrom, from.point) <= INTERCITY_STATION_RADIUS_KM &&
+        distanceKm(legTo, to.point) <= INTERCITY_STATION_RADIUS_KM
+      ) {
+        return true;
+      }
+      // Accept an explicit transit leg scheduled on either transition day that departs near `from` or arrives near `to`.
+      const isTransit = leg.mode !== undefined && TRANSIT_MODES.has(leg.mode);
+      const onTransitionDay =
+        leg.dayId === fromDayId || leg.dayId === toDayId;
+      if (!isTransit || !onTransitionDay) {
+        return false;
+      }
+      const nearFrom =
+        legFrom !== undefined &&
+        distanceKm(legFrom, from.point) <= INTERCITY_STATION_RADIUS_KM;
+      const nearTo =
+        legTo !== undefined &&
+        distanceKm(legTo, to.point) <= INTERCITY_STATION_RADIUS_KM;
+      return nearFrom && (legTo === undefined || nearTo);
+    });
 
   for (const day of days) {
     const locations = stopsByDay.get(day.id) ?? [];
@@ -611,7 +650,7 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
       if (km <= MISSING_LEG_KM) {
         continue;
       }
-      if (hasBridgingLeg(from.point.placeId, to.point.placeId)) {
+      if (hasBridgingLeg(from, to, day.id, day.id)) {
         continue;
       }
       gaps.push(missingLegGap(from, to, day.id));
@@ -630,7 +669,7 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
     if (km <= MISSING_LEG_KM) {
       continue;
     }
-    if (hasBridgingLeg(from.point.placeId, to.point.placeId)) {
+    if (hasBridgingLeg(from, to, days[index].id, days[index + 1].id)) {
       continue;
     }
     gaps.push(missingLegGap(from, to, days[index + 1].id));

@@ -610,7 +610,7 @@ select:focus-visible {
   position: absolute;
   top: 16px;
   left: 16px;
-  z-index: 1100;
+  z-index: 20;
   width: min(372px, calc(100% - 32px));
 }
 
@@ -618,14 +618,9 @@ select:focus-visible {
   position: absolute;
   bottom: 28px;
   left: 16px;
-  z-index: 5;
+  z-index: 10;
   display: flex;
   gap: 6px;
-}
-
-.wb-map-controls.is-atlas {
-  top: 76px;
-  bottom: auto;
 }
 
 .wb-map-controls button {
@@ -1223,7 +1218,7 @@ select:focus-visible {
   }
 
   .wb-mode-btn {
-    min-height: 36px;
+    min-height: 40px;
   }
 
   .wb-mode-switch {
@@ -1231,17 +1226,17 @@ select:focus-visible {
   }
 
   .wb-icon-btn {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
   }
 
   .wb-agent-btn {
-    height: 36px;
+    height: 40px;
     padding: 0 9px;
   }
 
   .wb-sync-pill {
-    height: 32px;
+    min-height: 36px;
   }
 
   .wb-agent-btn span {
@@ -1328,15 +1323,42 @@ select:focus-visible {
   }
 
   .wb-trip-mast {
-    padding: 6px 14px 4px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 14px 6px;
+  }
+
+  .wb-trip-mast-main {
+    width: 100%;
   }
 
   .wb-trip-title {
     font-size: 20px;
+    white-space: normal;
+    line-height: 1.18;
+  }
+
+  .wb-trip-mast-tools {
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .wb-trip-mast-tools button {
+    min-height: 40px;
+  }
+
+  .wb-gaps-chip {
+    min-height: 40px;
+    height: auto;
+    padding: 0 11px;
+    margin-right: 0;
   }
 
   .wb-workspace.is-map-open .wb-trip-mast {
-    padding: 4px 14px 4px;
+    padding: 4px 14px 6px;
   }
 
   .wb-mobile-map-ribbon {
@@ -1376,10 +1398,6 @@ select:focus-visible {
   .wb-map-controls {
     bottom: 24px;
     left: 10px;
-  }
-
-  .wb-map-controls.is-atlas {
-    top: 64px;
   }
 }
 

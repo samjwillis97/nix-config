@@ -23,6 +23,7 @@ import {
   groupProjectedPins,
   legVisualStyle,
   pinOpacity,
+  resolveDerivedLegModes,
   tileFailed,
   tileLoaded,
   validCoordinates,
@@ -452,4 +453,50 @@ test("shouldFitMapCamera stays calm across scope and edit updates", () => {
     ),
     false,
   );
+});
+
+// Derived inter-city link legs inherit the actual transit mode when a trip leg connects nearby stations.
+test("resolveDerivedLegModes derives train mode from matching inter-city station leg", () => {
+  const trip = makeTrip({
+    days: [
+      { id: "d1", title: "Day 1 · Paris" },
+      { id: "d2", title: "Day 2 · Strasbourg" },
+    ],
+    places: [
+      { id: "p-louvre", name: "Louvre", lat: 48.8606, lon: 2.3376 },
+      { id: "p-est", name: "Gare de l'Est", lat: 48.8768, lon: 2.3592 },
+      { id: "p-sgare", name: "Gare de Strasbourg", lat: 48.5851, lon: 7.734 },
+      { id: "p-cath", name: "Cathedral", lat: 48.5819, lon: 7.751 },
+    ],
+    entries: [
+      {
+        id: "v1",
+        kind: "visit",
+        title: "Louvre",
+        dayId: "d1",
+        placeId: "p-louvre",
+      },
+      {
+        id: "leg1",
+        kind: "leg",
+        title: "TGV",
+        dayId: "d2",
+        placeId: "p-est",
+        toPlaceId: "p-sgare",
+        mode: "train",
+      },
+      {
+        id: "v2",
+        kind: "visit",
+        title: "Cathedral",
+        dayId: "d2",
+        placeId: "p-cath",
+      },
+    ],
+  });
+  const projection = buildMapProjection(trip);
+  const derived = projection.legs.filter((leg) => leg.id.startsWith("link:"));
+  const resolved = resolveDerivedLegModes(derived, trip);
+  assert.ok(resolved.length >= 1);
+  assert.equal(resolved[0].mode, "train");
 });

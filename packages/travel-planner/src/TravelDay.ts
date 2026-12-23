@@ -11,6 +11,7 @@ import {
 import { formatMoney } from "./fx.ts";
 import { computeLegTiming, type FlightDurationInfo } from "./timezones.ts";
 import { appleLegUrl, googleLegUrl } from "./mapsLinks.ts";
+import { normalizeSoftTime } from "./recognize.ts";
 import type { LatLon } from "./geo.ts";
 import type {
   Action,
@@ -59,7 +60,7 @@ const SOFT_TIME_RANK: Record<string, number> = {
   morning: 0,
   afternoon: 1,
   evening: 2,
-  late: 3,
+  night: 3,
 };
 
 const KIND_LABELS: Record<Kind, string> = {
@@ -269,7 +270,7 @@ function resolveActiveDayId(trip: Trip, currentDayId: string): string {
 }
 
 function softTimeRank(softTime: string): number {
-  const normalized = softTime.trim().toLowerCase();
+  const normalized = normalizeSoftTime(softTime);
   return SOFT_TIME_RANK[normalized] ?? SOFT_TIME_OTHER_RANK;
 }
 
@@ -295,11 +296,11 @@ function clockMinutes(time: string | undefined): number | undefined {
 }
 
 function formatSoftTime(softTime: string): string {
-  const trimmed = softTime.trim();
-  if (trimmed === "") {
+  const normalized = normalizeSoftTime(softTime);
+  if (normalized === "") {
     return "";
   }
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
 
 // Projects active non-group entries for a day in chronological order:

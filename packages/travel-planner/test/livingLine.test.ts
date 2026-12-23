@@ -295,3 +295,36 @@ test("reconcileLivingLineEdit clears inline cost and preserves manual cost", () 
   assert.equal("costMinor" in preserved.fields, false);
   assert.equal("costCurrency" in preserved.fields, false);
 });
+
+// Dismissed smart tokens disappear from the live backdrop and from committed rows when matchEntryFields is set.
+test("buildLiveHighlightRuns and buildLivingLineDisplay hide dismissed smart tokens", () => {
+  const liveRuns = buildLiveHighlightRuns(
+    "2pm lunch 45m",
+    PLACES,
+    REF_DATE,
+    ["time:2pm:0"],
+  );
+  assert.equal(
+    liveRuns.some((run) => run.kind === "smart" && run.text === "2pm"),
+    false,
+  );
+  assert.equal(
+    liveRuns.some((run) => run.kind === "smart" && run.text === "45m"),
+    true,
+  );
+
+  const committed = entryWith("2pm lunch 45m", { durationMin: 45 });
+  const display = buildLivingLineDisplay(committed, PLACES, REF_DATE, {
+    matchEntryFields: true,
+  });
+  assert.equal(
+    display.runs.some((run) => run.kind === "smart" && run.text === "2pm"),
+    false,
+  );
+  assert.equal(
+    display.runs.some((run) => run.kind === "smart" && run.text === "45m"),
+    true,
+  );
+  assert.equal(display.hasInlineTime, false);
+  assert.equal(display.hasInlineDuration, true);
+});

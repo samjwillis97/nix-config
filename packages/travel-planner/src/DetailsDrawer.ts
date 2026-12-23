@@ -14,7 +14,7 @@ import {
   searchLocalPlaces,
   searchPhoton,
 } from "./photon.ts";
-import { parseMapUrl } from "./recognize.ts";
+import { normalizeSoftTime, parseMapUrl } from "./recognize.ts";
 import { COMMON_TIMEZONES, computeLegTiming } from "./timezones.ts";
 import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
@@ -163,7 +163,7 @@ const SOFT_TIMES = [
   { value: "morning", label: "Morning" },
   { value: "afternoon", label: "Afternoon" },
   { value: "evening", label: "Evening" },
-  { value: "late", label: "Late" },
+  { value: "night", label: "Night" },
 ] as const;
 
 type PlaceSlot = "place" | "destination";
@@ -429,7 +429,10 @@ function initialModel(trip: Trip, entry: Entry): DrawerModel {
     number: entry.number ?? "",
     date: entry.date ?? "",
     time: entry.time ?? "",
-    softTime: entry.softTime ?? NO_SOFT_TIME,
+    softTime:
+      entry.softTime !== undefined && entry.softTime !== ""
+        ? normalizeSoftTime(entry.softTime)
+        : NO_SOFT_TIME,
     durationMin:
       entry.durationMin === undefined ? "" : String(entry.durationMin),
     zone: entry.zone ?? "",

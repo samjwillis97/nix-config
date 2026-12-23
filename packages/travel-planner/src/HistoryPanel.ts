@@ -316,16 +316,22 @@ function agentBadgeLabel(node: UndoNode): string {
   return label === "" ? AGENT_BADGE_FALLBACK : label;
 }
 
-// Checks the active branch for an agent-authored node that still has a parent to return to.
+// Walks parent links from headId to match agent.undoLastAgent() exactly.
 function hasUndoableAgentNode(graph: UndoGraph): boolean {
-  const head = graph.nodes[graph.headId];
-  const activeBranch = head?.branch ?? graph.mainBranch;
-  return Object.values(graph.nodes).some(
-    (node) =>
-      node.branch === activeBranch &&
-      node.author === AGENT_AUTHOR &&
-      node.parentId !== null,
-  );
+  const seen = new Set<string>();
+  let currentId: string | null = graph.headId;
+  while (currentId !== null && !seen.has(currentId)) {
+    seen.add(currentId);
+    const node: UndoNode | undefined = graph.nodes[currentId];
+    if (node === undefined) {
+      break;
+    }
+    if (node.author === AGENT_AUTHOR && node.parentId !== null) {
+      return true;
+    }
+    currentId = node.parentId;
+  }
+  return false;
 }
 
 function toggleCompare(

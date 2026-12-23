@@ -201,17 +201,62 @@ function syntheticPlaceFor(
   return place ?? null;
 }
 
+export interface LivingLineDisplayOptions {
+  // When true, highlight only smart tokens that match an active structured entry field.
+  matchEntryFields?: boolean;
+}
+
+function tokenMatchesEntryFields(token: SmartToken, entry: Entry): boolean {
+  let matchedAny = false;
+  if (token.time !== undefined) {
+    if (entry.time !== token.time) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  if (token.date !== undefined) {
+    if (entry.date !== token.date) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  if (token.durationMin !== undefined) {
+    if (entry.durationMin !== token.durationMin) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  return matchedAny;
+}
+
+function toDismissedSet(
+  dismissedTokenKeys?: ReadonlyArray<string> | ReadonlySet<string>,
+): ReadonlySet<string> | undefined {
+  if (dismissedTokenKeys === undefined) {
+    return undefined;
+  }
+  if (dismissedTokenKeys instanceof Set) {
+    return dismissedTokenKeys;
+  }
+  return new Set(dismissedTokenKeys);
+}
+
 // Returns the live inline highlight runs for an editable string (mentions win over smart tokens).
 export function buildLiveHighlightRuns(
   text: string,
   places: ReadonlyArray<Place>,
   refDate?: Date,
+  dismissedTokenKeys?: ReadonlyArray<string> | ReadonlySet<string>,
 ): LivingLineRun[] {
   if (text === "") {
     return [];
   }
   const mentions = mentionSpans(text, places);
-  const parsed = parseSmartInput(text, refDate);
+  const parsed = parseSmartInput(
+    text,
+    refDate,
+    toDismissedSet(dismissedTokenKeys),
+  );
   const smartTokens = visibleSmartTokens(
     parsed.activeTokens,
     text.length,
@@ -284,10 +329,20 @@ export function buildLivingLineDisplay(
   entry: Entry,
   places: ReadonlyArray<Place>,
   refDate?: Date,
+  options?: LivingLineDisplayOptions,
 ): LivingLineDisplay {
   const title = entry.title;
   const mentions = mentionSpans(title, places);
-  const runs = buildLiveHighlightRuns(title, places, refDate);
+  const rawRuns = buildLiveHighlightRuns(title, places, refDate);
+  const runs =
+    options?.matchEntryFields === true
+      ? rawRuns.map((run): LivingLineRun => {
+          if (run.kind === "smart" && !tokenMatchesEntryFields(run.token, entry)) {
+            return { kind: "text", text: run.text };
+          }
+          return run;
+        })
+      : rawRuns;
 
   let hasInlineTime = false;
   let hasInlineDuration = false;

@@ -72,8 +72,9 @@ const SEARCH_ICON_SIZE = 24;
 const MARKER_SELECTED_Z = 1000;
 const MARKER_STOP_Z = 220;
 const MARKER_STAY_Z = 210;
-const MARKER_IDEA_Z = 250;
+const MARKER_IDEA_Z = 140;
 const MARKER_GHOST_Z = 80;
+const INTERCITY_MODE_MATCH_KM = 60;
 const SEARCH_MARKER_Z = MARKER_SELECTED_Z + 200;
 const IDEA_LABEL_MIN_ZOOM = 11;
 const IDEA_LABEL_FLIP_MARGIN = 120;
@@ -1163,6 +1164,77 @@ export function detourStopMarkers(
   ];
 }
 
+// Replaces generic "other" mode on derived link: legs using a matching explicit transit leg in the trip.
+export function resolveDerivedLegModes(
+  legs: readonly ProjectedLeg[],
+  trip: Trip,
+): ProjectedLeg[] {
+  const placeById = new Map<string, { lat: number; lon: number }>();
+  for (const place of trip.places) {
+    if (
+      typeof place.lat === "number" &&
+      typeof place.lon === "number" &&
+      Number.isFinite(place.lat) &&
+      Number.isFinite(place.lon)
+    ) {
+      placeById.set(place.id, { lat: place.lat, lon: place.lon });
+    }
+  }
+  const explicitLegs = trip.entries
+    .filter(
+      (entry) =>
+        entry.kind === "leg" &&
+        entry.isIdea !== true &&
+        entry.mode !== undefined &&
+        entry.mode !== "other" &&
+        entry.placeId !== undefined &&
+        entry.toPlaceId !== undefined,
+    )
+    .map((entry) => ({
+      mode: entry.mode as Mode,
+      from: placeById.get(entry.placeId!),
+      to: placeById.get(entry.toPlaceId!),
+      fromPlaceId: entry.placeId!,
+      toPlaceId: entry.toPlaceId!,
+    }))
+    .filter(
+      (
+        item,
+      ): item is {
+        mode: Mode;
+        from: { lat: number; lon: number };
+        to: { lat: number; lon: number };
+        fromPlaceId: string;
+        toPlaceId: string;
+      } => item.from !== undefined && item.to !== undefined,
+    );
+
+  if (explicitLegs.length === 0) {
+    return [...legs];
+  }
+
+  return legs.map((leg) => {
+    if (leg.mode !== "other" || !leg.id.startsWith("link:")) {
+      return leg;
+    }
+    const fromPt = worldPointToLatLng({ x: leg.fromX, y: leg.fromY });
+    const toPt = worldPointToLatLng({ x: leg.toX, y: leg.toY });
+    const legFrom = { lat: fromPt[0], lon: fromPt[1] };
+    const legTo = { lat: toPt[0], lon: toPt[1] };
+    const match = explicitLegs.find(
+      (candidate) =>
+        (candidate.fromPlaceId === leg.fromPlaceId &&
+          candidate.toPlaceId === leg.toPlaceId) ||
+        (distanceKm(candidate.from, legFrom) <= INTERCITY_MODE_MATCH_KM &&
+          distanceKm(candidate.to, legTo) <= INTERCITY_MODE_MATCH_KM),
+    );
+    if (match === undefined) {
+      return leg;
+    }
+    return { ...leg, mode: match.mode };
+  });
+}
+
 function legVisualFeatures(
   legs: readonly ProjectedLeg[],
   activeLegId: string,
@@ -1228,22 +1300,26 @@ function legVisualFeatures(
                 ? 20
                 : 30;
     const minutesLabel = formatDurationMin(legTravelMinutes(leg));
-    const fromLabel = legLabel(leg.fromLabel, LEG_ORIGIN_FALLBACK);
-    const toLabel = legLabel(leg.toLabel, LEG_DESTINATION_FALLBACK);
-    labelFeatures.push({
-      type: "Feature",
-      geometry: {
-        type: "Point",
-        coordinates: [midPoint[1], midPoint[0]],
-      },
-      properties: {
-        legId: leg.id,
-        // OpenFreeMap SDF glyphs omit color emoji; keep text crisp with zero 404s.
-        label: `${modeLabel(leg.mode)} ${minutesLabel}`,
-        opacity: labelOpacity,
-        sortKey: labelPriority,
-      },
-    });
+    const isUnresolvedLink =
+      leg.mode === "other" && leg.id.startsWith("link:");
+    if (!isUnresolvedLink || active === 1 || hovered === 1) {
+      labelFeatures.push({
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [midPoint[1], midPoint[0]],
+        },
+        properties: {
+          legId: leg.id,
+          // OpenFreeMap SDF glyphs omit color emoji; keep text crisp with zero 404s.
+          label: isUnresolvedLink
+            ? minutesLabel
+            : `${modeLabel(leg.mode)} ${minutesLabel}`,
+          opacity: labelOpacity,
+          sortKey: labelPriority,
+        },
+      });
+    }
   }
   return {
     legs: { type: "FeatureCollection", features: legFeatures },
@@ -1634,6 +1710,17 @@ const StreetMapMount = Mount.makeStream(
           styleLoaded = true;
           installRouteLayers();
         };
+        const handleStyleImageMissing = (event: { id: string }): void => {
+          if (disposed || event.id === "" || map.hasImage(event.id)) {
+            return;
+          }
+          // Register a transparent pixel for optional basemap sprites (e.g. circle-11) to avoid console warnings.
+          map.addImage(event.id, {
+            width: 1,
+            height: 1,
+            data: new Uint8Array([0, 0, 0, 0]),
+          });
+        };
         const handleIdle = (): void => {
           tileHealth = tileLoaded();
         };
@@ -1810,6 +1897,7 @@ const StreetMapMount = Mount.makeStream(
                 id: LEGS_LABELS_LAYER,
                 type: "symbol",
                 source: LEG_LABELS_SOURCE_ID,
+                minzoom: 5.5,
                 layout: {
                   "text-field": ["get", "label"],
                   "text-font": LABEL_FONT,
@@ -1818,7 +1906,7 @@ const StreetMapMount = Mount.makeStream(
                   "text-overlap": "never",
                   "text-ignore-placement": false,
                   "text-optional": true,
-                  "text-padding": 4,
+                  "text-padding": 10,
                   "text-max-width": 12,
                   "symbol-sort-key": ["get", MAP_LAYER_PROPERTY_SORT_KEY],
                 },
@@ -2063,6 +2151,7 @@ const StreetMapMount = Mount.makeStream(
         map.on("error", handleMapError);
         map.on("load", handleMapLoad);
         map.on("style.load", handleStyleLoad);
+        map.on("styleimagemissing", handleStyleImageMissing);
         map.on("idle", handleIdle);
         map.on("click", handleMapClick);
         map.on("zoom", handleZoom);
@@ -2175,6 +2264,7 @@ const StreetMapMount = Mount.makeStream(
             map.off("error", handleMapError);
             map.off("load", handleMapLoad);
             map.off("style.load", handleStyleLoad);
+            map.off("styleimagemissing", handleStyleImageMissing);
             map.off("idle", handleIdle);
             map.off("click", handleMapClick);
             map.off("zoom", handleZoom);
@@ -3293,55 +3383,33 @@ const StreetMapMount = Mount.makeStream(
               explicitLegPairs.add(`${leg.fromPlaceId}->${leg.toPlaceId}`);
             }
           }
-          const visibleLegsNext = projection.legs.filter((leg) => {
-            if (
-              !leg.id.startsWith("link:") ||
-              !leg.fromPlaceId ||
-              !leg.toPlaceId
-            ) {
-              return true;
-            }
-            return !explicitLegPairs.has(
-              `${leg.fromPlaceId}->${leg.toPlaceId}`,
-            );
-          });
+          const visibleLegsNext = resolveDerivedLegModes(
+            projection.legs.filter((leg) => {
+              if (
+                !leg.id.startsWith("link:") ||
+                !leg.fromPlaceId ||
+                !leg.toPlaceId
+              ) {
+                return true;
+              }
+              return !explicitLegPairs.has(
+                `${leg.fromPlaceId}->${leg.toPlaceId}`,
+              );
+            }),
+            args.trip,
+          );
           syncLegs(visibleLegsNext);
           const detourFitRequested = syncDetour(args.detour ?? null);
           syncMarkers(projection.pins, args.selectedId, args.scopeId);
 
-          // Close any popup whose entry disappeared or dropped out of a newly chosen scope.
+          // Always close open popups when changing focus day/scope so stale cards never linger.
           if (scopeChanged) {
-            const selectedId = args.selectedId;
-            const selectedPin =
-              selectedId === ""
-                ? undefined
-                : projection.pins.find(
-                    (pin) =>
-                      pin.id === selectedId ||
-                      pin.visitIds.includes(selectedId),
-                  );
-            const selectedHidden =
-              selectedId !== "" &&
-              (selectedPin === undefined ||
-                (args.scopeId !== "" && !selectedPin.inScope));
-            if (selectedHidden) {
-              closePopupProgrammatically();
-              suppressedPopupSelection = args.selectedId;
-              lastPopupPinId = "";
-              popupKey = "";
-              popupLatLngKey = "";
-            }
-            if (legPopupOpen) {
-              const activeLeg = visibleLegsNext.find(
-                (leg) => leg.id === activeLegId,
-              );
-              if (
-                activeLeg === undefined ||
-                (args.scopeId !== "" && !activeLeg.inScope)
-              ) {
-                closeLegPopup();
-              }
-            }
+            closePopupProgrammatically();
+            closeLegPopup();
+            suppressedPopupSelection = args.selectedId;
+            lastPopupPinId = "";
+            popupKey = "";
+            popupLatLngKey = "";
           }
 
           syncPopup(args.trip, args.selectedId);

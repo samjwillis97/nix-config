@@ -211,20 +211,53 @@ test("parseSmartInput wraps computed endTime across midnight", () => {
   assert.equal(result.endTime, "01:00");
 });
 
-// Token keys encode kind, span and raw slice so edits change identity deterministically.
-test("parseSmartInput builds stable keys and exact spans", () => {
+// Token keys encode kind, normalized raw text and occurrence so prepending text never un-dismisses a token.
+test("parseSmartInput builds resilient keys and exact spans", () => {
   const input = "Dinner at 7:30pm for 90m";
   const result = parseSmartInput(input, REF_DATE);
 
+  assert.equal(result.tokens[0].key, "time:at 7:30pm:0");
+  assert.equal(result.tokens[1].key, "duration:for 90m:0");
   for (const token of result.tokens) {
     assert.equal(token.id, token.key);
-    assert.equal(
-      token.key,
-      `${token.kind}:${token.start}:${token.end}:${token.raw}`,
-    );
     assert.equal(input.slice(token.start, token.end), token.raw);
   }
   assert.ok(result.tokens[0].start < result.tokens[1].start);
+
+  const dup = parseSmartInput("2pm coffee and 2pm tea", REF_DATE);
+  assert.deepEqual(
+    dup.tokens.map((t) => t.key),
+    ["time:2pm:0", "time:2pm:1"],
+  );
+});
+
+// Accented and non-ASCII words must never be split by partial month/day matches.
+test("parseSmartInput ignores partial matches inside accented Unicode words", () => {
+  for (const input of [
+    "Marché des Enfants Rouges lunch",
+    "Café de Flore",
+    "Sankt Stephen",
+    "Déjeuner au Marché",
+  ]) {
+    const result = parseSmartInput(input, REF_DATE);
+    assert.equal(result.tokens.length, 0, input);
+    assert.equal(result.cleanTitle, input, input);
+  }
+});
+
+// Prepending text before a dismissed token keeps that token dismissed.
+test("parseSmartInput keeps dismissed tokens dismissed after prepending text", () => {
+  const initial = parseSmartInput("2pm lunch 45m", REF_DATE);
+  const timeToken = initial.tokens.find((token) => token.kind === "time");
+  assert.notEqual(timeToken, undefined);
+  const dismissedKeys = new Set<string>([timeToken!.key]);
+
+  const prepended = parseSmartInput("Big 2pm lunch 45m", REF_DATE, dismissedKeys);
+  const afterTime = prepended.tokens.find((token) => token.kind === "time");
+  assert.notEqual(afterTime, undefined);
+  assert.equal(afterTime!.dismissed, true);
+  assert.equal(prepended.time, undefined);
+  assert.equal(prepended.durationMin, 45);
 });
 
 // Leading on/at prepositions are absorbed so the cleaned title has no dangling words.
