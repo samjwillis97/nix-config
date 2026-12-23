@@ -1768,3 +1768,122 @@ test("isIdea entries count only as ideas and skip schedule warnings", () => {
   const messages = warnings(trip);
   assert.deepEqual(messages, []);
 });
+
+test("proposal.add and proposal.dismiss validate, persist, and clean up targetDayId", () => {
+  const base = run(createTrip("Proposal trip"), [
+    { op: "day.add", day: { id: "d1", title: "Day 1" } },
+  ]);
+  const proposal = {
+    id: "prop-1",
+    authorLabel: "Claude Code",
+    title: "Add Nishiki Market lunch",
+    rationale: "Fits between morning temples and Gion",
+    targetDayId: "d1",
+    createdAt: "2026-12-23T21:00:00.000Z",
+    actions: [
+      {
+        op: "entry.add" as const,
+        entry: { id: "e-lunch", kind: "meal" as const, title: "Nishiki Market", dayId: "d1" },
+      },
+    ],
+  };
+
+  const withProposal = run(base, [{ op: "proposal.add", proposal }]);
+  assert.equal(withProposal.entries.length, 0);
+  assert.deepEqual(withProposal.proposals, [proposal]);
+  assert.deepEqual(validateTrip(JSON.parse(JSON.stringify(withProposal))), withProposal);
+
+  // Deleting the target day clears proposal.targetDayId while keeping the proposal.
+  const withoutDay = run(withProposal, [{ op: "day.delete", id: "d1" }]);
+  assert.equal(withoutDay.proposals?.length, 1);
+  assert.equal(withoutDay.proposals?.[0].targetDayId, undefined);
+
+  // Dismissing the final proposal omits trip.proposals entirely.
+  const dismissed = run(withProposal, [{ op: "proposal.dismiss", id: "prop-1" }]);
+  assert.equal(Object.hasOwn(dismissed, "proposals"), false);
+
+  // Empty proposals arrays are omitted by validateTrip.
+  assert.equal(Object.hasOwn(validateTrip({ ...base, proposals: [] }), "proposals"), false);
+
+  // Rejects recursive proposal ops, empty actions, invalid timestamps, duplicate IDs, bad refs.
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "proposal.add",
+          proposal: {
+            ...proposal,
+            id: "prop-recursive",
+            actions: [{ op: "proposal.dismiss", id: "prop-1" }],
+          },
+        },
+      ]),
+    /not allowed inside a proposal/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "proposal.add",
+          proposal: { ...proposal, id: "prop-empty", actions: [] },
+        },
+      ]),
+    /non-empty array/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "proposal.add",
+          proposal: { ...proposal, id: "prop-bad-time", createdAt: "not-a-timestamp" },
+        },
+      ]),
+    /timestamp/i,
+  );
+  assert.throws(
+    () => run(withProposal, [{ op: "proposal.add", proposal }]),
+    /Duplicate proposal ID/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "proposal.add",
+          proposal: { ...proposal, id: "prop-bad-day", targetDayId: "missing-day" },
+        },
+      ]),
+    /Unknown day/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "proposal.add",
+          proposal: {
+            ...proposal,
+            id: "prop-bad-action",
+            actions: [
+              {
+                op: "entry.add",
+                entry: { id: "e-bad", kind: "visit", title: "Bad", dayId: "missing-day" },
+              },
+            ],
+          },
+        },
+      ]),
+    /Unknown day/i,
+  );
+  assert.throws(() => run(base, [{ op: "proposal.dismiss", id: "missing" }]), /Unknown proposal/i);
+  assert.throws(
+    () => validateTrip({ ...withProposal, proposals: [proposal, proposal] }),
+    /Duplicate proposal ID/i,
+  );
+  assert.throws(
+    () =>
+      validateTrip({
+        ...base,
+        proposals: [{ ...proposal, targetDayId: "missing-day" }],
+      }),
+    /targetDayId/i,
+  );
+});

@@ -18,8 +18,9 @@ import type { UndoAuthor, UndoGraph, UndoNode } from "./undoTree.ts";
 import { decode as decodeBackup, encode as encodeBackup } from "./store.ts";
 import type { HistoryRecord, Store } from "./store.ts";
 import { applyPatch, diffTrips } from "./tripPatch.ts";
-import { summarizeChanges } from "./changes.ts";
-import type { Batch, Day, Entry, Id, Place, Trip } from "./types.ts";
+import { describeChanges, summarizeChanges } from "./changes.ts";
+import type { ChangeItem } from "./changes.ts";
+import type { Action, Batch, Day, Entry, Id, Place, Trip, TripProposal } from "./types.ts";
 
 interface ActionDoc {
   op:
@@ -34,7 +35,9 @@ interface ActionDoc {
     | "entry.delete"
     | "place.add"
     | "place.edit"
-    | "place.delete";
+    | "place.delete"
+    | "proposal.add"
+    | "proposal.dismiss";
   description: string;
   required: string[];
   optional: string[];
@@ -172,6 +175,22 @@ const ACTION_DOCS: ActionDoc[] = [
     required: ["id"],
     optional: [],
   },
+  {
+    op: "proposal.add",
+    description:
+      "Add an inline reviewable suggestion card containing non-proposal actions validated against the current trip.",
+    required: ["proposal"],
+    optional: [],
+    fields: {
+      proposal: "{ id, authorLabel, title, rationale?, targetDayId?, createdAt, actions }",
+    },
+  },
+  {
+    op: "proposal.dismiss",
+    description: "Remove a pending suggestion card by proposal ID.",
+    required: ["id"],
+    optional: [],
+  },
 ];
 
 const SAMPLE_BATCH: Batch = {
@@ -211,6 +230,16 @@ export interface MutationMeta {
   label?: string;
 }
 
+export interface ProposalInput {
+  id?: Id;
+  authorLabel?: string;
+  title: string;
+  rationale?: string;
+  targetDayId?: Id;
+  createdAt?: string;
+  actions: Action[];
+}
+
 const METHODS = [
   "describe()",
   "list()",
@@ -219,6 +248,10 @@ const METHODS = [
   "create(title?)",
   "preview(batch)",
   "apply(batch, meta?)",
+  "proposeSuggestion(tripId, revision, proposalInput, meta?)",
+  "acceptProposal(tripId, revision, proposalId)",
+  "tryProposalOnBranch(tripId, revision, proposalId, branchName?)",
+  "dismissProposal(tripId, revision, proposalId, meta?)",
   "undo(tripId, revision, meta?)",
   "undoLastAgent(tripId, revision, meta?)",
   "duplicate(id)",
@@ -695,6 +728,162 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     };
   }
 
+  function findProposal(trip: Trip, proposalId: Id): TripProposal {
+    const proposal = trip.proposals?.find((candidate) => candidate.id === proposalId);
+    if (proposal === undefined) {
+      throw new Error(`Unknown proposal "${proposalId}"`);
+    }
+    return proposal;
+  }
+
+  function uniqueProposalBranchName(graph: UndoGraph, baseName: string): string {
+    let candidate = baseName;
+    let suffix = 2;
+    while (Object.hasOwn(graph.branches, candidate)) {
+      candidate = `${baseName}-${suffix}`;
+      suffix += 1;
+    }
+    return candidate;
+  }
+
+  async function proposeSuggestion(
+    tripId: Id,
+    revision: number,
+    proposalInput: ProposalInput,
+    meta?: MutationMeta,
+  ): Promise<{ trip: Trip; proposal: TripProposal; previewChanges: ChangeItem[] }> {
+    const current = await store.get(tripId);
+    assertCurrentRevision(current, revision);
+    const authorLabel =
+      proposalInput.authorLabel?.trim() ||
+      meta?.authorLabel?.trim() ||
+      options.defaultAuthorLabel?.trim() ||
+      "Agent";
+    const proposal: TripProposal = {
+      id: proposalInput.id ?? globalThis.crypto.randomUUID(),
+      authorLabel,
+      title: proposalInput.title,
+      createdAt: proposalInput.createdAt ?? new Date().toISOString(),
+      actions: structuredClone(proposalInput.actions),
+    };
+    if (proposalInput.rationale !== undefined && proposalInput.rationale.trim() !== "") {
+      proposal.rationale = proposalInput.rationale;
+    }
+    if (proposalInput.targetDayId !== undefined && proposalInput.targetDayId.trim() !== "") {
+      proposal.targetDayId = proposalInput.targetDayId;
+    }
+    const previewTrip = propose(current, {
+      tripId,
+      revision,
+      actions: proposal.actions,
+    });
+    const previewChanges = describeChanges(current, previewTrip);
+    const updated = await apply(
+      {
+        tripId,
+        revision,
+        actions: [{ op: "proposal.add", proposal }],
+      },
+      {
+        author: meta?.author ?? AGENT_AUTHOR,
+        authorLabel,
+        label: meta?.label ?? `Suggest “${proposal.title}”`,
+      },
+    );
+    const storedProposal = findProposal(updated, proposal.id);
+    return {
+      trip: updated,
+      proposal: structuredClone(storedProposal),
+      previewChanges,
+    };
+  }
+
+  async function acceptProposal(tripId: Id, revision: number, proposalId: Id): Promise<Trip> {
+    const current = await store.get(tripId);
+    assertCurrentRevision(current, revision);
+    const proposal = findProposal(current, proposalId);
+    return apply(
+      {
+        tripId,
+        revision,
+        actions: [...structuredClone(proposal.actions), { op: "proposal.dismiss", id: proposalId }],
+      },
+      {
+        author: AGENT_AUTHOR,
+        authorLabel: proposal.authorLabel,
+        label: proposal.title,
+      },
+    );
+  }
+
+  async function tryProposalOnBranch(
+    tripId: Id,
+    revision: number,
+    proposalId: Id,
+    branchName?: string,
+  ): Promise<{ trip: Trip; branchName: string; baseNodeId: string; graph: UndoGraph }> {
+    const current = await store.get(tripId);
+    assertCurrentRevision(current, revision);
+    const proposal = findProposal(current, proposalId);
+    const actions: Action[] = [
+      ...structuredClone(proposal.actions),
+      { op: "proposal.dismiss", id: proposalId },
+    ];
+    // Validate the full proposal before forking so failed proposals leave no empty branch.
+    propose(current, { tripId, revision, actions });
+    const graphBefore = await hydrateGraph(tripId, current);
+    const baseNodeId = graphBefore.headId;
+    const baseBranchName =
+      branchName !== undefined && branchName.trim() !== ""
+        ? branchName.trim()
+        : `proposal-${proposal.id.slice(0, 8)}`;
+    const resolvedBranchName = uniqueProposalBranchName(graphBefore, baseBranchName);
+    const forkedGraph = forkUndoBranch(graphBefore, resolvedBranchName, baseNodeId, {
+      author: AGENT_AUTHOR,
+      authorLabel: proposal.authorLabel,
+    });
+    graphs.set(tripId, forkedGraph);
+    await persistGraph(tripId, forkedGraph);
+    const trip = await apply(
+      { tripId, revision, actions },
+      {
+        author: AGENT_AUTHOR,
+        authorLabel: proposal.authorLabel,
+        label: proposal.title,
+      },
+    );
+    const graph = await getHistoryGraph(tripId);
+    return {
+      trip,
+      branchName: resolvedBranchName,
+      baseNodeId,
+      graph,
+    };
+  }
+
+  async function dismissProposal(
+    tripId: Id,
+    revision: number,
+    proposalId: Id,
+    meta?: MutationMeta,
+  ): Promise<Trip> {
+    const current = await store.get(tripId);
+    assertCurrentRevision(current, revision);
+    const proposal = findProposal(current, proposalId);
+    return apply(
+      {
+        tripId,
+        revision,
+        actions: [{ op: "proposal.dismiss", id: proposalId }],
+      },
+      {
+        author: resolveAuthor(meta),
+        authorLabel: resolveAuthorLabel(meta),
+        label: meta?.label ?? `Dismiss suggestion “${proposal.title}”`,
+      },
+    );
+  }
+
   return {
     describe() {
       return {
@@ -737,6 +926,14 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     preview,
 
     apply,
+
+    proposeSuggestion,
+
+    acceptProposal,
+
+    tryProposalOnBranch,
+
+    dismissProposal,
 
     adopt,
 

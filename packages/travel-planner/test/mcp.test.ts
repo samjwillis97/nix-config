@@ -1959,3 +1959,152 @@ test("waybook-mcp prints usage and exits 0 for --help, -h, and help", async () =
     assert.match(stdout, /stdio/);
   }
 });
+
+test("waybook_propose_batch, waybook_list_proposals, and waybook_dismiss_proposal work end-to-end", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: "init-prop-1",
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          clientInfo: { name: "Antigravity", version: "1.0.0" },
+        },
+      },
+      api,
+    );
+    const listedTools = await handleMcpRequest(
+      { jsonrpc: "2.0", id: "list-prop-1", method: "tools/list" },
+      api,
+    );
+    assert.ok(listedTools, "expected tools/list response");
+    const tools = (
+      listedTools.result as {
+        tools: Array<{
+          name: string;
+          annotations?: { readOnlyHint: boolean; destructiveHint: boolean };
+        }>;
+      }
+    ).tools;
+    const proposeTool = tools.find((tool) => tool.name === "waybook_propose_batch");
+    const listTool = tools.find((tool) => tool.name === "waybook_list_proposals");
+    const dismissTool = tools.find((tool) => tool.name === "waybook_dismiss_proposal");
+    assert.ok(proposeTool);
+    assert.ok(listTool);
+    assert.ok(dismissTool);
+    assert.equal(proposeTool.annotations?.destructiveHint, false);
+    assert.equal(listTool.annotations?.readOnlyHint, true);
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", { title: "Kyoto Proposals" }),
+      "waybook_create_trip",
+    );
+    const withDay = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [{ op: "day.add", day: { id: "d1", title: "Day 1" } }],
+      }),
+      "waybook_apply_batch day",
+    );
+
+    const proposed = toolData<{
+      revision: number;
+      proposal: { id: string; authorLabel: string; title: string; targetDayId?: string };
+      previewChanges: Array<{ summary: string }>;
+      summary: string[];
+    }>(
+      await callTool(api, "waybook_propose_batch", {
+        tripId: created.trip.id,
+        revision: withDay.revision,
+        title: "Add Kiyomizu-dera",
+        rationale: "Iconic sunset view",
+        targetDayId: "d1",
+        actions: [
+          {
+            op: "entry.add",
+            entry: {
+              id: "e-temple",
+              kind: "visit",
+              title: "Kiyomizu-dera",
+              dayId: "d1",
+              time: "16:30",
+            },
+          },
+        ],
+      }),
+      "waybook_propose_batch",
+    );
+    assert.equal(proposed.proposal.authorLabel, "Antigravity");
+    assert.equal(proposed.proposal.targetDayId, "d1");
+    assert.ok(proposed.summary.some((line) => line.includes("Kiyomizu-dera")));
+
+    // Rejects nested proposal actions inside waybook_propose_batch.
+    const nestedErr = await callTool(api, "waybook_propose_batch", {
+      tripId: created.trip.id,
+      revision: proposed.revision,
+      title: "Nested bad",
+      actions: [{ op: "proposal.dismiss", id: proposed.proposal.id }],
+    });
+    assert.equal(nestedErr.isError, true);
+
+    const listed = toolData<{
+      count: number;
+      proposals: Array<{ id: string; applicable: boolean; summary: string[]; error?: string }>;
+    }>(
+      await callTool(api, "waybook_list_proposals", { tripId: created.trip.id }),
+      "waybook_list_proposals",
+    );
+    assert.equal(listed.count, 1);
+    assert.equal(listed.proposals[0].id, proposed.proposal.id);
+    assert.equal(listed.proposals[0].applicable, true);
+    assert.ok(listed.proposals[0].summary.some((line) => line.includes("Kiyomizu-dera")));
+
+    // Conflicting edit makes the existing proposal report applicable: false instead of crashing.
+    const conflicted = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: proposed.revision,
+        actions: [
+          {
+            op: "entry.add",
+            entry: { id: "e-temple", kind: "visit", title: "Already added", dayId: "d1" },
+          },
+        ],
+      }),
+      "waybook_apply_batch conflict",
+    );
+    const staleList = toolData<{
+      count: number;
+      proposals: Array<{ applicable: boolean; error?: string }>;
+    }>(
+      await callTool(api, "waybook_list_proposals", { tripId: created.trip.id }),
+      "waybook_list_proposals stale",
+    );
+    assert.equal(staleList.count, 1);
+    assert.equal(staleList.proposals[0].applicable, false);
+    assert.match(staleList.proposals[0].error ?? "", /Duplicate ID/i);
+
+    const dismissed = toolData<{
+      revision: number;
+      proposalId: string;
+      dismissed: boolean;
+      summary: string[];
+    }>(
+      await callTool(api, "waybook_dismiss_proposal", {
+        tripId: created.trip.id,
+        revision: conflicted.revision,
+        proposalId: proposed.proposal.id,
+      }),
+      "waybook_dismiss_proposal",
+    );
+    assert.equal(dismissed.dismissed, true);
+    assert.equal(dismissed.proposalId, proposed.proposal.id);
+    assert.deepEqual(dismissed.summary, ["Dismiss suggestion “Add Kiyomizu-dera”"]);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,7 @@
 // is deterministic, which is what lets every device converge.
 
 import { validateTrip } from "./model.ts";
-import type { Entry, Trip } from "./types.ts";
+import type { Entry, Trip, TripProposal } from "./types.ts";
 
 const COLLECTIONS = ["days", "entries", "places"] as const;
 const TRIP_FIELDS = ["title", "currency", "startDate", "source", "window"] as const;
@@ -33,6 +33,8 @@ export interface TripPatch {
   fields: Fields;
   // Per-currency FX rate diffs; null removes that currency key.
   fxRates?: Record<string, unknown | null>;
+  // Per-proposal diffs keyed by proposal ID; null removes that proposal.
+  proposals?: Record<string, TripProposal | null>;
   days: CollectionPatch;
   entries: CollectionPatch;
   places: CollectionPatch;
@@ -157,6 +159,28 @@ function diffFxRates(
   return Object.keys(diff).length > 0 ? diff : undefined;
 }
 
+// Diffs proposals keyed by proposal ID so concurrent additions and dismissals merge cleanly.
+function diffProposals(
+  before: TripProposal[] | undefined,
+  after: TripProposal[] | undefined,
+): Record<string, TripProposal | null> | undefined {
+  const left = new Map((before ?? []).map((proposal) => [proposal.id, proposal]));
+  const right = new Map((after ?? []).map((proposal) => [proposal.id, proposal]));
+  const ids = new Set([...left.keys(), ...right.keys()]);
+  const diff: Record<string, TripProposal | null> = {};
+  for (const id of ids) {
+    const prev = left.get(id);
+    const next = right.get(id);
+    if (isSameValue(prev, next)) {
+      continue;
+    }
+
+    diff[id] = next ?? null;
+  }
+
+  return Object.keys(diff).length > 0 ? diff : undefined;
+}
+
 // Builds the patch that turns `before` into `after`, ignoring revisions because
 // each device counts its own.
 export function diffTrips(before: Trip, after: Trip): TripPatch {
@@ -164,9 +188,11 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     before.fxRates as Record<string, unknown> | undefined,
     after.fxRates as Record<string, unknown> | undefined,
   );
+  const proposals = diffProposals(before.proposals, after.proposals);
   const patch: TripPatch = {
     fields: diffFields(before as unknown as Fields, after as unknown as Fields, TRIP_FIELDS),
     ...(fxRates === undefined ? {} : { fxRates }),
+    ...(proposals === undefined ? {} : { proposals }),
     days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
     entries: diffCollection(recordsOf(before, "entries"), recordsOf(after, "entries")),
     places: diffCollection(recordsOf(before, "places"), recordsOf(after, "places")),
@@ -179,6 +205,7 @@ export function isEmptyPatch(patch: TripPatch): boolean {
   return (
     Object.keys(patch.fields).length === 0 &&
     (patch.fxRates === undefined || Object.keys(patch.fxRates).length === 0) &&
+    (patch.proposals === undefined || Object.keys(patch.proposals).length === 0) &&
     COLLECTIONS.every(
       (collection) =>
         patch[collection].removed.length === 0 && patch[collection].changed.length === 0,
@@ -290,6 +317,41 @@ function repairReferences(trip: Trip): void {
       delete entry.parentId;
     }
   }
+
+  if (trip.proposals !== undefined) {
+    for (const proposal of trip.proposals) {
+      if (proposal.targetDayId !== undefined && !dayIds.has(proposal.targetDayId)) {
+        delete proposal.targetDayId;
+      }
+    }
+  }
+}
+
+// Applies per-proposal updates without clobbering unrelated concurrent proposals.
+function applyProposalsPatch(
+  target: Trip,
+  patch: Record<string, TripProposal | null> | undefined,
+): void {
+  if (patch === undefined) {
+    return;
+  }
+
+  const byId = new Map((target.proposals ?? []).map((proposal) => [proposal.id, proposal]));
+  for (const [id, value] of Object.entries(patch)) {
+    if (value === null) {
+      byId.delete(id);
+      continue;
+    }
+
+    byId.set(id, value);
+  }
+
+  if (byId.size === 0) {
+    delete target.proposals;
+    return;
+  }
+
+  target.proposals = [...byId.values()];
 }
 
 // Applies per-currency FX rate updates without overwriting unrelated currency entries.
@@ -325,6 +387,7 @@ export function applyPatch(trip: Trip, patch: TripPatch): Trip {
   const cloned = structuredClone(patch);
   assignFields(next as unknown as Fields, cloned.fields);
   applyFxRatesPatch(next, cloned.fxRates);
+  applyProposalsPatch(next, cloned.proposals);
   for (const collection of COLLECTIONS) {
     applyCollection(recordsOf(next, collection), cloned[collection]);
   }

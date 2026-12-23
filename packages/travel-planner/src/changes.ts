@@ -54,6 +54,7 @@ const TRIP_STRUCTURAL_KEYS = new Set([
   "title",
   "currency",
   "startDate",
+  "proposals",
   "days",
   "entries",
   "places",
@@ -491,6 +492,32 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
         kind: "edit",
         summary: `Update place “${next.name}” (${diffs.map((diff) => diff.text).join(", ")})`,
         detail: diffs.map((diff) => diff.text).join("; "),
+      });
+    }
+  }
+
+  const beforeProposals = new Map(
+    (before.proposals ?? []).map((proposal) => [proposal.id, proposal]),
+  );
+  const afterProposals = new Map(
+    (after.proposals ?? []).map((proposal) => [proposal.id, proposal]),
+  );
+  for (const proposal of after.proposals ?? []) {
+    if (!beforeProposals.has(proposal.id)) {
+      items.push({
+        id: `proposal-add-${proposal.id}`,
+        kind: "add",
+        summary: `Suggest “${proposal.title.trim() || UNTITLED_ENTRY}”`,
+        ...(proposal.rationale ? { detail: proposal.rationale } : {}),
+      });
+    }
+  }
+  for (const proposal of before.proposals ?? []) {
+    if (!afterProposals.has(proposal.id)) {
+      items.push({
+        id: `proposal-dismiss-${proposal.id}`,
+        kind: "delete",
+        summary: `Dismiss suggestion “${proposal.title.trim() || UNTITLED_ENTRY}”`,
       });
     }
   }
