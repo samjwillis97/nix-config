@@ -20,11 +20,7 @@ const MODE_REPLACE_END: BranchMode = "replace-end";
 const BRANCH_NODE_KIND_ANCHOR = "anchor" as const;
 const BRANCH_NODE_KIND_STOP = "stop" as const;
 const MIN_BRANCH_NIGHTS = 1;
-const REMOVED_STOP_KINDS: ReadonlySet<Kind> = new Set<Kind>([
-  "stay",
-  "visit",
-  "meal",
-]);
+const REMOVED_STOP_KINDS: ReadonlySet<Kind> = new Set<Kind>(["stay", "visit", "meal"]);
 const SHIFT_DAY_SIGN_POSITIVE = "+";
 const BRANCH_LABEL_PREFIX = "Alt: ";
 const BRANCH_LABEL_FALLBACK = "Alt route";
@@ -76,7 +72,7 @@ export interface RouteBranchInput {
   rejoinDayId?: string;
 }
 
-export interface RouteBranchNode {
+interface RouteBranchNode {
   lat: number;
   lon: number;
   label: string;
@@ -143,9 +139,7 @@ function cityLabelFromTitle(title: string): string | undefined {
   return city === "" ? undefined : city;
 }
 
-function placeCoordinates(
-  place: Place,
-): { lat: number; lon: number } | undefined {
+function placeCoordinates(place: Place): { lat: number; lon: number } | undefined {
   const { lat, lon } = place;
   if (
     typeof lat !== "number" ||
@@ -176,8 +170,7 @@ function dayAnchor(
     if (!isActiveEntry(trip, entry)) {
       continue;
     }
-    const place =
-      entry.placeId !== undefined ? placeById.get(entry.placeId) : undefined;
+    const place = entry.placeId !== undefined ? placeById.get(entry.placeId) : undefined;
     if (!place) {
       continue;
     }
@@ -279,27 +272,16 @@ function bookedAnchorWarnings(
 }
 
 function resolveSuggestedNights(candidate: DetourCandidate): number {
-  if (
-    candidate.nights !== undefined &&
-    Number.isFinite(candidate.nights) &&
-    candidate.nights > 0
-  ) {
+  if (candidate.nights !== undefined && Number.isFinite(candidate.nights) && candidate.nights > 0) {
     return Math.max(1, Math.round(candidate.nights));
   }
   return DEFAULT_DETOUR_NIGHTS;
 }
 
 // Scores inserting a candidate city into every adjacent anchor gap, nearest detour first.
-export function previewDetour(
-  trip: Trip,
-  candidate: DetourCandidate,
-): DetourSlot[] {
+export function previewDetour(trip: Trip, candidate: DetourCandidate): DetourSlot[] {
   const candidateName = candidate.name.trim();
-  if (
-    candidateName === "" ||
-    !Number.isFinite(candidate.lat) ||
-    !Number.isFinite(candidate.lon)
-  ) {
+  if (candidateName === "" || !Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) {
     return [];
   }
 
@@ -317,8 +299,7 @@ export function previewDetour(
     const from = anchors[index];
     const to = anchors[index + 1];
     const replacedKm = distanceKm(from, to);
-    const newKm =
-      distanceKm(from, candidatePoint) + distanceKm(candidatePoint, to);
+    const newKm = distanceKm(from, candidatePoint) + distanceKm(candidatePoint, to);
     const addedKm = newKm - replacedKm;
     const slot: DetourSlot = {
       id: `detour:${from.lastDayId}:${to.firstDayId}`,
@@ -361,8 +342,7 @@ function branchAnchorDay(
   if (!located) {
     return undefined;
   }
-  const label =
-    located.name.trim() !== "" ? located.name.trim() : day.title.trim();
+  const label = located.name.trim() !== "" ? located.name.trim() : day.title.trim();
   return {
     dayId: day.id,
     title: day.title,
@@ -399,9 +379,7 @@ export function suggestRejoinDayId(
   if (!Number.isFinite(lastStop.lat) || !Number.isFinite(lastStop.lon)) {
     return undefined;
   }
-  const cityAnchors = listBranchAnchorDays(trip).filter(
-    (anchor) => !anchor.isTransit,
-  );
+  const cityAnchors = listBranchAnchorDays(trip).filter((anchor) => !anchor.isTransit);
   const candidates = cityAnchors.slice(1);
   let best: BranchAnchorDay | undefined;
   let bestKm = Number.POSITIVE_INFINITY;
@@ -447,9 +425,7 @@ function branchStopNights(stop: RouteBranchStop): number {
 
 // Formats ordered branch stops into the concise label shared across UI views.
 export function formatBranchLabel(stops: readonly RouteBranchStop[]): string {
-  const names = stops
-    .map((stop) => stop.name.trim())
-    .filter((name) => name !== "");
+  const names = stops.map((stop) => stop.name.trim()).filter((name) => name !== "");
   if (names.length === 0) {
     return BRANCH_LABEL_FALLBACK;
   }
@@ -469,10 +445,7 @@ function pathKm(points: readonly { lat: number; lon: number }[]): number {
   return total;
 }
 
-function countRemovedStops(
-  trip: Trip,
-  removedDayIds: readonly string[],
-): number {
+function countRemovedStops(trip: Trip, removedDayIds: readonly string[]): number {
   const removedIds = new Set<string>(removedDayIds);
   let count = 0;
   for (const entry of trip.entries) {
@@ -494,10 +467,7 @@ function countRemovedStops(
 }
 
 // Warn about booked entries on days that disappear when a route branch replaces them.
-function removedBookedWarnings(
-  trip: Trip,
-  removedDays: readonly Day[],
-): string[] {
+function removedBookedWarnings(trip: Trip, removedDays: readonly Day[]): string[] {
   const warnings: string[] = [];
   for (const day of removedDays) {
     for (const entry of trip.entries) {
@@ -533,8 +503,7 @@ function shiftedBookedWarnings(
   if (startIndex === -1) {
     return [];
   }
-  const signedNetDays =
-    netDays > 0 ? `${SHIFT_DAY_SIGN_POSITIVE}${netDays}` : `${netDays}`;
+  const signedNetDays = netDays > 0 ? `${SHIFT_DAY_SIGN_POSITIVE}${netDays}` : `${netDays}`;
   const warnings: string[] = [];
   for (const day of days.slice(startIndex)) {
     for (const entry of trip.entries) {
@@ -550,19 +519,14 @@ function shiftedBookedWarnings(
       if (!isActiveEntry(trip, entry)) {
         continue;
       }
-      warnings.push(
-        `Shifts booked ${entry.title} (${entry.date}) by ${signedNetDays} days`,
-      );
+      warnings.push(`Shifts booked ${entry.title} (${entry.date}) by ${signedNetDays} days`);
     }
   }
   return warnings;
 }
 
 // Preview replacing the route before, between or after city anchors with a multi-stop branch.
-export function previewRouteBranch(
-  trip: Trip,
-  input: RouteBranchInput,
-): RouteBranchPreview | null {
+export function previewRouteBranch(trip: Trip, input: RouteBranchInput): RouteBranchPreview | null {
   if (!hasValidBranchStops(input.stops)) {
     return null;
   }
@@ -599,9 +563,7 @@ export function previewRouteBranch(
     if (input.rejoinDayId === undefined) {
       return null;
     }
-    const rejoinIndex = cityDays.findIndex(
-      (day) => day.id === input.rejoinDayId,
-    );
+    const rejoinIndex = cityDays.findIndex((day) => day.id === input.rejoinDayId);
     const anchor = anchorByDayId.get(input.rejoinDayId);
     if (rejoinIndex === -1 || anchor === undefined) {
       return null;
@@ -625,9 +587,7 @@ export function previewRouteBranch(
       return null;
     }
     const fromIndex = cityDays.findIndex((day) => day.id === input.fromDayId);
-    const rejoinIndex = cityDays.findIndex(
-      (day) => day.id === input.rejoinDayId,
-    );
+    const rejoinIndex = cityDays.findIndex((day) => day.id === input.rejoinDayId);
     const startAnchor = anchorByDayId.get(input.fromDayId);
     const endAnchor = anchorByDayId.get(input.rejoinDayId);
     if (

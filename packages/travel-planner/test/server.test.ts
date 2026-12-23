@@ -4,14 +4,7 @@
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -40,10 +33,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 // Sends a fetch request and parses its JSON body with the status code.
-async function fetchJson<T>(
-  url: string,
-  init?: RequestInit,
-): Promise<JsonResponse<T>> {
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<JsonResponse<T>> {
   const response = await fetch(url, init);
   const body = (await response.json()) as T;
   return { status: response.status, body };
@@ -80,18 +70,13 @@ test("fileStore persists undo graphs atomically and validates them", async () =>
     const graphPath = path.join(dataDir, "undo", `graph-${trip.id}.json`);
     const raw = await readFile(graphPath, "utf8");
     assert.deepEqual(JSON.parse(raw) as UndoGraph, graph);
-    assert.deepEqual(await readdir(path.join(dataDir, "undo")), [
-      `graph-${trip.id}.json`,
-    ]);
+    assert.deepEqual(await readdir(path.join(dataDir, "undo")), [`graph-${trip.id}.json`]);
 
     const reloaded = new FileStore(dataDir);
     assert.deepEqual(await reloaded.getGraph(trip.id), graph);
 
     await assert.rejects(() => store.getGraph("../evil"), /Invalid trip ID/);
-    await assert.rejects(
-      () => store.putGraph("../evil", graph),
-      /Invalid trip ID/,
-    );
+    await assert.rejects(() => store.putGraph("../evil", graph), /Invalid trip ID/);
     await assert.rejects(
       () => store.putGraph(trip.id, { ...graph, tripId: "other-trip" }),
       /does not match/,
@@ -107,11 +92,7 @@ test("fileStore persists undo graphs atomically and validates them", async () =>
 
     const badJsonId = "bad-json";
     const badShapeId = "bad-shape";
-    await writeFile(
-      path.join(dataDir, "undo", `graph-${badJsonId}.json`),
-      "{",
-      "utf8",
-    );
+    await writeFile(path.join(dataDir, "undo", `graph-${badJsonId}.json`), "{", "utf8");
     await assert.rejects(() => store.getGraph(badJsonId), /not valid JSON/);
     await mkdir(path.join(dataDir, "undo"), { recursive: true });
     await writeFile(
@@ -147,9 +128,7 @@ test("bridge serves history, checkpoint, fork, checkout, gaps and undo-agent", a
     );
     assert.equal(created.status, 201);
 
-    const history = await fetchJson<{ graph: UndoGraph }>(
-      `${base}/api/trips/${trip.id}/history`,
-    );
+    const history = await fetchJson<{ graph: UndoGraph }>(`${base}/api/trips/${trip.id}/history`);
     assert.equal(history.status, 200);
     assert.equal(history.body.graph.tripId, trip.id);
     assert.equal(history.body.graph.headId, "root");
@@ -198,20 +177,14 @@ test("bridge serves history, checkpoint, fork, checkout, gaps and undo-agent", a
       unbookedCount: number;
     }>(`${base}/api/trips/${trip.id}/gaps`);
     assert.equal(gaps.status, 200);
-    const fetchedTrip = await fetchJson<{ trip: Trip }>(
-      `${base}/api/trips/${trip.id}`,
-    );
+    const fetchedTrip = await fetchJson<{ trip: Trip }>(`${base}/api/trips/${trip.id}`);
     const expectedGaps = timelineGaps(fetchedTrip.body.trip);
     assert.deepEqual(gaps.body.gaps, expectedGaps);
-    assert.equal(
-      gaps.body.warnCount,
-      expectedGaps.filter((gap) => gap.severity === "warn").length,
-    );
+    assert.equal(gaps.body.warnCount, expectedGaps.filter((gap) => gap.severity === "warn").length);
     assert.equal(
       gaps.body.unbookedCount,
-      expectedGaps.filter(
-        (gap) => gap.kind === "unbooked-stay" || gap.kind === "unbooked-leg",
-      ).length,
+      expectedGaps.filter((gap) => gap.kind === "unbooked-stay" || gap.kind === "unbooked-leg")
+        .length,
     );
     assert.ok(gaps.body.warnCount > 0);
     assert.equal(gaps.body.unbookedCount, 1);
@@ -227,10 +200,7 @@ test("bridge serves history, checkpoint, fork, checkout, gaps and undo-agent", a
     assert.equal(checkpoint.status, 200);
     const checkpointId = checkpoint.body.graph.headId;
     assert.equal(checkpoint.body.graph.nodes[checkpointId].kind, "checkpoint");
-    assert.equal(
-      checkpoint.body.graph.nodes[checkpointId].label,
-      "Booked plan",
-    );
+    assert.equal(checkpoint.body.graph.nodes[checkpointId].label, "Booked plan");
 
     const fork = await fetchJson<{ graph: UndoGraph }>(
       `${base}/api/trips/${trip.id}/fork`,
@@ -277,21 +247,13 @@ test("bridge serves history, checkpoint, fork, checkout, gaps and undo-agent", a
     );
     assert.equal(unknownNode.status, 400);
 
-    const undone = await fetchJson<{ trip: Trip; graph: UndoGraph }>(
+    // No agent edit exists on the root branch, so undo-agent rejects cleanly.
+    const noAgentUndo = await fetchJson<{ error: string }>(
       `${base}/api/trips/${trip.id}/undo-agent`,
-      jsonInit("POST", {
-        revision: 3,
-        author: "agent",
-        authorLabel: "Test agent",
-      }),
+      jsonInit("POST", { revision: 3 }),
     );
-    assert.equal(undone.status, 200);
-    assert.equal(undone.body.trip.revision, 4);
-    assert.equal(undone.body.trip.days.length, 2);
-    assert.equal(
-      undone.body.graph.nodes[undone.body.graph.headId].kind,
-      "restore",
-    );
+    assert.equal(noAgentUndo.status, 400);
+    assert.match(noAgentUndo.body.error, /No agent edits/i);
 
     const missingLabel = await fetchJson<{ error: string }>(
       `${base}/api/trips/${trip.id}/checkpoint`,
@@ -308,6 +270,57 @@ test("bridge serves history, checkpoint, fork, checkout, gaps and undo-agent", a
       `${base}/api/trips/does-not-exist/history`,
     );
     assert.equal(missingTrip.status, 404);
+  } finally {
+    const closed = once(server, "close");
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// Regression test: POST /api/trips/:id/undo-agent calls undoLastAgent(),
+// skipping intervening user edits and restoring the snapshot before the latest
+// agent edit (instead of calling plain undo()).
+test("bridge undo-agent skips user edits and undoes the latest agent edit", async () => {
+  const dataDir = await makeTempDir();
+  const server = createBridgeServer(dataDir, 0);
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const store = new FileStore(dataDir);
+    const { createAgent } = await import("../src/agent.ts");
+    const agent = createAgent(store);
+    const baseTrip = await agent.create("Original");
+    const afterAgent = await agent.apply(
+      {
+        tripId: baseTrip.id,
+        revision: baseTrip.revision,
+        actions: [{ op: "trip.edit", fields: { title: "Agent title" } }],
+      },
+      { author: "agent", authorLabel: "Claude Code" },
+    );
+    const afterUser = await agent.apply(
+      {
+        tripId: baseTrip.id,
+        revision: afterAgent.revision,
+        actions: [{ op: "trip.edit", fields: { title: "User title" } }],
+      },
+      { author: "user", authorLabel: "Sam" },
+    );
+    assert.equal(afterUser.revision, 3);
+
+    const undone = await fetchJson<{ trip: Trip; graph: UndoGraph }>(
+      `${base}/api/trips/${baseTrip.id}/undo-agent`,
+      jsonInit("POST", { revision: afterUser.revision }),
+    );
+    assert.equal(undone.status, 200);
+    assert.equal(undone.body.trip.revision, 4);
+    assert.equal(undone.body.trip.title, "Original");
+    assert.equal(undone.body.graph.headId, "root");
   } finally {
     const closed = once(server, "close");
     server.close();

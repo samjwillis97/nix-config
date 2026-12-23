@@ -7,20 +7,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type {
-  WaybookToolMutation,
-  WaybookToolDefinition,
-} from "../src/toolRegistry.ts";
+import type { WaybookToolMutation, WaybookToolDefinition } from "../src/toolRegistry.ts";
 import { WAYBOOK_TOOLS } from "../src/toolRegistry.ts";
 import type { Store } from "../src/store.ts";
 import type { Trip } from "../src/types.ts";
-import {
-  detectWebMcpSurface,
-  registerWaybookWebMcp,
-  type WebMcpSurface,
-} from "../src/webmcp.ts";
+import { detectWebMcpSurface, registerWaybookWebMcp, type WebMcpSurface } from "../src/webmcp.ts";
 
-const EXPECTED_TOOL_COUNT = 22;
+const EXPECTED_TOOL_COUNT = WAYBOOK_TOOLS.length;
 const TRIP_TITLE = "Kyoto in spring";
 const MISSING_TRIP_ID = "00000000-0000-4000-8000-000000000000";
 
@@ -61,9 +54,7 @@ class MemoryStore implements Store {
     } else if (!current) {
       throw new Error(`Unknown trip: ${trip.id}`);
     } else if (current.revision !== expectedRevision) {
-      throw new Error(
-        `Stale revision: expected ${expectedRevision}, found ${current.revision}`,
-      );
+      throw new Error(`Stale revision: expected ${expectedRevision}, found ${current.revision}`);
     }
     this.trips.set(trip.id, structuredClone(trip));
     for (const listener of this.listeners) {
@@ -77,9 +68,7 @@ class MemoryStore implements Store {
       throw new Error(`Unknown trip: ${id}`);
     }
     if (current.revision !== expectedRevision) {
-      throw new Error(
-        `Stale revision: expected ${expectedRevision}, found ${current.revision}`,
-      );
+      throw new Error(`Stale revision: expected ${expectedRevision}, found ${current.revision}`);
     }
     this.trips.delete(id);
     for (const listener of this.listeners) {
@@ -257,10 +246,7 @@ test("registers every tool, executes against the store and unregisters all", asy
     assert.equal(tool.annotations === undefined, !hasAnnotations);
     if (hasAnnotations) {
       assert.equal(tool.annotations?.readOnlyHint, definition.readOnlyHint);
-      assert.equal(
-        tool.annotations?.consequentialHint,
-        definition.consequentialHint,
-      );
+      assert.equal(tool.annotations?.consequentialHint, definition.consequentialHint);
     }
   }
 
@@ -301,9 +287,7 @@ test("registers every tool, executes against the store and unregisters all", asy
   handle.unregister();
   assert.equal(host.tools.size, 0);
   assert.equal(host.unregistered.length, EXPECTED_TOOL_COUNT);
-  assert.ok(
-    WAYBOOK_TOOLS.every((tool) => host.unregistered.includes(tool.name)),
-  );
+  assert.ok(WAYBOOK_TOOLS.every((tool) => host.unregistered.includes(tool.name)));
 
   handle.unregister();
   assert.equal(host.unregistered.length, EXPECTED_TOOL_COUNT);
@@ -359,15 +343,10 @@ test("unregister calls returned disposer functions", () => {
   assert.equal(handle.status.registeredCount, EXPECTED_TOOL_COUNT);
   handle.unregister();
   assert.equal(host.disposed.length, EXPECTED_TOOL_COUNT);
-  assert.deepEqual(
-    [...host.disposed].sort(),
-    WAYBOOK_TOOLS.map((tool) => tool.name).sort(),
-  );
+  assert.deepEqual([...host.disposed].sort(), WAYBOOK_TOOLS.map((tool) => tool.name).sort());
 });
 
 // Reports whether a registry entry declares either annotation hint.
 function hasAnnotationHints(tool: WaybookToolDefinition): boolean {
-  return (
-    tool.readOnlyHint !== undefined || tool.consequentialHint !== undefined
-  );
+  return tool.readOnlyHint !== undefined || tool.consequentialHint !== undefined;
 }

@@ -64,10 +64,7 @@ test("tokenizeMentions prefers the longest place name and keeps original casing"
 // An @ inside an email is preceded by a word character and stays literal text.
 test("tokenizeMentions ignores @ preceded by a word character such as emails", () => {
   const text = "Email foo@bar.com or @Paris";
-  const runs = tokenizeMentions(text, [
-    PARIS,
-    { id: "p-bar", name: "bar.com" },
-  ]);
+  const runs = tokenizeMentions(text, [PARIS, { id: "p-bar", name: "bar.com" }]);
   assert.deepEqual(runs, [
     { kind: "text", text: "Email foo@bar.com or " },
     { kind: "mention", placeId: "p-paris", label: "Paris", start: 21, end: 27 },
@@ -114,20 +111,14 @@ test("tokenizeMentions accepts punctuation and end-of-string boundaries", () => 
 
 // Display appends a synthetic place badge only when the linked place is not inline.
 test("displayRunsForEntry returns a synthetic place when title lacks the linked mention", () => {
-  const result = displayRunsForEntry(
-    entryWithPlace("Lunch nearby", "p-louvre"),
-    PLACES,
-  );
+  const result = displayRunsForEntry(entryWithPlace("Lunch nearby", "p-louvre"), PLACES);
   assert.deepEqual(result.runs, [{ kind: "text", text: "Lunch nearby" }]);
   assert.deepEqual(result.syntheticPlace, LOUVRE);
 });
 
 // Inline mention matching the linked place suppresses the synthetic duplicate.
 test("displayRunsForEntry avoids duplicate @Place when the title already has it", () => {
-  const result = displayRunsForEntry(
-    entryWithPlace("Walk around @Paris", "p-paris"),
-    PLACES,
-  );
+  const result = displayRunsForEntry(entryWithPlace("Walk around @Paris", "p-paris"), PLACES);
   assert.equal(result.syntheticPlace, null);
   assert.equal(
     result.runs.some((run) => {
@@ -139,31 +130,18 @@ test("displayRunsForEntry avoids duplicate @Place when the title already has it"
 
 // Missing linked place or missing placeId yields no synthetic badge.
 test("displayRunsForEntry returns null synthetic place without a resolvable link", () => {
+  assert.equal(displayRunsForEntry(entryWithPlace("Plain note"), PLACES).syntheticPlace, null);
   assert.equal(
-    displayRunsForEntry(entryWithPlace("Plain note"), PLACES).syntheticPlace,
-    null,
-  );
-  assert.equal(
-    displayRunsForEntry(entryWithPlace("Plain note", "p-unknown"), PLACES)
-      .syntheticPlace,
+    displayRunsForEntry(entryWithPlace("Plain note", "p-unknown"), PLACES).syntheticPlace,
     null,
   );
 });
 
 // Reconciliation keeps the previous place while it remains, otherwise picks the first mention.
 test("reconcilePlaceIdFromText tracks edits, additions and deletions", () => {
-  assert.equal(
-    reconcilePlaceIdFromText("Walk @Louvre and @Paris", PLACES, "p-paris"),
-    "p-paris",
-  );
-  assert.equal(
-    reconcilePlaceIdFromText("Walk @Louvre only", PLACES, "p-paris"),
-    "p-louvre",
-  );
-  assert.equal(
-    reconcilePlaceIdFromText("Walk @Louvre", PLACES, undefined),
-    "p-louvre",
-  );
+  assert.equal(reconcilePlaceIdFromText("Walk @Louvre and @Paris", PLACES, "p-paris"), "p-paris");
+  assert.equal(reconcilePlaceIdFromText("Walk @Louvre only", PLACES, "p-paris"), "p-louvre");
+  assert.equal(reconcilePlaceIdFromText("Walk @Louvre", PLACES, undefined), "p-louvre");
   assert.equal(
     reconcilePlaceIdFromText("Walk nowhere, email a@b.com", PLACES, "p-paris"),
     undefined,

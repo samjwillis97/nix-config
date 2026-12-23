@@ -51,9 +51,7 @@ export function savePlaceActions(
 ): Action[] {
   // A non-empty target day that has disappeared is a stale edit target.
   const targetDay =
-    input.dayId === ""
-      ? undefined
-      : trip.days.find((day) => day.id === input.dayId);
+    input.dayId === "" ? undefined : trip.days.find((day) => day.id === input.dayId);
   if (input.dayId !== "" && targetDay === undefined) {
     throw new Error(`Stale day "${input.dayId}": the day no longer exists`);
   }
@@ -61,9 +59,7 @@ export function savePlaceActions(
     throw new Error("Latitude must be a finite coordinate between -90 and 90");
   }
   if (!isCoordinate(input.lon, MIN_LONGITUDE, MAX_LONGITUDE)) {
-    throw new Error(
-      "Longitude must be a finite coordinate between -180 and 180",
-    );
+    throw new Error("Longitude must be a finite coordinate between -180 and 180");
   }
   if (input.name.trim().length === 0) {
     throw new Error("Place name must be a non-empty string");
@@ -71,10 +67,7 @@ export function savePlaceActions(
 
   const hasAddress = input.address.trim().length > 0;
   const existing = trip.places.find(
-    (place) =>
-      place.lat === input.lat &&
-      place.lon === input.lon &&
-      place.name === input.name,
+    (place) => place.lat === input.lat && place.lon === input.lon && place.name === input.name,
   );
 
   const forbidden = new Set<Id>([trip.id]);
@@ -129,11 +122,7 @@ export function savePlaceActions(
   if (unscheduled) {
     actions.push({ op: "entry.move", id: unscheduled.id, dayId: input.dayId });
     // Moving a note onto a normal day promotes it so time and cost become editable.
-    if (
-      targetDay !== undefined &&
-      !isBucketDay(targetDay) &&
-      unscheduled.kind === NOTE_KIND
-    ) {
+    if (targetDay !== undefined && !isBucketDay(targetDay) && unscheduled.kind === NOTE_KIND) {
       actions.push({
         op: "entry.edit",
         id: unscheduled.id,

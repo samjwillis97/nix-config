@@ -4,9 +4,6 @@ import type { MentionRun } from "./mentions.ts";
 import { parseInlineCost, parseSmartInput } from "./smartTime.ts";
 import type { SmartParseResult, SmartToken } from "./smartTime.ts";
 
-export { parseInlineCost };
-export type { InlineCost } from "./smartTime.ts";
-
 export type LivingLineRun =
   | { kind: "text"; text: string }
   | {
@@ -68,10 +65,7 @@ const PAD_LENGTH = 2;
 const CLOCK_TIME_PATTERN = /^(\d{1,2}):(\d{2})$/;
 
 // Extracts mention runs with exact offsets from natural text, ignoring plain text runs.
-function mentionSpans(
-  text: string,
-  places: ReadonlyArray<Place>,
-): MentionSpan[] {
+function mentionSpans(text: string, places: ReadonlyArray<Place>): MentionSpan[] {
   const spans: MentionSpan[] = [];
   for (const run of tokenizeMentions(text, places)) {
     if (run.kind === "mention") {
@@ -82,11 +76,7 @@ function mentionSpans(
 }
 
 // Reports whether a candidate span intersects any reserved mention range.
-function overlapsRanges(
-  start: number,
-  end: number,
-  ranges: ReadonlyArray<TextRange>,
-): boolean {
+function overlapsRanges(start: number, end: number, ranges: ReadonlyArray<TextRange>): boolean {
   return ranges.some((range) => {
     return start < range.end && end > range.start;
   });
@@ -99,8 +89,7 @@ function visibleSmartTokens(
   mentions: ReadonlyArray<MentionSpan>,
 ): SmartToken[] {
   return tokens.filter((token) => {
-    const withinText =
-      token.start >= 0 && token.end <= textLength && token.start < token.end;
+    const withinText = token.start >= 0 && token.end <= textLength && token.start < token.end;
     if (!withinText) {
       return false;
     }
@@ -122,8 +111,7 @@ function parseClockMinutes(clock: string): number | null {
 }
 
 function formatMinutesOfDay(totalMinutes: number): string {
-  const normalized =
-    ((totalMinutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  const normalized = ((totalMinutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
   const hours = Math.floor(normalized / MINUTES_PER_HOUR);
   const minutes = normalized % MINUTES_PER_HOUR;
   const hoursText = String(hours).padStart(PAD_LENGTH, "0");
@@ -153,11 +141,7 @@ function summarizeTokens(tokens: ReadonlyArray<SmartToken>): SmartSummary {
     }
   }
 
-  if (
-    time !== undefined &&
-    durationMin !== undefined &&
-    endTime === undefined
-  ) {
+  if (time !== undefined && durationMin !== undefined && endTime === undefined) {
     const startMinutes = parseClockMinutes(time);
     if (startMinutes !== null) {
       endTime = formatMinutesOfDay(startMinutes + durationMin);
@@ -201,22 +185,59 @@ function syntheticPlaceFor(
   return place ?? null;
 }
 
+export interface LivingLineDisplayOptions {
+  // When true, highlight only smart tokens that match an active structured entry field.
+  matchEntryFields?: boolean;
+}
+
+function tokenMatchesEntryFields(token: SmartToken, entry: Entry): boolean {
+  let matchedAny = false;
+  if (token.time !== undefined) {
+    if (entry.time !== token.time) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  if (token.date !== undefined) {
+    if (entry.date !== token.date) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  if (token.durationMin !== undefined) {
+    if (entry.durationMin !== token.durationMin) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  return matchedAny;
+}
+
+function toDismissedSet(
+  dismissedTokenKeys?: ReadonlyArray<string> | ReadonlySet<string>,
+): ReadonlySet<string> | undefined {
+  if (dismissedTokenKeys === undefined) {
+    return undefined;
+  }
+  if (dismissedTokenKeys instanceof Set) {
+    return dismissedTokenKeys;
+  }
+  return new Set(dismissedTokenKeys);
+}
+
 // Returns the live inline highlight runs for an editable string (mentions win over smart tokens).
 export function buildLiveHighlightRuns(
   text: string,
   places: ReadonlyArray<Place>,
   refDate?: Date,
+  dismissedTokenKeys?: ReadonlyArray<string> | ReadonlySet<string>,
 ): LivingLineRun[] {
   if (text === "") {
     return [];
   }
   const mentions = mentionSpans(text, places);
-  const parsed = parseSmartInput(text, refDate);
-  const smartTokens = visibleSmartTokens(
-    parsed.activeTokens,
-    text.length,
-    mentions,
-  );
+  const parsed = parseSmartInput(text, refDate, toDismissedSet(dismissedTokenKeys));
+  const smartTokens = visibleSmartTokens(parsed.activeTokens, text.length, mentions);
 
   const positioned: PositionedRun[] = [];
   for (const mention of mentions) {
@@ -262,10 +283,7 @@ export function buildLiveHighlightRuns(
 
 // Prefills the inline editor with the entry's linked @Place when not already written inline,
 // so clicking a row never silently hides or drops its location tag.
-export function initialEditableLineText(
-  entry: Entry,
-  places: ReadonlyArray<Place>,
-): string {
+export function initialEditableLineText(entry: Entry, places: ReadonlyArray<Place>): string {
   const mentions = mentionSpans(entry.title, places);
   const synthetic = syntheticPlaceFor(entry, places, mentions);
   if (synthetic === null) {
@@ -284,10 +302,20 @@ export function buildLivingLineDisplay(
   entry: Entry,
   places: ReadonlyArray<Place>,
   refDate?: Date,
+  options?: LivingLineDisplayOptions,
 ): LivingLineDisplay {
   const title = entry.title;
   const mentions = mentionSpans(title, places);
-  const runs = buildLiveHighlightRuns(title, places, refDate);
+  const rawRuns = buildLiveHighlightRuns(title, places, refDate);
+  const runs =
+    options?.matchEntryFields === true
+      ? rawRuns.map((run): LivingLineRun => {
+          if (run.kind === "smart" && !tokenMatchesEntryFields(run.token, entry)) {
+            return { kind: "text", text: run.text };
+          }
+          return run;
+        })
+      : rawRuns;
 
   let hasInlineTime = false;
   let hasInlineDuration = false;
@@ -325,11 +353,9 @@ function resolveLivingPlaceId(
   explicitPlaceId: string | null | undefined,
   inlinePlaceShown: boolean,
 ): string | undefined {
-  const hadMention =
-    inlinePlaceShown || mentionSpans(entry.title, places).length > 0;
+  const hadMention = inlinePlaceShown || mentionSpans(entry.title, places).length > 0;
   const hasMention = mentionSpans(trimmed, places).length > 0;
-  const previousPlaceId =
-    explicitPlaceId === null ? undefined : (explicitPlaceId ?? entry.placeId);
+  const previousPlaceId = explicitPlaceId === null ? undefined : (explicitPlaceId ?? entry.placeId);
 
   if (!hadMention && !hasMention) {
     return previousPlaceId;
@@ -366,16 +392,11 @@ export function reconcileLivingLineEdit(
   const trimmed = nextTitle.trim();
   const referenceDate = options?.referenceDate ?? new Date();
   const dismissedKeys = options?.dismissedTokenKeys;
-  const dismissedSet =
-    dismissedKeys === undefined ? undefined : new Set(dismissedKeys);
+  const dismissedSet = dismissedKeys === undefined ? undefined : new Set(dismissedKeys);
   const parsed = parseSmartInput(trimmed, referenceDate, dismissedSet);
 
   const nextMentions = mentionSpans(trimmed, places);
-  const nextTokens = visibleSmartTokens(
-    parsed.activeTokens,
-    trimmed.length,
-    nextMentions,
-  );
+  const nextTokens = visibleSmartTokens(parsed.activeTokens, trimmed.length, nextMentions);
   const nextSmart = summarizeTokens(nextTokens);
 
   const previousParsed = parseSmartInput(entry.title, referenceDate);
@@ -407,31 +428,19 @@ export function reconcileLivingLineEdit(
     changed = true;
   }
 
-  const targetDate = targetSmartValue(
-    previousSmart.date,
-    nextSmart.date,
-    entry.date,
-  );
+  const targetDate = targetSmartValue(previousSmart.date, nextSmart.date, entry.date);
   if (targetDate !== entry.date) {
     fields.date = targetDate;
     changed = true;
   }
 
-  const targetTime = targetSmartValue(
-    previousSmart.time,
-    nextSmart.time,
-    entry.time,
-  );
+  const targetTime = targetSmartValue(previousSmart.time, nextSmart.time, entry.time);
   if (targetTime !== entry.time) {
     fields.time = targetTime;
     changed = true;
   }
 
-  const targetEndTime = targetSmartValue(
-    previousSmart.endTime,
-    nextSmart.endTime,
-    entry.endTime,
-  );
+  const targetEndTime = targetSmartValue(previousSmart.endTime, nextSmart.endTime, entry.endTime);
   if (targetEndTime !== entry.endTime) {
     fields.endTime = targetEndTime;
     changed = true;
@@ -451,11 +460,7 @@ export function reconcileLivingLineEdit(
   const previousCost = parseInlineCost(entry.title);
   const nextCost = parseInlineCost(trimmed);
   const targetCostMinor =
-    nextCost !== null
-      ? nextCost.costMinor
-      : previousCost !== null
-        ? undefined
-        : entry.costMinor;
+    nextCost !== null ? nextCost.costMinor : previousCost !== null ? undefined : entry.costMinor;
   if (targetCostMinor !== entry.costMinor) {
     fields.costMinor = targetCostMinor;
     changed = true;

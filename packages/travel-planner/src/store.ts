@@ -53,6 +53,7 @@ export interface Store {
   putHistory?(tripId: string, record: HistoryRecord): Promise<void>;
   getGraph?(tripId: string): Promise<UndoGraph | null>;
   putGraph?(tripId: string, graph: UndoGraph): Promise<void>;
+  deleteGraph?(tripId: string): Promise<void>;
 }
 
 // Versioned backup envelope. Optional fields are explicit nulls on the wire so
@@ -225,22 +226,19 @@ export async function openStore(): Promise<Store> {
     throw new Error("IndexedDB is not available");
   }
 
-  if (typeof BroadcastChannel === "undefined") {
-    throw new Error("BroadcastChannel is not available");
-  }
-
   const db = await openDatabase();
-  let channel: BroadcastChannel;
-  try {
-    channel = new BroadcastChannel(CHANGE_CHANNEL_NAME);
-  } catch (error) {
-    db.close();
-    throw error;
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      channel = new BroadcastChannel(CHANGE_CHANNEL_NAME);
+    } catch (error) {
+      console.warn("BroadcastChannel unavailable; cross-tab notifications disabled", error);
+    }
   }
   const listeners = new Set<() => void>();
 
   const notify = () => {
-    for (const listener of [...listeners]) {
+    for (const listener of Array.from(listeners)) {
       try {
         listener();
       } catch (error) {
@@ -249,19 +247,24 @@ export async function openStore(): Promise<Store> {
     }
   };
 
-  channel.onmessage = (event: MessageEvent<unknown>) => {
-    const data = event.data;
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      (data as Record<string, unknown>).type === CHANGE_MESSAGE_TYPE
-    ) {
-      notify();
-    }
-  };
+  if (channel !== null) {
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      const data = event.data;
+      if (
+        typeof data === "object" &&
+        data !== null &&
+        (data as Record<string, unknown>).type === CHANGE_MESSAGE_TYPE
+      ) {
+        notify();
+      }
+    };
+  }
 
   const announce = () => {
     notify();
+    if (channel === null) {
+      return;
+    }
     try {
       channel.postMessage({ type: CHANGE_MESSAGE_TYPE });
     } catch (error) {
@@ -285,7 +288,7 @@ export async function openStore(): Promise<Store> {
         }
 
         const store = transaction.objectStore(TRIP_STORE_NAME);
-        let trips: Trip[] = [];
+        const trips: Trip[] = [];
         let failure: Error | null = null;
 
         transaction.oncomplete = () => {
@@ -296,25 +299,21 @@ export async function openStore(): Promise<Store> {
           resolve(trips);
         };
         transaction.onerror = () => {
-          reject(
-            failure ?? transaction.error ?? new Error("Failed to list trips"),
-          );
+          reject(failure ?? transaction.error ?? new Error("Failed to list trips"));
         };
         transaction.onabort = () => {
-          reject(
-            failure ?? transaction.error ?? new Error("Failed to list trips"),
-          );
+          reject(failure ?? transaction.error ?? new Error("Failed to list trips"));
         };
 
         const request = store.getAll();
         request.onsuccess = () => {
-          try {
-            trips = (request.result as unknown[]).map((record) =>
-              validateTrip(record),
-            );
-          } catch (error) {
-            failure = toError(error);
-            transaction.abort();
+          for (const record of request.result as unknown[]) {
+            try {
+              trips.push(validateTrip(record));
+            } catch (error) {
+              // Skip unreadable records so one corrupt trip cannot brick the app.
+              console.warn("Skipping invalid stored trip record", error);
+            }
           }
         };
       });
@@ -367,16 +366,10 @@ export async function openStore(): Promise<Store> {
           resolve();
         };
         transaction.onerror = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to save trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to save trip")));
         };
         transaction.onabort = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to save trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to save trip")));
         };
 
         let request: IDBRequest<unknown>;
@@ -437,13 +430,14 @@ export async function openStore(): Promise<Store> {
 
         let transaction: IDBTransaction;
         try {
-          transaction = db.transaction(TRIP_STORE_NAME, "readwrite");
+          transaction = db.transaction([TRIP_STORE_NAME, UNDO_STORE_NAME], "readwrite");
         } catch (error) {
           reject(toError(error));
           return;
         }
 
         const store = transaction.objectStore(TRIP_STORE_NAME);
+        const undoStore = transaction.objectStore(UNDO_STORE_NAME);
         let failure: Error | null = null;
         let settled = false;
 
@@ -468,16 +462,10 @@ export async function openStore(): Promise<Store> {
           resolve();
         };
         transaction.onerror = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to delete trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to delete trip")));
         };
         transaction.onabort = () => {
-          fail(
-            failure ??
-              toError(transaction.error ?? new Error("Failed to delete trip")),
-          );
+          fail(failure ?? toError(transaction.error ?? new Error("Failed to delete trip")));
         };
 
         const request = store.get(id);
@@ -507,6 +495,8 @@ export async function openStore(): Promise<Store> {
 
           try {
             store.delete(id);
+            undoStore.delete(id);
+            undoStore.delete(graphStoreKey(id));
           } catch (error) {
             failure = toError(error);
             transaction.abort();
@@ -529,6 +519,10 @@ export async function openStore(): Promise<Store> {
 
     putGraph(tripId: string, graph: UndoGraph): Promise<void> {
       return writeGraph(db, tripId, graph);
+    },
+
+    deleteGraph(tripId: string): Promise<void> {
+      return deleteGraphRecord(db, tripId);
     },
 
     subscribe(listener: () => void): () => void {
@@ -574,16 +568,10 @@ function readTrip(db: IDBDatabase, id: string): Promise<Trip> {
       resolve(trip);
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read trip")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read trip")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read trip")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read trip")));
     };
 
     const request = store.get(id);
@@ -630,10 +618,7 @@ function validateHistoryRecord(raw: unknown): HistoryRecord {
   return { head: record.head, stack };
 }
 
-function readHistory(
-  db: IDBDatabase,
-  tripId: string,
-): Promise<HistoryRecord | null> {
+function readHistory(db: IDBDatabase, tripId: string): Promise<HistoryRecord | null> {
   return new Promise((resolve, reject) => {
     if (!isValidId(tripId)) {
       reject(new Error("Invalid trip ID"));
@@ -660,20 +645,10 @@ function readHistory(
       resolve(history);
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to read undo history"),
-          ),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo history")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to read undo history"),
-          ),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo history")));
     };
 
     const request = store.get(tripId);
@@ -691,11 +666,7 @@ function readHistory(
   });
 }
 
-function writeHistory(
-  db: IDBDatabase,
-  tripId: string,
-  record: HistoryRecord,
-): Promise<void> {
+function writeHistory(db: IDBDatabase, tripId: string, record: HistoryRecord): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!isValidId(tripId)) {
       reject(new Error("Invalid trip ID"));
@@ -742,20 +713,10 @@ function writeHistory(
       resolve();
     };
     transaction.onerror = () => {
-      fail(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to save undo history"),
-          ),
-      );
+      fail(failure ?? toError(transaction.error ?? new Error("Failed to save undo history")));
     };
     transaction.onabort = () => {
-      fail(
-        failure ??
-          toError(
-            transaction.error ?? new Error("Failed to save undo history"),
-          ),
-      );
+      fail(failure ?? toError(transaction.error ?? new Error("Failed to save undo history")));
     };
 
     try {
@@ -821,16 +782,10 @@ function readGraph(db: IDBDatabase, tripId: string): Promise<UndoGraph | null> {
       resolve(graph);
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo graph")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to read undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to read undo graph")));
     };
 
     const request = store.get(graphStoreKey(tripId));
@@ -849,11 +804,7 @@ function readGraph(db: IDBDatabase, tripId: string): Promise<UndoGraph | null> {
   });
 }
 
-function writeGraph(
-  db: IDBDatabase,
-  tripId: string,
-  graph: UndoGraph,
-): Promise<void> {
+function writeGraph(db: IDBDatabase, tripId: string, graph: UndoGraph): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!isValidId(tripId)) {
       reject(new Error("Invalid trip ID"));
@@ -887,20 +838,55 @@ function writeGraph(
       resolve();
     };
     transaction.onerror = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to save undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to save undo graph")));
     };
     transaction.onabort = () => {
-      reject(
-        failure ??
-          toError(transaction.error ?? new Error("Failed to save undo graph")),
-      );
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to save undo graph")));
     };
 
     try {
       store.put({ tripId: graphStoreKey(tripId), graph: validated });
+    } catch (error) {
+      failure = toError(error);
+      transaction.abort();
+    }
+  });
+}
+
+function deleteGraphRecord(db: IDBDatabase, tripId: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!isValidId(tripId)) {
+      reject(new Error("Invalid trip ID"));
+      return;
+    }
+
+    let transaction: IDBTransaction;
+    try {
+      transaction = db.transaction(UNDO_STORE_NAME, "readwrite");
+    } catch (error) {
+      reject(toError(error));
+      return;
+    }
+
+    const store = transaction.objectStore(UNDO_STORE_NAME);
+    let failure: Error | null = null;
+
+    transaction.oncomplete = () => {
+      if (failure) {
+        reject(failure);
+        return;
+      }
+      resolve();
+    };
+    transaction.onerror = () => {
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to delete undo graph")));
+    };
+    transaction.onabort = () => {
+      reject(failure ?? toError(transaction.error ?? new Error("Failed to delete undo graph")));
+    };
+
+    try {
+      store.delete(graphStoreKey(tripId));
     } catch (error) {
       failure = toError(error);
       transaction.abort();

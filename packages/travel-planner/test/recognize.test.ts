@@ -4,32 +4,32 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   detectAtQuery,
+  normalizeSoftTime,
   parseMapUrl,
   recognizeSuggestions,
 } from "../src/recognize.ts";
 
 test("parseMapUrl extracts Google Maps @ coordinates and place labels", () => {
   assert.deepEqual(
-    parseMapUrl(
-      "https://www.google.com/maps/place/Eiffel+Tower/@48.8584,2.2945,17z",
-    ),
+    parseMapUrl("https://www.google.com/maps/place/Eiffel+Tower/@48.8584,2.2945,17z"),
     { lat: 48.8584, lon: 2.2945, label: "Eiffel Tower" },
   );
-  assert.deepEqual(
-    parseMapUrl("https://www.google.com/maps/@48.8566,2.3522,15z/data=!3m1"),
-    { lat: 48.8566, lon: 2.3522 },
-  );
+  assert.deepEqual(parseMapUrl("https://www.google.com/maps/@48.8566,2.3522,15z/data=!3m1"), {
+    lat: 48.8566,
+    lon: 2.3522,
+  });
 });
 
 test("parseMapUrl extracts Google Maps query and ll coordinates", () => {
-  assert.deepEqual(
-    parseMapUrl("https://www.google.com/maps/search/?api=1&q=48.8566,2.3522"),
-    { lat: 48.8566, lon: 2.3522 },
-  );
-  assert.deepEqual(
-    parseMapUrl("https://www.google.com/maps/?q=48.8566%2C2.3522%20(Paris)"),
-    { lat: 48.8566, lon: 2.3522, label: "Paris" },
-  );
+  assert.deepEqual(parseMapUrl("https://www.google.com/maps/search/?api=1&q=48.8566,2.3522"), {
+    lat: 48.8566,
+    lon: 2.3522,
+  });
+  assert.deepEqual(parseMapUrl("https://www.google.com/maps/?q=48.8566%2C2.3522%20(Paris)"), {
+    lat: 48.8566,
+    lon: 2.3522,
+    label: "Paris",
+  });
   assert.deepEqual(parseMapUrl("https://maps.google.com/?ll=48.8566,2.3522"), {
     lat: 48.8566,
     lon: 2.3522,
@@ -37,14 +37,14 @@ test("parseMapUrl extracts Google Maps query and ll coordinates", () => {
 });
 
 test("parseMapUrl extracts OpenStreetMap hash and marker coordinates", () => {
-  assert.deepEqual(
-    parseMapUrl("https://www.openstreetmap.org/#map=15/48.8566/2.3522"),
-    { lat: 48.8566, lon: 2.3522 },
-  );
-  assert.deepEqual(
-    parseMapUrl("https://www.openstreetmap.org/?mlat=48.8566&mlon=2.3522"),
-    { lat: 48.8566, lon: 2.3522 },
-  );
+  assert.deepEqual(parseMapUrl("https://www.openstreetmap.org/#map=15/48.8566/2.3522"), {
+    lat: 48.8566,
+    lon: 2.3522,
+  });
+  assert.deepEqual(parseMapUrl("https://www.openstreetmap.org/?mlat=48.8566&mlon=2.3522"), {
+    lat: 48.8566,
+    lon: 2.3522,
+  });
   assert.deepEqual(
     parseMapUrl(
       "https://www.openstreetmap.org/?mlon=-73.9857&mlat=40.7484#map=16/40.7484/-73.9857",
@@ -54,10 +54,11 @@ test("parseMapUrl extracts OpenStreetMap hash and marker coordinates", () => {
 });
 
 test("parseMapUrl extracts Apple Maps ll coordinates with q label", () => {
-  assert.deepEqual(
-    parseMapUrl("https://maps.apple.com/?ll=48.8566,2.3522&q=Eiffel+Tower"),
-    { lat: 48.8566, lon: 2.3522, label: "Eiffel Tower" },
-  );
+  assert.deepEqual(parseMapUrl("https://maps.apple.com/?ll=48.8566,2.3522&q=Eiffel+Tower"), {
+    lat: 48.8566,
+    lon: 2.3522,
+    label: "Eiffel Tower",
+  });
 });
 
 test("parseMapUrl accepts plain coordinate pairs and boundary values", () => {
@@ -78,10 +79,7 @@ test("parseMapUrl rejects invalid ranges and non-coordinate text", () => {
   assert.equal(parseMapUrl("0, 181"), null);
   assert.equal(parseMapUrl("https://www.google.com/maps/@95,10,15z"), null);
   assert.equal(parseMapUrl("https://maps.google.com/?ll=0,200"), null);
-  assert.equal(
-    parseMapUrl("https://www.openstreetmap.org/#map=15/100/0"),
-    null,
-  );
+  assert.equal(parseMapUrl("https://www.openstreetmap.org/#map=15/100/0"), null);
   assert.equal(parseMapUrl("Meet under the big clock"), null);
   assert.equal(parseMapUrl(""), null);
 });
@@ -129,10 +127,7 @@ test("detectAtQuery ignores emails, missing mentions and multiline text", () => 
 });
 
 test("recognizeSuggestions extracts time, duration, cost and booked", () => {
-  const suggestions = recognizeSuggestions(
-    "Meet at 2:30pm (~90m) €22 booked",
-    "EUR",
-  );
+  const suggestions = recognizeSuggestions("Meet at 2:30pm (~90m) €22 booked", "EUR");
   assert.deepEqual(suggestions, [
     { kind: "time", label: "2:30pm", value: "14:30" },
     { kind: "duration", label: "90m", minutes: 90 },
@@ -142,10 +137,7 @@ test("recognizeSuggestions extracts time, duration, cost and booked", () => {
 });
 
 test("recognizeSuggestions extracts soft time, duration and hedge", () => {
-  const suggestions = recognizeSuggestions(
-    "Afternoon walk, 1.5h, maybe if it rains",
-    "EUR",
-  );
+  const suggestions = recognizeSuggestions("Afternoon walk, 1.5h, maybe if it rains", "EUR");
   assert.deepEqual(suggestions, [
     { kind: "softTime", label: "Afternoon", value: "afternoon" },
     { kind: "duration", label: "1.5h", minutes: 90 },
@@ -163,9 +155,7 @@ test("recognizeSuggestions parses 12h and 24h times", () => {
     ["9:30", "09:30"],
   ];
   for (const [text, expected] of cases) {
-    const time = recognizeSuggestions(text, "EUR").find(
-      (suggestion) => suggestion.kind === "time",
-    );
+    const time = recognizeSuggestions(text, "EUR").find((suggestion) => suggestion.kind === "time");
     assert.ok(time);
     assert.equal(time.kind === "time" ? time.value : "", expected);
   }
@@ -175,9 +165,7 @@ test("recognizeSuggestions parses 12h and 24h times", () => {
 test("recognizeSuggestions parses soft time windows", () => {
   for (const word of ["morning", "afternoon", "evening", "night"]) {
     const suggestions = recognizeSuggestions(`Walk in the ${word}`, "EUR");
-    assert.deepEqual(suggestions, [
-      { kind: "softTime", label: word, value: word },
-    ]);
+    assert.deepEqual(suggestions, [{ kind: "softTime", label: word, value: word }]);
   }
 });
 
@@ -194,10 +182,7 @@ test("recognizeSuggestions parses duration formats", () => {
       (item) => item.kind === "duration",
     );
     assert.ok(suggestion);
-    assert.equal(
-      suggestion.kind === "duration" ? suggestion.minutes : -1,
-      minutes,
-    );
+    assert.equal(suggestion.kind === "duration" ? suggestion.minutes : -1, minutes);
   }
 });
 
@@ -210,9 +195,7 @@ test("recognizeSuggestions parses currency symbol costs", () => {
   ];
   for (const [text, amount, currency] of cases) {
     const suggestions = recognizeSuggestions(`Pay ${text}`, currency);
-    assert.deepEqual(suggestions, [
-      { kind: "cost", label: text, amount, currency },
-    ]);
+    assert.deepEqual(suggestions, [{ kind: "cost", label: text, amount, currency }]);
   }
 });
 
@@ -241,29 +224,27 @@ test("recognizeSuggestions recognizes booked words and hedges", () => {
 });
 
 test("recognizeSuggestions dedupes by kind and ignores empty text", () => {
-  const suggestions = recognizeSuggestions(
-    "2pm 3pm €10 $20 booked confirmed maybe backup",
-    "EUR",
-  );
+  const suggestions = recognizeSuggestions("2pm 3pm €10 $20 booked confirmed maybe backup", "EUR");
   assert.deepEqual(
     suggestions.map((suggestion) => suggestion.kind),
     ["time", "cost", "booked", "hedge"],
   );
-  assert.equal(
-    suggestions[0].kind === "time" ? suggestions[0].value : "",
-    "14:00",
-  );
-  assert.equal(
-    suggestions[1].kind === "cost" ? suggestions[1].amount : "",
-    "10",
-  );
+  assert.equal(suggestions[0].kind === "time" ? suggestions[0].value : "", "14:00");
+  assert.equal(suggestions[1].kind === "cost" ? suggestions[1].amount : "", "10");
 });
 
 test("recognizeSuggestions returns nothing for empty or quiet text", () => {
   assert.deepEqual(recognizeSuggestions("", "EUR"), []);
   assert.deepEqual(recognizeSuggestions("   \n\t ", "EUR"), []);
-  assert.deepEqual(
-    recognizeSuggestions("Stroll through the old town", "EUR"),
-    [],
-  );
+  assert.deepEqual(recognizeSuggestions("Stroll through the old town", "EUR"), []);
+});
+
+test("normalizeSoftTime canonicalizes legacy late to night", () => {
+  assert.equal(normalizeSoftTime("late"), "night");
+  assert.equal(normalizeSoftTime("  Late "), "night");
+  assert.equal(normalizeSoftTime("Night"), "night");
+  assert.equal(normalizeSoftTime("morning"), "morning");
+  assert.deepEqual(recognizeSuggestions("Jazz bar late", "EUR"), [
+    { kind: "softTime", label: "late", value: "night" },
+  ]);
 });

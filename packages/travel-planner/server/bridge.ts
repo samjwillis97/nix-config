@@ -122,14 +122,10 @@ function statusForError(error: unknown): number {
   if (/^(Missing trip|Unknown trip)/i.test(message)) {
     return HTTP_NOT_FOUND;
   }
-  if (/^Nothing to undo/i.test(message)) {
+  if (/^(Nothing to undo|No agent edits to undo)/i.test(message)) {
     return HTTP_BAD_REQUEST;
   }
-  if (
-    /^(Invalid|Missing|Unknown|Duplicate|Batch|Trip|Entry|Day|Place)/i.test(
-      message,
-    )
-  ) {
+  if (/^(Invalid|Missing|Unknown|Duplicate|Batch|Trip|Entry|Day|Place)/i.test(message)) {
     return HTTP_BAD_REQUEST;
   }
   if (/must be|does not match|is required|cannot/i.test(message)) {
@@ -156,10 +152,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const chunk of req) {
-    const buffer =
-      typeof chunk === "string"
-        ? Buffer.from(chunk, "utf8")
-        : (chunk as Buffer);
+    const buffer = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : (chunk as Buffer);
     totalBytes += buffer.length;
     if (totalBytes > MAX_BODY_BYTES) {
       throw new HttpError(HTTP_PAYLOAD_TOO_LARGE, "Request body is too large");
@@ -178,19 +171,9 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 function parseRevisionNumber(value: unknown, label: string): number {
-  const numeric =
-    typeof value === "string" && value.trim().length > 0
-      ? Number(value)
-      : value;
-  if (
-    typeof numeric !== "number" ||
-    !Number.isSafeInteger(numeric) ||
-    numeric < 0
-  ) {
-    throw new HttpError(
-      HTTP_BAD_REQUEST,
-      `${label} must be a non-negative integer`,
-    );
+  const numeric = typeof value === "string" && value.trim().length > 0 ? Number(value) : value;
+  if (typeof numeric !== "number" || !Number.isSafeInteger(numeric) || numeric < 0) {
+    throw new HttpError(HTTP_BAD_REQUEST, `${label} must be a non-negative integer`);
   }
   return numeric;
 }
@@ -205,10 +188,7 @@ function parseOptionalExpectedRevision(value: unknown): number | null {
 function requireQueryRevision(url: URL): number {
   const raw = url.searchParams.get("revision");
   if (raw === null || raw.trim().length === 0) {
-    throw new HttpError(
-      HTTP_BAD_REQUEST,
-      "Query parameter revision is required",
-    );
+    throw new HttpError(HTTP_BAD_REQUEST, "Query parameter revision is required");
   }
   return parseRevisionNumber(raw, "revision");
 }
@@ -223,9 +203,7 @@ function extractTripWrite(
   const queryExpected = url.searchParams.get("expectedRevision");
   if (isRecord(payload.trip)) {
     const hasBodyExpected = Object.hasOwn(payload, "expectedRevision");
-    const expectedRaw = hasBodyExpected
-      ? payload.expectedRevision
-      : queryExpected;
+    const expectedRaw = hasBodyExpected ? payload.expectedRevision : queryExpected;
     return {
       trip: payload.trip,
       expectedRevision: parseOptionalExpectedRevision(expectedRaw),
@@ -283,10 +261,7 @@ function requireBodyObject(payload: unknown): Record<string, unknown> {
   return payload;
 }
 
-function requireBodyString(
-  payload: Record<string, unknown>,
-  key: string,
-): string {
+function requireBodyString(payload: Record<string, unknown>, key: string): string {
   const value = payload[key];
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new HttpError(HTTP_BAD_REQUEST, `Request body is missing "${key}"`);
@@ -294,10 +269,7 @@ function requireBodyString(
   return value.trim();
 }
 
-function optionalBodyString(
-  payload: Record<string, unknown>,
-  key: string,
-): string | undefined {
+function optionalBodyString(payload: Record<string, unknown>, key: string): string | undefined {
   const value = payload[key];
   if (value === undefined || value === null) {
     return undefined;
@@ -457,10 +429,7 @@ async function handleRequest(
       const payload = await readJsonBody(req);
       const { trip, expectedRevision } = extractTripWrite(payload, url);
       if (expectedRevision === null) {
-        throw new HttpError(
-          HTTP_BAD_REQUEST,
-          "expectedRevision is required for PUT",
-        );
+        throw new HttpError(HTTP_BAD_REQUEST, "expectedRevision is required for PUT");
       }
       const canonical = validateTrip(trip);
       if (canonical.id !== tripId) {
@@ -582,12 +551,8 @@ async function handleRequest(
     }
     const trip = await store.get(tripId);
     const gaps = timelineGaps(trip);
-    const warnCount = gaps.filter(
-      (gap) => gap.severity === GAP_SEVERITY_WARN,
-    ).length;
-    const unbookedCount = gaps.filter((gap) =>
-      UNBOOKED_GAP_KINDS.has(gap.kind),
-    ).length;
+    const warnCount = gaps.filter((gap) => gap.severity === GAP_SEVERITY_WARN).length;
+    const unbookedCount = gaps.filter((gap) => UNBOOKED_GAP_KINDS.has(gap.kind)).length;
     sendJson(res, HTTP_OK, {
       ok: true,
       gaps,
@@ -605,7 +570,7 @@ async function handleRequest(
     const payload = requireBodyObject(await readJsonBody(req));
     const revision = requireBodyRevision(payload);
     const agent = createAgent(store);
-    const trip = await agent.undo(tripId, revision);
+    const trip = await agent.undoLastAgent(tripId, revision);
     const graph = await agent.getHistoryGraph(tripId);
     sendJson(res, HTTP_OK, { ok: true, trip, graph });
     return;
@@ -628,10 +593,7 @@ export function resolveBridgePort(): number {
 
 // Starts a localhost-only HTTP/SSE bridge and returns the listening server.
 // Callers wait for the server's "listening" event before reading its address.
-export function createBridgeServer(
-  dataDir: string,
-  port: number = resolveBridgePort(),
-): Server {
+export function createBridgeServer(dataDir: string, port: number = resolveBridgePort()): Server {
   const store = new FileStore(dataDir);
   const sseClients = new Set<ServerResponse>();
   const pendingFiles = new Set<string>();
@@ -647,7 +609,7 @@ export function createBridgeServer(
       changedAt: new Date().toISOString(),
     });
     const frame = `event: trip-changed\ndata: ${payload}\n\n`;
-    for (const client of [...sseClients]) {
+    for (const client of Array.from(sseClients)) {
       try {
         client.write(frame);
       } catch {
@@ -704,7 +666,7 @@ export function createBridgeServer(
     if (debounceTimer !== undefined) {
       clearTimeout(debounceTimer);
     }
-    for (const client of [...sseClients]) {
+    for (const client of sseClients) {
       client.end();
     }
     sseClients.clear();
@@ -732,8 +694,7 @@ if (isMainModule(import.meta.url)) {
   const server = createBridgeServer(dataDir, port);
   server.on("listening", () => {
     const address = server.address();
-    const actualPort =
-      typeof address === "object" && address !== null ? address.port : port;
+    const actualPort = typeof address === "object" && address !== null ? address.port : port;
     console.error(
       `Waybook bridge listening on http://${BRIDGE_HOST}:${actualPort} (data: ${dataDir})`,
     );

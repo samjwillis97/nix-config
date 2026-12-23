@@ -45,19 +45,9 @@ const SLASH_IDS: readonly CommandId[] = [
   "save-checkpoint",
 ];
 
-const NO_TRIP_IDS: readonly CommandId[] = [
-  "try-berlin",
-  "try-amsterdam",
-  "toggle-theme",
-];
+const NO_TRIP_IDS: readonly CommandId[] = ["try-berlin", "try-amsterdam", "toggle-theme"];
 
-const VALID_GROUPS: readonly CommandGroup[] = [
-  "Add",
-  "Navigate",
-  "Explore",
-  "Trip",
-  "View",
-];
+const VALID_GROUPS: readonly CommandGroup[] = ["Add", "Navigate", "Explore", "Trip", "View"];
 
 function ids(commands: ReadonlyArray<{ id: CommandId }>): CommandId[] {
   return commands.map((command) => {
@@ -76,11 +66,7 @@ test("WAYBOOK_COMMANDS defines all 20 commands with unique ids and non-empty met
     assert.ok(command.subtitle.length > 0, `${command.id} needs a subtitle`);
     assert.ok(command.emoji.length > 0, `${command.id} needs an emoji`);
     assert.ok(command.keywords.length > 0, `${command.id} needs keywords`);
-    assert.equal(
-      VALID_GROUPS.includes(command.group),
-      true,
-      `${command.id} has a valid group`,
-    );
+    assert.equal(VALID_GROUPS.includes(command.group), true, `${command.id} has a valid group`);
   }
 });
 
@@ -124,14 +110,11 @@ test("filterCommands hides trip-only commands when hasTrip is false", () => {
 
 // Slash mode narrows results to slash-enabled creation and flow commands.
 test("filterCommands restricts to slash commands under slashOnly", () => {
-  assert.deepEqual(
-    ids(filterCommands("", { hasTrip: true, slashOnly: true })),
-    SLASH_IDS,
-  );
-  assert.deepEqual(
-    ids(filterCommands("", { hasTrip: false, slashOnly: true })),
-    ["try-berlin", "try-amsterdam"],
-  );
+  assert.deepEqual(ids(filterCommands("", { hasTrip: true, slashOnly: true })), SLASH_IDS);
+  assert.deepEqual(ids(filterCommands("", { hasTrip: false, slashOnly: true })), [
+    "try-berlin",
+    "try-amsterdam",
+  ]);
 
   const day = filterCommands("day", { hasTrip: true, slashOnly: true });
   assert.equal(day[0]?.id, "add-day");
@@ -175,77 +158,35 @@ test("filterCommands honors hasFlights when deciding to show the flights toggle"
 // Matching ignores case and ranks title hits above keyword and subtitle hits.
 test("filterCommands scores title matches above weaker fields case-insensitively", () => {
   assert.equal(filterCommands("DAY", { hasTrip: true })[0]?.id, "add-day");
-  assert.equal(
-    filterCommands("theme", { hasTrip: true })[0]?.id,
-    "toggle-theme",
-  );
-  assert.equal(
-    filterCommands("berlin", { hasTrip: true })[0]?.id,
-    "try-berlin",
-  );
-  assert.equal(
-    filterCommands("flights", { hasTrip: true })[0]?.id,
-    "toggle-flights",
-  );
-  assert.equal(
-    filterCommands("history", { hasTrip: true })[0]?.id,
-    "open-history",
-  );
-  assert.equal(
-    filterCommands("flight", { hasTrip: true })[0]?.id,
-    "add-flight",
-  );
+  assert.equal(filterCommands("theme", { hasTrip: true })[0]?.id, "toggle-theme");
+  assert.equal(filterCommands("berlin", { hasTrip: true })[0]?.id, "try-berlin");
+  assert.equal(filterCommands("flights", { hasTrip: true })[0]?.id, "toggle-flights");
+  assert.equal(filterCommands("history", { hasTrip: true })[0]?.id, "open-history");
+  assert.equal(filterCommands("flight", { hasTrip: true })[0]?.id, "add-flight");
   assert.equal(filterCommands("mode", { hasTrip: true })[0]?.id, "mode-plan");
 });
 
 // Multi-word queries require every token to match somewhere on the command.
 test("filterCommands intersects tokens across fields", () => {
-  assert.equal(
-    filterCommands("add flight", { hasTrip: true })[0]?.id,
-    "add-flight",
-  );
-  assert.equal(
-    filterCommands("berlin detour", { hasTrip: true })[0]?.id,
-    "try-berlin",
-  );
-  assert.deepEqual(ids(filterCommands("berlin", { hasTrip: true })), [
-    "try-berlin",
-  ]);
-  assert.equal(
-    filterCommands("base currency", { hasTrip: true })[0]?.id,
-    "open-settings",
-  );
-  assert.equal(
-    filterCommands("whole trip", { hasTrip: true })[0]?.id,
-    "focus-show-all",
-  );
+  assert.equal(filterCommands("add flight", { hasTrip: true })[0]?.id, "add-flight");
+  assert.equal(filterCommands("berlin detour", { hasTrip: true })[0]?.id, "try-berlin");
+  assert.deepEqual(ids(filterCommands("berlin", { hasTrip: true })), ["try-berlin"]);
+  assert.equal(filterCommands("base currency", { hasTrip: true })[0]?.id, "open-settings");
+  assert.equal(filterCommands("whole trip", { hasTrip: true })[0]?.id, "focus-show-all");
   assert.deepEqual(filterCommands("berlin flight", { hasTrip: true }), []);
 });
 
 // Keywords, groups and subtitles all contribute to search results.
 test("filterCommands matches keywords, groups and subtitles", () => {
-  assert.equal(
-    filterCommands("currency", { hasTrip: true })[0]?.id,
-    "open-settings",
-  );
-  assert.equal(
-    filterCommands("appearance", { hasTrip: true })[0]?.id,
-    "toggle-theme",
-  );
-  assert.equal(
-    filterCommands("compare", { hasTrip: true })[0]?.id,
-    "add-compare",
-  );
+  assert.equal(filterCommands("currency", { hasTrip: true })[0]?.id, "open-settings");
+  assert.equal(filterCommands("appearance", { hasTrip: true })[0]?.id, "toggle-theme");
+  assert.equal(filterCommands("compare", { hasTrip: true })[0]?.id, "add-compare");
 
   const exploreIds = ids(filterCommands("explore", { hasTrip: true }));
   assert.deepEqual(exploreIds, ["open-maybe", "try-berlin", "try-amsterdam"]);
 
   const viewIds = ids(filterCommands("view", { hasTrip: true }));
-  for (const expected of [
-    "toggle-theme",
-    "toggle-map-mode",
-    "toggle-flights",
-  ]) {
+  for (const expected of ["toggle-theme", "toggle-map-mode", "toggle-flights"]) {
     assert.equal(
       viewIds.includes(expected as CommandId),
       true,
@@ -265,10 +206,7 @@ test("filterCommands supports ordered fuzzy subsequence matches", () => {
 // Hyphenated queries behave like space-separated tokens.
 test("filterCommands treats hyphens and underscores as token separators", () => {
   assert.equal(filterCommands("add-day", { hasTrip: true })[0]?.id, "add-day");
-  assert.equal(
-    filterCommands("open_agent", { hasTrip: true })[0]?.id,
-    "open-agent",
-  );
+  assert.equal(filterCommands("open_agent", { hasTrip: true })[0]?.id, "open-agent");
 });
 
 // Leading slash at the start of text yields an empty query.

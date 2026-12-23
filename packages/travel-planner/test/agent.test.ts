@@ -37,9 +37,7 @@ class StubStore implements Store {
         throw new Error(`Unknown trip: ${trip.id}`);
       }
       if (current.revision !== expectedRevision) {
-        throw new Error(
-          `Stale revision: expected ${expectedRevision}, found ${current.revision}`,
-        );
+        throw new Error(`Stale revision: expected ${expectedRevision}, found ${current.revision}`);
       }
     }
     this.writes += 1;
@@ -55,9 +53,7 @@ class StubStore implements Store {
       throw new Error(`Unknown trip: ${id}`);
     }
     if (current.revision !== expectedRevision) {
-      throw new Error(
-        `Stale revision: expected ${expectedRevision}, found ${current.revision}`,
-      );
+      throw new Error(`Stale revision: expected ${expectedRevision}, found ${current.revision}`);
     }
     this.trips.delete(id);
     for (const listener of this.listeners) {
@@ -170,9 +166,7 @@ test("preview proposes changes without writing to the store", async () => {
 test("apply commits a validated batch and rejects stale rewrites", async () => {
   const { agent, store } = setup();
   const trip = await agent.create("Original");
-  const batch = batchFor(trip, [
-    { op: "trip.edit", fields: { title: "Applied" } },
-  ]);
+  const batch = batchFor(trip, [{ op: "trip.edit", fields: { title: "Applied" } }]);
   const applied = await agent.apply(batch);
 
   assert.equal(applied.title, "Applied");
@@ -199,24 +193,15 @@ test("undo restores prior state by explicit trip ID and revision", async () => {
 
   // Stale, wrong-trip and missing-history undos do not write.
   await assert.rejects(agent.undo(first.id, first.revision), /revision|stale/i);
-  await assert.rejects(
-    agent.undo(first.id, editedFirst.revision + 1),
-    /revision|stale/i,
-  );
+  await assert.rejects(agent.undo(first.id, editedFirst.revision + 1), /revision|stale/i);
 
   const restored = await agent.undo(first.id, editedFirst.revision);
   assert.equal(restored.title, "First");
   assert.equal(restored.revision, editedFirst.revision + 1);
   assert.equal((await agent.read(second.id)).title, editedSecond.title);
 
-  await assert.rejects(
-    agent.undo(first.id, editedFirst.revision),
-    /revision|stale/i,
-  );
-  await assert.rejects(
-    agent.undo(first.id, restored.revision),
-    /undo|history/i,
-  );
+  await assert.rejects(agent.undo(first.id, editedFirst.revision), /revision|stale/i);
+  await assert.rejects(agent.undo(first.id, restored.revision), /undo|history/i);
 });
 
 test("undo unwinds multiple applied batches for the same trip", async () => {
@@ -306,10 +291,7 @@ test("remove deletes only the addressed trip at the expected revision", async ()
     batchFor(first, [{ op: "trip.edit", fields: { title: "First edited" } }]),
   );
 
-  await assert.rejects(
-    agent.remove(first.id, first.revision),
-    /revision|stale/i,
-  );
+  await assert.rejects(agent.remove(first.id, first.revision), /revision|stale/i);
   assert.equal(store.trips.size, 2);
 
   await agent.remove(first.id, edited.revision);
@@ -336,7 +318,7 @@ test("describe publishes the action schema and a JSON sample batch", async () =>
     "place.add",
     "place.edit",
     "place.delete",
-  ]) {
+  ] as const) {
     assert.ok(ops.has(op), `missing schema for ${op}`);
   }
 
@@ -494,9 +476,7 @@ test("agent checkpoint, fork, compare and checkout preserve alternative branches
   assert.equal(checkpointed.nodes[checkpointId].kind, "checkpoint");
 
   const base = await agent.getHistoryGraph(created.id);
-  const rootId = Object.values(base.nodes).find(
-    (node) => node.kind === "root",
-  )?.id;
+  const rootId = Object.values(base.nodes).find((node) => node.kind === "root")?.id;
   assert.ok(rootId);
 
   const forked = await agent.forkBranch(created.id, "alternate", rootId);
@@ -517,7 +497,7 @@ test("agent checkpoint, fork, compare and checkout preserve alternative branches
 // AgentOptions defaults and per-call MutationMeta attribute applied edits,
 // checkpoints, forks and undo restore nodes in the persistent undo graph.
 test("apply, undo, checkpoint and forkBranch attribute author and authorLabel", async () => {
-  const { store, agent } = persistentSetup();
+  const { store } = persistentSetup();
   const configured = createAgent(store, {
     defaultAuthor: "agent",
     defaultAuthorLabel: "Waybook MCP",
@@ -542,11 +522,10 @@ test("apply, undo, checkpoint and forkBranch attribute author and authorLabel", 
   assert.equal(userHead.authorLabel, "Sam");
   assert.equal(userHead.label, "Manual rename");
 
-  const checkpointed = await configured.checkpoint(
-    created.id,
-    "Agent checkpoint",
-    { author: "system", authorLabel: "Auto save" },
-  );
+  const checkpointed = await configured.checkpoint(created.id, "Agent checkpoint", {
+    author: "system",
+    authorLabel: "Auto save",
+  });
   const checkpointNode = checkpointed.nodes[checkpointed.headId];
   assert.equal(checkpointNode.author, "system");
   assert.equal(checkpointNode.authorLabel, "Auto save");
@@ -573,7 +552,7 @@ test("apply, undo, checkpoint and forkBranch attribute author and authorLabel", 
 // undoLastAgent walks the current parent chain to the newest agent node and
 // restores its parent snapshot at revision + 1 while keeping all nodes intact.
 test("undoLastAgent restores the parent snapshot non-destructively", async () => {
-  const { store, agent } = persistentSetup();
+  const { agent } = persistentSetup();
   const created = await agent.create("Base");
   const agentEdit = await agent.apply(
     batchFor(created, [{ op: "trip.edit", fields: { title: "Agent edit" } }]),
@@ -584,9 +563,7 @@ test("undoLastAgent restores the parent snapshot non-destructively", async () =>
     { author: "user", authorLabel: "Sam" },
   );
   const before = await agent.getHistoryGraph(created.id);
-  const agentNode = Object.values(before.nodes).find(
-    (node) => node.author === "agent",
-  );
+  const agentNode = Object.values(before.nodes).find((node) => node.author === "agent");
   assert.ok(agentNode);
   assert.equal(agentNode.snapshot.title, "Agent edit");
   assert.ok(agentNode.parentId !== null);
@@ -623,10 +600,7 @@ test("undoLastAgent rejects when no agent edit exists on the current branch", as
   assert.equal(store.writes, 2);
 
   // A stale revision is rejected before any history walk or write.
-  await assert.rejects(
-    agent.undoLastAgent(created.id, created.revision),
-    /revision|stale/i,
-  );
+  await assert.rejects(agent.undoLastAgent(created.id, created.revision), /revision|stale/i);
   assert.deepEqual(await agent.read(userEdit.id), userEdit);
 });
 
@@ -638,9 +612,7 @@ test("checkout accepts metadata without duplicating graph nodes", async () => {
     batchFor(created, [{ op: "trip.edit", fields: { title: "Edited" } }]),
   );
   const before = await agent.getHistoryGraph(created.id);
-  const rootId = Object.values(before.nodes).find(
-    (node) => node.kind === "root",
-  )?.id;
+  const rootId = Object.values(before.nodes).find((node) => node.kind === "root")?.id;
   assert.ok(rootId);
   const nodeCountBefore = Object.keys(before.nodes).length;
 
@@ -654,4 +626,97 @@ test("checkout accepts metadata without duplicating graph nodes", async () => {
   assert.equal(after.headId, rootId);
   assert.equal(Object.keys(after.nodes).length, nodeCountBefore);
   assert.ok(Object.hasOwn(after.nodes, before.headId));
+});
+
+test("ACTION_DOCS matches model fields and SAMPLE_BATCH starts at revision 1", () => {
+  const { agent } = setup();
+  const described = agent.describe();
+  assert.equal(described.sample.revision, 1);
+
+  const tripEdit = described.actions.find((a) => a.op === "trip.edit");
+  assert.ok(tripEdit?.fields?.fxRates);
+
+  const entryAdd = described.actions.find((a) => a.op === "entry.add");
+  assert.match(entryAdd?.fields?.entry ?? "", /isIdea/);
+  assert.match(entryAdd?.fields?.entry ?? "", /costCurrency/);
+  assert.match(entryAdd?.fields?.entry ?? "", /fxRateFixed/);
+
+  const entryEdit = described.actions.find((a) => a.op === "entry.edit");
+  assert.match(entryEdit?.fields?.mode ?? "", /\bcycle\b/);
+  assert.ok(entryEdit?.fields?.isIdea);
+  assert.ok(entryEdit?.fields?.costCurrency);
+  assert.ok(entryEdit?.fields?.fxRateFixed);
+});
+
+test("adopt skips un-rebaseable undo snapshots instead of throwing post-write", async () => {
+  const { store, agent } = persistentSetup();
+  const created = await agent.create("Base");
+  const withDay = await agent.apply(
+    batchFor(created, [
+      { op: "day.add", day: { id: "d1", title: "Day 1" } },
+      { op: "entry.add", entry: { id: "e1", kind: "visit", title: "Stop 1", dayId: "d1" } },
+    ]),
+  );
+
+  // Remote edit modifies the entry that did not exist in the root snapshot on
+  // the undo stack, which fails applyPatch when rebasing the older snapshot.
+  const merged: Trip = {
+    ...structuredClone(withDay),
+    entries: [{ ...withDay.entries[0], title: "Remote stop 1" }],
+  };
+  const adopted = await agent.adopt(merged, withDay.revision, {
+    author: "user",
+    authorLabel: "Peer",
+  });
+  assert.equal(adopted.revision, withDay.revision + 1);
+  assert.equal(adopted.entries[0].title, "Remote stop 1");
+  assert.equal((await store.get(created.id)).entries[0].title, "Remote stop 1");
+});
+
+test("remove calls store.deleteGraph when supported", async () => {
+  const deletedGraphs: string[] = [];
+  const store = new PersistentStubStore();
+  (store as PersistentStubStore & { deleteGraph: (id: string) => Promise<void> }).deleteGraph =
+    async (tripId: string) => {
+      deletedGraphs.push(tripId);
+      store.graphs.delete(tripId);
+    };
+  const agent = createAgent(store);
+  const created = await agent.create("Delete me");
+  assert.ok(store.graphs.has(created.id));
+  await agent.remove(created.id, created.revision);
+  assert.deepEqual(deletedGraphs, [created.id]);
+  assert.equal(store.graphs.has(created.id), false);
+});
+
+test("resolve ranks strong matches first and caps subsequence fallback at 15", async () => {
+  const { agent } = setup();
+  const created = await agent.create("Rank trip");
+  const actions: Batch["actions"] = [];
+  for (let index = 0; index < 25; index += 1) {
+    actions.push({
+      op: "entry.add",
+      entry: {
+        id: `sub-${index}`,
+        kind: "note",
+        // Ordered subsequence match for "abc", but NOT a substring match.
+        title: `alpha ${index} beta gamma charlie`,
+      },
+    });
+  }
+  actions.push({
+    op: "entry.add",
+    entry: { id: "exact-sub", kind: "note", title: "abc" },
+  });
+  actions.push({
+    op: "entry.add",
+    entry: { id: "contains-sub", kind: "note", title: "the abc spot" },
+  });
+  await agent.apply(batchFor(created, actions));
+
+  const found = await agent.resolve(created.id, "abc");
+  assert.equal(found.entries[0].id, "exact-sub");
+  assert.equal(found.entries[1].id, "contains-sub");
+  // 2 strong matches + top 15 subsequence matches = 17.
+  assert.equal(found.entries.length, 17);
 });

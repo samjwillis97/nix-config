@@ -26,11 +26,7 @@ import {
 import { diffTrips, isEmptyPatch } from "../src/tripPatch.ts";
 import type { Action, Trip } from "../src/types.ts";
 import type { UndoGraph } from "../src/undoTree.ts";
-import relayWorker, {
-  TripMailbox,
-  type RelayEnv,
-  type SqlLike,
-} from "../relay/index.ts";
+import relayWorker, { TripMailbox, type RelayEnv, type SqlLike } from "../relay/index.ts";
 
 const SOCKET_CONNECTING = 0;
 const SOCKET_OPEN = 1;
@@ -45,9 +41,7 @@ function createSql(): SqlLike {
   const database = new DatabaseSync(":memory:");
   return {
     exec: (query, ...bindings) => {
-      const rows = database
-        .prepare(query)
-        .all(...(bindings as SQLInputValue[])) as Array<
+      const rows = database.prepare(query).all(...(bindings as SQLInputValue[])) as Array<
         Record<string, unknown>
       >;
       return { toArray: () => rows };
@@ -245,10 +239,7 @@ interface Device {
 }
 
 // Creates a device, or reloads one when given its previous store and storage.
-function createDevice(
-  relay: MemoryRelay,
-  previous?: Pick<Device, "store" | "storage">,
-): Device {
+function createDevice(relay: MemoryRelay, previous?: Pick<Device, "store" | "storage">): Device {
   const store = previous?.store ?? new MemoryStore();
   const storage = previous?.storage ?? new MemoryStorage();
   const agent = createAgent(store);
@@ -307,19 +298,14 @@ function rename(id: string, title: string): Action {
 
 // Waits until every device has nothing pending and shows the given entry titles
 // (compared as a set), then checks that all trips are identical.
-async function assertConverged(
-  devices: Device[],
-  tripId: string,
-  titles: string[],
-): Promise<void> {
+async function assertConverged(devices: Device[], tripId: string, titles: string[]): Promise<void> {
   const expected = [...titles].sort();
   await waitFor(
     () =>
       devices.every(
         (device) =>
           device.manager.getConfig(tripId)?.pending.length === 0 &&
-          JSON.stringify(titlesOn(device, tripId).sort()) ===
-            JSON.stringify(expected),
+          JSON.stringify(titlesOn(device, tripId).sort()) === JSON.stringify(expected),
       ),
     `devices to show ${expected.join(", ")}`,
   );
@@ -341,10 +327,7 @@ async function sharePair(relay: MemoryRelay): Promise<{
   const { id: tripId } = await a.agent.create("Shared");
   await edit(a, tripId, [addNote("base")]);
   await a.manager.enableTripSync(tripOn(a, tripId), RELAY_URL);
-  await waitFor(
-    () => a.manager.getConfig(tripId)?.pending.length === 0,
-    "first upload",
-  );
+  await waitFor(() => a.manager.getConfig(tripId)?.pending.length === 0, "first upload");
 
   const link = a.manager.getShareLink(tripId, "https://waybook.example") ?? "";
   const parsed = parseShareLink(link.slice(link.indexOf("#")));
@@ -397,12 +380,7 @@ test("offline edits on both devices merge after a reload", async () => {
   const reloadedB = createDevice(relay, b);
   await reloadedA.manager.resumeAll();
   await reloadedB.manager.resumeAll();
-  await assertConverged([reloadedA, reloadedB], tripId, [
-    "base",
-    "a1",
-    "a2",
-    "b1",
-  ]);
+  await assertConverged([reloadedA, reloadedB], tripId, ["base", "a1", "a2", "b1"]);
   assert.equal(tripOn(reloadedA, tripId).title, "Renamed");
   assert.equal(tripOn(reloadedA, tripId).currency, "EUR");
   suspendAll(reloadedA, reloadedB);
@@ -458,7 +436,11 @@ test("compaction serves new and returning devices", async () => {
     );
   }
 
-  assert.ok((a.manager.getConfig(tripId)?.compactedSeq ?? 0) > 0);
+  // Compaction now advances compactedSeq only after relay confirmation.
+  await waitFor(
+    () => (a.manager.getConfig(tripId)?.compactedSeq ?? 0) > 0,
+    "compaction confirmation",
+  );
   const c = createDevice(relay);
   await join(c);
   const reloadedB = createDevice(relay, b);
@@ -528,10 +510,7 @@ test(
 test("deleting a trip locally leaves the other device alone", async () => {
   const { tripId, a, b } = await sharePair(new MemoryRelay());
   await b.agent.remove(tripId, tripOn(b, tripId).revision);
-  await waitFor(
-    () => b.manager.getConfig(tripId) === null,
-    "B to stop syncing",
-  );
+  await waitFor(() => b.manager.getConfig(tripId) === null, "B to stop syncing");
   assert.deepEqual(titlesOn(a, tripId), ["base"]);
   suspendAll(a, b);
 });
@@ -618,4 +597,88 @@ test("sync helpers normalize URLs and reject corrupt records", () => {
   const storage = new MemoryStorage();
   storage.setItem("waybook-sync:broken", "{not json");
   assert.equal(loadSyncConfig(storage, "broken"), null);
+});
+
+// Tests stopSharingForEveryone: wipes the relay mailbox, notifies peers, and preserves local trips.
+test("stopSharingForEveryone revokes room for all peers while keeping local trips", async () => {
+  const relay = new MemoryRelay();
+  const { tripId, a, b } = await sharePair(relay);
+  const revokedPeers: string[] = [];
+  let peerRevoked = false;
+  const origB = b.manager;
+  // Re-attach a listener on a third device with onRevoked to observe revocation directly.
+  const cStore = new MemoryStore();
+  const cStorage = new MemoryStorage();
+  const cAgent = createAgent(cStore);
+  const cManager = createSyncManager({
+    store: cStore,
+    agent: cAgent,
+    storage: cStorage,
+    createSocket: EXTERNAL_RELAY_URL === "" ? relay.createSocket : undefined,
+    onRevoked: (id) => {
+      peerRevoked = true;
+      revokedPeers.push(id);
+    },
+  });
+  const link = a.manager.getShareLink(tripId, "https://waybook.example") ?? "";
+  const parsed = parseShareLink(link.slice(link.indexOf("#")));
+  assert.ok(parsed);
+  await cManager.joinSharedTrip({
+    tripId: parsed.tripId,
+    shareKey: parsed.key,
+    relayUrl: RELAY_URL,
+  });
+
+  await a.manager.stopSharingForEveryone(tripId);
+  await waitFor(() => peerRevoked, "peer revoked notification");
+  assert.deepEqual(revokedPeers, [tripId]);
+  assert.equal(a.manager.getConfig(tripId), null);
+  assert.equal(cManager.getStatus(tripId)?.revoked, true);
+  // Both owner and peer retain their local trip data untouched.
+  assert.deepEqual(titlesOn(a, tripId), ["base"]);
+  assert.ok(cStore.trips.get(tripId));
+  origB.suspend();
+  cManager.suspend();
+});
+
+// Tests rotateShareLink: creates a new shareKey/room, pushes snapshot, revokes old mailbox.
+test("rotateShareLink moves to a new room and revokes the old mailbox", async () => {
+  const relay = new MemoryRelay();
+  const { tripId, a, b } = await sharePair(relay);
+  const oldKey = a.manager.getConfig(tripId)?.shareKey ?? "";
+  const rotated = await a.manager.rotateShareLink(tripId, "https://waybook.example");
+  assert.notEqual(rotated.shareKey, oldKey);
+  assert.equal(a.manager.getConfig(tripId)?.shareKey, rotated.shareKey);
+  await waitFor(
+    () => b.manager.getStatus(tripId)?.revoked === true,
+    "old peer revoked on rotation",
+  );
+
+  // A new device joining with the rotated link gets the full trip.
+  const d = createDevice(relay);
+  const newLink = a.manager.getShareLink(tripId, "https://waybook.example") ?? "";
+  const parsed = parseShareLink(newLink.slice(newLink.indexOf("#")));
+  assert.ok(parsed);
+  await d.manager.joinSharedTrip({
+    tripId: parsed.tripId,
+    shareKey: parsed.key,
+    relayUrl: RELAY_URL,
+  });
+  await assertConverged([a, d], tripId, ["base"]);
+  suspendAll(a, b, d);
+});
+
+// Tests flush(), syncNow(), and reconnectNow() Step 2 primitives.
+test("flush and syncNow capture local edits and push them promptly", async () => {
+  const relay = new MemoryRelay();
+  const { tripId, a, b } = await sharePair(relay);
+  await edit(a, tripId, [addNote("flushed-note")]);
+  await a.manager.flush(tripId);
+  await assertConverged([a, b], tripId, ["base", "flushed-note"]);
+
+  await edit(a, tripId, [addNote("synced-now")]);
+  await a.manager.syncNow(tripId);
+  a.manager.reconnectNow();
+  await assertConverged([a, b], tripId, ["base", "flushed-note", "synced-now"]);
+  suspendAll(a, b);
 });

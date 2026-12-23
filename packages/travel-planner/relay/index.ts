@@ -1,40 +1,63 @@
 // Cloudflare Worker + hibernatable SQLite Durable Object blind E2E mailbox.
-// The relay validates frame envelopes and bounded ciphertext strings, stores
-// and fans out opaque ciphertext, and never sees plaintext trip data.
+// The relay validates frame envelopes, auth-token hashes, quotas, and bounded
+// ciphertext strings, stores and fans out opaque ciphertext, and never sees
+// plaintext trip data.
 
 import {
   CLIENT_ID_PATTERN,
   MAX_CIPHERTEXT_CHARS,
+  RELAY_ERROR_COMPACT_REJECTED,
+  RELAY_ERROR_MAILBOX_FULL,
+  RELAY_ERROR_RATE_LIMITED,
+  RELAY_ERROR_ROOM_FULL,
+  RELAY_ERROR_UNAUTHORIZED,
   RELAY_WS_PATH_PREFIX,
   SYNC_PROTOCOL_VERSION,
+  WS_CLOSE_CODE_REVOKED,
+  WS_CLOSE_REASON_REVOKED,
   isValidRoomId,
   parseClientFrame,
 } from "../src/syncProtocol.ts";
-import type {
-  ClientFrame,
-  RelayMessageItem,
-  ServerFrame,
-} from "../src/syncProtocol.ts";
+import type { ClientFrame, RelayMessageItem, ServerFrame } from "../src/syncProtocol.ts";
 
 export type { RelayMessageItem } from "../src/syncProtocol.ts";
 
 // Minimal structural type for the Durable Object SQLite synchronous API.
 export interface SqlLike {
-  exec(
-    query: string,
-    ...bindings: unknown[]
-  ): { toArray(): Array<Record<string, unknown>> };
+  exec(query: string, ...bindings: unknown[]): { toArray(): Array<Record<string, unknown>> };
 }
 
-// Per-room retention limits. Snapshot strings use the wire ciphertext budget.
+// Per-room retention, capacity, and abuse-prevention limits.
 export const MAX_MESSAGES_PER_ROOM = 5000;
 export const MAX_SNAPSHOT_CHARS = MAX_CIPHERTEXT_CHARS;
+export const MAX_ROOM_BYTES = 8 * 1024 * 1024;
+export const MAX_CONNECTIONS_PER_ROOM = 64;
+export const INACTIVITY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const RATE_LIMIT_WINDOW_MS = 10_000;
+export const RATE_LIMIT_SOCKET_MAX_FRAMES = 60;
+export const RATE_LIMIT_ROOM_MAX_WRITES = 300;
+const ALARM_RESCHEDULE_INTERVAL_MS = 60 * 60 * 1000;
+
+export const CSP_HEADER_VALUE = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https://tiles.openfreemap.org",
+  "font-src 'self' data: https://tiles.openfreemap.org",
+  "connect-src 'self' ws: wss: https://tiles.openfreemap.org https://photon.komoot.io https://api.frankfurter.dev",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
 
 const MAX_TIMESTAMP_MS = Number.MAX_SAFE_INTEGER;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_METHOD_NOT_ALLOWED = 405;
 const HTTP_UPGRADE_REQUIRED = 426;
+const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_INTERNAL_ERROR = 500;
 const WS_OPEN = 1;
 const HEALTH_PATH = "/api/relay/health";
@@ -43,11 +66,12 @@ const UPGRADE_WEBSOCKET = "websocket";
 const JSON_CONTENT_TYPE = "application/json";
 const ERROR_CODE_BAD_FRAME = "BAD_FRAME";
 const ERROR_CODE_INVALID_PAYLOAD = "INVALID_PAYLOAD";
-const ERROR_CODE_MAILBOX_FULL = "MAILBOX_FULL";
-const ERROR_CODE_COMPACT_REJECTED = "COMPACT_REJECTED";
 const ERROR_CODE_ROUTING = "ROUTING_ERROR";
 const META_SNAPSHOT_SEQ = "snapshot_seq";
 const META_SNAPSHOT_CIPHERTEXT = "snapshot_ciphertext";
+const META_AUTH_HASH = "auth_hash";
+const META_LAST_ACTIVE_AT = "last_active_at";
+const META_ALARM_SCHEDULED_AT = "alarm_scheduled_at";
 
 const CREATE_MESSAGES_TABLE = `CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,15 +86,22 @@ const CREATE_META_TABLE = `CREATE TABLE IF NOT EXISTS meta (
 )`;
 
 const COUNT_MESSAGES_SQL = "SELECT COUNT(*) AS total FROM messages";
+const SUM_BYTES_SQL = "SELECT COALESCE(SUM(LENGTH(ciphertext)), 0) AS total_bytes FROM messages";
+const SUM_BYTES_AFTER_SQL =
+  "SELECT COALESCE(SUM(LENGTH(ciphertext)), 0) AS total_bytes FROM messages WHERE seq > ?";
 const LAST_SEQ_SQL = "SELECT seq FROM messages ORDER BY seq DESC LIMIT 1";
 const INSERT_MESSAGE_SQL =
   "INSERT INTO messages (client_id, ciphertext, created_at) VALUES (?, ?, ?)";
 const SELECT_MESSAGES_AFTER_SQL =
   "SELECT seq, client_id, ciphertext, created_at FROM messages WHERE seq > ? ORDER BY seq ASC";
 const DELETE_MESSAGES_THROUGH_SQL = "DELETE FROM messages WHERE seq <= ?";
+const CLEAR_MESSAGES_SQL = "DELETE FROM messages";
+const CLEAR_META_SQL = "DELETE FROM meta";
 const SELECT_META_SQL = "SELECT value FROM meta WHERE key = ?";
 const UPSERT_META_SQL =
   "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+
+const textEncoder = new TextEncoder();
 
 // Result of a mailbox catch-up query, matching the sync server frame payload.
 export interface MailboxSyncResult {
@@ -79,7 +110,19 @@ export interface MailboxSyncResult {
   items: RelayMessageItem[];
 }
 
-// In-memory protocol state stored by the blind mailbox core.
+// Per-socket state persisted across DO hibernation when serializeAttachment exists.
+interface SocketAttachment {
+  synced: boolean;
+  clientId?: string;
+  authed?: boolean;
+}
+
+interface RateWindow {
+  windowStart: number;
+  count: number;
+}
+
+// In-memory protocol error thrown by the blind mailbox core.
 class MailboxError extends Error {
   readonly code: string;
 
@@ -90,6 +133,31 @@ class MailboxError extends Error {
   }
 }
 
+// Hashes a room auth token to unpadded base64url SHA-256 without Node built-ins.
+export async function hashAuthToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(token));
+  const bytes = new Uint8Array(digest);
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 1) {
+    binary += String.fromCharCode(bytes[index]);
+  }
+
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+// Constant-time string comparison for SHA-256 digests.
+function timingSafeEqualString(left: string, right: string): boolean {
+  const leftBytes = textEncoder.encode(left);
+  const rightBytes = textEncoder.encode(right);
+  const length = Math.max(leftBytes.length, rightBytes.length);
+  let diff = leftBytes.length ^ rightBytes.length;
+  for (let index = 0; index < length; index += 1) {
+    diff |= (leftBytes[index] ?? 0) ^ (rightBytes[index] ?? 0);
+  }
+
+  return diff === 0;
+}
+
 // Checks for a non-negative safe integer.
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -98,10 +166,7 @@ function isNonNegativeInteger(value: unknown): value is number {
 // Checks for a finite non-negative timestamp within the safe integer range.
 function isValidTimestamp(value: unknown): value is number {
   return (
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 0 &&
-    value <= MAX_TIMESTAMP_MS
+    typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_TIMESTAMP_MS
   );
 }
 
@@ -112,9 +177,7 @@ function isValidClientId(value: unknown): value is string {
 
 // Checks a non-empty ciphertext string within the wire size budget.
 function isValidCiphertext(value: unknown, maxChars: number): value is string {
-  return (
-    typeof value === "string" && value.length > 0 && value.length <= maxChars
-  );
+  return typeof value === "string" && value.length > 0 && value.length <= maxChars;
 }
 
 // Reads a numeric column from a SQLite row without exposing undefined.
@@ -150,10 +213,27 @@ function rowToMessageItem(row: Record<string, unknown>): RelayMessageItem {
   };
 }
 
+// Fixed-window rate limiter helper.
+function consumeRateSlot(window: RateWindow, limit: number, nowMs: number): boolean {
+  if (nowMs - window.windowStart >= RATE_LIMIT_WINDOW_MS) {
+    window.windowStart = nowMs;
+    window.count = 1;
+    return true;
+  }
+
+  if (window.count >= limit) {
+    return false;
+  }
+
+  window.count += 1;
+  return true;
+}
+
 // Pure mailbox engine over the Durable Object SQLite interface.
 export class BlindMailboxCore {
   static readonly MAX_MESSAGES_PER_ROOM = MAX_MESSAGES_PER_ROOM;
   static readonly MAX_SNAPSHOT_CHARS = MAX_SNAPSHOT_CHARS;
+  static readonly MAX_ROOM_BYTES = MAX_ROOM_BYTES;
 
   readonly #sql: SqlLike;
 
@@ -180,11 +260,7 @@ export class BlindMailboxCore {
   }
 
   // Appends one opaque ciphertext row, rejecting invalid payloads and full rooms.
-  append(
-    clientId: string,
-    ciphertext: string,
-    nowMs: number,
-  ): RelayMessageItem {
+  append(clientId: string, ciphertext: string, nowMs: number): RelayMessageItem {
     if (!isValidClientId(clientId)) {
       throw new MailboxError(
         ERROR_CODE_INVALID_PAYLOAD,
@@ -200,21 +276,27 @@ export class BlindMailboxCore {
     }
 
     if (!isValidTimestamp(nowMs)) {
-      throw new MailboxError(
-        ERROR_CODE_INVALID_PAYLOAD,
-        "createdAt must be a valid timestamp",
-      );
+      throw new MailboxError(ERROR_CODE_INVALID_PAYLOAD, "createdAt must be a valid timestamp");
     }
 
     const count = this.#messageCount();
     if (count >= MAX_MESSAGES_PER_ROOM) {
       throw new MailboxError(
-        ERROR_CODE_MAILBOX_FULL,
+        RELAY_ERROR_MAILBOX_FULL,
         `mailbox holds ${MAX_MESSAGES_PER_ROOM} messages; compact before appending`,
       );
     }
 
+    const currentBytes = this.totalCiphertextBytes();
+    if (currentBytes + ciphertext.length > MAX_ROOM_BYTES) {
+      throw new MailboxError(
+        RELAY_ERROR_MAILBOX_FULL,
+        `mailbox byte limit (${MAX_ROOM_BYTES}) reached; compact before appending`,
+      );
+    }
+
     this.#sql.exec(INSERT_MESSAGE_SQL, clientId, ciphertext, nowMs);
+    this.touchActivity(nowMs);
     const seq = this.#latestMessageSeq();
 
     return { seq, clientId, ciphertext, createdAt: nowMs };
@@ -240,9 +322,90 @@ export class BlindMailboxCore {
       return false;
     }
 
+    const remainingBytes = this.#messageBytesAfter(snapshotSeq);
+    if (remainingBytes + ciphertext.length > MAX_ROOM_BYTES) {
+      return false;
+    }
+
     this.#writeSnapshot(snapshotSeq, ciphertext);
     this.#sql.exec(DELETE_MESSAGES_THROUGH_SQL, snapshotSeq);
+    this.touchActivity(Date.now());
     return true;
+  }
+
+  // Returns total stored ciphertext length across messages and any snapshot.
+  totalCiphertextBytes(): number {
+    const rows = this.#sql.exec(SUM_BYTES_SQL).toArray();
+    const messageBytes = rows[0] === undefined ? 0 : rowNumber(rows[0], "total_bytes");
+    const snapshot = this.#readSnapshot();
+    return messageBytes + (snapshot?.ciphertext.length ?? 0);
+  }
+
+  // Reads the stored SHA-256 auth token digest, or undefined for unclaimed rooms.
+  getAuthHash(): string | undefined {
+    return this.#readMeta(META_AUTH_HASH);
+  }
+
+  // Claims an unclaimed room by storing its auth token hash. Returns true if set.
+  setAuthHashIfUnset(hash: string): boolean {
+    if (this.getAuthHash() !== undefined) {
+      return false;
+    }
+
+    this.#sql.exec(UPSERT_META_SQL, META_AUTH_HASH, hash);
+    return true;
+  }
+
+  // Verifies a candidate hash against the stored auth hash in constant time.
+  verifyAuthHash(candidateHash: string): boolean {
+    const stored = this.getAuthHash();
+    if (stored === undefined) {
+      return false;
+    }
+
+    return timingSafeEqualString(stored, candidateHash);
+  }
+
+  // Records last room activity timestamp for inactivity TTL cleanup.
+  touchActivity(nowMs: number): void {
+    if (!isValidTimestamp(nowMs)) {
+      return;
+    }
+
+    this.#sql.exec(UPSERT_META_SQL, META_LAST_ACTIVE_AT, String(nowMs));
+  }
+
+  // Reads the last room activity timestamp, or undefined if none recorded.
+  getLastActiveAt(): number | undefined {
+    const raw = this.#readMeta(META_LAST_ACTIVE_AT);
+    if (raw === undefined) {
+      return undefined;
+    }
+
+    const parsed = Number(raw);
+    return isValidTimestamp(parsed) ? parsed : undefined;
+  }
+
+  // Reads the last alarm timestamp recorded in meta.
+  getAlarmScheduledAt(): number | undefined {
+    const raw = this.#readMeta(META_ALARM_SCHEDULED_AT);
+    if (raw === undefined) {
+      return undefined;
+    }
+
+    const parsed = Number(raw);
+    return isValidTimestamp(parsed) ? parsed : undefined;
+  }
+
+  // Records when the inactivity alarm was last scheduled.
+  setAlarmScheduledAt(timestampMs: number): void {
+    this.#sql.exec(UPSERT_META_SQL, META_ALARM_SCHEDULED_AT, String(timestampMs));
+  }
+
+  // Wipes all messages and metadata for this room (used by revoke and TTL expiry).
+  wipe(): void {
+    this.#sql.exec(CLEAR_MESSAGES_SQL);
+    this.#sql.exec(CLEAR_META_SQL);
   }
 
   // Counts stored messages to enforce the per-room quota.
@@ -250,6 +413,13 @@ export class BlindMailboxCore {
     const rows = this.#sql.exec(COUNT_MESSAGES_SQL).toArray();
     const first = rows[0];
     return first === undefined ? 0 : rowNumber(first, "total");
+  }
+
+  // Sums ciphertext bytes for messages strictly above the given sequence.
+  #messageBytesAfter(seq: number): number {
+    const rows = this.#sql.exec(SUM_BYTES_AFTER_SQL, seq).toArray();
+    const first = rows[0];
+    return first === undefined ? 0 : rowNumber(first, "total_bytes");
   }
 
   // Finds the highest sequence in the messages table, or zero when empty.
@@ -270,34 +440,36 @@ export class BlindMailboxCore {
     return rows.map(rowToMessageItem);
   }
 
-  // Reads the stored snapshot pair, returning undefined when absent or corrupt.
-  #readSnapshot(): { seq: number; ciphertext: string } | undefined {
-    const seqRows = this.#sql
-      .exec(SELECT_META_SQL, META_SNAPSHOT_SEQ)
-      .toArray();
-    const ciphertextRows = this.#sql
-      .exec(SELECT_META_SQL, META_SNAPSHOT_CIPHERTEXT)
-      .toArray();
-    const seqRow = seqRows[0];
-    const ciphertextRow = ciphertextRows[0];
-
-    if (seqRow === undefined || ciphertextRow === undefined) {
+  // Reads one string entry from the meta table.
+  #readMeta(key: string): string | undefined {
+    const rows = this.#sql.exec(SELECT_META_SQL, key).toArray();
+    const first = rows[0];
+    if (first === undefined) {
       return undefined;
     }
 
-    const parsedSeq = Number(rowString(seqRow, "value"));
-    const ciphertext = rowString(ciphertextRow, "value");
-    if (
-      !isNonNegativeInteger(parsedSeq) ||
-      !isValidCiphertext(ciphertext, MAX_SNAPSHOT_CHARS)
-    ) {
+    const value = rowString(first, "value");
+    return value.length > 0 ? value : undefined;
+  }
+
+  // Reads the stored snapshot pair, returning undefined when absent or corrupt.
+  #readSnapshot(): { seq: number; ciphertext: string } | undefined {
+    const rawSeq = this.#readMeta(META_SNAPSHOT_SEQ);
+    const ciphertext = this.#readMeta(META_SNAPSHOT_CIPHERTEXT);
+
+    if (rawSeq === undefined || ciphertext === undefined) {
+      return undefined;
+    }
+
+    const parsedSeq = Number(rawSeq);
+    if (!isNonNegativeInteger(parsedSeq) || !isValidCiphertext(ciphertext, MAX_SNAPSHOT_CHARS)) {
       return undefined;
     }
 
     return { seq: parsedSeq, ciphertext };
   }
 
-  // Stores both snapshot metadata rows in one synchronous transaction.
+  // Stores both snapshot metadata rows.
   #writeSnapshot(snapshotSeq: number, ciphertext: string): void {
     this.#sql.exec(UPSERT_META_SQL, META_SNAPSHOT_SEQ, String(snapshotSeq));
     this.#sql.exec(UPSERT_META_SQL, META_SNAPSHOT_CIPHERTEXT, ciphertext);
@@ -307,6 +479,9 @@ export class BlindMailboxCore {
 // Minimal Cloudflare Durable Object bindings used by strict local typechecking.
 interface DurableObjectStorageLike {
   sql: SqlLike;
+  setAlarm?(scheduledTime: number): Promise<void>;
+  deleteAlarm?(): Promise<void>;
+  deleteAll?(): Promise<void>;
 }
 
 interface DurableObjectStateLike {
@@ -322,6 +497,11 @@ interface DurableObjectIdLike {
 
 interface DurableObjectStubLike {
   fetch(request: Request): Promise<Response>;
+}
+
+interface HibernatableSocketLike {
+  serializeAttachment?(value: unknown): void;
+  deserializeAttachment?(): unknown;
 }
 
 // Namespace binding exposed as env.TRIP_MAILBOX.
@@ -354,24 +534,39 @@ interface ResponseInitWithSocket extends ResponseInit {
 
 // Reads the WebSocketPair constructor that Cloudflare provides at runtime.
 function getWebSocketPairConstructor(): WebSocketPairConstructor {
-  const candidate = (
-    globalThis as unknown as { WebSocketPair?: WebSocketPairConstructor }
-  ).WebSocketPair;
+  const candidate = (globalThis as unknown as { WebSocketPair?: WebSocketPairConstructor })
+    .WebSocketPair;
   if (candidate === undefined) {
-    throw new MailboxError(
-      ERROR_CODE_ROUTING,
-      "WebSocketPair is unavailable in this runtime",
-    );
+    throw new MailboxError(ERROR_CODE_ROUTING, "WebSocketPair is unavailable in this runtime");
   }
 
   return candidate;
 }
 
-// Builds a JSON response with the relay content type.
+// Builds a JSON response with minimal safe headers.
 function jsonResponse(payload: unknown, status = HTTP_OK): Response {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { "content-type": JSON_CONTENT_TYPE },
+    headers: {
+      "content-type": JSON_CONTENT_TYPE,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    },
+  });
+}
+
+// Clones a static-asset response with CSP and hardening headers.
+export function withSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("content-security-policy", CSP_HEADER_VALUE);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-frame-options", "DENY");
+  headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
   });
 }
 
@@ -385,16 +580,13 @@ function isSocketOpen(socket: WebSocket): boolean {
   return socket.readyState === WS_OPEN || socket.readyState === undefined;
 }
 
-// Socket methods the Workers runtime adds. The attachment survives hibernation.
-interface AttachableSocket {
-  serializeAttachment?(value: unknown): void;
-  deserializeAttachment?(): unknown;
-}
-
 // Hibernatable WebSocket Durable Object for one blind room mailbox.
 export class TripMailbox {
   readonly #ctx: DurableObjectStateLike;
   readonly #core: BlindMailboxCore;
+  readonly #fallbackAttachments = new WeakMap<WebSocket, SocketAttachment>();
+  readonly #socketRates = new WeakMap<WebSocket, RateWindow>();
+  readonly #roomWriteRate: RateWindow = { windowStart: 0, count: 0 };
 
   constructor(ctx: DurableObjectStateLike, env: RelayEnv) {
     void env;
@@ -405,23 +597,17 @@ export class TripMailbox {
     // billed. Other runtimes fall back to the ping case in webSocketMessage.
     const Pair = (
       globalThis as unknown as {
-        WebSocketRequestResponsePair?: new (
-          request: string,
-          response: string,
-        ) => unknown;
+        WebSocketRequestResponsePair?: new (request: string, response: string) => unknown;
       }
     ).WebSocketRequestResponsePair;
     if (Pair !== undefined) {
       ctx.setWebSocketAutoResponse?.(
-        new Pair(
-          JSON.stringify({ type: "ping" }),
-          JSON.stringify({ type: "pong" }),
-        ),
+        new Pair(JSON.stringify({ type: "ping" }), JSON.stringify({ type: "pong" })),
       );
     }
   }
 
-  // Upgrades HTTP requests to hibernatable WebSockets and accepts the server end.
+  // Upgrades HTTP requests to hibernatable WebSockets and enforces connection caps.
   async fetch(request: Request): Promise<Response> {
     if (request.method !== "GET") {
       return jsonResponse(
@@ -438,51 +624,73 @@ export class TripMailbox {
       );
     }
 
+    if (this.#openConnectionCount() >= MAX_CONNECTIONS_PER_ROOM) {
+      return jsonResponse(
+        errorFrame(
+          RELAY_ERROR_ROOM_FULL,
+          `Room reached maximum of ${MAX_CONNECTIONS_PER_ROOM} concurrent connections`,
+        ),
+        HTTP_TOO_MANY_REQUESTS,
+      );
+    }
+
     const Pair = getWebSocketPairConstructor();
     const pair = new Pair();
     const client = pair[0];
     const server = pair[1];
 
     this.#ctx.acceptWebSocket(server);
+    this.#writeAttachment(server, { synced: false });
     return new Response(null, {
       status: 101,
       webSocket: client,
     } as ResponseInitWithSocket);
   }
 
+  // Wipes room data after 30 days of inactivity, or reschedules if still active.
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const lastActive = this.#core.getLastActiveAt();
+    if (lastActive !== undefined && now - lastActive < INACTIVITY_TTL_MS) {
+      await this.#ctx.storage.setAlarm?.(lastActive + INACTIVITY_TTL_MS);
+      this.#core.setAlarmScheduledAt(now);
+      return;
+    }
+
+    this.#core.wipe();
+    await this.#ctx.storage.deleteAll?.();
+  }
+
   // Handles one decoded client frame without inspecting ciphertext contents.
-  async webSocketMessage(
-    socket: WebSocket,
-    message: string | ArrayBuffer,
-  ): Promise<void> {
+  async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (!this.#consumeSocketRate(socket)) {
+      this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Too many frames sent; please slow down");
+      return;
+    }
+
     if (typeof message !== "string") {
-      this.#sendError(
-        socket,
-        ERROR_CODE_BAD_FRAME,
-        "Binary frames are not supported",
-      );
+      this.#sendError(socket, ERROR_CODE_BAD_FRAME, "Binary frames are not supported");
       return;
     }
 
     const frame = parseClientFrame(message);
     if (frame === null) {
-      this.#sendError(
-        socket,
-        ERROR_CODE_BAD_FRAME,
-        "Malformed or unsupported frame",
-      );
+      this.#sendError(socket, ERROR_CODE_BAD_FRAME, "Malformed or unsupported frame");
       return;
     }
 
     switch (frame.type) {
       case "hello":
-        this.#handleHello(socket, frame);
+        await this.#handleHello(socket, frame);
         return;
       case "push":
-        this.#handlePush(socket, frame);
+        await this.#handlePush(socket, frame);
         return;
       case "compact":
-        this.#handleCompact(socket, frame);
+        await this.#handleCompact(socket, frame);
+        return;
+      case "revoke":
+        await this.#handleRevoke(socket, frame);
         return;
       case "ping":
         this.#sendFrame(socket, { type: "pong" });
@@ -509,12 +717,46 @@ export class TripMailbox {
     this.#broadcastPeerCount(socket);
   }
 
-  // Sends sync state for hello, then announces updated presence.
-  #handleHello(
+  // Verifies room auth for hello/push/compact. Unclaimed rooms remain open to legacy clients
+  // until an authToken claims the room; once claimed, matching authToken is required.
+  async #authorizeFrame(
+    authToken: string | undefined,
+    options: { allowClaim: boolean; requireTokenEvenIfUnclaimed?: boolean },
+  ): Promise<boolean> {
+    const existingHash = this.#core.getAuthHash();
+    if (existingHash === undefined) {
+      if (options.requireTokenEvenIfUnclaimed === true) {
+        return false;
+      }
+
+      if (authToken !== undefined && options.allowClaim) {
+        const digest = await hashAuthToken(authToken);
+        this.#core.setAuthHashIfUnset(digest);
+      }
+
+      return true;
+    }
+
+    if (authToken === undefined) {
+      return false;
+    }
+
+    const digest = await hashAuthToken(authToken);
+    return this.#core.verifyAuthHash(digest);
+  }
+
+  // Sends sync state for hello, marks the socket synced, then announces presence.
+  async #handleHello(
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "hello" }>,
-  ): void {
-    (socket as AttachableSocket).serializeAttachment?.(frame.clientId);
+  ): Promise<void> {
+    const authorized = await this.#authorizeFrame(frame.authToken, {
+      allowClaim: true,
+    });
+    if (!authorized) {
+      this.#sendError(socket, RELAY_ERROR_UNAUTHORIZED, "Invalid or missing room auth token");
+      return;
+    }
     const result = this.#core.readSync(frame.lastSeq);
     const peerCount = this.#peerCount();
     const syncFrame: ServerFrame = {
@@ -527,14 +769,33 @@ export class TripMailbox {
     };
 
     this.#sendFrame(socket, syncFrame);
+    this.#writeAttachment(socket, {
+      synced: true,
+      clientId: frame.clientId,
+      authed: frame.authToken !== undefined,
+    });
+    await this.#recordActivity();
     this.#broadcastPeerCount();
   }
 
-  // Appends ciphertext, acks the sender, and fans the item out to other sockets.
-  #handlePush(
+  // Appends ciphertext, acks the sender, and fans the item out to synced peers.
+  async #handlePush(
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "push" }>,
-  ): void {
+  ): Promise<void> {
+    if (!consumeRateSlot(this.#roomWriteRate, RATE_LIMIT_ROOM_MAX_WRITES, Date.now())) {
+      this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Room write rate limit exceeded");
+      return;
+    }
+
+    const authorized = await this.#authorizeFrame(frame.authToken, {
+      allowClaim: true,
+    });
+    if (!authorized) {
+      this.#sendError(socket, RELAY_ERROR_UNAUTHORIZED, "Invalid or missing room auth token");
+      return;
+    }
+
     let item: RelayMessageItem;
     try {
       item = this.#core.append(frame.clientId, frame.ciphertext, Date.now());
@@ -543,31 +804,133 @@ export class TripMailbox {
       return;
     }
 
+    await this.#recordActivity();
     this.#sendFrame(socket, {
       type: "ack",
       localId: frame.localId,
       seq: item.seq,
       createdAt: item.createdAt,
     });
-    this.#broadcast({ type: "event", item }, socket);
+    // Never fan out events to sockets that have not completed hello/sync.
+    this.#broadcast({ type: "event", item }, socket, true);
   }
 
-  // Stores a client-provided snapshot and broadcasts the compacted cursor.
-  #handleCompact(
+  // Stores a client-provided snapshot and broadcasts the compacted cursor to synced sockets.
+  async #handleCompact(
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "compact" }>,
-  ): void {
+  ): Promise<void> {
+    if (!consumeRateSlot(this.#roomWriteRate, RATE_LIMIT_ROOM_MAX_WRITES, Date.now())) {
+      this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Room write rate limit exceeded");
+      return;
+    }
+
+    const authorized = await this.#authorizeFrame(frame.authToken, {
+      allowClaim: false,
+    });
+    if (!authorized) {
+      this.#sendError(socket, RELAY_ERROR_UNAUTHORIZED, "Invalid or missing room auth token");
+      return;
+    }
+
     const didCompact = this.#core.compact(frame.snapshotSeq, frame.ciphertext);
     if (!didCompact) {
       this.#sendError(
         socket,
-        ERROR_CODE_COMPACT_REJECTED,
+        RELAY_ERROR_COMPACT_REJECTED,
         "Snapshot cursor or ciphertext was rejected",
       );
       return;
     }
 
-    this.#broadcast({ type: "compacted", snapshotSeq: frame.snapshotSeq });
+    await this.#recordActivity();
+    // Never broadcast compacted cursors to sockets that have not completed hello/sync.
+    this.#broadcast({ type: "compacted", snapshotSeq: frame.snapshotSeq }, undefined, true);
+  }
+
+  // Authenticates revoke, wipes all room data, notifies every socket, and closes with 4001.
+  async #handleRevoke(
+    socket: WebSocket,
+    frame: Extract<ClientFrame, { type: "revoke" }>,
+  ): Promise<void> {
+    const authorized = await this.#authorizeFrame(frame.authToken, {
+      allowClaim: false,
+      requireTokenEvenIfUnclaimed: true,
+    });
+    if (!authorized) {
+      this.#sendError(socket, RELAY_ERROR_UNAUTHORIZED, "Invalid or missing room auth token");
+      return;
+    }
+
+    this.#core.wipe();
+    await this.#ctx.storage.deleteAlarm?.();
+    const sockets = [...this.#ctx.getWebSockets()];
+    for (const peer of sockets) {
+      this.#sendFrame(peer, { type: "revoked" });
+      try {
+        peer.close(WS_CLOSE_CODE_REVOKED, WS_CLOSE_REASON_REVOKED);
+      } catch {
+        // Closing already-closed or minimal mock sockets must not break revocation.
+      }
+    }
+  }
+
+  // Records room activity and throttles inactivity alarm rescheduling to once per hour.
+  async #recordActivity(): Promise<void> {
+    const now = Date.now();
+    this.#core.touchActivity(now);
+    if (this.#ctx.storage.setAlarm === undefined) {
+      return;
+    }
+
+    const lastScheduled = this.#core.getAlarmScheduledAt();
+    if (lastScheduled === undefined || now - lastScheduled >= ALARM_RESCHEDULE_INTERVAL_MS) {
+      await this.#ctx.storage.setAlarm(now + INACTIVITY_TTL_MS);
+      this.#core.setAlarmScheduledAt(now);
+    }
+  }
+
+  // Checks the per-socket frame rate limit.
+  #consumeSocketRate(socket: WebSocket): boolean {
+    let window = this.#socketRates.get(socket);
+    if (window === undefined) {
+      window = { windowStart: 0, count: 0 };
+      this.#socketRates.set(socket, window);
+    }
+
+    return consumeRateSlot(window, RATE_LIMIT_SOCKET_MAX_FRAMES, Date.now());
+  }
+
+  // Persists socket handshake attachment across DO hibernation with WeakMap fallback.
+  #writeAttachment(socket: WebSocket, attachment: SocketAttachment): void {
+    const hibernatable = socket as unknown as HibernatableSocketLike;
+    if (typeof hibernatable.serializeAttachment === "function") {
+      try {
+        hibernatable.serializeAttachment(attachment);
+        return;
+      } catch {
+        // Fall through to in-memory map for test doubles.
+      }
+    }
+
+    this.#fallbackAttachments.set(socket, attachment);
+  }
+
+  // Reads socket handshake attachment, defaulting to unsynced.
+  #readAttachment(socket: WebSocket): SocketAttachment {
+    const hibernatable = socket as unknown as HibernatableSocketLike;
+    if (typeof hibernatable.deserializeAttachment === "function") {
+      try {
+        const raw = hibernatable.deserializeAttachment();
+        if (typeof raw === "object" && raw !== null && "synced" in raw) {
+          return raw as SocketAttachment;
+        }
+      } catch {
+        // Fall through to in-memory map.
+      }
+    }
+
+    return this.#fallbackAttachments.get(socket) ?? { synced: false };
   }
 
   // Sends one JSON server frame, swallowing failures on closing sockets.
@@ -595,15 +958,18 @@ export class TripMailbox {
       return;
     }
 
-    const message =
-      error instanceof Error ? error.message : "Mailbox operation failed";
+    const message = error instanceof Error ? error.message : "Mailbox operation failed";
     this.#sendError(socket, ERROR_CODE_INVALID_PAYLOAD, message);
   }
 
-  // Sends a frame to every open socket except the optional excluded socket.
-  #broadcast(frame: ServerFrame, except?: WebSocket): void {
+  // Sends a frame to every open socket (optionally only those that finished hello/sync).
+  #broadcast(frame: ServerFrame, except?: WebSocket, syncedOnly = false): void {
     for (const socket of this.#ctx.getWebSockets()) {
       if (socket === except) {
+        continue;
+      }
+
+      if (syncedOnly && !this.#readAttachment(socket).synced) {
         continue;
       }
 
@@ -611,17 +977,29 @@ export class TripMailbox {
     }
   }
 
-  // Sends the current connected peer count to all open sockets.
+  // Sends the current connected peer count to synced sockets.
   #broadcastPeerCount(excluded?: WebSocket): void {
     const frame: ServerFrame = {
       type: "peers",
       count: this.#peerCount(excluded),
     };
-    this.#broadcast(frame, excluded);
+    this.#broadcast(frame, excluded, true);
+  }
+
+  // Counts all open sockets (including pre-sync) for connection cap enforcement.
+  #openConnectionCount(): number {
+    let count = 0;
+    for (const socket of this.#ctx.getWebSockets()) {
+      if (isSocketOpen(socket)) {
+        count += 1;
+      }
+    }
+
+    return count;
   }
 
   // Counts connected devices. A device that lost its network and reconnected
-  // still has its dead socket here for a while, so count client IDs.
+  // still has its dead socket here for a while, so count distinct client IDs.
   #peerCount(excluded?: WebSocket): number {
     const peers = new Set<unknown>();
     for (const socket of this.#ctx.getWebSockets()) {
@@ -629,8 +1007,12 @@ export class TripMailbox {
         continue;
       }
 
-      const clientId = (socket as AttachableSocket).deserializeAttachment?.();
-      peers.add(clientId ?? socket);
+      const attachment = this.#readAttachment(socket);
+      if (!attachment.synced) {
+        continue;
+      }
+
+      peers.add(attachment.clientId ?? socket);
     }
 
     return peers.size;
@@ -658,7 +1040,7 @@ function roomIdFromPath(pathname: string): string | null {
   return isValidRoomId(roomId) ? roomId : null;
 }
 
-// Default Worker entrypoint: health, WebSocket room routing, then static assets.
+// Default Worker entrypoint: health, WebSocket room routing, then static assets with CSP.
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -688,10 +1070,7 @@ export default {
 
       const roomId = roomIdFromPath(url.pathname);
       if (roomId === null) {
-        return jsonResponse(
-          errorFrame(ERROR_CODE_ROUTING, "Invalid room id"),
-          HTTP_BAD_REQUEST,
-        );
+        return jsonResponse(errorFrame(ERROR_CODE_ROUTING, "Invalid room id"), HTTP_BAD_REQUEST);
       }
 
       const upgrade = request.headers.get(UPGRADE_HEADER)?.toLowerCase();
@@ -706,15 +1085,12 @@ export default {
         const stub = env.TRIP_MAILBOX.get(env.TRIP_MAILBOX.idFromName(roomId));
         return await stub.fetch(request);
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Relay routing failed";
-        return jsonResponse(
-          errorFrame(ERROR_CODE_ROUTING, message),
-          HTTP_INTERNAL_ERROR,
-        );
+        const message = error instanceof Error ? error.message : "Relay routing failed";
+        return jsonResponse(errorFrame(ERROR_CODE_ROUTING, message), HTTP_INTERNAL_ERROR);
       }
     }
 
-    return env.ASSETS.fetch(request);
+    const assetResponse = await env.ASSETS.fetch(request);
+    return withSecurityHeaders(assetResponse);
   },
 };

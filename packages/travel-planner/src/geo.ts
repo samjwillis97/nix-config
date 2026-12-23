@@ -97,7 +97,7 @@ export interface MapStop {
 }
 
 // Located places that are destinations or saved without a numbered stop.
-export interface MapExtra {
+interface MapExtra {
   id: string;
   name: string;
   lat: number;
@@ -242,8 +242,7 @@ export function unwrapLongitudes(lons: readonly number[]): number[] {
   let start = sorted[0];
   for (let index = 0; index < sorted.length; index += 1) {
     const current = sorted[index];
-    const next =
-      index === sorted.length - 1 ? sorted[0] + 360 : sorted[index + 1];
+    const next = index === sorted.length - 1 ? sorted[0] + 360 : sorted[index + 1];
     const gap = next - current;
     if (gap > bestGap + EPSILON) {
       bestGap = gap;
@@ -271,10 +270,7 @@ export function orderedEntries(trip: Trip): Entry[] {
 
   const grouped = new Map<string | undefined, Entry[]>();
   for (const item of entries) {
-    const key =
-      item.dayId !== undefined && dayIds.has(item.dayId)
-        ? item.dayId
-        : undefined;
+    const key = item.dayId !== undefined && dayIds.has(item.dayId) ? item.dayId : undefined;
     const list = grouped.get(key);
     if (list) {
       list.push(item);
@@ -295,11 +291,7 @@ export function orderedEntries(trip: Trip): Entry[] {
     const roots: Entry[] = [];
     for (const item of list) {
       const parentId = item.parentId;
-      if (
-        parentId === undefined ||
-        parentId === item.id ||
-        !ids.has(parentId)
-      ) {
+      if (parentId === undefined || parentId === item.id || !ids.has(parentId)) {
         roots.push(item);
         continue;
       }
@@ -450,11 +442,9 @@ export function buildMapData(trip: Trip): MapData {
   const stopSources: Array<{ entry: Entry; place: Place; coord: LatLon }> = [];
   const routeSources: LatLon[] = [];
   for (const item of orderedEntries(trip)) {
-    const fromPlace =
-      item.placeId !== undefined ? placeById.get(item.placeId) : undefined;
+    const fromPlace = item.placeId !== undefined ? placeById.get(item.placeId) : undefined;
     const fromCoord = fromPlace ? locatePlace(fromPlace) : null;
-    const toPlace =
-      item.toPlaceId !== undefined ? placeById.get(item.toPlaceId) : undefined;
+    const toPlace = item.toPlaceId !== undefined ? placeById.get(item.toPlaceId) : undefined;
     const toCoord = toPlace ? locatePlace(toPlace) : null;
 
     if (fromCoord && fromPlace) {
@@ -463,11 +453,7 @@ export function buildMapData(trip: Trip): MapData {
       stopSources.push({ entry: item, place: toPlace, coord: toCoord });
     }
     // Notebook ideas, explicit ideas and bucket items stay selectable without inventing journeys.
-    if (
-      entryIsIdea(item) ||
-      item.dayId === undefined ||
-      bucketDays.has(item.dayId)
-    ) {
+    if (entryIsIdea(item) || item.dayId === undefined || bucketDays.has(item.dayId)) {
       continue;
     }
     if (fromCoord) {
@@ -685,10 +671,7 @@ function collectInactiveOptionEntries(entries: readonly Entry[]): Set<string> {
 }
 
 // Resolves a scope selector into a predicate-friendly descriptor.
-function resolveMapScope(
-  trip: Trip,
-  scopeIdOption: string | undefined,
-): MapScope {
+function resolveMapScope(trip: Trip, scopeIdOption: string | undefined): MapScope {
   const scopeId = scopeIdOption ?? "";
   if (scopeId === "") {
     return { kind: "all" };
@@ -709,11 +692,7 @@ function resolveMapScope(
   while (changed) {
     changed = false;
     for (const entry of entries) {
-      if (
-        entry.parentId !== undefined &&
-        entryIds.has(entry.parentId) &&
-        !entryIds.has(entry.id)
-      ) {
+      if (entry.parentId !== undefined && entryIds.has(entry.parentId) && !entryIds.has(entry.id)) {
         entryIds.add(entry.id);
         changed = true;
       }
@@ -779,11 +758,7 @@ function projectedPinRole(
   if (inactiveOption) {
     return PIN_ROLE_OPTION_INACTIVE;
   }
-  if (
-    entryIsIdea(entry) ||
-    entry.dayId === undefined ||
-    bucketDays.has(entry.dayId)
-  ) {
+  if (entryIsIdea(entry) || entry.dayId === undefined || bucketDays.has(entry.dayId)) {
     return PIN_ROLE_IDEA;
   }
   if (entryKind(entry) === ENTRY_KIND_STAY) {
@@ -792,24 +767,13 @@ function projectedPinRole(
   return PIN_ROLE_STOP;
 }
 
-function pinLabels(
-  entry: Entry,
-  place: Place,
-): { title: string; label: string } {
+function pinLabels(entry: Entry, place: Place): { title: string; label: string } {
   const entryTitle = entry.title.trim();
   const placeName = place.name.trim();
   const title =
-    entryTitle !== ""
-      ? entry.title
-      : placeName !== ""
-        ? place.name
-        : FALLBACK_STOP_LABEL;
+    entryTitle !== "" ? entry.title : placeName !== "" ? place.name : FALLBACK_STOP_LABEL;
   const label =
-    placeName !== ""
-      ? place.name
-      : entryTitle !== ""
-        ? entry.title
-        : FALLBACK_STOP_LABEL;
+    placeName !== "" ? place.name : entryTitle !== "" ? entry.title : FALLBACK_STOP_LABEL;
   return { title, label };
 }
 
@@ -941,8 +905,7 @@ function nearbyDayAnchors(
   const anchors: LatLon[] = [];
   for (const draft of pinDrafts) {
     const belongsToDay =
-      draft.dayId === scope.dayId ||
-      draft.entries.some((entry) => entry.dayId === scope.dayId);
+      draft.dayId === scope.dayId || draft.entries.some((entry) => entry.dayId === scope.dayId);
     if (!belongsToDay) {
       continue;
     }
@@ -960,16 +923,11 @@ function isNearbyIdea(draft: PinDraft, anchors: readonly LatLon[]): boolean {
     return false;
   }
   const point: LatLon = { lat: draft.lat, lon: draft.lon };
-  return anchors.some(
-    (anchor) => greatCircleDistanceKm(point, anchor) <= NEARBY_IDEA_KM,
-  );
+  return anchors.some((anchor) => greatCircleDistanceKm(point, anchor) <= NEARBY_IDEA_KM);
 }
 
 // Builds the layered, scope-aware map projection without touching the DOM.
-export function buildMapProjection(
-  trip: Trip,
-  options: MapProjectionOptions = {},
-): MapProjection {
+export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {}): MapProjection {
   const days = trip.days ?? [];
   const entries = trip.entries ?? [];
   const places = trip.places ?? [];
@@ -1004,13 +962,8 @@ export function buildMapProjection(
     if (!located) {
       continue;
     }
-    const role = projectedPinRole(
-      entry,
-      inactiveOptionEntries.has(entry.id),
-      bucketDays,
-    );
-    const entryDayIndex =
-      entry.dayId !== undefined ? dayOrder.get(entry.dayId) : undefined;
+    const role = projectedPinRole(entry, inactiveOptionEntries.has(entry.id), bucketDays);
+    const entryDayIndex = entry.dayId !== undefined ? dayOrder.get(entry.dayId) : undefined;
     const activeStop = role === PIN_ROLE_STOP && entryInScope(entry, scope);
     const groupKey = `${located.place.id}\u0000${role}\u0000${entry.dayId ?? ""}`;
     const existingGroup = pinByKey.get(groupKey);
@@ -1118,10 +1071,7 @@ export function buildMapProjection(
     return point;
   });
   const explicitLegPoints = explicitLegDrafts.map((leg) => {
-    const fromPoint = projectUnwrapped(
-      leg.fromCoord.lat,
-      unwrappedLons[cursor],
-    );
+    const fromPoint = projectUnwrapped(leg.fromCoord.lat, unwrappedLons[cursor]);
     cursor += 1;
     const toPoint = projectUnwrapped(leg.toCoord.lat, unwrappedLons[cursor]);
     cursor += 1;
@@ -1138,18 +1088,14 @@ export function buildMapProjection(
   let stopNumber = 0;
   const pins: ProjectedPin[] = pinDrafts.map((draft, index) => {
     const point = pinPoints[index];
-    let inScope =
-      scope.kind === "all" ||
-      draft.entries.some((entry) => entryInScope(entry, scope));
+    let inScope = scope.kind === "all" || draft.entries.some((entry) => entryInScope(entry, scope));
     const nearby = !inScope && isNearbyIdea(draft, nearbyAnchors);
     if (nearby) {
       inScope = true;
     }
     const dayId = draft.dayId;
     const dayIndex =
-      dayId !== undefined && !bucketDays.has(dayId)
-        ? dayOrder.get(dayId)
-        : undefined;
+      dayId !== undefined && !bucketDays.has(dayId) ? dayOrder.get(dayId) : undefined;
     const areaGroup = ideaGroups.get(index);
     const pin: ProjectedPin = {
       id: draft.id,
@@ -1233,8 +1179,7 @@ export function buildMapProjection(
     const fromLabel = from.label.trim() !== "" ? from.label : from.title;
     const toLabel = to.label.trim() !== "" ? to.label : to.title;
     const distanceKm = greatCircleDistanceKm(from, to);
-    const mode: Mode =
-      distanceKm <= SHORT_LINK_WALK_KM ? SHORT_LINK_MODE : DEFAULT_LEG_MODE;
+    const mode: Mode = distanceKm <= SHORT_LINK_WALK_KM ? SHORT_LINK_MODE : DEFAULT_LEG_MODE;
     const leg: ProjectedLeg = {
       id: `${DERIVED_LEG_PREFIX}${from.id}:${to.id}`,
       fromX: from.x,
@@ -1359,7 +1304,7 @@ export function layoutPins(
   }
 
   const placed: WorldPoint[] = [];
-  const results: PinPlacement[] = new Array(points.length);
+  const results: PinPlacement[] = Array.from({ length: points.length });
   const collides = (x: number, y: number): boolean => {
     if (distance <= 0) {
       return false;
@@ -1394,16 +1339,12 @@ export function layoutPins(
         pushY += (dy / separation) * weight;
       }
       const baseAngle =
-        Math.hypot(pushX, pushY) > EPSILON
-          ? Math.atan2(pushY, pushX)
-          : -Math.PI / 2;
+        Math.hypot(pushX, pushY) > EPSILON ? Math.atan2(pushY, pushX) : -Math.PI / 2;
 
       for (let ring = 1; ring <= PIN_RING_LIMIT && !found; ring += 1) {
         const radius = distance * (PIN_RING_BASE + PIN_RING_STEP * (ring - 1));
         const circumference = 2 * Math.PI * radius;
-        const rawCount = Math.ceil(
-          circumference / Math.max(distance * PIN_ANGLE_STEP_RATIO, 1),
-        );
+        const rawCount = Math.ceil(circumference / Math.max(distance * PIN_ANGLE_STEP_RATIO, 1));
         const angleCount = Math.min(
           PIN_MAX_ANGLES,
           Math.max(PIN_MIN_ANGLES, Math.round(rawCount / 12) * 12),
@@ -1412,10 +1353,7 @@ export function layoutPins(
           const angle = baseAngle + (step * 2 * Math.PI) / angleCount;
           const candidateX = point.x + Math.cos(angle) * radius;
           const candidateY = point.y + Math.sin(angle) * radius;
-          if (
-            !inBounds(candidateX, candidateY) ||
-            collides(candidateX, candidateY)
-          ) {
+          if (!inBounds(candidateX, candidateY) || collides(candidateX, candidateY)) {
             continue;
           }
           chosenX = candidateX;
@@ -1439,8 +1377,7 @@ export function layoutPins(
       y: chosenY,
       originX: point.x,
       originY: point.y,
-      moved:
-        Math.hypot(chosenX - point.x, chosenY - point.y) > PIN_MOVED_EPSILON,
+      moved: Math.hypot(chosenX - point.x, chosenY - point.y) > PIN_MOVED_EPSILON,
     };
   }
 
@@ -1459,10 +1396,7 @@ export function minimumZoom(size: Size): number {
   if (base <= 0) {
     return 1;
   }
-  const contain = Math.min(
-    size.width / WORLD_WIDTH,
-    size.height / WORLD_HEIGHT,
-  );
+  const contain = Math.min(size.width / WORLD_WIDTH, size.height / WORLD_HEIGHT);
   return Math.min(1, (MIN_ZOOM_RATIO * contain) / base);
 }
 
@@ -1496,10 +1430,7 @@ export function clampView(view: View, size: Size): View {
 
 export function fitView(bounds: Bounds | null, size: Size): View {
   if (size.width <= 0 || size.height <= 0 || bounds === null) {
-    return clampView(
-      { centerX: WORLD_WIDTH / 2, centerY: WORLD_HEIGHT / 2, zoom: 1 },
-      size,
-    );
+    return clampView({ centerX: WORLD_WIDTH / 2, centerY: WORLD_HEIGHT / 2, zoom: 1 }, size);
   }
 
   const padding = fitPadding(size);
@@ -1509,11 +1440,7 @@ export function fitView(bounds: Bounds | null, size: Size): View {
   const spanY = Math.max(bounds.maxY - bounds.minY, FIT_MIN_SPAN_Y);
   const base = coverScale(size);
   const fitScale = Math.min(availableWidth / spanX, availableHeight / spanY);
-  const zoom = clamp(
-    fitScale / base,
-    minimumZoom(size),
-    Math.min(MAX_FIT_ZOOM, MAX_ZOOM),
-  );
+  const zoom = clamp(fitScale / base, minimumZoom(size), Math.min(MAX_FIT_ZOOM, MAX_ZOOM));
   return clampView(
     {
       centerX: (bounds.minX + bounds.maxX) / 2,
@@ -1524,11 +1451,7 @@ export function fitView(bounds: Bounds | null, size: Size): View {
   );
 }
 
-export function worldToScreen(
-  point: WorldPoint,
-  view: View,
-  size: Size,
-): ScreenPoint {
+export function worldToScreen(point: WorldPoint, view: View, size: Size): ScreenPoint {
   const scale = viewScale(view, size);
   return {
     x: (point.x - view.centerX) * scale + size.width / 2,
@@ -1536,11 +1459,7 @@ export function worldToScreen(
   };
 }
 
-export function screenToWorld(
-  point: ScreenPoint,
-  view: View,
-  size: Size,
-): WorldPoint {
+export function screenToWorld(point: ScreenPoint, view: View, size: Size): WorldPoint {
   const scale = viewScale(view, size);
   if (scale <= 0) {
     return { x: view.centerX, y: view.centerY };
@@ -1551,12 +1470,7 @@ export function screenToWorld(
   };
 }
 
-export function zoomViewAt(
-  view: View,
-  size: Size,
-  zoom: number,
-  anchor: ScreenPoint,
-): View {
+export function zoomViewAt(view: View, size: Size, zoom: number, anchor: ScreenPoint): View {
   if (size.width <= 0 || size.height <= 0) {
     return view;
   }
@@ -1576,10 +1490,7 @@ export interface MapCameraState {
 }
 
 // Keep neighbourhood zoom during edits; reframe on open, first pin or flight toggle.
-export function shouldFitMapCamera(
-  previous: MapCameraState | null,
-  next: MapCameraState,
-): boolean {
+export function shouldFitMapCamera(previous: MapCameraState | null, next: MapCameraState): boolean {
   return (
     previous === null ||
     previous.flights !== next.flights ||

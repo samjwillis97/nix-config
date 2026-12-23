@@ -209,11 +209,7 @@
   width: 26px;
   height: 26px;
   border: 2.5px dashed var(--pin-color, var(--wb-place));
-  background: color-mix(
-    in srgb,
-    var(--pin-color, var(--wb-place)) 14%,
-    var(--wb-paper)
-  );
+  background: color-mix(in srgb, var(--pin-color, var(--wb-place)) 14%, var(--wb-paper));
   color: var(--wb-ink);
   font-size: 15px;
   box-shadow:
@@ -358,15 +354,39 @@
   display: none;
 }
 
-/* Hide unselected idea pills on the zoomed-out world view to keep it calm. */
+/* Hide unselected idea pills and shrink dense pins on the zoomed-out world view to keep it calm. */
 .journey-map--zoomed-out
   .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
   .journey-map__pin-label {
   display: none;
 }
 
-.journey-map__pin.crowded:not(.is-active, :focus-visible, :hover)
-  .journey-map__pin-label {
+.journey-map--zoomed-out
+  .journey-map__pin:not(.is-active):not(:hover):not(:focus-visible)
+  .journey-map__pin-disc {
+  width: 20px;
+  height: 20px;
+  border-width: 1.5px;
+  font-size: 9.5px;
+}
+
+.journey-map--zoomed-out
+  .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
+  .journey-map__pin-disc--idea {
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+  box-shadow: 0 0 0 1px var(--wb-paper);
+  opacity: 0.65;
+}
+
+.journey-map--zoomed-out
+  .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
+  .journey-map__pin-emoji {
+  display: none;
+}
+
+.journey-map__pin.crowded:not(.is-active, :focus-visible, :hover) .journey-map__pin-label {
   display: none;
 }
 
@@ -455,13 +475,13 @@
 
 .journey-map__hint {
   position: absolute;
-  left: 14px;
-  bottom: 14px;
+  right: 14px;
+  bottom: 28px;
   z-index: 5;
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 88px);
+  max-width: calc(100% - 210px);
   margin: 0;
   padding: 5px 10px;
   overflow: hidden;
@@ -478,6 +498,20 @@
   pointer-events: none;
 }
 
+.journey-map__hint-action--touch {
+  display: none;
+}
+
+@media (pointer: coarse), (max-width: 800px) {
+  .journey-map__hint-action--desktop {
+    display: none;
+  }
+
+  .journey-map__hint-action--touch {
+    display: inline;
+  }
+}
+
 .journey-map__hint-count {
   color: var(--wb-ink-2);
   font-weight: 700;
@@ -492,11 +526,11 @@
   text-overflow: ellipsis;
 }
 
-/* Compact collapsible legend sits bottom-left above the hint pill. */
+/* Compact collapsible legend sits bottom-left above the map mode toggle. */
 .journey-map__legend {
   position: absolute;
-  left: 14px;
-  bottom: 48px;
+  left: 16px;
+  bottom: 72px;
   z-index: 7;
   display: flex;
   flex-direction: column;
@@ -683,17 +717,18 @@
   }
 
   .journey-map__hint {
-    left: 10px;
-    bottom: 10px;
+    right: 10px;
+    left: auto;
+    bottom: 24px;
     gap: 5px;
-    max-width: calc(100% - 20px);
+    max-width: calc(100% - 170px);
     padding: 5px 8px;
     font-size: 10px;
   }
 
   .journey-map__legend {
     left: 10px;
-    bottom: 44px;
+    bottom: 68px;
   }
 
   .journey-map__pin-label {

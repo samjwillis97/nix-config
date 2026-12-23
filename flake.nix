@@ -318,6 +318,7 @@
             travel-planner = pkgs.callPackage ./packages/travel-planner {
               design-system = config.packages.design-system;
             };
+            waybook-mcp = config.packages.travel-planner.mcp;
             design-system = pkgs.callPackage ./packages/design-system { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
@@ -402,6 +403,10 @@
             run-planner-lint = config.packages.run-planner.tests.lint;
             run-planner-unit = config.packages.run-planner.tests.unit;
             travel-planner = config.packages.travel-planner;
+            travel-planner-relay = config.packages.travel-planner.relayWorker;
+            travel-planner-lint = config.packages.travel-planner.tests.lint;
+            travel-planner-knip = config.packages.travel-planner.tests.knip;
+            travel-planner-typecheck = config.packages.travel-planner.tests.typecheckAll;
             design-system = config.packages.design-system;
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
@@ -507,18 +512,25 @@
               prettier.enable = true;
               gofmt.enable = true;
 
-              # Oxfmt owns the run planner tree; prettier stays out of it so the
-              # two formatters cannot rewrite each other. Nix files stay with
-              # nixfmt, which also matches the package directory.
+              # Oxfmt owns the run planner and travel planner trees; prettier
+              # stays out of them so the two formatters cannot rewrite each
+              # other. Nix files stay with nixfmt, which also matches the
+              # package directories.
               oxfmt = {
                 enable = true;
-                includes = [ "packages/run-planner/**" ];
+                includes = [
+                  "packages/run-planner/**"
+                  "packages/travel-planner/**"
+                ];
               };
             };
 
             settings.formatter = {
               oxfmt.excludes = [ "*.nix" ];
-              prettier.excludes = [ "packages/run-planner/**" ];
+              prettier.excludes = [
+                "packages/run-planner/**"
+                "packages/travel-planner/**"
+              ];
             };
           };
 
@@ -571,6 +583,21 @@
                   nodejs_22
                   python3
                 ]);
+            };
+            travel-planner = pkgs.mkShell {
+              shellHook = ''
+                export PLAYWRIGHT_CORE_PATH="${pkgs.playwright-driver}/index.mjs"
+                echo 1>&2 "Waybook shell: run npm ci / tests inside packages/travel-planner."
+                echo 1>&2 "E2E: WAYBOOK_DIST_DIR=./dist npm run e2e (or point WAYBOOK_RELAY_URL at wrangler dev)."
+              '';
+
+              packages = with pkgs; [
+                nodejs_24
+                openssl
+                oxfmt
+                oxlint
+                playwright-driver
+              ];
             };
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

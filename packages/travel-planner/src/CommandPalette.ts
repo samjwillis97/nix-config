@@ -1,11 +1,7 @@
 import { Schema } from "effect";
 import { Component, UiSchema } from "effect/ui";
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
-import {
-  filterCommands,
-  type CommandGroup,
-  type WaybookCommand,
-} from "./commands.ts";
+import { filterCommands, type CommandGroup, type WaybookCommand } from "./commands.ts";
 import "./command-palette.css";
 
 const INPUT_REF_NAME = "CommandPalette.input";
@@ -30,13 +26,7 @@ const TAB_TARGET_SCHEMA = Schema.Literals([TAB_TARGET_INPUT, TAB_TARGET_LIST]);
 type TabTarget = typeof TAB_TARGET_SCHEMA.Type;
 const NAVIGATION_KEYS = new Set([KEY_ARROW_DOWN, KEY_ARROW_UP, KEY_ENTER]);
 // Canonical group order keeps the palette predictable when results rank across groups.
-const COMMAND_GROUP_ORDER: readonly CommandGroup[] = [
-  "Add",
-  "Navigate",
-  "Explore",
-  "Trip",
-  "View",
-];
+const COMMAND_GROUP_ORDER: readonly CommandGroup[] = ["Add", "Navigate", "Explore", "Trip", "View"];
 const EMPTY_QUERY = "";
 const INITIAL_INDEX = 0;
 const EMPTY_INDEX = -1;
@@ -79,7 +69,7 @@ interface PaletteKeyPayload {
   readonly shift: boolean;
 }
 
-export const CommandPaletteEvents = UiSchema.TaggedEnum({
+const CommandPaletteEvents = UiSchema.TaggedEnum({
   Run: { id: Schema.String },
   Close: {},
 });
@@ -101,9 +91,7 @@ function initialModel(): CommandPaletteModel {
   return { query: EMPTY_QUERY, active: INITIAL_INDEX };
 }
 
-function buildCommandGroups(
-  commands: readonly WaybookCommand[],
-): CommandPaletteGroup[] {
+function buildCommandGroups(commands: readonly WaybookCommand[]): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
   for (const group of COMMAND_GROUP_ORDER) {
     const groupCommands = commands.filter((command) => command.group === group);
@@ -130,14 +118,8 @@ function visibleGroups(
   return buildCommandGroups(matches);
 }
 
-function visibleCommands(
-  query: string,
-  hasTrip: boolean,
-  hasFlights: boolean,
-): WaybookCommand[] {
-  return visibleGroups(query, hasTrip, hasFlights).flatMap(
-    (bucket) => bucket.commands,
-  );
+function visibleCommands(query: string, hasTrip: boolean, hasFlights: boolean): WaybookCommand[] {
+  return visibleGroups(query, hasTrip, hasFlights).flatMap((bucket) => bucket.commands);
 }
 
 function clampActive(active: number, count: number): number {
@@ -154,11 +136,7 @@ function clampActive(active: number, count: number): number {
 }
 
 // Arrow navigation wraps at both ends of the grouped command list.
-function wrappedNextActive(
-  active: number,
-  count: number,
-  step: number,
-): number {
+function wrappedNextActive(active: number, count: number, step: number): number {
   if (count <= 0) {
     return EMPTY_INDEX;
   }
@@ -227,46 +205,25 @@ export const CommandPalette = Html.component({
     ]),
   ],
   update: {
-    UpdatedQuery: ($, { query }) =>
-      $.set({ ...$.model, query, active: INITIAL_INDEX }),
+    UpdatedQuery: ($, { query }) => $.set({ ...$.model, query, active: INITIAL_INDEX }),
     PressedArrowDown: ($) => {
-      const commands = visibleCommands(
-        $.model.query,
-        $.props.hasTrip,
-        $.props.hasFlights,
-      );
+      const commands = visibleCommands($.model.query, $.props.hasTrip, $.props.hasFlights);
       if (commands.length === 0) {
         return $.model;
       }
-      const active = wrappedNextActive(
-        $.model.active,
-        commands.length,
-        ACTIVE_STEP_DOWN,
-      );
+      const active = wrappedNextActive($.model.active, commands.length, ACTIVE_STEP_DOWN);
       return $.set({ ...$.model, active }).run(scrollToOption(active));
     },
     PressedArrowUp: ($) => {
-      const commands = visibleCommands(
-        $.model.query,
-        $.props.hasTrip,
-        $.props.hasFlights,
-      );
+      const commands = visibleCommands($.model.query, $.props.hasTrip, $.props.hasFlights);
       if (commands.length === 0) {
         return $.model;
       }
-      const active = wrappedNextActive(
-        $.model.active,
-        commands.length,
-        ACTIVE_STEP_UP,
-      );
+      const active = wrappedNextActive($.model.active, commands.length, ACTIVE_STEP_UP);
       return $.set({ ...$.model, active }).run(scrollToOption(active));
     },
     PressedEnter: ($) => {
-      const commands = visibleCommands(
-        $.model.query,
-        $.props.hasTrip,
-        $.props.hasFlights,
-      );
+      const commands = visibleCommands($.model.query, $.props.hasTrip, $.props.hasFlights);
       if (commands.length === 0) {
         return $.model;
       }
@@ -278,11 +235,7 @@ export const CommandPalette = Html.component({
       return $.emit(CommandPaletteEvents.Run({ id: command.id }));
     },
     ClickedCommand: ($, { id }) => {
-      const commands = visibleCommands(
-        $.model.query,
-        $.props.hasTrip,
-        $.props.hasFlights,
-      );
+      const commands = visibleCommands($.model.query, $.props.hasTrip, $.props.hasFlights);
       const command = commands.find((candidate) => candidate.id === id);
       if (command === undefined) {
         return $.model;
@@ -296,11 +249,7 @@ export const CommandPalette = Html.component({
     Dismissed: ($) => $.emit(CommandPaletteEvents.Close()),
   },
   view: (h, model) => {
-    const groups = visibleGroups(
-      model.query,
-      h.props.hasTrip,
-      h.props.hasFlights,
-    );
+    const groups = visibleGroups(model.query, h.props.hasTrip, h.props.hasFlights);
     const commands = groups.flatMap((bucket) => bucket.commands);
     const activeIndex = clampActive(model.active, commands.length);
     const hasResults = commands.length > 0;
@@ -315,10 +264,7 @@ export const CommandPalette = Html.component({
         .class("wb-palette__group")
         .attrs({ role: "group", "aria-labelledby": headingId })
         .children(
-          h.div
-            .class("wb-palette__group-heading")
-            .attr("id", headingId)
-            .children(bucket.group),
+          h.div.class("wb-palette__group-heading").attr("id", headingId).children(bucket.group),
           bucket.commands.map((command, offset) => {
             const index = startIndex + offset;
             const isActive = index === activeIndex;
@@ -331,10 +277,7 @@ export const CommandPalette = Html.component({
               .attr("aria-selected", isActive ? "true" : "false")
               .class("wb-palette__command", isActive && "is-active")
               .ref(OptionRef.at(optionId(index)))
-              .on(
-                "click",
-                CommandPaletteMessage.ClickedCommand({ id: command.id }),
-              )
+              .on("click", CommandPaletteMessage.ClickedCommand({ id: command.id }))
               .children(
                 h.span
                   .class("wb-palette__emoji")
@@ -344,9 +287,7 @@ export const CommandPalette = Html.component({
                   .class("wb-palette__text")
                   .children(
                     h.span.class("wb-palette__title").children(command.title),
-                    h.span
-                      .class("wb-palette__subtitle")
-                      .children(command.subtitle),
+                    h.span.class("wb-palette__subtitle").children(command.subtitle),
                   ),
                 command.shortcut !== undefined
                   ? h.kbd.class("wb-palette__kbd").children(command.shortcut)
@@ -376,21 +317,14 @@ export const CommandPalette = Html.component({
       .attr("autocapitalize", "off")
       .attr("spellcheck", "false")
       .value(model.query)
-      .on("input", ({ value }) =>
-        CommandPaletteMessage.UpdatedQuery({ query: value }),
-      )
-      .on(
-        "keydown",
-        (payload) => paletteKeyMessage(TAB_TARGET_INPUT, payload),
-        { preventDefault: true },
-      );
+      .on("input", ({ value }) => CommandPaletteMessage.UpdatedQuery({ query: value }))
+      .on("keydown", (payload) => paletteKeyMessage(TAB_TARGET_INPUT, payload), {
+        preventDefault: true,
+      });
 
     const emptyState = hasResults
       ? null
-      : h.p
-          .class("wb-palette__empty")
-          .attr("role", "status")
-          .children(EMPTY_MESSAGE);
+      : h.p.class("wb-palette__empty").attr("role", "status").children(EMPTY_MESSAGE);
 
     return h.div.class("wb-palette").children(
       h.div
@@ -416,11 +350,9 @@ export const CommandPalette = Html.component({
                 "aria-label": LIST_LABEL,
                 tabindex: "0",
               })
-              .on(
-                "keydown",
-                (payload) => paletteKeyMessage(TAB_TARGET_LIST, payload),
-                { preventDefault: true },
-              )
+              .on("keydown", (payload) => paletteKeyMessage(TAB_TARGET_LIST, payload), {
+                preventDefault: true,
+              })
               .children(groupViews),
             emptyState,
           ),

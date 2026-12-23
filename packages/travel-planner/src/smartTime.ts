@@ -2,7 +2,7 @@ import { en as chrono } from "chrono-node";
 import parseDuration from "parse-duration";
 import { COMMON_CURRENCIES, currencyDigits } from "./fx.ts";
 
-export type SmartTokenKind = "date" | "time" | "datetime" | "duration";
+type SmartTokenKind = "date" | "time" | "datetime" | "duration";
 
 export interface SmartToken {
   id: string;
@@ -62,23 +62,15 @@ const INLINE_COST_PATTERN_SOURCE = String.raw`(?<![\p{L}\p{N}])(?:([€$¥£])\s
 const INLINE_COST_PATTERN_FLAGS = "giu";
 
 const TODAY_WORDS_PATTERN = /\b(?:today|tomorrow|tonight|yesterday)\b/i;
-const VAGUE_WORD_PATTERN =
-  /\b(?:next|sometime|soon|later|around|roughly|maybe|someday)\b/i;
+const VAGUE_WORD_PATTERN = /\b(?:next|sometime|soon|later|around|roughly|maybe|someday)\b/i;
 const LEADING_PREPOSITION_PATTERN = /(?:^|\s)((?:at|on)\s+)$/i;
 const WHITESPACE_PATTERN = /\s+/g;
+const UNICODE_WORD_CHAR_PATTERN = /[\p{L}\p{N}]/u;
 const LEADING_SEPARATOR_PATTERN = /^[\s,;:\-–—]+/u;
 const TRAILING_SEPARATOR_PATTERN = /[\s,;:\-–—]+$/u;
 const TRAILING_CONNECTOR_PATTERN = /\s+(?:at|on|for|in|by)$/i;
 
-const WEEKDAYS_SHORT = [
-  "Sun",
-  "Mon",
-  "Tue",
-  "Wed",
-  "Thu",
-  "Fri",
-  "Sat",
-] as const;
+const WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const MONTHS_SHORT = [
   "Jan",
   "Feb",
@@ -123,17 +115,14 @@ function formatDate(date: Date): string {
 }
 
 function formatMinutesOfDay(totalMinutes: number): string {
-  const normalized =
-    ((totalMinutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  const normalized = ((totalMinutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
   const hours = Math.floor(normalized / MINUTES_PER_HOUR);
   const minutes = normalized % MINUTES_PER_HOUR;
   return `${pad2(hours)}:${pad2(minutes)}`;
 }
 
 function formatTime(date: Date): string {
-  return formatMinutesOfDay(
-    date.getHours() * MINUTES_PER_HOUR + date.getMinutes(),
-  );
+  return formatMinutesOfDay(date.getHours() * MINUTES_PER_HOUR + date.getMinutes());
 }
 
 function addDays(date: Date, days: number): Date {
@@ -142,13 +131,22 @@ function addDays(date: Date, days: number): Date {
   return copy;
 }
 
-function tokenKey(
-  kind: SmartTokenKind,
-  start: number,
-  end: number,
-  raw: string,
-): string {
-  return `${kind}:${start}:${end}:${raw}`;
+function normalizeTokenRaw(raw: string): string {
+  return raw.trim().toLowerCase().replace(WHITESPACE_PATTERN, " ");
+}
+
+function tokenKey(kind: SmartTokenKind, raw: string, occurrence = 0): string {
+  return `${kind}:${normalizeTokenRaw(raw)}:${occurrence}`;
+}
+
+function hasWholeWordBoundaries(raw: string, start: number, end: number): boolean {
+  if (start > 0 && UNICODE_WORD_CHAR_PATTERN.test(raw[start - 1])) {
+    return false;
+  }
+  if (end < raw.length && UNICODE_WORD_CHAR_PATTERN.test(raw[end])) {
+    return false;
+  }
+  return true;
 }
 
 export function formatDurationCompact(minutes: number): string {
@@ -173,10 +171,7 @@ export interface InlineCost {
   raw: string;
 }
 
-function minorUnitsFromDecimalText(
-  amountText: string,
-  currency: string,
-): number | null {
+function minorUnitsFromDecimalText(amountText: string, currency: string): number | null {
   const digits = currencyDigits(currency);
   const normalized = amountText.replace(/,/g, "");
   const [wholePart, fractionPart = ""] = normalized.split(".");
@@ -192,19 +187,14 @@ function minorUnitsFromDecimalText(
 
 // Parses the first inline foreign-currency cost such as "¥2,000" or "AUD 120".
 export function parseInlineCost(text: string): InlineCost | null {
-  const pattern = new RegExp(
-    INLINE_COST_PATTERN_SOURCE,
-    INLINE_COST_PATTERN_FLAGS,
-  );
+  const pattern = new RegExp(INLINE_COST_PATTERN_SOURCE, INLINE_COST_PATTERN_FLAGS);
   for (const match of text.matchAll(pattern)) {
     const raw = match[0];
     const start = match.index ?? 0;
     const end = start + raw.length;
     const amountText = match[3];
     const currency =
-      match[1] !== undefined
-        ? (CURRENCY_SYMBOLS[match[1]] ?? "")
-        : match[2].toUpperCase();
+      match[1] !== undefined ? (CURRENCY_SYMBOLS[match[1]] ?? "") : match[2].toUpperCase();
     if (currency === "" || amountText === undefined) {
       continue;
     }
@@ -267,11 +257,7 @@ function maskSpans(raw: string, spans: ReadonlyArray<DurationMatch>): string {
   return masked;
 }
 
-function overlapsAny(
-  start: number,
-  end: number,
-  spans: ReadonlyArray<DurationMatch>,
-): boolean {
+function overlapsAny(start: number, end: number, spans: ReadonlyArray<DurationMatch>): boolean {
   return spans.some((span) => {
     return start < span.end && end > span.start;
   });
@@ -301,7 +287,7 @@ function dateLabelFor(date: Date, refDate: Date): string {
 }
 
 function buildToken(fields: TokenFields): SmartToken {
-  const key = tokenKey(fields.kind, fields.start, fields.end, fields.raw);
+  const key = tokenKey(fields.kind, fields.raw);
   const token: SmartToken = {
     id: key,
     key,
@@ -328,14 +314,8 @@ function buildToken(fields: TokenFields): SmartToken {
   return token;
 }
 
-function buildDurationToken(
-  raw: string,
-  match: DurationMatch,
-  dismissedKeys: ReadonlySet<string> | undefined,
-): SmartToken {
+function buildDurationToken(raw: string, match: DurationMatch): SmartToken {
   const tokenRaw = raw.slice(match.start, match.end);
-  const key = tokenKey("duration", match.start, match.end, tokenRaw);
-  const dismissed = dismissedKeys?.has(key) ?? false;
   return buildToken({
     kind: "duration",
     start: match.start,
@@ -343,7 +323,7 @@ function buildDurationToken(
     raw: tokenRaw,
     label: `~${formatDurationCompact(match.durationMin)}`,
     confidence: "certain",
-    dismissed,
+    dismissed: false,
     durationMin: match.durationMin,
   });
 }
@@ -352,7 +332,6 @@ function buildChronoToken(
   raw: string,
   refDate: Date,
   result: chrono.ParsedResult,
-  dismissedKeys: ReadonlySet<string> | undefined,
 ): SmartToken | null {
   const start = absorbLeadingPreposition(raw, result.index);
   const end = result.index + result.text.length;
@@ -371,9 +350,7 @@ function buildChronoToken(
 
   const date = hasDate ? formatDate(startDate) : undefined;
   const time = hasTime ? formatTime(startDate) : undefined;
-  const endTime = result.end?.isCertain("hour")
-    ? formatTime(result.end.date())
-    : undefined;
+  const endTime = result.end?.isCertain("hour") ? formatTime(result.end.date()) : undefined;
 
   let kind: SmartTokenKind = "date";
   if (hasDate && hasTime) {
@@ -383,11 +360,7 @@ function buildChronoToken(
   }
 
   const timeLabel =
-    time === undefined
-      ? undefined
-      : endTime === undefined
-        ? time
-        : `${time}–${endTime}`;
+    time === undefined ? undefined : endTime === undefined ? time : `${time}–${endTime}`;
   let label = dateLabelFor(startDate, refDate);
   if (kind === "time") {
     label = timeLabel ?? label;
@@ -395,8 +368,6 @@ function buildChronoToken(
     label = `${dateLabelFor(startDate, refDate)} ${timeLabel ?? ""}`.trim();
   }
 
-  const key = tokenKey(kind, start, end, tokenRaw);
-  const dismissed = dismissedKeys?.has(key) ?? false;
   return buildToken({
     kind,
     start,
@@ -404,7 +375,7 @@ function buildChronoToken(
     raw: tokenRaw,
     label,
     confidence: VAGUE_WORD_PATTERN.test(tokenRaw) ? "ambiguous" : "certain",
-    dismissed,
+    dismissed: false,
     date,
     time,
     endTime,
@@ -423,10 +394,7 @@ function trimEdgeText(text: string): string {
   return current;
 }
 
-function computeCleanTitle(
-  raw: string,
-  activeTokens: ReadonlyArray<SmartToken>,
-): string {
+function computeCleanTitle(raw: string, activeTokens: ReadonlyArray<SmartToken>): string {
   if (activeTokens.length === 0) {
     return raw.trim();
   }
@@ -496,11 +464,7 @@ function summarize(tokens: ReadonlyArray<SmartToken>): {
     }
   }
 
-  if (
-    time !== undefined &&
-    durationMin !== undefined &&
-    endTime === undefined
-  ) {
+  if (time !== undefined && durationMin !== undefined && endTime === undefined) {
     const startMinutes = parseTimeToMinutes(time);
     if (startMinutes !== null) {
       endTime = formatMinutesOfDay(startMinutes + durationMin);
@@ -540,16 +504,19 @@ export function parseSmartInput(
   const tokens: SmartToken[] = [];
 
   for (const match of durationMatches) {
-    tokens.push(buildDurationToken(raw, match, dismissedKeys));
+    tokens.push(buildDurationToken(raw, match));
   }
 
   for (const result of chronoResults) {
     const rawStart = result.index;
     const rawEnd = rawStart + result.text.length;
+    if (!hasWholeWordBoundaries(raw, rawStart, rawEnd)) {
+      continue;
+    }
     if (overlapsAny(rawStart, rawEnd, durationMatches)) {
       continue;
     }
-    const token = buildChronoToken(raw, reference, result, dismissedKeys);
+    const token = buildChronoToken(raw, reference, result);
     if (token === null) {
       continue;
     }
@@ -562,6 +529,18 @@ export function parseSmartInput(
   tokens.sort((left, right) => {
     return left.start - right.start;
   });
+
+  // Assign resilient occurrence-based keys after sorting so prepending text never un-dismisses a token.
+  const occurrences = new Map<string, number>();
+  for (const token of tokens) {
+    const base = `${token.kind}:${normalizeTokenRaw(token.raw)}`;
+    const occurrence = occurrences.get(base) ?? 0;
+    occurrences.set(base, occurrence + 1);
+    const key = tokenKey(token.kind, token.raw, occurrence);
+    token.id = key;
+    token.key = key;
+    token.dismissed = dismissedKeys?.has(key) ?? false;
+  }
 
   const activeTokens = tokens.filter((token) => {
     return !token.dismissed;

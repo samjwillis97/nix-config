@@ -19,8 +19,7 @@ const KIND_BUCKET: DayLabelKind = "bucket";
 const TRANSIT_TITLE_PATTERN = /^(?:before|after|transit|travel|fly|flight)\b/i;
 const TRANSIT_PREFIX_SEPARATOR_PATTERN =
   /^(?:before|after|transit|travel|fly|flight)\s*[·•:\-–—]\s*/i;
-const TRANSIT_PREFIX_EXACT_PATTERN =
-  /^(?:before|after|transit|travel|fly|flight)$/i;
+const TRANSIT_PREFIX_EXACT_PATTERN = /^(?:before|after|transit|travel|fly|flight)$/i;
 
 // Leading "Day N · " prefixes duplicate the generated day short label.
 const DAY_PREFIX_SEPARATOR_PATTERN = /^day\s+\d+\s*[·•:\-–—]\s*/i;
@@ -34,7 +33,7 @@ const DAY_UNIT_SINGULAR = "day";
 const DAY_UNIT_PLURAL = "days";
 const LABEL_SEPARATOR = " · ";
 
-export type DayLabelKind = "day" | "transit" | "bucket";
+type DayLabelKind = "day" | "transit" | "bucket";
 
 export interface DayDisplayLabel {
   dayId: string;
@@ -47,10 +46,7 @@ export interface DayDisplayLabel {
 
 function activeNonIdeaEntries(trip: Trip, dayId: string): Entry[] {
   return trip.entries.filter(
-    (entry) =>
-      entry.dayId === dayId &&
-      entry.isIdea !== true &&
-      isActiveEntry(trip, entry),
+    (entry) => entry.dayId === dayId && entry.isIdea !== true && isActiveEntry(trip, entry),
   );
 }
 
@@ -61,10 +57,7 @@ function isLongHaulLeg(entry: Entry): boolean {
   if (entry.mode !== undefined && LONG_HAUL_MODES.has(entry.mode)) {
     return true;
   }
-  return (
-    entry.durationMin !== undefined &&
-    entry.durationMin >= LONG_HAUL_MIN_DURATION
-  );
+  return entry.durationMin !== undefined && entry.durationMin >= LONG_HAUL_MIN_DURATION;
 }
 
 // Recognizes positioning or all-long-haul travel days while keeping normal city days scheduled.
@@ -104,9 +97,7 @@ function stripTransitTitlePrefix(title: string): string {
   let changed = true;
   while (changed) {
     changed = false;
-    const stripped = remainder
-      .replace(TRANSIT_PREFIX_SEPARATOR_PATTERN, "")
-      .trim();
+    const stripped = remainder.replace(TRANSIT_PREFIX_SEPARATOR_PATTERN, "").trim();
     if (stripped !== remainder) {
       remainder = stripped;
       changed = true;
@@ -119,10 +110,7 @@ function stripTransitTitlePrefix(title: string): string {
 }
 
 function buildChipLabel(shortLabel: string, remainder: string): string {
-  if (
-    remainder === "" ||
-    remainder.toLowerCase() === shortLabel.toLowerCase()
-  ) {
+  if (remainder === "" || remainder.toLowerCase() === shortLabel.toLowerCase()) {
     return shortLabel;
   }
   return `${shortLabel}${LABEL_SEPARATOR}${remainder}`;
@@ -146,16 +134,8 @@ function dateDiffDays(startDate: string, endDate: string): number | undefined {
   if (!startMatch || !endMatch) {
     return undefined;
   }
-  const startMs = Date.UTC(
-    Number(startMatch[1]),
-    Number(startMatch[2]) - 1,
-    Number(startMatch[3]),
-  );
-  const endMs = Date.UTC(
-    Number(endMatch[1]),
-    Number(endMatch[2]) - 1,
-    Number(endMatch[3]),
-  );
+  const startMs = Date.UTC(Number(startMatch[1]), Number(startMatch[2]) - 1, Number(startMatch[3]));
+  const endMs = Date.UTC(Number(endMatch[1]), Number(endMatch[2]) - 1, Number(endMatch[3]));
   return Math.round((endMs - startMs) / MILLIS_PER_DAY);
 }
 
@@ -164,11 +144,7 @@ function dateRangeNoteFor(trip: Trip, day: Day): string | undefined {
     if (entry.kind !== ENTRY_KIND_LEG) {
       continue;
     }
-    if (
-      entry.date === undefined ||
-      entry.endDate === undefined ||
-      entry.endDate === entry.date
-    ) {
+    if (entry.date === undefined || entry.endDate === undefined || entry.endDate === entry.date) {
       continue;
     }
     const diff = dateDiffDays(entry.date, entry.endDate);
@@ -176,8 +152,7 @@ function dateRangeNoteFor(trip: Trip, day: Day): string | undefined {
       continue;
     }
     const magnitude = Math.abs(diff);
-    const unit =
-      magnitude === SINGLE_DAY_COUNT ? DAY_UNIT_SINGULAR : DAY_UNIT_PLURAL;
+    const unit = magnitude === SINGLE_DAY_COUNT ? DAY_UNIT_SINGULAR : DAY_UNIT_PLURAL;
     const sign = diff > 0 ? "+" : "-";
     return `${sign}${magnitude} ${unit} arrival`;
   }

@@ -67,10 +67,7 @@ function matchMentionAt(
 
 // Pure tokenizer for inline @Place mentions. Emails stay literal because `@` must
 // not follow a word character; unmatched mentions fold back into surrounding text.
-export function tokenizeMentions(
-  text: string,
-  places: ReadonlyArray<Place>,
-): MentionRun[] {
+export function tokenizeMentions(text: string, places: ReadonlyArray<Place>): MentionRun[] {
   const runs: MentionRun[] = [];
   const candidates = rankCandidates(places);
   let literalStart = 0;
@@ -119,10 +116,7 @@ export interface DisplayRuns {
 
 // Tokenizes an entry title for display and reports a synthetic trailing place
 // badge only when the linked place is not already written inline.
-export function displayRunsForEntry(
-  entry: Entry,
-  places: ReadonlyArray<Place>,
-): DisplayRuns {
+export function displayRunsForEntry(entry: Entry, places: ReadonlyArray<Place>): DisplayRuns {
   const runs = tokenizeMentions(entry.title, places);
   if (entry.placeId === undefined) {
     return { runs, syntheticPlace: null };

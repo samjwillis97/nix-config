@@ -3,17 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Day, Entry, Place, Trip } from "../src/types.ts";
 import { exampleTrip } from "../src/example.ts";
-import {
-  computeDayLabels,
-  isTransitDay,
-  tripDurationSummary,
-} from "../src/dayLabels.ts";
+import { computeDayLabels, isTransitDay, tripDurationSummary } from "../src/dayLabels.ts";
 
-function makeTrip(
-  days: Day[],
-  entries: Entry[] = [],
-  places: Place[] = [],
-): Trip {
+function makeTrip(days: Day[], entries: Entry[] = [], places: Place[] = []): Trip {
   return {
     id: "trip-1",
     revision: 1,
@@ -236,11 +228,7 @@ test("isTransitDay classifies prefixes and long-haul-only days but not city days
   for (const id of ["beforehand", "short-leg", "city", "empty", "ideas-only"]) {
     const day = days.find((candidate) => candidate.id === id);
     assert.ok(day);
-    assert.equal(
-      isTransitDay(trip, day),
-      false,
-      `expected ${id} not to be transit`,
-    );
+    assert.equal(isTransitDay(trip, day), false, `expected ${id} not to be transit`);
   }
 
   // A bucket day never becomes transit even when its title starts like travel.

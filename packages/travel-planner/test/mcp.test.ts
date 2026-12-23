@@ -3,11 +3,14 @@
 // agent and change-description code.
 
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { createAgent } from "../src/agent.ts";
 import { convertMinor } from "../src/fx.ts";
@@ -118,10 +121,7 @@ test("fileStore enforces CAS, persists undo history and rejects unsafe IDs", asy
 
     await assert.rejects(() => store.get("../outside"), /Invalid trip ID/);
     await assert.rejects(() => store.get("a/b"), /Invalid trip ID/);
-    await assert.rejects(
-      () => store.put({ ...trip, id: "../evil" }, null),
-      /Invalid trip ID/,
-    );
+    await assert.rejects(() => store.put({ ...trip, id: "../evil" }, null), /Invalid trip ID/);
     await assert.rejects(() => store.remove("../evil", 1), /Invalid trip ID/);
     await assert.rejects(() => store.getHistory("../evil"), /Invalid trip ID/);
     await assert.rejects(
@@ -163,10 +163,7 @@ test("fileStore enforces CAS, persists undo history and rejects unsafe IDs", asy
     assert.deepEqual(await reloadedStore.get(fresh.id), restored);
     assert.equal((await reloadedStore.getHistory(fresh.id))?.head, 3);
 
-    await assert.rejects(
-      () => reloadedStore.remove(fresh.id, 1),
-      /Stale revision/,
-    );
+    await assert.rejects(() => reloadedStore.remove(fresh.id, 1), /Stale revision/);
     await reloadedStore.remove(fresh.id, 3);
     await assert.rejects(() => reloadedStore.get(fresh.id), /Missing trip/);
   } finally {
@@ -207,17 +204,12 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     );
     assert.equal(notification, null);
 
-    const ping = await handleMcpRequest(
-      { jsonrpc: "2.0", id: 2, method: "ping" },
-      api,
-    );
+    const ping = await handleMcpRequest({ jsonrpc: "2.0", id: 2, method: "ping" }, api);
     assert.deepEqual(ping?.result, {});
 
-    const listed = await handleMcpRequest(
-      { jsonrpc: "2.0", id: 3, method: "tools/list" },
-      api,
-    );
-    const tools = (listed?.result as { tools: Array<{ name: string }> }).tools;
+    const listed = await handleMcpRequest({ jsonrpc: "2.0", id: 3, method: "tools/list" }, api);
+    assert.ok(listed, "expected tools/list response");
+    const tools = (listed.result as { tools: Array<{ name: string }> }).tools;
     const names = tools.map((tool) => tool.name);
     for (const expected of [
       "waybook_describe",
@@ -247,8 +239,7 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     assert.equal(createdTrip.window, "April");
 
     const trips = await callTool(api, "waybook_list_trips", {});
-    const tripSummaries = (trips.data as { trips: Array<{ id: string }> })
-      .trips;
+    const tripSummaries = (trips.data as { trips: Array<{ id: string }> }).trips;
     assert.equal(tripSummaries.length, 1);
     assert.equal(tripSummaries[0].id, createdTrip.id);
 
@@ -286,7 +277,7 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
       ],
     };
 
-    const preview = await callTool(api, "waybook_preview_batch", batch);
+    const preview = await callTool(api, "waybook_preview_batch", { ...batch });
     assert.equal(preview.isError, false);
     const previewData = preview.data as {
       baseRevision: number;
@@ -302,7 +293,10 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     });
     assert.equal((stillOriginal.data as { trip: Trip }).trip.revision, 1);
 
-    const applied = await callTool(api, "waybook_apply_batch", batch);
+    const applied = await callTool(api, "waybook_apply_batch", {
+      ...batch,
+      includeTrip: true,
+    });
     assert.equal(applied.isError, false);
     const appliedData = applied.data as {
       revision: number;
@@ -315,7 +309,7 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     assert.equal(appliedData.trip.days.length, 1);
     assert.equal(appliedData.trip.entries.length, 1);
 
-    const stale = await callTool(api, "waybook_apply_batch", batch);
+    const stale = await callTool(api, "waybook_apply_batch", { ...batch });
     assert.equal(stale.isError, true);
     assert.match(stale.text, /Stale revision/i);
     assert.match(stale.text, /waybook_get_trip/);
@@ -323,9 +317,7 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     const invalid = await callTool(api, "waybook_apply_batch", {
       tripId: createdTrip.id,
       revision: 2,
-      actions: [
-        { op: "entry.edit", id: "missing-entry", fields: { title: "Nope" } },
-      ],
+      actions: [{ op: "entry.edit", id: "missing-entry", fields: { title: "Nope" } }],
     });
     assert.equal(invalid.isError, true);
     assert.match(invalid.text, /Unknown entry/);
@@ -361,10 +353,7 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     assert.equal(summaryData.budget.bookedMinor, 1500);
     assert.equal(summaryData.days[0].bookedMinor, 1500);
     assert.equal(summaryData.fx.displayCurrency, "USD");
-    assert.equal(
-      summaryData.fx.budget.bookedMinor,
-      convertMinor(1500, "JPY", "USD", 0.0067),
-    );
+    assert.equal(summaryData.fx.budget.bookedMinor, convertMinor(1500, "JPY", "USD", 0.0067));
 
     const secondPreview = await callTool(api, "waybook_preview_batch", {
       tripId: createdTrip.id,
@@ -381,6 +370,7 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     const undone = await callTool(api, "waybook_undo", {
       tripId: createdTrip.id,
       revision: 2,
+      includeTrip: true,
     });
     assert.equal(undone.isError, false);
     const undoneData = undone.data as { revision: number; trip: Trip };
@@ -482,10 +472,7 @@ test("HTTP bridge serves health, CRUD, apply, undo and SSE updates", async () =>
       body: JSON.stringify({ trip: updated, expectedRevision: 1 }),
     });
     assert.equal(putResponse.status, 200);
-    assert.equal(
-      ((await putResponse.json()) as { trip: Trip }).trip.title,
-      "Bridge trip updated",
-    );
+    assert.equal(((await putResponse.json()) as { trip: Trip }).trip.title, "Bridge trip updated");
 
     const stalePut = await fetch(`${base}/api/trips/${trip.id}`, {
       method: "PUT",
@@ -527,10 +514,7 @@ test("HTTP bridge serves health, CRUD, apply, undo and SSE updates", async () =>
       signal: abort.signal,
     });
     assert.equal(sseResponse.status, 200);
-    assert.match(
-      sseResponse.headers.get("content-type") ?? "",
-      /text\/event-stream/,
-    );
+    assert.match(sseResponse.headers.get("content-type") ?? "", /text\/event-stream/);
     assert.ok(sseResponse.body);
     const reader = sseResponse.body.getReader();
     const decoder = new TextDecoder();
@@ -581,10 +565,9 @@ test("HTTP bridge serves health, CRUD, apply, undo and SSE updates", async () =>
     await reader.cancel().catch(() => undefined);
     abort.abort();
 
-    const deleteResponse = await fetch(
-      `${base}/api/trips/${trip.id}?revision=5`,
-      { method: "DELETE" },
-    );
+    const deleteResponse = await fetch(`${base}/api/trips/${trip.id}?revision=5`, {
+      method: "DELETE",
+    });
     assert.equal(deleteResponse.status, 200);
     const missingResponse = await fetch(`${base}/api/trips/${trip.id}`);
     assert.equal(missingResponse.status, 404);
@@ -604,11 +587,9 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
   try {
     const api = createMcpApi(dataDir);
 
-    const listed = await handleMcpRequest(
-      { jsonrpc: "2.0", id: 10, method: "tools/list" },
-      api,
-    );
-    const tools = (listed?.result as { tools: Array<{ name: string }> }).tools;
+    const listed = await handleMcpRequest({ jsonrpc: "2.0", id: 10, method: "tools/list" }, api);
+    assert.ok(listed, "expected tools/list response");
+    const tools = (listed.result as { tools: Array<{ name: string }> }).tools;
     const names = tools.map((tool) => tool.name);
     for (const expected of NEW_TOOL_NAMES) {
       assert.ok(names.includes(expected), `missing tool ${expected}`);
@@ -663,7 +644,6 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
       ],
     };
     const applied = toolData<{
-      trip: Trip;
       revision: number;
       author: string;
       authorLabel: string;
@@ -678,6 +658,7 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
       }),
       "waybook_apply_batch",
     );
+    assert.equal("trip" in applied, false);
     assert.equal(applied.revision, 2);
     assert.equal(applied.author, "agent");
     assert.equal(applied.authorLabel, "trip-agent");
@@ -730,10 +711,7 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
       }),
       "waybook_get_history",
     );
-    assert.equal(
-      historyWithSnapshots.nodes[0].snapshot?.title,
-      "Attribution trip",
-    );
+    assert.equal(historyWithSnapshots.nodes[0].snapshot?.title, "Attribution trip");
     assert.equal(historyWithSnapshots.nodes[0].snapshot?.revision, 2);
 
     // A batch without agentName falls back to the shared MCP default label.
@@ -862,13 +840,8 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
       "waybook_get_history",
     );
     assert.equal(branchedHistory.activeBranch, "Museum alternate");
-    assert.equal(
-      branchedHistory.branches["Museum alternate"],
-      altApplied.nodeId,
-    );
-    const checkpointNode = branchedHistory.nodes.find(
-      (node) => node.id === checkpoint.nodeId,
-    );
+    assert.equal(branchedHistory.branches["Museum alternate"], altApplied.nodeId);
+    const checkpointNode = branchedHistory.nodes.find((node) => node.id === checkpoint.nodeId);
     assert.equal(checkpointNode?.kind, "checkpoint");
     assert.equal(checkpointNode?.label, "Before detour");
     assert.equal(checkpointNode?.authorLabel, "trip-agent");
@@ -886,6 +859,7 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
         revision: 4,
         nodeId: checkpoint.nodeId,
         agentName: "trip-agent",
+        includeTrip: true,
       }),
       "waybook_checkout",
     );
@@ -908,8 +882,7 @@ test("MCP attribution, history, checkpoint, fork, compare and checkout", async (
     assert.equal(afterCheckout.branches["Museum alternate"], altApplied.nodeId);
     assert.equal(
       afterCheckout.nodes.some(
-        (node) =>
-          node.id === altApplied.nodeId && node.label === "Add alt cafe",
+        (node) => node.id === altApplied.nodeId && node.label === "Add alt cafe",
       ),
       true,
     );
@@ -928,7 +901,7 @@ test("waybook_undo_last_agent restores predecessor of latest agent edit", async 
       await callTool(api, "waybook_create_trip", { title: "Undo base" }),
       "waybook_create_trip",
     );
-    const agentEdit = toolData<{ trip: Trip; nodeId: string }>(
+    const agentEdit = toolData<{ revision: number; nodeId: string }>(
       await callTool(api, "waybook_apply_batch", {
         tripId: created.trip.id,
         revision: 1,
@@ -938,7 +911,7 @@ test("waybook_undo_last_agent restores predecessor of latest agent edit", async 
       }),
       "waybook_apply_batch",
     );
-    assert.equal(agentEdit.trip.revision, 2);
+    assert.equal(agentEdit.revision, 2);
 
     const userAgent = createAgent(api.store);
     const userEdit = await userAgent.apply({
@@ -952,6 +925,7 @@ test("waybook_undo_last_agent restores predecessor of latest agent edit", async 
       tripId: created.trip.id,
       revision: 3,
       agentName: "undo-agent",
+      includeTrip: true,
     });
     const undone = toolData<{
       trip: Trip;
@@ -1006,15 +980,11 @@ test("waybook_undo_last_agent restores predecessor of latest agent edit", async 
     );
     assert.equal(history.headId, created.nodeId);
     assert.equal(
-      history.nodes.some(
-        (node) => node.id === agentEdit.nodeId && node.author === "agent",
-      ),
+      history.nodes.some((node) => node.id === agentEdit.nodeId && node.author === "agent"),
       true,
     );
     assert.equal(
-      history.nodes.some(
-        (node) => node.author === "user" && node.label === "trip.edit",
-      ),
+      history.nodes.some((node) => node.author === "user" && node.label === "trip.edit"),
       true,
     );
   } finally {
@@ -1181,10 +1151,7 @@ test("waybook_query_summary and waybook_get_gaps report duration, labels and fil
     );
     assert.equal(realGaps.warnCount, 1);
     assert.equal(realGaps.unbookedCount, 2);
-    assert.deepEqual(realGaps.items.map((gap) => gap.kind).sort(), [
-      "empty-day",
-      "missing-leg",
-    ]);
+    assert.deepEqual(realGaps.items.map((gap) => gap.kind).sort(), ["empty-day", "missing-leg"]);
 
     const unbookedGaps = toolData<{
       items: Array<{ kind: string }>;
@@ -1539,6 +1506,7 @@ test("waybook preview detour and route branches plus apply_route_branch", async 
         revision: 2,
         ...routeInput,
         agentName: "route-agent",
+        includeTrip: true,
       }),
       "waybook_apply_route_branch",
     );
@@ -1586,12 +1554,406 @@ test("waybook preview detour and route branches plus apply_route_branch", async 
     assert.equal(historyAfterApply.nodes[0].id, applied.nodeId);
     assert.equal(historyAfterApply.nodes[0].label, "Alt: Salzburg");
     assert.equal(historyAfterApply.nodes[0].authorLabel, "route-agent");
-    const forkNode = historyAfterApply.nodes.find(
-      (node) => node.kind === "branch",
-    );
+    const forkNode = historyAfterApply.nodes.find((node) => node.kind === "branch");
     assert.equal(forkNode?.branch, "Alt: Salzburg");
     assert.equal(forkNode?.authorLabel, "route-agent");
   } finally {
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("MCP exposes annotations, captures clientInfo.name, and attributes root nodes", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: "init-str-1",
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          clientInfo: { name: "Claude Code", version: "1.0.0" },
+        },
+      },
+      api,
+    );
+
+    const listed = await handleMcpRequest(
+      { jsonrpc: "2.0", id: "list-str-1", method: "tools/list" },
+      api,
+    );
+    assert.ok(listed, "expected tools/list response");
+    assert.equal(listed.id, "list-str-1");
+    const tools = (
+      listed.result as {
+        tools: Array<{
+          name: string;
+          inputSchema: Record<string, unknown>;
+          annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+        }>;
+      }
+    ).tools;
+
+    const getDay = tools.find((tool) => tool.name === "waybook_get_day");
+    assert.deepEqual(getDay?.annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+    const removeTrip = tools.find((tool) => tool.name === "waybook_remove_trip");
+    assert.deepEqual(removeTrip?.annotations, {
+      readOnlyHint: false,
+      destructiveHint: true,
+    });
+    const applyBatch = tools.find((tool) => tool.name === "waybook_apply_batch");
+    assert.ok(applyBatch, "expected waybook_apply_batch tool");
+    assert.deepEqual(applyBatch.annotations, {
+      readOnlyHint: false,
+      destructiveHint: true,
+    });
+    const actionsProp = (
+      applyBatch.inputSchema.properties as Record<string, { items?: { oneOf?: unknown[] } }>
+    ).actions;
+    assert.equal(actionsProp.items?.oneOf?.length, 12);
+
+    const created = toolData<{
+      trip: Trip;
+      author: string;
+      authorLabel: string;
+      nodeId: string;
+    }>(
+      await callTool(api, "waybook_create_trip", {
+        title: "Attributed root",
+        currency: "JPY",
+      }),
+      "waybook_create_trip",
+    );
+    assert.equal(created.author, "agent");
+    assert.equal(created.authorLabel, "Claude Code");
+
+    const storeGraph = await api.store.getGraph?.(created.trip.id);
+    assert.ok(storeGraph);
+    assert.equal(storeGraph.nodes[storeGraph.headId].author, "agent");
+    assert.equal(storeGraph.nodes[storeGraph.headId].authorLabel, "Claude Code");
+
+    const exported = toolData<{ json: string }>(
+      await callTool(api, "waybook_export_trip", { tripId: created.trip.id }),
+      "waybook_export_trip",
+    );
+    const imported = toolData<{ trip: Trip; authorLabel: string }>(
+      await callTool(api, "waybook_import_trip", { json: exported.json }),
+      "waybook_import_trip",
+    );
+    assert.equal(imported.authorLabel, "Claude Code");
+    const importedGraph = await api.store.getGraph?.(imported.trip.id);
+    assert.ok(importedGraph);
+    assert.equal(importedGraph.nodes[importedGraph.headId].author, "agent");
+    assert.equal(importedGraph.nodes[importedGraph.headId].authorLabel, "Claude Code");
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("selective reads, search_places, summary fxRates reuse, duplicate and remove", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    api.fetchImpl = async (url) => {
+      assert.match(url, /photon\.komoot\.io/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          features: [
+            {
+              geometry: { coordinates: [135.7681, 35.0116] },
+              properties: {
+                osm_type: "R",
+                osm_id: 1,
+                name: "Kyoto",
+                country: "Japan",
+              },
+            },
+            {
+              geometry: { coordinates: [135.5023, 34.6937] },
+              properties: {
+                osm_type: "R",
+                osm_id: 2,
+                name: "Osaka",
+                country: "Japan",
+              },
+            },
+          ],
+        }),
+      };
+    };
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", {
+        title: "Japan",
+        currency: "JPY",
+      }),
+      "waybook_create_trip",
+    );
+    const applied = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: 1,
+        actions: [
+          {
+            op: "trip.edit",
+            fields: {
+              fxRates: {
+                USD: {
+                  rate: 150,
+                  source: "manual",
+                  updatedAt: "2026-04-01T00:00:00.000Z",
+                },
+              },
+            },
+          },
+          {
+            op: "place.add",
+            place: {
+              id: PLACE_ID,
+              name: "Kyoto",
+              lat: 35.0116,
+              lon: 135.7681,
+            },
+          },
+          {
+            op: "day.add",
+            day: { id: DAY_ID, title: "Day 1", date: "2026-04-01" },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_ID,
+              kind: "visit",
+              title: "Fushimi Inari",
+              dayId: DAY_ID,
+              placeId: PLACE_ID,
+              costMinor: 1500,
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_TWO_ID,
+              kind: "note",
+              title: "Buy ICOCA card",
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch",
+    );
+    assert.equal(applied.revision, 2);
+    assert.equal("trip" in applied, false);
+
+    const daySlice = toolData<{
+      day: { id: string };
+      entries: Array<{ id: string }>;
+      places: Array<{ id: string }>;
+    }>(
+      await callTool(api, "waybook_get_day", {
+        tripId: created.trip.id,
+        dayId: DAY_ID,
+      }),
+      "waybook_get_day",
+    );
+    assert.equal(daySlice.day.id, DAY_ID);
+    assert.deepEqual(
+      daySlice.entries.map((entry) => entry.id),
+      [ENTRY_ID],
+    );
+    assert.deepEqual(
+      daySlice.places.map((place) => place.id),
+      [PLACE_ID],
+    );
+
+    const unscheduled = toolData<{
+      total: number;
+      entries: Array<{ id: string }>;
+    }>(
+      await callTool(api, "waybook_get_entries", {
+        tripId: created.trip.id,
+        unscheduled: true,
+      }),
+      "waybook_get_entries",
+    );
+    assert.equal(unscheduled.total, 1);
+    assert.equal(unscheduled.entries[0].id, ENTRY_TWO_ID);
+
+    const places = toolData<{
+      total: number;
+      places: Array<{ name: string }>;
+    }>(
+      await callTool(api, "waybook_list_places", {
+        tripId: created.trip.id,
+        query: "kyo",
+      }),
+      "waybook_list_places",
+    );
+    assert.equal(places.total, 1);
+    assert.equal(places.places[0].name, "Kyoto");
+
+    const searched = toolData<{
+      count: number;
+      results: Array<{ name: string; origin: string }>;
+    }>(
+      await callTool(api, "waybook_search_places", {
+        tripId: created.trip.id,
+        query: "Kyoto",
+      }),
+      "waybook_search_places",
+    );
+    assert.equal(searched.results[0].name, "Kyoto");
+    assert.equal(searched.results[0].origin, "local");
+    assert.equal(searched.results.filter((place) => place.name === "Kyoto").length, 1);
+    assert.ok(searched.results.some((place) => place.name === "Osaka"));
+
+    // Summary uses trip.fxRates automatically when fxRates arg is omitted,
+    // and includes compact per-day entry outlines.
+    const summary = toolData<{
+      days: Array<{ entries: Array<{ title: string }> }>;
+      fx: { rateSource: string; displayCurrency: string; budget: { plannedMinor: number } };
+    }>(
+      await callTool(api, "waybook_query_summary", {
+        tripId: created.trip.id,
+        displayCurrency: "USD",
+      }),
+      "waybook_query_summary",
+    );
+    assert.equal(summary.days[0].entries[0].title, "Fushimi Inari");
+    assert.equal(summary.fx.rateSource, "trip");
+    assert.equal(summary.fx.displayCurrency, "USD");
+    // 1500 JPY at 150 JPY/USD = 10 USD = 1000 cents.
+    assert.equal(summary.fx.budget.plannedMinor, 1000);
+
+    const dup = toolData<{ tripId: string; revision: number }>(
+      await callTool(api, "waybook_duplicate_trip", {
+        tripId: created.trip.id,
+      }),
+      "waybook_duplicate_trip",
+    );
+    assert.notEqual(dup.tripId, created.trip.id);
+    assert.equal(dup.revision, 1);
+
+    const removed = toolData<{ removed: boolean }>(
+      await callTool(api, "waybook_remove_trip", {
+        tripId: dup.tripId,
+        revision: dup.revision,
+      }),
+      "waybook_remove_trip",
+    );
+    assert.equal(removed.removed, true);
+    const missing = await callTool(api, "waybook_get_trip", {
+      tripId: dup.tripId,
+    });
+    assert.equal(missing.isError, true);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook_disable_sync supports local disconnect and revokeForEveryone", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const calls: string[] = [];
+    const store = new FileStore(dataDir);
+    const api = {
+      store,
+      dataDir,
+      sync: {
+        getStatus: () => [],
+        joinTrip: async () => {
+          throw new Error("unused");
+        },
+        enableSync: async () => {
+          throw new Error("unused");
+        },
+        disableSync: (tripId: string) => {
+          calls.push(`disable:${tripId}`);
+        },
+        stopSharingForEveryone: async (tripId: string) => {
+          calls.push(`revoke:${tripId}`);
+        },
+        syncNow: async () => [],
+      },
+    };
+
+    const localOnly = toolData<{
+      tripId: string;
+      disabled: boolean;
+      revokedForEveryone: boolean;
+    }>(
+      await callTool(api, "waybook_disable_sync", { tripId: "trip-local" }),
+      "waybook_disable_sync local",
+    );
+    assert.deepEqual(localOnly, {
+      tripId: "trip-local",
+      disabled: true,
+      revokedForEveryone: false,
+    });
+
+    const revoked = toolData<{
+      tripId: string;
+      disabled: boolean;
+      revokedForEveryone: boolean;
+    }>(
+      await callTool(api, "waybook_disable_sync", {
+        tripId: "trip-shared",
+        revokeForEveryone: true,
+      }),
+      "waybook_disable_sync revoke",
+    );
+    assert.deepEqual(revoked, {
+      tripId: "trip-shared",
+      disabled: true,
+      revokedForEveryone: true,
+    });
+
+    assert.deepEqual(calls, ["disable:trip-local", "revoke:trip-shared"]);
+
+    // Runtime without stopSharingForEveryone reports an explicit error.
+    const apiNoRevoke = {
+      store,
+      dataDir,
+      sync: {
+        getStatus: () => [],
+        joinTrip: async () => {
+          throw new Error("unused");
+        },
+        enableSync: async () => {
+          throw new Error("unused");
+        },
+        disableSync: () => {},
+        syncNow: async () => [],
+      },
+    };
+    const unsupported = await callTool(apiNoRevoke, "waybook_disable_sync", {
+      tripId: "trip-shared",
+      revokeForEveryone: true,
+    });
+    assert.equal(unsupported.isError, true);
+    assert.match(unsupported.text, /does not support revoking/i);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook-mcp prints usage and exits 0 for --help, -h, and help", async () => {
+  const runFile = promisify(execFile);
+  const mcpPath = fileURLToPath(new URL("../server/mcp.ts", import.meta.url));
+  for (const flag of ["--help", "-h", "help"]) {
+    const { stdout, stderr } = await runFile(process.execPath, [mcpPath, flag]);
+    assert.equal(stderr, "");
+    assert.match(stdout, /Usage: waybook-mcp/);
+    assert.match(stdout, /pair/);
+    assert.match(stdout, /status/);
+    assert.match(stdout, /sync/);
+    assert.match(stdout, /revoke/);
+    assert.match(stdout, /stdio/);
   }
 });

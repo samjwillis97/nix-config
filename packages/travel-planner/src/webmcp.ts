@@ -20,7 +20,6 @@ const NO_SURFACE = "none";
 const MODEL_CONTEXT_PROPERTY = "modelContext";
 const TOOL_MANAGER_PROPERTY = "toolManager";
 const REGISTER_TOOL_PROPERTY = "registerTool";
-const UNREGISTER_TOOL_PROPERTY = "unregisterTool";
 
 const PROMISE_THEN_PROPERTY = "then";
 const DISPOSER_METHOD_NAMES = ["abort", "dispose", "unregister"] as const;
@@ -35,7 +34,7 @@ export type WebMcpSurface =
   | typeof NAVIGATOR_MODEL_CONTEXT_SURFACE
   | typeof NO_SURFACE;
 
-export interface WebMcpStatus {
+interface WebMcpStatus {
   supported: boolean;
   surface: WebMcpSurface;
   registeredCount: number;
@@ -105,10 +104,7 @@ export function detectWebMcpSurface(target?: {
 } {
   const { documentEnv, windowEnv, navigatorEnv } = resolveTarget(target);
 
-  const documentModelContext = readProperty(
-    documentEnv,
-    MODEL_CONTEXT_PROPERTY,
-  );
+  const documentModelContext = readProperty(documentEnv, MODEL_CONTEXT_PROPERTY);
   const documentHost = asWebMcpHost(documentModelContext);
   if (documentHost !== null) {
     return { surface: DOCUMENT_MODEL_CONTEXT_SURFACE, host: documentHost };
@@ -120,10 +116,7 @@ export function detectWebMcpSurface(target?: {
     return { surface: WINDOW_TOOL_MANAGER_SURFACE, host: toolManagerHost };
   }
 
-  const navigatorModelContext = readProperty(
-    navigatorEnv,
-    MODEL_CONTEXT_PROPERTY,
-  );
+  const navigatorModelContext = readProperty(navigatorEnv, MODEL_CONTEXT_PROPERTY);
   const navigatorHost = asWebMcpHost(navigatorModelContext);
   if (navigatorHost !== null) {
     return {
@@ -137,9 +130,7 @@ export function detectWebMcpSurface(target?: {
 
 // Registers every Waybook tool against the detected WebMCP host. Registering
 // one tool never prevents the remaining tools from being attempted.
-export function registerWaybookWebMcp(
-  options: RegisterWebMcpOptions,
-): WebMcpHandle {
+export function registerWaybookWebMcp(options: RegisterWebMcpOptions): WebMcpHandle {
   const detection = detectWebMcpSurface(options.target);
   if (detection.host === null) {
     return createUnsupportedHandle();
@@ -297,9 +288,7 @@ function buildToolRegistration(
 
 // Collects annotation hints only when a tool actually declares at least one,
 // matching the draft's optional annotations field.
-function buildAnnotations(
-  tool: WaybookToolDefinition,
-): WebMcpToolAnnotations | undefined {
+function buildAnnotations(tool: WaybookToolDefinition): WebMcpToolAnnotations | undefined {
   const annotations: WebMcpToolAnnotations = {};
   if (tool.readOnlyHint !== undefined) {
     annotations.readOnlyHint = tool.readOnlyHint;
@@ -338,9 +327,7 @@ function registerWithAnnotationsFallback(
 }
 
 // Creates the minimal descriptor accepted by older WebMCP hosts.
-function stripAnnotations(
-  registration: WebMcpToolRegistration,
-): WebMcpToolRegistration {
+function stripAnnotations(registration: WebMcpToolRegistration): WebMcpToolRegistration {
   return {
     name: registration.name,
     description: registration.description,

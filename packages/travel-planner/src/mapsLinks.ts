@@ -175,8 +175,7 @@ export function distanceKm(from: LatLon, to: LatLon): number {
   const deltaLon = toRadians(to.lon - from.lon);
   const sinLat = Math.sin(deltaLat / 2);
   const sinLon = Math.sin(deltaLon / 2);
-  const haversine =
-    sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLon * sinLon;
+  const haversine = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLon * sinLon;
   const clamped = clampUnit(haversine);
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(clamped)));
 }
@@ -193,9 +192,7 @@ function clampUnit(value: number): number {
 
 // Rough travel time from a straight-line distance and average mode speed.
 export function estimateLegMinutes(distanceKm: number, mode: Mode): number {
-  const safeDistance = Number.isFinite(distanceKm)
-    ? Math.max(0, distanceKm)
-    : 0;
+  const safeDistance = Number.isFinite(distanceKm) ? Math.max(0, distanceKm) : 0;
   const minutes = (safeDistance / speedKmh(mode)) * MINUTES_PER_HOUR;
   if (mode === "flight") {
     return minutes + FLIGHT_BOARDING_BUFFER_MIN;
@@ -215,8 +212,7 @@ export function formatDistance(km: number): string {
     }
   }
   if (km < DECIMAL_DISTANCE_LIMIT_KM) {
-    const rounded =
-      Math.round(km * DECIMAL_DISTANCE_FACTOR) / DECIMAL_DISTANCE_FACTOR;
+    const rounded = Math.round(km * DECIMAL_DISTANCE_FACTOR) / DECIMAL_DISTANCE_FACTOR;
     const text = rounded.toFixed(1).replace(/\.0$/, "");
     return `${text} km`;
   }
@@ -241,11 +237,7 @@ export function formatDurationMin(minutes: number): string {
 }
 
 // Google Maps search link anchored at the exact coordinate and optional label.
-export function googlePlaceUrl(
-  lat: number,
-  lon: number,
-  label?: string,
-): string {
+export function googlePlaceUrl(lat: number, lon: number, label?: string): string {
   const coords = `${formatCoordinate(lat)},${formatCoordinate(lon)}`;
   const trimmedLabel = label?.trim() ?? "";
   const query = trimmedLabel === "" ? coords : `${trimmedLabel} ${coords}`;
@@ -253,11 +245,7 @@ export function googlePlaceUrl(
 }
 
 // Apple Maps pin link anchored at the exact coordinate and optional label.
-export function applePlaceUrl(
-  lat: number,
-  lon: number,
-  label?: string,
-): string {
+export function applePlaceUrl(lat: number, lon: number, label?: string): string {
   const coords = `${formatCoordinate(lat)},${formatCoordinate(lon)}`;
   const trimmedLabel = label?.trim() ?? "";
   const base = `${APPLE_MAPS_BASE}?ll=${coords}`;

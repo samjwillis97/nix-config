@@ -1,7 +1,7 @@
 import type { Place } from "./types.ts";
 
 // Photon is used only after an explicit submit; this module never schedules a request.
-export const PHOTON_ENDPOINT = "https://photon.komoot.io/api/";
+const PHOTON_ENDPOINT = "https://photon.komoot.io/api/";
 export const PHOTON_LIMIT = 6;
 
 const PHOTON_ACCEPT = "application/json";
@@ -22,12 +22,11 @@ const NAME_MATCH_SCORE = 60;
 const NAME_PREFIX_SCORE = 20;
 const ADDRESS_MATCH_SCORE = 10;
 const ADDRESS_PREFIX_SCORE = 5;
-const NETWORK_ERROR =
-  "Could not reach Photon. Check your connection and try again.";
+const NETWORK_ERROR = "Could not reach Photon. Check your connection and try again.";
 const PAYLOAD_ERROR = "Photon returned an unexpected response.";
 const UNREADABLE_ERROR = "Photon returned an unreadable response.";
 
-export type SearchOrigin = "local" | "remote";
+type SearchOrigin = "local" | "remote";
 
 export interface FoundPlace {
   id: string;
@@ -45,21 +44,18 @@ export interface PhotonBias {
   lang?: string;
 }
 
-export interface PhotonFetchInit {
+interface PhotonFetchInit {
   headers: Record<string, string>;
   signal?: AbortSignal;
 }
 
-export interface PhotonFetchResponse {
+interface PhotonFetchResponse {
   readonly ok: boolean;
   readonly status: number;
   json(): Promise<unknown>;
 }
 
-export type PhotonFetch = (
-  url: string,
-  init: PhotonFetchInit,
-) => Promise<PhotonFetchResponse>;
+export type PhotonFetch = (url: string, init: PhotonFetchInit) => Promise<PhotonFetchResponse>;
 
 const browserFetch: PhotonFetch = (url, init) => fetch(url, init);
 
@@ -91,10 +87,7 @@ function clampedBiasZoom(zoom: number | undefined): number {
 
 // A non-empty query becomes one Photon URL capped at six results.
 // Without a bias the URL stays byte-for-byte identical to the plain search URL.
-export function buildPhotonUrl(
-  query: string,
-  bias?: PhotonBias,
-): string | null {
+export function buildPhotonUrl(query: string, bias?: PhotonBias): string | null {
   const normalized = query.trim().replace(WHITESPACE, " ");
   if (normalized === "") {
     return null;
@@ -108,10 +101,7 @@ export function buildPhotonUrl(
   url.searchParams.set("lat", String(bias.lat));
   url.searchParams.set("lon", String(bias.lon));
   url.searchParams.set("zoom", String(clampedBiasZoom(bias.zoom)));
-  url.searchParams.set(
-    "location_bias_scale",
-    String(PHOTON_LOCATION_BIAS_SCALE),
-  );
+  url.searchParams.set("location_bias_scale", String(PHOTON_LOCATION_BIAS_SCALE));
   const lang = bias.lang?.trim() ?? "";
   if (lang !== "") {
     url.searchParams.set("lang", lang);
@@ -155,11 +145,7 @@ function addressFrom(parts: ReadonlyArray<string>, name: string): string {
 }
 
 function featureToPlace(feature: unknown): FoundPlace | null {
-  if (
-    !isRecord(feature) ||
-    !isRecord(feature.geometry) ||
-    !isRecord(feature.properties)
-  ) {
+  if (!isRecord(feature) || !isRecord(feature.geometry) || !isRecord(feature.properties)) {
     return null;
   }
   const coordinates = feature.geometry.coordinates;
@@ -192,13 +178,7 @@ function featureToPlace(feature: unknown): FoundPlace | null {
   const state = readText(properties.state);
   const country = readText(properties.country);
   const fallbackName =
-    streetLine ||
-    city ||
-    district ||
-    locality ||
-    readText(properties.county) ||
-    state ||
-    country;
+    streetLine || city || district || locality || readText(properties.county) || state || country;
   const name = named || fallbackName;
   if (name === "") {
     return null;
@@ -241,10 +221,7 @@ export function parsePhotonResponse(payload: unknown): FoundPlace[] {
 }
 
 // Saved trip places with coordinates match every query token by name or address.
-export function searchLocalPlaces(
-  places: ReadonlyArray<Place>,
-  query: string,
-): FoundPlace[] {
+export function searchLocalPlaces(places: ReadonlyArray<Place>, query: string): FoundPlace[] {
   const foldedQuery = fold(query).trim();
   const terms = foldedQuery.split(WHITESPACE).filter(Boolean);
   if (terms.length === 0) {
@@ -345,10 +322,7 @@ function sameNearbyPlace(left: FoundPlace, right: FoundPlace): boolean {
     (left.lon - right.lon) *
     EARTH_METERS_PER_DEGREE *
     Math.cos(((left.lat + right.lat) / 2) * (Math.PI / 180));
-  if (
-    latMeters * latMeters + lonMeters * lonMeters >
-    MERGE_DISTANCE_METERS ** 2
-  ) {
+  if (latMeters * latMeters + lonMeters * lonMeters > MERGE_DISTANCE_METERS ** 2) {
     return false;
   }
   if (fold(left.name).trim() === fold(right.name).trim()) {

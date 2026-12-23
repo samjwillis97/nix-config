@@ -68,13 +68,8 @@ test("concurrent edits to different fields both survive", () => {
   const base = tripWith([note("a")]);
   const timed = tripWith([note("a", { time: "10:00" })]);
   const renamed = tripWith([note("a", { title: "Coffee" })]);
-  const merged = applyPatch(
-    applyPatch(base, diffTrips(base, timed)),
-    diffTrips(base, renamed),
-  );
-  assert.deepEqual(merged.entries, [
-    note("a", { title: "Coffee", time: "10:00" }),
-  ]);
+  const merged = applyPatch(applyPatch(base, diffTrips(base, timed)), diffTrips(base, renamed));
+  assert.deepEqual(merged.entries, [note("a", { title: "Coffee", time: "10:00" })]);
 });
 
 // Deletes a day on one device while the other adds a line to the same day.
@@ -83,10 +78,7 @@ test("a line added to a concurrently deleted day moves to the notebook", () => {
   const base = tripWith([], days);
   const added = tripWith([note("a", { dayId: "day" })], days);
   const deleted = tripWith([]);
-  const merged = applyPatch(
-    applyPatch(base, diffTrips(base, deleted)),
-    diffTrips(base, added),
-  );
+  const merged = applyPatch(applyPatch(base, diffTrips(base, deleted)), diffTrips(base, added));
   assert.deepEqual(merged.entries, [note("a")]);
 });
 
@@ -95,9 +87,53 @@ test("concurrent nesting that forms a cycle is broken", () => {
   const base = tripWith([note("a"), note("b")]);
   const left = tripWith([note("a", { parentId: "b" }), note("b")]);
   const right = tripWith([note("a"), note("b", { parentId: "a" })]);
-  const merged = applyPatch(
-    applyPatch(base, diffTrips(base, left)),
-    diffTrips(base, right),
-  );
+  const merged = applyPatch(applyPatch(base, diffTrips(base, left)), diffTrips(base, right));
   assert.equal(merged.entries.length, 2);
+});
+
+// Concurrent FX updates to distinct currencies merge per key instead of overwriting the whole map.
+test("fxRates merges per currency key across concurrent patches", () => {
+  const base: Trip = {
+    ...tripWith([]),
+    fxRates: {
+      EUR: { rate: 1.08, source: "live", updatedAt: "2027-01-01T00:00:00Z" },
+    },
+  };
+  const jpyAdded: Trip = {
+    ...base,
+    fxRates: {
+      ...base.fxRates,
+      JPY: { rate: 0.0067, source: "live", updatedAt: "2027-01-02T00:00:00Z" },
+    },
+  };
+  const gbpAdded: Trip = {
+    ...base,
+    fxRates: {
+      ...base.fxRates,
+      GBP: { rate: 1.27, source: "manual", updatedAt: "2027-01-02T00:00:00Z" },
+    },
+  };
+
+  const merged = applyPatch(applyPatch(base, diffTrips(base, jpyAdded)), diffTrips(base, gbpAdded));
+  assert.deepEqual(merged.fxRates, {
+    EUR: { rate: 1.08, source: "live", updatedAt: "2027-01-01T00:00:00Z" },
+    JPY: { rate: 0.0067, source: "live", updatedAt: "2027-01-02T00:00:00Z" },
+    GBP: { rate: 1.27, source: "manual", updatedAt: "2027-01-02T00:00:00Z" },
+  });
+
+  // Clearing one currency removes only that key; clearing all removes fxRates.
+  const withoutEur: Trip = {
+    ...merged,
+    fxRates: {
+      JPY: merged.fxRates!.JPY as NonNullable<Trip["fxRates"]>[string],
+      GBP: merged.fxRates!.GBP as NonNullable<Trip["fxRates"]>[string],
+    },
+  };
+  const afterEurRemoved = applyPatch(merged, diffTrips(merged, withoutEur));
+  assert.equal(afterEurRemoved.fxRates?.EUR, undefined);
+  assert.ok(afterEurRemoved.fxRates?.JPY);
+  assert.ok(afterEurRemoved.fxRates?.GBP);
+
+  const cleared = applyPatch(merged, diffTrips(merged, tripWith([])));
+  assert.equal(cleared.fxRates, undefined);
 });

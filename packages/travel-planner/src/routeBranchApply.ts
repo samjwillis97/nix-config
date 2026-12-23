@@ -3,11 +3,7 @@
 
 import { dayDate } from "./model.ts";
 import { isTransitDay } from "./dayLabels.ts";
-import type {
-  BranchMode,
-  RouteBranchPreview,
-  RouteBranchStop,
-} from "./detour.ts";
+import type { BranchMode, RouteBranchPreview, RouteBranchStop } from "./detour.ts";
 import type { Action, Day, Entry, Id, Kind, Place, Trip } from "./types.ts";
 
 const MODE_REPLACE_START: BranchMode = "replace-start";
@@ -52,9 +48,7 @@ function usedIds(trip: Trip): Set<Id> {
 function allocateFreshId(forbidden: Set<Id>): Id {
   const cryptoApi = globalThis.crypto;
   if (!cryptoApi || typeof cryptoApi.randomUUID !== "function") {
-    throw new Error(
-      "crypto.randomUUID is required to allocate route branch IDs",
-    );
+    throw new Error("crypto.randomUUID is required to allocate route branch IDs");
   }
   for (let attempt = 0; attempt < MAX_ID_ALLOCATION_ATTEMPTS; attempt += 1) {
     const id = cryptoApi.randomUUID();
@@ -73,10 +67,7 @@ function branchStopNights(stop: RouteBranchStop): number {
   return Math.max(MIN_BRANCH_NIGHTS, Math.round(stop.nights));
 }
 
-function routeBranchTransitTitle(
-  title: string,
-  stopName: string,
-): string | undefined {
+function routeBranchTransitTitle(title: string, stopName: string): string | undefined {
   const arrowIndex = title.lastIndexOf(TRANSIT_DESTINATION_ARROW);
   if (arrowIndex === -1) {
     return undefined;
@@ -113,11 +104,7 @@ function offsetIsoDate(date: string, days: number): string {
 
 // Resolves a day's date from a trip where new days have no explicit date yet,
 // borrowing from the nearest dated neighbour when the trip has no start date.
-function insertedRouteBranchDate(
-  trip: Trip,
-  finalDays: readonly Day[],
-  dayId: string,
-): string {
+function insertedRouteBranchDate(trip: Trip, finalDays: readonly Day[], dayId: string): string {
   const direct = dayDate({ ...trip, days: [...finalDays] }, dayId);
   if (direct !== "") {
     return direct;
@@ -160,9 +147,7 @@ function routeBranchBeforeDayId(
   if (preview.fromDayId === undefined) {
     return preview.rejoinDayId;
   }
-  const fromIndex = remainingDays.findIndex(
-    (day) => day.id === preview.fromDayId,
-  );
+  const fromIndex = remainingDays.findIndex((day) => day.id === preview.fromDayId);
   if (fromIndex === -1) {
     return preview.rejoinDayId;
   }
@@ -179,9 +164,7 @@ export function buildRouteBranchActions(
 ): Action[] {
   const actions: Action[] = [];
   const removedIds = new Set(preview.removedDayIds);
-  const removedDays = trip.days.filter(
-    (day) => removedIds.has(day.id) && !isTransitDay(trip, day),
-  );
+  const removedDays = trip.days.filter((day) => removedIds.has(day.id) && !isTransitDay(trip, day));
   const removedDayIds = new Set(removedDays.map((day) => day.id));
 
   // Delete entries on removed days first so day deletion leaves no dangling refs.
@@ -197,17 +180,13 @@ export function buildRouteBranchActions(
   const remainingDays = trip.days.filter((day) => !removedDayIds.has(day.id));
   const beforeDayId = routeBranchBeforeDayId(preview, remainingDays);
   const firstStopName =
-    input.stops.map((stop) => stop.name.trim()).find((name) => name !== "") ??
-    "";
+    input.stops.map((stop) => stop.name.trim()).find((name) => name !== "") ?? "";
 
   // Keep a leading transit day accurate when the branch replaces the trip start.
   if (preview.mode === MODE_REPLACE_START && firstStopName !== "") {
     const rejoinIndex =
-      beforeDayId === undefined
-        ? -1
-        : remainingDays.findIndex((day) => day.id === beforeDayId);
-    const leadingDays =
-      rejoinIndex === -1 ? [] : remainingDays.slice(0, rejoinIndex);
+      beforeDayId === undefined ? -1 : remainingDays.findIndex((day) => day.id === beforeDayId);
+    const leadingDays = rejoinIndex === -1 ? [] : remainingDays.slice(0, rejoinIndex);
     for (const day of leadingDays) {
       if (!isTransitDay(trip, day)) {
         continue;
@@ -259,8 +238,7 @@ export function buildRouteBranchActions(
     beforeDayId === undefined
       ? remainingDays.length
       : remainingDays.findIndex((day) => day.id === beforeDayId);
-  const safeInsertionIndex =
-    insertionIndex === -1 ? remainingDays.length : insertionIndex;
+  const safeInsertionIndex = insertionIndex === -1 ? remainingDays.length : insertionIndex;
   const finalDays = [
     ...remainingDays.slice(0, safeInsertionIndex),
     ...allNewDays,
@@ -268,9 +246,7 @@ export function buildRouteBranchActions(
   ];
 
   for (const stop of plannedStops) {
-    const dates = stop.days.map((day) =>
-      insertedRouteBranchDate(trip, finalDays, day.id),
-    );
+    const dates = stop.days.map((day) => insertedRouteBranchDate(trip, finalDays, day.id));
     for (let index = 0; index < stop.days.length; index += 1) {
       const date = dates[index] ?? "";
       const day = stop.days[index];

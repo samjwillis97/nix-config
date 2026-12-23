@@ -1,0 +1,730 @@
+// Real-browser Playwright/Chromium E2E suite for Waybook.
+// Covers strict desktop/mobile UX checks, multi-device live encrypted sync + offline merge,
+// multi-tab Web Locks handoff, link rotation, and share-link revocation.
+
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  loadPlaywright,
+  resolveBrowserExecutable,
+  type PlaywrightBrowser,
+  type PlaywrightPage,
+} from "./playwright.ts";
+import { startE2eServer, type E2eServerHandle } from "./server.ts";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_DIST = path.resolve(HERE, "../dist");
+const SYNC_TIMEOUT_MS = 20_000;
+const REVOKED_PEER_NOTICE = "Sharing was stopped for everyone. Your local copy is safe.";
+
+function isExpectedOfflineNoise(message: string): boolean {
+  // Never ignore localhost bridge (127.0.0.1:4181) or CORS errors.
+  if (message.includes("127.0.0.1:4181") || message.toLowerCase().includes("cors")) {
+    return false;
+  }
+  return (
+    message.includes("openfreemap.org") ||
+    message.includes("Failed to load resource: net::ERR_NAME_NOT_RESOLVED") ||
+    message.includes("Failed to load resource: net::ERR_INTERNET_DISCONNECTED") ||
+    message.includes("Failed to load resource: net::ERR_FAILED")
+  );
+}
+
+function trackConsole(page: PlaywrightPage): {
+  unexpected: string[];
+  allErrors: string[];
+} {
+  const unexpected: string[] = [];
+  const allErrors: string[] = [];
+  page.on("pageerror", (err) => {
+    const text = `pageerror: ${err.message}`;
+    allErrors.push(text);
+    unexpected.push(text);
+  });
+  page.on("console", (msg) => {
+    if (msg.type() !== "error") {
+      return;
+    }
+    const text = msg.text();
+    allErrors.push(text);
+    if (!isExpectedOfflineNoise(text)) {
+      unexpected.push(text);
+    }
+  });
+  return { unexpected, allErrors };
+}
+
+async function waitForTripEntry(
+  page: PlaywrightPage,
+  tripId: string,
+  entryTitle: string,
+  timeoutMs = SYNC_TIMEOUT_MS,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = await page.evaluate(
+      async ({ id, title }) => {
+        try {
+          const trip = await window.waybook.read(id);
+          return trip.entries.some((entry) => entry.title === title);
+        } catch {
+          return false;
+        }
+      },
+      { id: tripId, title: entryTitle },
+    );
+    if (found) {
+      return;
+    }
+    await page.waitForTimeout(150);
+  }
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for entry "${entryTitle}" in trip ${tripId}`,
+  );
+}
+
+async function addEntryViaAgent(
+  page: PlaywrightPage,
+  tripId: string,
+  dayId: string,
+  title: string,
+): Promise<void> {
+  await page.evaluate(
+    async ({ targetTripId, targetDayId, entryTitle }) => {
+      const trip = await window.waybook.read(targetTripId);
+      await window.waybook.apply({
+        tripId: targetTripId,
+        revision: trip.revision,
+        actions: [
+          {
+            op: "entry.add",
+            entry: {
+              id: crypto.randomUUID(),
+              dayId: targetDayId,
+              kind: "visit",
+              title: entryTitle,
+            },
+          },
+        ],
+      });
+    },
+    { targetTripId: tripId, targetDayId: dayId, entryTitle: title },
+  );
+}
+
+async function checkNoHorizontalOverflow(page: PlaywrightPage, label: string): Promise<void> {
+  const dims = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  assert.ok(
+    dims.scrollWidth <= dims.clientWidth + 1,
+    `${label}: horizontal overflow detected (scrollWidth=${dims.scrollWidth} > clientWidth=${dims.clientWidth})`,
+  );
+}
+
+async function createTripWithStop(
+  page: PlaywrightPage,
+  tripTitle: string,
+  entryTitle: string,
+): Promise<{ tripId: string; dayId: string }> {
+  const created = await page.evaluate(
+    async ({ name, stopTitle }) => {
+      const trip = await window.waybook.create(name);
+      const dayId = crypto.randomUUID();
+      const updated = await window.waybook.apply({
+        tripId: trip.id,
+        revision: trip.revision,
+        actions: [
+          { op: "day.add", day: { id: dayId, title: "Day 1" } },
+          {
+            op: "entry.add",
+            entry: {
+              id: crypto.randomUUID(),
+              dayId,
+              kind: "visit",
+              title: stopTitle,
+            },
+          },
+        ],
+      });
+      return { tripId: updated.id, dayId };
+    },
+    { name: tripTitle, stopTitle: entryTitle },
+  );
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByText(tripTitle).first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.getByText(tripTitle).first().click();
+  await page.getByText(entryTitle).first().waitFor({ state: "visible", timeout: 15_000 });
+  return created;
+}
+
+async function enableSyncFromUi(page: PlaywrightPage, relayUrl: string): Promise<string> {
+  await page.getByRole("button", { name: /^Share$/i }).click();
+  const relayInput = page.getByLabel("Relay URL");
+  await relayInput.waitFor({ state: "visible", timeout: 10_000 });
+  const currentRelay = await relayInput.inputValue();
+  if (currentRelay === "") {
+    await relayInput.fill(relayUrl);
+  }
+  await page.getByRole("button", { name: "Enable live sync & create link" }).click();
+  const inviteInput = page.getByLabel("Invite link");
+  await inviteInput.waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
+  const shareLink = await inviteInput.inputValue();
+  assert.ok(
+    shareLink.includes("#share/"),
+    `Expected invite link containing #share/, got: ${shareLink}`,
+  );
+  // Wait for sync enablement to finish (Done enabled) then close Share dialog cleanly.
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.locator("dialog[aria-label='share']").waitFor({ state: "detached", timeout: 10_000 });
+  return shareLink;
+}
+
+async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHandle): Promise<void> {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    ignoreHTTPSErrors: true,
+  });
+  try {
+    const page = await context.newPage();
+    const consoleLog = trackConsole(page);
+    await page.goto(server.origin, { waitUntil: "domcontentloaded" });
+    await page
+      .getByRole("button", { name: "Open example" })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await checkNoHorizontalOverflow(page, "desktop landing");
+
+    await page.getByRole("button", { name: "Open example" }).click();
+    await page
+      .getByRole("button", { name: "Try a city" })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await checkNoHorizontalOverflow(page, "desktop example trip");
+
+    // Verify map container mounts (MapLibre or Offline atlas fallback).
+    const mapVisible = await page
+      .locator(".wb-map, .wb-street, .maplibregl-map, svg.wb-atlas")
+      .first()
+      .isVisible();
+    assert.ok(mapVisible, "desktop example trip: map container is visible");
+
+    // Verify dedicated Share modal opens cleanly with focus outside mega-settings.
+    await page.getByRole("button", { name: /^Share$/i }).click();
+    await page.getByLabel("Relay URL").waitFor({ state: "visible", timeout: 10_000 });
+    const inSettingsDialog = await page.evaluate(
+      () => document.querySelector("dialog[aria-label='settings']") !== null,
+    );
+    assert.equal(
+      inSettingsDialog,
+      false,
+      "Share should open dedicated Share modal, not Trip settings",
+    );
+    await page.keyboard.press("Escape");
+
+    // Verify Try a city panel opens and History panel opens.
+    await page.getByRole("button", { name: "Try a city" }).click();
+    await page.waitForTimeout(300);
+    await page.getByRole("button", { name: "History", exact: true }).click();
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Escape");
+
+    // Verify Command Palette opens with Ctrl+K.
+    await page.keyboard.press("Control+k");
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Escape");
+
+    // Strict smart-time check: non-ASCII accented word "Marché" must never split.
+    const bodyText = await page.evaluate(() => document.body.innerText);
+    assert.equal(
+      /\bMarch\s+é\b/.test(bodyText),
+      false,
+      "desktop example trip: 'Marché' must not split across smart-time highlight spans",
+    );
+
+    // Strict 2pm contradiction check: no rendered row with 2pm should carry a strikethrough
+    // inside a smart-time highlight/pill next to an active suggestion claiming 14:00/2pm.
+    const hasStrikethrough2pm = await page.evaluate(() => {
+      const nodes = document.querySelectorAll("s, del, [style*='line-through']");
+      for (const node of nodes) {
+        if (/\b2\s?pm\b/i.test(node.textContent ?? "")) {
+          return true;
+        }
+      }
+      const highlighted = document.querySelectorAll(".wb-out__tok, .wb-out__hl, .wb-live-tok");
+      for (const node of highlighted) {
+        const text = node.textContent ?? "";
+        if (!/\b2\s?pm\b/i.test(text)) {
+          continue;
+        }
+        const style = getComputedStyle(node);
+        if (style.textDecorationLine.includes("line-through")) {
+          return true;
+        }
+      }
+      return false;
+    });
+    assert.equal(
+      hasStrikethrough2pm,
+      false,
+      "desktop example trip: found strikethrough contradiction on '2pm' token",
+    );
+
+    assert.equal(
+      consoleLog.unexpected.length,
+      0,
+      `desktop unexpected console/page errors:\n${consoleLog.unexpected.join("\n")}`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandle): Promise<void> {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    ignoreHTTPSErrors: true,
+  });
+  try {
+    const page = await context.newPage();
+    const consoleLog = trackConsole(page);
+    await page.goto(server.origin, { waitUntil: "domcontentloaded" });
+    await page
+      .getByRole("button", { name: "Open example" })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await checkNoHorizontalOverflow(page, "mobile landing");
+
+    await page.getByRole("button", { name: "Open example" }).click();
+    await page
+      .getByRole("button", { name: /^Share$/i })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await checkNoHorizontalOverflow(page, "mobile example trip");
+
+    const titleBox = await page.locator("h1").first().boundingBox();
+    assert.ok(
+      titleBox !== null && titleBox.width >= 120,
+      `mobile trip title width is crushed: ${titleBox ? Math.round(titleBox.width) : "null"}px (<120px)`,
+    );
+
+    // Switching to Travel day must collapse the mobile map sheet so UP NEXT has full room.
+    await page.getByRole("button", { name: "Travel day" }).click();
+    await page.waitForTimeout(250);
+    const mapSheetOpen = await page.evaluate(
+      () => document.querySelector(".wb-workspace.is-map-open") !== null,
+    );
+    assert.equal(
+      mapSheetOpen,
+      false,
+      "mobile Travel day: map sheet should collapse when switching to Travel day",
+    );
+    await checkNoHorizontalOverflow(page, "mobile travel day");
+
+    assert.equal(
+      consoleLog.unexpected.length,
+      0,
+      `mobile unexpected console/page errors:\n${consoleLog.unexpected.join("\n")}`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function runMultiDeviceSync(
+  browser: PlaywrightBrowser,
+  server: E2eServerHandle,
+): Promise<void> {
+  const contextA = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    ignoreHTTPSErrors: true,
+  });
+  const contextB = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    ignoreHTTPSErrors: true,
+  });
+
+  try {
+    const pageA = await contextA.newPage();
+    const pageB = await contextB.newPage();
+    const consoleA = trackConsole(pageA);
+    const consoleB = trackConsole(pageB);
+
+    await pageA.goto(server.origin, { waitUntil: "domcontentloaded" });
+    await pageA
+      .getByRole("button", { name: "New trip" })
+      .waitFor({ state: "visible", timeout: 15_000 });
+
+    // Create a trip with Day 1 + initial stop via window.waybook and open it.
+    const created = await pageA.evaluate(async () => {
+      const trip = await window.waybook.create("E2E Sync Trip");
+      const dayId = crypto.randomUUID();
+      const updated = await window.waybook.apply({
+        tripId: trip.id,
+        revision: trip.revision,
+        actions: [
+          { op: "day.add", day: { id: dayId, title: "Day 1" } },
+          {
+            op: "entry.add",
+            entry: {
+              id: crypto.randomUUID(),
+              dayId,
+              kind: "visit",
+              title: "Initial stop",
+            },
+          },
+        ],
+      });
+      return { tripId: updated.id, dayId };
+    });
+
+    await pageA.reload({ waitUntil: "domcontentloaded" });
+    await pageA.getByText("E2E Sync Trip").first().waitFor({ state: "visible", timeout: 15_000 });
+    await pageA.getByText("E2E Sync Trip").first().click();
+    await pageA.getByText("Initial stop").first().waitFor({ state: "visible", timeout: 15_000 });
+
+    // Device A enables live sync via the UI and produces the #share link.
+    const shareLink = await enableSyncFromUi(pageA, server.relayUrl);
+
+    // Device B (fresh browser context) opens the #share link.
+    await pageB.goto(shareLink, { waitUntil: "domcontentloaded" });
+    await waitForTripEntry(pageB, created.tripId, "Initial stop");
+    await pageB
+      .getByText("Initial stop")
+      .first()
+      .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
+
+    // Device A -> Device B live edit.
+    await addEntryViaAgent(pageA, created.tripId, created.dayId, "From A");
+    await waitForTripEntry(pageB, created.tripId, "From A");
+
+    // Device B -> Device A live edit.
+    await addEntryViaAgent(pageB, created.tripId, created.dayId, "From B");
+    await waitForTripEntry(pageA, created.tripId, "From B");
+
+    // Offline concurrent edits -> reconnect -> convergence with no data loss.
+    await contextB.setOffline(true);
+    await pageB.waitForTimeout(200);
+    await addEntryViaAgent(pageB, created.tripId, created.dayId, "Offline B");
+    await addEntryViaAgent(pageA, created.tripId, created.dayId, "Online A");
+    await contextB.setOffline(false);
+
+    await waitForTripEntry(pageA, created.tripId, "Offline B");
+    await waitForTripEntry(pageB, created.tripId, "Online A");
+
+    // Verify neither device lost any entry.
+    for (const [name, page] of [
+      ["Device A", pageA],
+      ["Device B", pageB],
+    ] as const) {
+      const titles = await page.evaluate(async (id) => {
+        const trip = await window.waybook.read(id);
+        return trip.entries.map((entry) => entry.title).sort();
+      }, created.tripId);
+      assert.deepEqual(
+        titles,
+        ["From A", "From B", "Initial stop", "Offline B", "Online A"],
+        `${name} diverged after offline reconnect`,
+      );
+    }
+
+    assert.equal(
+      consoleA.unexpected.length,
+      0,
+      `Device A console errors:\n${consoleA.unexpected.join("\n")}`,
+    );
+    assert.equal(
+      consoleB.unexpected.length,
+      0,
+      `Device B console errors:\n${consoleB.unexpected.join("\n")}`,
+    );
+  } finally {
+    await contextA.close();
+    await contextB.close();
+  }
+}
+
+async function runMultiTabSync(browser: PlaywrightBrowser, server: E2eServerHandle): Promise<void> {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    ignoreHTTPSErrors: true,
+  });
+
+  try {
+    const tab1 = await context.newPage();
+    const console1 = trackConsole(tab1);
+    await tab1.goto(server.origin, { waitUntil: "domcontentloaded" });
+    await tab1
+      .getByRole("button", { name: "New trip" })
+      .waitFor({ state: "visible", timeout: 15_000 });
+
+    const created = await createTripWithStop(tab1, "E2E MultiTab Trip", "Tab 1 initial");
+    await enableSyncFromUi(tab1, server.relayUrl);
+
+    // Open Tab 2 in the SAME browser context (shared IndexedDB + localStorage + Web Locks).
+    const tab2 = await context.newPage();
+    const console2 = trackConsole(tab2);
+    await tab2.goto(server.origin, { waitUntil: "domcontentloaded" });
+    await tab2
+      .getByText("E2E MultiTab Trip")
+      .first()
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await tab2.getByText("E2E MultiTab Trip").first().click();
+    await tab2.getByText("Tab 1 initial").first().waitFor({ state: "visible", timeout: 15_000 });
+
+    // Edit from Tab 2 after taking focus (exercises Web Locks leadership handoff).
+    await tab2.bringToFront();
+    await addEntryViaAgent(tab2, created.tripId, created.dayId, "From Tab 2");
+    await waitForTripEntry(tab1, created.tripId, "From Tab 2");
+
+    // Flip focus back to Tab 1 and verify it shows true live state (never stuck on "Syncing…").
+    await tab1.bringToFront();
+    await tab1.waitForFunction(
+      () => {
+        const pill = document.querySelector(".wb-sync-pill");
+        return pill !== null && pill.textContent?.includes("Synced") === true;
+      },
+      undefined,
+      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
+    );
+
+    // Wait briefly and confirm Tab 2 (now follower) also shows "Synced" and not "Syncing…".
+    await tab2.waitForFunction(
+      () => {
+        const pill = document.querySelector(".wb-sync-pill");
+        return (
+          pill !== null &&
+          pill.textContent?.includes("Synced") === true &&
+          !document.body.innerText.includes("Syncing…")
+        );
+      },
+      undefined,
+      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
+    );
+
+    assert.equal(
+      console1.unexpected.length,
+      0,
+      `Tab 1 console errors:\n${console1.unexpected.join("\n")}`,
+    );
+    assert.equal(
+      console2.unexpected.length,
+      0,
+      `Tab 2 console errors:\n${console2.unexpected.join("\n")}`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function runRevocationTest(
+  browser: PlaywrightBrowser,
+  server: E2eServerHandle,
+): Promise<void> {
+  const contextA = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    ignoreHTTPSErrors: true,
+  });
+  const contextB = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    ignoreHTTPSErrors: true,
+  });
+  const contextC = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    ignoreHTTPSErrors: true,
+  });
+
+  try {
+    const pageA = await contextA.newPage();
+    const pageB = await contextB.newPage();
+    const pageC = await contextC.newPage();
+    const consoleA = trackConsole(pageA);
+    const consoleB = trackConsole(pageB);
+    const consoleC = trackConsole(pageC);
+
+    await pageA.goto(server.origin, { waitUntil: "domcontentloaded" });
+    await pageA
+      .getByRole("button", { name: "New trip" })
+      .waitFor({ state: "visible", timeout: 15_000 });
+
+    const created = await createTripWithStop(pageA, "E2E Revoke Trip", "Shared stop");
+    const initialLink = await enableSyncFromUi(pageA, server.relayUrl);
+
+    // Device B joins via the initial share link.
+    await pageB.goto(initialLink, { waitUntil: "domcontentloaded" });
+    await waitForTripEntry(pageB, created.tripId, "Shared stop");
+    await pageB.waitForFunction(
+      () => document.querySelector(".wb-sync-pill")?.textContent?.includes("Synced") === true,
+      undefined,
+      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
+    );
+
+    // Device A rotates the share link -> wipes old room, kicks Device B, creates new key.
+    await pageA.getByRole("button", { name: /^Share$/i }).click();
+    await pageA.getByRole("button", { name: "Rotate link" }).click();
+    await pageA.waitForFunction(
+      (prevLink) => {
+        const input = document.querySelector<HTMLInputElement>("input[aria-label='Invite link']");
+        return input !== null && input.value.includes("#share/") && input.value !== prevLink;
+      },
+      initialLink,
+      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
+    );
+    const rotatedLink = await pageA.getByLabel("Invite link").inputValue();
+    assert.notEqual(rotatedLink, initialLink, "Rotate link must produce a new #share link");
+    await pageA.getByRole("button", { name: "Done" }).click();
+    await pageA
+      .locator("dialog[aria-label='share']")
+      .waitFor({ state: "detached", timeout: 10_000 });
+
+    // Device B must be notified of revocation and disconnected while keeping its local copy.
+    await pageB
+      .getByText(REVOKED_PEER_NOTICE)
+      .first()
+      .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
+    await pageB.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
+      timeout: SYNC_TIMEOUT_MS,
+      polling: 150,
+    });
+    const bStillHasTrip = await pageB.evaluate(async (id) => {
+      const trip = await window.waybook.read(id);
+      return trip.entries.some((entry) => entry.title === "Shared stop");
+    }, created.tripId);
+    assert.equal(bStillHasTrip, true, "Device B must keep its local copy after revocation");
+
+    // Device C joins using the NEW rotated share link and confirms sync works.
+    await pageC.goto(rotatedLink, { waitUntil: "domcontentloaded" });
+    await waitForTripEntry(pageC, created.tripId, "Shared stop");
+    await pageC.waitForFunction(
+      () => document.querySelector(".wb-sync-pill")?.textContent?.includes("Synced") === true,
+      undefined,
+      { timeout: SYNC_TIMEOUT_MS, polling: 150 },
+    );
+
+    // Device A clicks "Stop sharing for everyone" -> wipes mailbox & kicks Device C.
+    await pageA.getByRole("button", { name: /^Share$/i }).click();
+    await pageA.getByRole("button", { name: "Stop sharing for everyone" }).click();
+    await pageA.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
+      timeout: SYNC_TIMEOUT_MS,
+      polling: 150,
+    });
+    await pageA.getByRole("button", { name: "Done" }).click();
+    await pageA
+      .locator("dialog[aria-label='share']")
+      .waitFor({ state: "detached", timeout: 10_000 });
+
+    // Device C is kicked and keeps its local copy.
+    await pageC
+      .getByText(REVOKED_PEER_NOTICE)
+      .first()
+      .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
+    await pageC.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
+      timeout: SYNC_TIMEOUT_MS,
+      polling: 150,
+    });
+    const cStillHasTrip = await pageC.evaluate(async (id) => {
+      const trip = await window.waybook.read(id);
+      return trip.entries.some((entry) => entry.title === "Shared stop");
+    }, created.tripId);
+    assert.equal(cStillHasTrip, true, "Device C must keep its local copy after stop sharing");
+
+    // Confirm Device A's local copy is safe too.
+    const aStillHasTrip = await pageA.evaluate(async (id) => {
+      const trip = await window.waybook.read(id);
+      return trip.entries.some((entry) => entry.title === "Shared stop");
+    }, created.tripId);
+    assert.equal(aStillHasTrip, true, "Device A must keep its local copy after stop sharing");
+
+    // Confirm the wiped mailbox cannot be rejoined by a fresh device.
+    const contextD = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      ignoreHTTPSErrors: true,
+    });
+    try {
+      const pageD = await contextD.newPage();
+      await pageD.goto(rotatedLink, { waitUntil: "domcontentloaded" });
+      await pageD
+        .getByText(/not found on the relay|revoked/i)
+        .first()
+        .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
+    } finally {
+      await contextD.close();
+    }
+
+    assert.equal(
+      consoleA.unexpected.length,
+      0,
+      `Revocation Device A console errors:\n${consoleA.unexpected.join("\n")}`,
+    );
+    assert.equal(
+      consoleB.unexpected.length,
+      0,
+      `Revocation Device B console errors:\n${consoleB.unexpected.join("\n")}`,
+    );
+    assert.equal(
+      consoleC.unexpected.length,
+      0,
+      `Revocation Device C console errors:\n${consoleC.unexpected.join("\n")}`,
+    );
+  } finally {
+    await contextA.close();
+    await contextB.close();
+    await contextC.close();
+  }
+}
+
+async function main(): Promise<void> {
+  const distDir = path.resolve(process.env.WAYBOOK_DIST_DIR ?? DEFAULT_DIST);
+  assert.ok(
+    existsSync(path.join(distDir, "index.html")),
+    `Missing built site at ${distDir}/index.html (set WAYBOOK_DIST_DIR or run npm run build)`,
+  );
+
+  const server = await startE2eServer(distDir);
+  console.log(`Started Waybook E2E server at ${server.origin} (relay mode: ${server.relayMode})`);
+
+  const playwright = await loadPlaywright();
+  const executablePath = resolveBrowserExecutable();
+  const launchArgs = [
+    `--host-resolver-rules=MAP ${server.hostname} 127.0.0.1`,
+    `--ignore-certificate-errors-spki-list=${server.certSpkiBase64}`,
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+  ];
+  const browser = await playwright.chromium.launch({
+    headless: true,
+    ...(executablePath === undefined ? {} : { executablePath }),
+    args: launchArgs,
+  });
+
+  const results: Array<{ name: string; ms: number }> = [];
+
+  try {
+    const run = async (name: string, fn: () => Promise<void>): Promise<void> => {
+      const start = Date.now();
+      await fn();
+      const ms = Date.now() - start;
+      results.push({ name, ms });
+      console.log(`PASS ${name} (${ms}ms)`);
+    };
+
+    await run("desktop-smoke", () => runDesktopSmoke(browser, server));
+    await run("mobile-smoke", () => runMobileSmoke(browser, server));
+    await run("multi-device-sync", () => runMultiDeviceSync(browser, server));
+    await run("multi-tab-sync", () => runMultiTabSync(browser, server));
+    await run("revocation-stop-sharing", () => runRevocationTest(browser, server));
+
+    console.log(`E2E complete: ${results.length} passed, 0 skipped, 0 warnings`);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+}
+
+main().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});

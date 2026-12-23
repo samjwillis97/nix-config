@@ -1,5 +1,8 @@
 # Travel planner: from rough notes to a shared itinerary
 
+> [!NOTE]
+> **Historical design plan.** The live implementation diverged from parts of this document: maps use **MapLibre GL JS + OpenFreeMap** (not Leaflet + OSM France HOT), encrypted sync uses a **field-level patch log with relay sequence ordering** (`src/syncEngine.ts` + `src/tripPatch.ts`) rather than Loro/Automerge CRDTs, and external agent access runs over a **local stdio MCP server + SSE bridge** (`server/mcp.ts`, `nix run .#waybook-mcp`). See [`../README.md`](../README.md) for current behavior.
+
 Design plan for [Waybook](../README.md). Start with a static site that stores trips
 in one browser. Make a trip the unit of backup, future sharing and collaboration.
 No account, server or network connection should be required to edit a trip after

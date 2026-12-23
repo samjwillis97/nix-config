@@ -2,19 +2,17 @@
 
 const IOS_USER_AGENT_PATTERN = /iPad|iPhone|iPod/i;
 const SAFARI_USER_AGENT_PATTERN = /Safari/i;
-const NON_SAFARI_USER_AGENT_PATTERN =
-  /Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg|OPR|Android/i;
+const NON_SAFARI_USER_AGENT_PATTERN = /Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg|OPR|Android/i;
 
 export interface StorageEnvironment {
   userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
   standalone?: boolean;
   persisted?: boolean;
 }
 
-export type StorageSafetyLevel =
-  | "persisted"
-  | "warn-safari-tab"
-  | "best-effort";
+type StorageSafetyLevel = "persisted" | "warn-safari-tab" | "best-effort";
 
 export interface StorageSafetyDescription {
   level: StorageSafetyLevel;
@@ -22,9 +20,17 @@ export interface StorageSafetyDescription {
   advice: string;
 }
 
-// Checks the UA for iPhone, iPad, or iPod identifiers, including iPadOS desktop-mode tokens.
-export function isIosDevice(userAgent: string): boolean {
-  return IOS_USER_AGENT_PATTERN.test(userAgent);
+// Checks the UA for iPhone, iPad, or iPod identifiers, plus iPadOS desktop-mode (MacIntel with touch).
+export function isIosDevice(
+  userAgent: string,
+  platform?: string,
+  maxTouchPoints?: number,
+): boolean {
+  if (IOS_USER_AGENT_PATTERN.test(userAgent)) {
+    return true;
+  }
+
+  return platform === "MacIntel" && (maxTouchPoints ?? 0) > 1;
 }
 
 // Checks for WebKit Safari while excluding iOS browsers that also include the Safari token.
@@ -37,9 +43,7 @@ export function isSafariBrowser(userAgent: string): boolean {
 }
 
 // Chooses the storage warning shown in settings; persisted storage always wins over UA heuristics.
-export function describeStorageSafety(
-  env: StorageEnvironment,
-): StorageSafetyDescription {
+export function describeStorageSafety(env: StorageEnvironment): StorageSafetyDescription {
   if (env.persisted === true) {
     return {
       level: "persisted",
@@ -51,7 +55,7 @@ export function describeStorageSafety(
 
   const userAgent = env.userAgent ?? "";
   if (
-    isIosDevice(userAgent) &&
+    isIosDevice(userAgent, env.platform, env.maxTouchPoints) &&
     isSafariBrowser(userAgent) &&
     env.standalone !== true
   ) {
@@ -66,7 +70,6 @@ export function describeStorageSafety(
   return {
     level: "best-effort",
     shortLabel: "On device · best-effort",
-    advice:
-      "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
+    advice: "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
   };
 }

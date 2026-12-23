@@ -91,7 +91,7 @@ type MapModel = typeof JourneyMapModel.Type;
 type GestureState = typeof GestureSchema.Type;
 type PointerPosition = typeof PointerSchema.Type;
 
-export const JourneyMapEvents = UiSchema.TaggedEnum({
+const JourneyMapEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
 });
@@ -170,15 +170,7 @@ const IDEA_STOP_NUDGE_RADIUS_PX = 18;
 const IDEA_STOP_NUDGE_CLEARANCE_PX = 4;
 const IDEA_NUDGE_EPSILON = 1e-6;
 const FULL_TURN_DEGREES = 360;
-const LEGEND_MODES: readonly Mode[] = [
-  "walk",
-  "cycle",
-  "train",
-  "drive",
-  "bus",
-  "ferry",
-  "flight",
-];
+const LEGEND_MODES: readonly Mode[] = ["walk", "cycle", "train", "drive", "bus", "ferry", "flight"];
 const DETOUR_COLOR = "var(--wb-stay)";
 const DETOUR_LINE_WIDTH = 2.8;
 const DETOUR_CASING_WIDTH = 5.2;
@@ -295,10 +287,7 @@ const DetourSchema = Schema.Struct({
 });
 type DetourPreview = typeof DetourSchema.Type;
 
-const STAY_ICON_PATHS: readonly string[] = [
-  "M2.5 7.6L8 3l5.5 4.6",
-  "M4.2 6.8V13h7.6V6.8",
-];
+const STAY_ICON_PATHS: readonly string[] = ["M2.5 7.6L8 3l5.5 4.6", "M4.2 6.8V13h7.6V6.8"];
 
 const MAP_KEYS = new Set([
   "ArrowLeft",
@@ -347,9 +336,7 @@ function loadWorldPaths(url: string): Promise<string[]> {
 }
 
 function resolveWorldHref(): string {
-  return typeof document === "undefined"
-    ? WORLD_FILE
-    : new URL(WORLD_FILE, document.baseURI).href;
+  return typeof document === "undefined" ? WORLD_FILE : new URL(WORLD_FILE, document.baseURI).href;
 }
 
 function legSvgPath(from: ScreenPoint, to: ScreenPoint, mode: Mode): string {
@@ -427,18 +414,13 @@ function pinLayerRank(pin: ProjectedPin): number {
   }
 }
 
-function pinLabelPriority(
-  pin: ProjectedPin,
-  selectedPin: ProjectedPin | undefined,
-): number {
+function pinLabelPriority(pin: ProjectedPin, selectedPin: ProjectedPin | undefined): number {
   if (selectedPin?.id === pin.id) {
     return LABEL_PRIORITY_SELECTED;
   }
   switch (pin.role) {
     case "stop": {
-      return pin.number !== undefined
-        ? LABEL_PRIORITY_STOP
-        : LABEL_PRIORITY_STAY;
+      return pin.number !== undefined ? LABEL_PRIORITY_STOP : LABEL_PRIORITY_STAY;
     }
     case "stay": {
       return LABEL_PRIORITY_STAY;
@@ -464,8 +446,7 @@ function pinOpacity(role: ProjectedPinRole, inScope: boolean): number {
 
 function pinAriaLabel(pin: ProjectedPin): string {
   const place = pin.label !== pin.title ? ` at ${pin.label}` : "";
-  const count =
-    pin.visitIds.length > 1 ? `, ${pin.visitIds.length} visits` : "";
+  const count = pin.visitIds.length > 1 ? `, ${pin.visitIds.length} visits` : "";
   const scopeNote = pin.inScope ? "" : " (out of focus)";
   switch (pin.role) {
     case "stop": {
@@ -560,9 +541,7 @@ interface DetourWorldPoints {
 }
 
 // Aligns the detour vertices into one world-copy frame for offline SVG rendering.
-function detourWorldPoints(
-  detour: DetourPreview | null | undefined,
-): DetourWorldPoints | null {
+function detourWorldPoints(detour: DetourPreview | null | undefined): DetourWorldPoints | null {
   if (detour === null || detour === undefined || !detourValuesFinite(detour)) {
     return null;
   }
@@ -646,7 +625,7 @@ function detourMarkerLabel(detour: DetourPreview): string {
   return `${DETOUR_MAYBE_PREFIX}${label}`;
 }
 
-export interface ScreenOffset {
+interface ScreenOffset {
   readonly x: number;
   readonly y: number;
 }
@@ -662,18 +641,18 @@ interface PinProximity {
 }
 
 // Legs select the explicit transit entry first, then their endpoint entry fallback.
-export function legSelectionTargetId(leg: ProjectedLeg): string {
+function legSelectionTargetId(leg: ProjectedLeg): string {
   const links = leg as ProjectedLeg & LegEntryLinks;
   return links.entryId ?? links.fromEntryId ?? links.toEntryId ?? "";
 }
 
 // Nearby is optional in the projection model; absent means not marked nearby.
-export function pinIsNearby(pin: ProjectedPin): boolean {
+function pinIsNearby(pin: ProjectedPin): boolean {
   return (pin as ProjectedPin & PinProximity).nearby === true;
 }
 
 // Prefer the place label, then fall back to the entry title.
-export function projectedPinLabel(pin: ProjectedPin): string {
+function projectedPinLabel(pin: ProjectedPin): string {
   const label = pin.label.trim();
   if (label !== "") {
     return label;
@@ -690,7 +669,7 @@ function deterministicSeedAngle(seed: string): number {
 }
 
 // Deterministically nudges an idea pin away from any stop center within the proximity radius.
-export function ideaPinNudge(
+function ideaPinNudge(
   idea: ScreenPoint,
   stops: readonly ScreenPoint[],
   seed: string,
@@ -730,16 +709,11 @@ export function ideaPinNudge(
   };
 }
 
-function findSelectedPin(
-  projection: MapProjection,
-  selectedId: string,
-): ProjectedPin | undefined {
+function findSelectedPin(projection: MapProjection, selectedId: string): ProjectedPin | undefined {
   if (selectedId === "") {
     return undefined;
   }
-  return projection.pins.find(
-    (pin) => pin.id === selectedId || pin.visitIds.includes(selectedId),
-  );
+  return projection.pins.find((pin) => pin.id === selectedId || pin.visitIds.includes(selectedId));
 }
 
 function emptyGesture(): GestureState {
@@ -759,9 +733,7 @@ function emptyGesture(): GestureState {
 
 function selectedKeyOf(projection: MapProjection, selectedId: string): string {
   const pin = findSelectedPin(projection, selectedId);
-  return pin !== undefined
-    ? `${pin.id}:${pin.x.toFixed(5)}:${pin.y.toFixed(5)}`
-    : "";
+  return pin !== undefined ? `${pin.id}:${pin.x.toFixed(5)}:${pin.y.toFixed(5)}` : "";
 }
 
 function withPointer(
@@ -770,27 +742,17 @@ function withPointer(
   x: number,
   y: number,
 ): ReadonlyArray<PointerPosition> {
-  const index = pointers.findIndex(
-    (pointer) => pointer.pointerId === pointerId,
-  );
+  const index = pointers.findIndex((pointer) => pointer.pointerId === pointerId);
   if (index < 0) {
     return [...pointers, { pointerId, x, y }];
   }
-  return pointers.map((pointer, current) =>
-    current === index ? { pointerId, x, y } : pointer,
-  );
+  return pointers.map((pointer, current) => (current === index ? { pointerId, x, y } : pointer));
 }
 
-function syncSelection(
-  model: MapModel,
-  projection: MapProjection,
-  selectedId: string,
-): MapModel {
+function syncSelection(model: MapModel, projection: MapProjection, selectedId: string): MapModel {
   const selectedKey = selectedKeyOf(projection, selectedId);
   if (selectedKey === "") {
-    return model.lastSelectedKey === ""
-      ? model
-      : { ...model, lastSelectedKey: "" };
+    return model.lastSelectedKey === "" ? model : { ...model, lastSelectedKey: "" };
   }
   if (model.lastSelectedKey === null) {
     return { ...model, lastSelectedKey: selectedKey };
@@ -819,10 +781,7 @@ function syncSelection(
   }
   return {
     ...next,
-    view: clampView(
-      { centerX: pin.x, centerY: pin.y, zoom: model.view.zoom },
-      size,
-    ),
+    view: clampView({ centerX: pin.x, centerY: pin.y, zoom: model.view.zoom }, size),
   };
 }
 
@@ -872,10 +831,7 @@ function measuredModel(
     return next;
   }
   const detourPoints = detourWorldPoints(detour);
-  const fitDetour =
-    detourKey !== "" &&
-    detourKey !== model.lastDetourKey &&
-    detourPoints !== null;
+  const fitDetour = detourKey !== "" && detourKey !== model.lastDetourKey && detourPoints !== null;
   if (model.view !== null && !fitDetour) {
     return {
       ...next,
@@ -886,28 +842,18 @@ function measuredModel(
     scopeId,
     showFlights: flights,
   });
-  const fitBounds = fitDetour
-    ? detourBoundsOf(detourPoints)
-    : projection.bounds;
+  const fitBounds = fitDetour ? detourBoundsOf(detourPoints) : projection.bounds;
   return {
     ...next,
     view: fitView(fitBounds, { width, height }),
   };
 }
 
-function pressedPointer(
-  model: MapModel,
-  message: PointerPosition & Size,
-): MapModel {
+function pressedPointer(model: MapModel, message: PointerPosition & Size): MapModel {
   if (message.width <= 0 || message.height <= 0 || model.view === null) {
     return model;
   }
-  const pointers = withPointer(
-    model.pointers,
-    message.pointerId,
-    message.x,
-    message.y,
-  );
+  const pointers = withPointer(model.pointers, message.pointerId, message.x, message.y);
   if (pointers.length === 1) {
     return {
       ...model,
@@ -937,14 +883,9 @@ function pressedPointer(
   return next;
 }
 
-function movedPointer(
-  model: MapModel,
-  message: PointerPosition & Size,
-): MapModel {
+function movedPointer(model: MapModel, message: PointerPosition & Size): MapModel {
   if (
-    !model.pointers.some(
-      (pointer) => pointer.pointerId === message.pointerId,
-    ) ||
+    !model.pointers.some((pointer) => pointer.pointerId === message.pointerId) ||
     model.view === null
   ) {
     return model;
@@ -953,12 +894,7 @@ function movedPointer(
   if (sizeNow.width <= 0 || sizeNow.height <= 0) {
     return model;
   }
-  const pointers = withPointer(
-    model.pointers,
-    message.pointerId,
-    message.x,
-    message.y,
-  );
+  const pointers = withPointer(model.pointers, message.pointerId, message.x, message.y);
   const withPointers: MapModel = { ...model, pointers };
   if (pointers.length >= 2) {
     if (model.gesture.pinchStartDistance <= 0) {
@@ -973,8 +909,7 @@ function movedPointer(
     const midpointY = (first.y + second.y) / 2;
     const distance = Math.hypot(first.x - second.x, first.y - second.y);
     const zoom = clamp(
-      model.gesture.pinchStartZoom *
-        (distance / model.gesture.pinchStartDistance),
+      model.gesture.pinchStartZoom * (distance / model.gesture.pinchStartDistance),
       minimumZoom(sizeNow),
       MAX_ZOOM,
     );
@@ -982,10 +917,8 @@ function movedPointer(
     if (scale <= 0) {
       return withPointers;
     }
-    const centerX =
-      model.gesture.pinchAnchorX - (midpointX - sizeNow.width / 2) / scale;
-    const centerY =
-      model.gesture.pinchAnchorY - (midpointY - sizeNow.height / 2) / scale;
+    const centerX = model.gesture.pinchAnchorX - (midpointX - sizeNow.width / 2) / scale;
+    const centerY = model.gesture.pinchAnchorY - (midpointY - sizeNow.height / 2) / scale;
     return {
       ...withPointers,
       gesture: { ...model.gesture, moved: true },
@@ -1025,14 +958,10 @@ function releasedPointer(
   message: PointerPosition & Size,
   cancelled: boolean,
 ): { model: MapModel; dismiss: boolean } {
-  if (
-    !model.pointers.some((pointer) => pointer.pointerId === message.pointerId)
-  ) {
+  if (!model.pointers.some((pointer) => pointer.pointerId === message.pointerId)) {
     return { model, dismiss: false };
   }
-  const pointers = model.pointers.filter(
-    (pointer) => pointer.pointerId !== message.pointerId,
-  );
+  const pointers = model.pointers.filter((pointer) => pointer.pointerId !== message.pointerId);
   const sizeNow =
     message.width > 0 && message.height > 0
       ? { width: message.width, height: message.height }
@@ -1054,12 +983,7 @@ function releasedPointer(
     if (!isTap || sizeNow === null || model.view === null) {
       return { model: reset, dismiss: false };
     }
-    if (
-      message.x < 0 ||
-      message.x > sizeNow.width ||
-      message.y < 0 ||
-      message.y > sizeNow.height
-    ) {
+    if (message.x < 0 || message.x > sizeNow.width || message.y < 0 || message.y > sizeNow.height) {
       return { model: reset, dismiss: false };
     }
     return { model: reset, dismiss: true };
@@ -1103,179 +1027,169 @@ function zoomModel(model: MapModel, factor: number): MapModel {
   };
 }
 
-const ObserveJourneyMap = Mount.makeStream(
-  "ObserveJourneyMap",
-  {},
-  (node: HTMLElement) =>
-    Stream.callback<JourneyMapMessage>((queue) =>
-      Effect.gen(function* () {
-        let disposed = false;
-        let observer: ResizeObserver | null = null;
-        const doc = node.ownerDocument;
-        const win = doc.defaultView;
-        const abort = new AbortController();
-        const { signal } = abort;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            disposed = true;
-            abort.abort();
-            observer?.disconnect();
+const ObserveJourneyMap = Mount.makeStream("ObserveJourneyMap", {}, (node: HTMLElement) =>
+  Stream.callback<JourneyMapMessage>((queue) =>
+    Effect.gen(function* () {
+      let disposed = false;
+      let observer: ResizeObserver | null = null;
+      const doc = node.ownerDocument;
+      const win = doc.defaultView;
+      const abort = new AbortController();
+      const { signal } = abort;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          disposed = true;
+          abort.abort();
+          observer?.disconnect();
+        }),
+      );
+      const offer = (message: JourneyMapMessage) => {
+        if (!disposed) {
+          Queue.offerUnsafe(queue, message);
+        }
+      };
+      const measure = () => {
+        const rect = node.getBoundingClientRect();
+        offer(
+          JourneyMapMessage.MeasuredSize({
+            width: rect.width,
+            height: rect.height,
           }),
         );
-        const offer = (message: JourneyMapMessage) => {
-          if (!disposed) {
-            Queue.offerUnsafe(queue, message);
-          }
+      };
+      const localPosition = (event: { clientX: number; clientY: number }) => {
+        const rect = node.getBoundingClientRect();
+        return {
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+          width: rect.width,
+          height: rect.height,
         };
-        const measure = () => {
+      };
+      measure();
+      if (typeof ResizeObserver === "undefined") {
+        win?.addEventListener("resize", measure, { signal });
+      } else {
+        observer = new ResizeObserver(measure);
+        observer.observe(node);
+      }
+      loadWorldPaths(new URL(WORLD_FILE, doc.baseURI).href).then(
+        (paths) => offer(JourneyMapMessage.LoadedWorld({ paths, failed: false })),
+        () => offer(JourneyMapMessage.LoadedWorld({ paths: [], failed: true })),
+      );
+      const activePointers = new Set<number>();
+      bindPinMenu(node, signal, (point) => offer(JourneyMapMessage.DropPin(point)));
+      node.addEventListener(
+        "pointerdown",
+        (event) => {
+          if (event.pointerType === "mouse" && event.button !== 0) {
+            return;
+          }
+          const target = event.target instanceof Element ? event.target : null;
+          if (
+            target !== null &&
+            target.closest("button, .journey-map__legend, .journey-map__leg-hit") !== null
+          ) {
+            return;
+          }
           const rect = node.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) {
+            return;
+          }
+          try {
+            node.setPointerCapture(event.pointerId);
+          } catch {
+            /* synthetic pointers cannot capture */
+          }
+          activePointers.add(event.pointerId);
           offer(
-            JourneyMapMessage.MeasuredSize({
+            JourneyMapMessage.PressedPointer({
+              pointerId: event.pointerId,
+              x: event.clientX - rect.left,
+              y: event.clientY - rect.top,
               width: rect.width,
               height: rect.height,
             }),
           );
-        };
-        const localPosition = (event: { clientX: number; clientY: number }) => {
-          const rect = node.getBoundingClientRect();
-          return {
-            x: event.clientX - rect.left,
-            y: event.clientY - rect.top,
-            width: rect.width,
-            height: rect.height,
-          };
-        };
-        measure();
-        if (typeof ResizeObserver === "undefined") {
-          win?.addEventListener("resize", measure, { signal });
-        } else {
-          observer = new ResizeObserver(measure);
-          observer.observe(node);
-        }
-        loadWorldPaths(new URL(WORLD_FILE, doc.baseURI).href).then(
-          (paths) =>
-            offer(JourneyMapMessage.LoadedWorld({ paths, failed: false })),
-          () =>
-            offer(JourneyMapMessage.LoadedWorld({ paths: [], failed: true })),
-        );
-        const activePointers = new Set<number>();
-        bindPinMenu(node, signal, (point) =>
-          offer(JourneyMapMessage.DropPin(point)),
-        );
-        node.addEventListener(
-          "pointerdown",
-          (event) => {
-            if (event.pointerType === "mouse" && event.button !== 0) {
-              return;
-            }
-            const target =
-              event.target instanceof Element ? event.target : null;
-            if (
-              target !== null &&
-              target.closest(
-                "button, .journey-map__legend, .journey-map__leg-hit",
-              ) !== null
-            ) {
-              return;
-            }
-            const rect = node.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) {
-              return;
-            }
-            try {
-              node.setPointerCapture(event.pointerId);
-            } catch {
-              /* synthetic pointers cannot capture */
-            }
-            activePointers.add(event.pointerId);
-            offer(
-              JourneyMapMessage.PressedPointer({
-                pointerId: event.pointerId,
-                x: event.clientX - rect.left,
-                y: event.clientY - rect.top,
-                width: rect.width,
-                height: rect.height,
-              }),
-            );
-          },
-          { signal },
-        );
-        node.addEventListener(
-          "pointermove",
-          (event) => {
-            if (!activePointers.has(event.pointerId)) {
-              return;
-            }
-            const position = localPosition(event);
-            if (position.width > 0 && position.height > 0) {
-              offer(
-                JourneyMapMessage.MovedPointer({
-                  pointerId: event.pointerId,
-                  ...position,
-                }),
-              );
-            }
-          },
-          { signal },
-        );
-        const finish = (event: PointerEvent, cancelled: boolean) => {
+        },
+        { signal },
+      );
+      node.addEventListener(
+        "pointermove",
+        (event) => {
           if (!activePointers.has(event.pointerId)) {
             return;
           }
-          activePointers.delete(event.pointerId);
-          if (node.hasPointerCapture(event.pointerId)) {
-            try {
-              node.releasePointerCapture(event.pointerId);
-            } catch {
-              /* capture may already be gone */
-            }
-          }
           const position = localPosition(event);
-          offer(
-            cancelled
-              ? JourneyMapMessage.CancelledPointer({
-                  pointerId: event.pointerId,
-                  ...position,
-                })
-              : JourneyMapMessage.ReleasedPointer({
-                  pointerId: event.pointerId,
-                  ...position,
-                }),
-          );
-        };
-        node.addEventListener("pointerup", (event) => finish(event, false), {
-          signal,
-        });
-        node.addEventListener("pointercancel", (event) => finish(event, true), {
-          signal,
-        });
-        node.addEventListener(
-          "wheel",
-          (event) => {
-            if (event.deltaY === 0) {
-              return;
-            }
-            const position = localPosition(event);
-            if (position.width <= 0 || position.height <= 0) {
-              return;
-            }
-            event.preventDefault();
+          if (position.width > 0 && position.height > 0) {
             offer(
-              JourneyMapMessage.ScrolledWheel({
-                anchorX: position.x,
-                anchorY: position.y,
-                deltaY: event.deltaY,
-                deltaMode: event.deltaMode,
-                width: position.width,
-                height: position.height,
-                ctrl: event.ctrlKey,
+              JourneyMapMessage.MovedPointer({
+                pointerId: event.pointerId,
+                ...position,
               }),
             );
-          },
-          { passive: false, signal },
+          }
+        },
+        { signal },
+      );
+      const finish = (event: PointerEvent, cancelled: boolean) => {
+        if (!activePointers.has(event.pointerId)) {
+          return;
+        }
+        activePointers.delete(event.pointerId);
+        if (node.hasPointerCapture(event.pointerId)) {
+          try {
+            node.releasePointerCapture(event.pointerId);
+          } catch {
+            /* capture may already be gone */
+          }
+        }
+        const position = localPosition(event);
+        offer(
+          cancelled
+            ? JourneyMapMessage.CancelledPointer({
+                pointerId: event.pointerId,
+                ...position,
+              })
+            : JourneyMapMessage.ReleasedPointer({
+                pointerId: event.pointerId,
+                ...position,
+              }),
         );
-      }),
-    ),
+      };
+      node.addEventListener("pointerup", (event) => finish(event, false), {
+        signal,
+      });
+      node.addEventListener("pointercancel", (event) => finish(event, true), {
+        signal,
+      });
+      node.addEventListener(
+        "wheel",
+        (event) => {
+          if (event.deltaY === 0) {
+            return;
+          }
+          const position = localPosition(event);
+          if (position.width <= 0 || position.height <= 0) {
+            return;
+          }
+          event.preventDefault();
+          offer(
+            JourneyMapMessage.ScrolledWheel({
+              anchorX: position.x,
+              anchorY: position.y,
+              deltaY: event.deltaY,
+              deltaMode: event.deltaMode,
+              width: position.width,
+              height: position.height,
+              ctrl: event.ctrlKey,
+            }),
+          );
+        },
+        { passive: false, signal },
+      );
+    }),
+  ),
 );
 
 export const JourneyMap = Html.component({
@@ -1347,8 +1261,7 @@ export const JourneyMap = Html.component({
       const scopeChanged = $.props.scopeId !== $.model.lastScopeId;
       const detourKey = detourKeyOf($.props.detour);
       const detourPoints = detourWorldPoints($.props.detour);
-      const detourChanged =
-        detourKey !== "" && detourKey !== $.model.lastDetourKey;
+      const detourChanged = detourKey !== "" && detourKey !== $.model.lastDetourKey;
       let next: MapModel = {
         ...$.model,
         hasLocations: projection.bounds !== null,
@@ -1358,8 +1271,7 @@ export const JourneyMap = Html.component({
       };
       let fitBounds: Bounds | null | undefined;
       if (scopeChanged) {
-        fitBounds =
-          $.props.scopeId !== "" ? projection.scopeBounds : projection.bounds;
+        fitBounds = $.props.scopeId !== "" ? projection.scopeBounds : projection.bounds;
       }
       if (fitBounds === undefined && shouldFitMapCamera($.model, next)) {
         fitBounds = projection.bounds;
@@ -1370,12 +1282,7 @@ export const JourneyMap = Html.component({
           fitBounds = detourBounds;
         }
       }
-      if (
-        fitBounds !== null &&
-        fitBounds !== undefined &&
-        next.width > 0 &&
-        next.height > 0
-      ) {
+      if (fitBounds !== null && fitBounds !== undefined && next.width > 0 && next.height > 0) {
         next = {
           ...next,
           view: fitView(fitBounds, {
@@ -1401,8 +1308,7 @@ export const JourneyMap = Html.component({
       const world = screenToWorld(point, $.model.view, $.model);
       return $.emit(JourneyMapEvents.Locate(unproject(world.x, world.y)));
     },
-    CancelledPointer: ($, message) =>
-      $.set(releasedPointer($.model, message, true).model),
+    CancelledPointer: ($, message) => $.set(releasedPointer($.model, message, true).model),
     ScrolledWheel: ($, message) => {
       if (
         $.model.view === null ||
@@ -1413,19 +1319,9 @@ export const JourneyMap = Html.component({
         return $.model;
       }
       const unit =
-        message.deltaMode === 1
-          ? WHEEL_LINE_HEIGHT
-          : message.deltaMode === 2
-            ? message.height
-            : 1;
-      const delta = clamp(
-        message.deltaY * unit,
-        -WHEEL_MAX_DELTA,
-        WHEEL_MAX_DELTA,
-      );
-      const rate = message.ctrl
-        ? WHEEL_ZOOM_RATE * WHEEL_PINCH_BOOST
-        : WHEEL_ZOOM_RATE;
+        message.deltaMode === 1 ? WHEEL_LINE_HEIGHT : message.deltaMode === 2 ? message.height : 1;
+      const delta = clamp(message.deltaY * unit, -WHEEL_MAX_DELTA, WHEEL_MAX_DELTA);
+      const rate = message.ctrl ? WHEEL_ZOOM_RATE * WHEEL_PINCH_BOOST : WHEEL_ZOOM_RATE;
       const factor = Math.exp(-delta * rate);
       const sizeNow: Size = { width: message.width, height: message.height };
       return {
@@ -1479,22 +1375,12 @@ export const JourneyMap = Html.component({
         }
         case "+":
         case "=": {
-          next = zoomViewAt(
-            $.model.view,
-            sizeNow,
-            $.model.view.zoom * BUTTON_ZOOM_FACTOR,
-            center,
-          );
+          next = zoomViewAt($.model.view, sizeNow, $.model.view.zoom * BUTTON_ZOOM_FACTOR, center);
           break;
         }
         case "-":
         case "_": {
-          next = zoomViewAt(
-            $.model.view,
-            sizeNow,
-            $.model.view.zoom / BUTTON_ZOOM_FACTOR,
-            center,
-          );
+          next = zoomViewAt($.model.view, sizeNow, $.model.view.zoom / BUTTON_ZOOM_FACTOR, center);
           break;
         }
         case "0":
@@ -1562,12 +1448,8 @@ export const JourneyMap = Html.component({
     const showFitFocus = scopeId !== "" && projection.scopeBounds !== null;
     const size: Size = { width: model.width, height: model.height };
     const view = model.view;
-    const scale =
-      view !== null && size.width > 0 && size.height > 0
-        ? viewScale(view, size)
-        : 0;
-    const isEmpty =
-      projection.pins.length === 0 && projection.legs.length === 0;
+    const scale = view !== null && size.width > 0 && size.height > 0 ? viewScale(view, size) : 0;
+    const isEmpty = projection.pins.length === 0 && projection.legs.length === 0;
     const selectedPin = findSelectedPin(projection, selectedId);
 
     // Keep one visible city label per place, preferring the selection then numbered stops.
@@ -1576,8 +1458,7 @@ export const JourneyMap = Html.component({
       const owner = labelOwnerByPlace.get(pin.placeId);
       if (
         owner === undefined ||
-        pinLabelPriority(pin, selectedPin) >
-          pinLabelPriority(owner, selectedPin)
+        pinLabelPriority(pin, selectedPin) > pinLabelPriority(owner, selectedPin)
       ) {
         labelOwnerByPlace.set(pin.placeId, pin);
       }
@@ -1602,20 +1483,12 @@ export const JourneyMap = Html.component({
                 const screen = worldToScreen(pin, view, size);
                 return { id: pin.id, x: screen.x, y: screen.y };
               })
-              .filter(
-                (p) =>
-                  p.x >= 0 &&
-                  p.x <= size.width &&
-                  p.y >= 0 &&
-                  p.y <= size.height,
-              ),
+              .filter((p) => p.x >= 0 && p.x <= size.width && p.y >= 0 && p.y <= size.height),
             MIN_PIN_DISTANCE,
             { width: size.width, height: size.height, margin: PIN_MARGIN },
             selectedPin?.id,
           );
-    const placementById = new Map(
-      pinPlacements.map((placement) => [placement.id, placement]),
-    );
+    const placementById = new Map(pinPlacements.map((placement) => [placement.id, placement]));
     const pinById = new Map(projection.pins.map((pin) => [pin.id, pin]));
     const stopScreenPoints: ScreenPoint[] = [];
     for (const placement of pinPlacements) {
@@ -1632,11 +1505,7 @@ export const JourneyMap = Html.component({
       if (pin?.role !== "idea") {
         continue;
       }
-      const nudge = ideaPinNudge(
-        { x: placement.x, y: placement.y },
-        stopScreenPoints,
-        pin.id,
-      );
+      const nudge = ideaPinNudge({ x: placement.x, y: placement.y }, stopScreenPoints, pin.id);
       if (nudge.x !== 0 || nudge.y !== 0) {
         ideaNudgeById.set(pin.id, nudge);
       }
@@ -1645,12 +1514,8 @@ export const JourneyMap = Html.component({
     const worldTiles: number[] = [];
     if (view !== null && scale > 0) {
       const halfWorldWidth = size.width / (2 * scale);
-      const firstTile = Math.floor(
-        (view.centerX - halfWorldWidth) / WORLD_WIDTH,
-      );
-      const lastTile = Math.floor(
-        (view.centerX + halfWorldWidth) / WORLD_WIDTH,
-      );
+      const firstTile = Math.floor((view.centerX - halfWorldWidth) / WORLD_WIDTH);
+      const lastTile = Math.floor((view.centerX + halfWorldWidth) / WORLD_WIDTH);
       for (
         let tile = firstTile;
         tile <= lastTile && worldTiles.length < MAX_WORLD_TILES;
@@ -1662,25 +1527,19 @@ export const JourneyMap = Html.component({
 
     // Layer legs: out-of-scope first, then ghost, then active in-scope on top.
     const sortedLegs = [...projection.legs].sort((a, b) => {
-      const rank = (leg: ProjectedLeg) =>
-        !leg.inScope ? 0 : leg.ghost ? 1 : 2;
+      const rank = (leg: ProjectedLeg) => (!leg.inScope ? 0 : leg.ghost ? 1 : 2);
       return rank(a) - rank(b);
     });
     const legElements =
       view !== null
         ? sortedLegs.flatMap((leg) => {
-            const from = worldToScreen(
-              { x: leg.fromX, y: leg.fromY },
-              view,
-              size,
-            );
+            const from = worldToScreen({ x: leg.fromX, y: leg.fromY }, view, size);
             const to = worldToScreen({ x: leg.toX, y: leg.toY }, view, size);
             const d = legSvgPath(from, to, leg.mode);
             const dash = legDashArray(leg.mode, leg.ghost);
             const width = legStrokeWidth(leg.mode, leg.ghost);
             const opacity = legOpacity(leg);
-            const showCasing =
-              leg.inScope && !leg.ghost && leg.mode !== "flight";
+            const showCasing = leg.inScope && !leg.ghost && leg.mode !== "flight";
             const items = [];
             if (showCasing) {
               items.push(
@@ -1799,9 +1658,7 @@ export const JourneyMap = Html.component({
                   h.span.style(DETOUR_LABEL_STYLE).children(detourLabelText),
                   detourDeltaText === ""
                     ? null
-                    : h.span
-                        .style(DETOUR_DELTA_STYLE)
-                        .children(detourDeltaText),
+                    : h.span.style(DETOUR_DELTA_STYLE).children(detourDeltaText),
                 ),
             );
 
@@ -1813,10 +1670,7 @@ export const JourneyMap = Html.component({
     const minZoom = size.width > 0 && size.height > 0 ? minimumZoom(size) : 1;
     const canZoomIn = view !== null && view.zoom < MAX_ZOOM - ZOOM_EPSILON;
     const canZoomOut = view !== null && view.zoom > minZoom + ZOOM_EPSILON;
-    const mapLabel =
-      trip.title.trim() !== ""
-        ? `Journey map for ${trip.title}`
-        : "Journey map";
+    const mapLabel = trip.title.trim() !== "" ? `Journey map for ${trip.title}` : "Journey map";
 
     const leaderElements = pinPlacements.map((placement) => {
       if (!placement.moved) {
@@ -1865,10 +1719,7 @@ export const JourneyMap = Html.component({
                       .class("journey-map__land-group")
                       .children(
                         model.landPaths.map((outline, index) =>
-                          h.path
-                            .key(String(index))
-                            .attr("d", outline)
-                            .class("journey-map__land"),
+                          h.path.key(String(index)).attr("d", outline).class("journey-map__land"),
                         ),
                       )
                   : null,
@@ -1916,18 +1767,14 @@ export const JourneyMap = Html.component({
               return null;
             }
             const active = selectedPin?.id === pin.id;
-            const labelOwner =
-              labelOwnerByPlace.get(pin.placeId)?.id === pin.id;
-            const ideaLabelText =
-              pin.role === "idea" ? projectedPinLabel(pin) : "";
+            const labelOwner = labelOwnerByPlace.get(pin.placeId)?.id === pin.id;
+            const ideaLabelText = pin.role === "idea" ? projectedPinLabel(pin) : "";
             const ideaPinned =
               pin.role === "idea" &&
               ideaLabelText !== "" &&
               (pinIsNearby(pin) || (pin.inScope && scopeId !== "") || active);
-            const allowLabel =
-              (labelOwner && (pin.inScope || active)) || ideaPinned;
-            const hasLabel =
-              labelOwner || (pin.role === "idea" && ideaLabelText !== "");
+            const allowLabel = (labelOwner && (pin.inScope || active)) || ideaPinned;
+            const hasLabel = labelOwner || (pin.role === "idea" && ideaLabelText !== "");
             const sides = (pin.number ?? 1) % 2 === 0 ? [1, -1] : [-1, 1];
             const side = allowLabel
               ? sides.find((direction) => {
@@ -1936,21 +1783,14 @@ export const JourneyMap = Html.component({
                     y > 8 &&
                     y < size.height - 8 &&
                     !pinPlacements.some(
-                      (p) =>
-                        Math.abs(p.x - placement.x) < 52 &&
-                        Math.abs(p.y - y) < 28,
+                      (p) => Math.abs(p.x - placement.x) < 52 && Math.abs(p.y - y) < 28,
                     ) &&
-                    !labels.some(
-                      (p) =>
-                        Math.abs(p.x - placement.x) < 68 &&
-                        Math.abs(p.y - y) < 18,
-                    )
+                    !labels.some((p) => Math.abs(p.x - placement.x) < 68 && Math.abs(p.y - y) < 18)
                   );
                 })
               : undefined;
             const labelBelow =
-              side === 1 ||
-              (side === undefined && placement.y < LABEL_ABOVE_MIN_Y);
+              side === 1 || (side === undefined && placement.y < LABEL_ABOVE_MIN_Y);
             if (allowLabel && (side !== undefined || active)) {
               labels.push({
                 x: placement.x,
@@ -1981,25 +1821,17 @@ export const JourneyMap = Html.component({
                           "stroke-linecap": "round",
                           "stroke-linejoin": "round",
                         })
-                        .children(
-                          STAY_ICON_PATHS.map((d) => h.path.attr("d", d)),
-                        ),
+                        .children(STAY_ICON_PATHS.map((d) => h.path.attr("d", d))),
                     ]
                   : pin.role === "idea"
                     ? [
                         h.span
                           .class("journey-map__pin-emoji")
                           .attr("aria-hidden", "true")
-                          .children(
-                            pin.emoji ?? entryEmoji(pin.kind ?? "note"),
-                          ),
+                          .children(pin.emoji ?? entryEmoji(pin.kind ?? "note")),
                       ]
                     : pin.role === "option-inactive"
-                      ? [
-                          h.span
-                            .class("journey-map__pin-ghost-dot")
-                            .attr("aria-hidden", "true"),
-                        ]
+                      ? [h.span.class("journey-map__pin-ghost-dot").attr("aria-hidden", "true")]
                       : [];
             return h.button
               .key(pin.id)
@@ -2009,9 +1841,7 @@ export const JourneyMap = Html.component({
                 `journey-map__pin--${pin.role}`,
                 active && "is-active",
                 !pin.inScope && "is-out-of-scope",
-                (side === undefined || !pin.inScope) &&
-                  !ideaPinned &&
-                  "crowded",
+                (side === undefined || !pin.inScope) && !ideaPinned && "crowded",
               )
               .style({
                 left: `${placement.x}px`,
@@ -2036,10 +1866,7 @@ export const JourneyMap = Html.component({
               )
               .children(
                 h.span
-                  .class(
-                    "journey-map__pin-disc",
-                    `journey-map__pin-disc--${pin.role}`,
-                  )
+                  .class("journey-map__pin-disc", `journey-map__pin-disc--${pin.role}`)
                   .attr("aria-hidden", "true")
                   .children(...discChildren),
                 hasLabel
@@ -2144,9 +1971,7 @@ export const JourneyMap = Html.component({
                 "stroke-linecap": "round",
                 "stroke-linejoin": "round",
               })
-              .children(
-                h.path.attr("d", "M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"),
-              ),
+              .children(h.path.attr("d", "M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4")),
           ),
       );
 
@@ -2187,9 +2012,7 @@ export const JourneyMap = Html.component({
                     fill: "var(--wb-active)",
                   }),
                 ),
-              h.p
-                .class("journey-map__empty-title")
-                .children("No pins on the map yet"),
+              h.p.class("journey-map__empty-title").children("No pins on the map yet"),
               h.p
                 .class("journey-map__empty-note")
                 .children("Right-click or long-press the map to drop a pin."),
@@ -2209,13 +2032,13 @@ export const JourneyMap = Html.component({
       .attr("id", HINT_ID)
       .children(
         h.span.class("journey-map__hint-count").children(countLabel),
+        h.span.class("journey-map__hint-sep").attr("aria-hidden", "true").children("·"),
         h.span
-          .class("journey-map__hint-sep")
-          .attr("aria-hidden", "true")
-          .children("·"),
-        h.span
-          .class("journey-map__hint-action")
+          .class("journey-map__hint-action", "journey-map__hint-action--desktop")
           .children("Right-click or hold to pin"),
+        h.span
+          .class("journey-map__hint-action", "journey-map__hint-action--touch")
+          .children("Hold to pin"),
       );
 
     const legendDaySwatches = DAY_PALETTE.map((color, index) =>
@@ -2273,17 +2096,13 @@ export const JourneyMap = Html.component({
               .class("journey-legend__section")
               .children(
                 h.div.class("journey-legend__heading").children("Day stops"),
-                h.div
-                  .class("journey-legend__swatches")
-                  .children(legendDaySwatches),
+                h.div.class("journey-legend__swatches").children(legendDaySwatches),
               ),
             h.div
               .class("journey-legend__section")
               .children(
                 h.div.class("journey-legend__heading").children("Loose ideas"),
-                h.div
-                  .class("journey-legend__swatches")
-                  .children(legendIdeaSwatches),
+                h.div.class("journey-legend__swatches").children(legendIdeaSwatches),
               ),
             h.div
               .class("journey-legend__section")
@@ -2305,10 +2124,7 @@ export const JourneyMap = Html.component({
       .key("legend-toggle")
       .attr("type", "button")
       .class("journey-map__legend-toggle")
-      .attr(
-        "aria-label",
-        model.legendOpen ? "Hide map legend" : "Show map legend",
-      )
+      .attr("aria-label", model.legendOpen ? "Hide map legend" : "Show map legend")
       .attr("aria-expanded", model.legendOpen ? "true" : "false")
       .attr("aria-controls", LEGEND_ID)
       .attr("title", "Map legend")
@@ -2332,17 +2148,13 @@ export const JourneyMap = Html.component({
             h.path.attr("d", "M3 11.8h1M6.4 11.8h6.6"),
           ),
       );
-    const legend = h.div
-      .class("journey-map__legend")
-      .children(legendCard, legendToggle);
+    const legend = h.div.class("journey-map__legend").children(legendCard, legendToggle);
 
     return h.div
       .class(
         "journey-map",
         model.dragging && "journey-map--dragging",
-        view !== null &&
-          view.zoom < IDEA_LABEL_MIN_ZOOM &&
-          "journey-map--zoomed-out",
+        view !== null && view.zoom < IDEA_LABEL_MIN_ZOOM && "journey-map--zoomed-out",
       )
       .onMount(ObserveJourneyMap())
       .children(surface, controls, legend, empty, hint);

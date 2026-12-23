@@ -1,7 +1,6 @@
 import type { Day, Entry, FxRate, Id, Kind, Place, Trip } from "./types.ts";
 
-const SOURCE =
-  "https://www.intrepidtravel.com/au/serbia/express-orient-paris-istanbul-174326";
+const SOURCE = "https://www.intrepidtravel.com/au/serbia/express-orient-paris-istanbul-174326";
 const CURRENCY = "EUR";
 const TRIP_TITLE = "Paris → Istanbul";
 const TRIP_WINDOW = "Flexible dates · 15-day tour";

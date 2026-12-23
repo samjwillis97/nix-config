@@ -50,9 +50,7 @@ function parisTrip(revision = 1): Trip {
       { id: DAY_ONE, title: "Day 1" },
       { id: DAY_TWO, title: "Day 2" },
     ],
-    places: [
-      { id: PLACE_PARIS, name: "Paris", lat: PARIS.lat, lon: PARIS.lon },
-    ],
+    places: [{ id: PLACE_PARIS, name: "Paris", lat: PARIS.lat, lon: PARIS.lon }],
     entries: [
       {
         id: "entry-paris",
@@ -149,10 +147,7 @@ test("computeTripMetrics counts scheduled stops, ideas, budget and haversine km"
   assert.equal(metrics.ideas, 3);
   assert.equal(metrics.bookedMinor, PARIS_COST_MINOR);
   assert.equal(metrics.plannedMinor, BERLIN_COST_MINOR);
-  assert.equal(
-    metrics.ideasMinor,
-    IDEA_COST_MINOR + UNSCHEDULED_COST_MINOR + 400,
-  );
+  assert.equal(metrics.ideasMinor, IDEA_COST_MINOR + UNSCHEDULED_COST_MINOR + 400);
   assert.ok(
     Math.abs(metrics.km - distanceKm(PARIS, BERLIN)) < 0.0001,
     `expected Paris-Berlin distance, got ${metrics.km}`,
@@ -299,10 +294,7 @@ test("forking and comparing branches reports Berlin deltas", () => {
   assert.equal(graph.branches.main, mainBerlinId);
   assert.equal(graph.branches.berlin, branchBerlinId);
 
-  const deltas = compareUndoNodes(
-    graph.nodes[rootId],
-    graph.nodes[branchBerlinId],
-  );
+  const deltas = compareUndoNodes(graph.nodes[rootId], graph.nodes[branchBerlinId]);
   assert.equal(deltas.daysDelta, 0);
   assert.equal(deltas.stopsDelta, 1);
   assert.equal(deltas.ideasDelta, 0);

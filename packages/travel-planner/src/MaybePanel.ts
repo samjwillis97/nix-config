@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 import type {
   BranchAnchorDay,
@@ -12,19 +12,17 @@ import { listBranchAnchorDays, suggestRejoinDayId } from "./detour.ts";
 import { searchPhoton } from "./photon.ts";
 import type { Trip } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
+import { BaseRemoteSearchStateSchema, FoundPlaceBaseSchema } from "./uiShared.ts";
 import "./maybe.css";
 
 const HEADER_TITLE = "Try a maybe city";
-const HEADER_SUBTITLE =
-  "Preview how a stop fits on the map before changing your plan.";
+const HEADER_SUBTITLE = "Preview how a stop fits on the map before changing your plan.";
 const SEARCH_PLACEHOLDER = "Search a city…";
 const SEARCH_LABEL = "Search a city";
 const SEARCH_BUTTON_LABEL = "Search";
 const SEARCH_LOADING_MESSAGE = "Searching cities…";
-const SEARCH_EMPTY_MESSAGE =
-  "No cities found. Try another spelling or enter coordinates manually.";
-const SEARCH_FAILURE_FALLBACK =
-  "Could not search cities. Check your connection and try again.";
+const SEARCH_EMPTY_MESSAGE = "No cities found. Try another spelling or enter coordinates manually.";
+const SEARCH_FAILURE_FALLBACK = "Could not search cities. Check your connection and try again.";
 const MANUAL_TOGGLE_LABEL = "Enter coordinates manually";
 const MANUAL_BUTTON_LABEL = "Preview on map";
 const CUSTOM_CITY_ERROR = "Enter a city name and valid latitude/longitude.";
@@ -32,8 +30,7 @@ const CLEAR_LABEL = "Clear";
 const NIGHTS_LABEL = "Nights";
 const NIGHTS_SINGULAR = "night";
 const NIGHTS_PLURAL = "nights";
-const HELPER_LINE =
-  "Saves your current plan automatically so you can switch back anytime.";
+const HELPER_LINE = "Saves your current plan automatically so you can switch back anytime.";
 const SAVED_OPTIONS_LABEL = "Saved options";
 const HISTORY_LINK_LABEL = "Full version history →";
 const NO_SLOTS_WITH_CANDIDATE = "No insertion points between trip cities yet.";
@@ -62,8 +59,7 @@ const BRANCH_MODE_OPTIONS: readonly {
 const BRANCH_MODE_GROUP_LABEL = "Route branch mode";
 const BRANCH_MODE_SECTION_TITLE = "Branch shape";
 const BRANCH_STOPS_TITLE = "Branch stops";
-const BRANCH_STOPS_EMPTY_HINT =
-  "Pick cities above to build an ordered branch (2 nights each).";
+const BRANCH_STOPS_EMPTY_HINT = "Pick cities above to build an ordered branch (2 nights each).";
 const BRANCH_CLEAR_STOPS_LABEL = "Clear stops";
 const BRANCH_ANCHORS_LABEL = "Branch anchors";
 const LEAVE_AFTER_LABEL = "Leave after";
@@ -90,8 +86,7 @@ const STOP_PLURAL = "stops";
 const KM_UNIT = "km";
 const TRAIN_UNIT = "train";
 const APPROXIMATE_PREFIX = "~";
-const FORK_HELPER_LINE =
-  "Saves your current plan automatically so you can switch back anytime.";
+const FORK_HELPER_LINE = "Saves your current plan automatically so you can switch back anytime.";
 
 const MIN_NIGHTS = 1;
 const MAX_NIGHTS = 4;
@@ -140,16 +135,13 @@ const GraphData = Schema.declare<UndoGraph>(
     "branches" in value,
 );
 
-const DetourSlotsData = Schema.declare<DetourSlot[]>(
-  (value): value is DetourSlot[] => Array.isArray(value),
+const DetourSlotsData = Schema.declare<DetourSlot[]>((value): value is DetourSlot[] =>
+  Array.isArray(value),
 );
 
 const RouteBranchPreviewData = Schema.declare<RouteBranchPreview>(
   (value): value is RouteBranchPreview =>
-    typeof value === "object" &&
-    value !== null &&
-    "polyline" in value &&
-    "removedDays" in value,
+    typeof value === "object" && value !== null && "polyline" in value && "removedDays" in value,
 );
 
 const CandidateData = Schema.Struct({
@@ -170,11 +162,7 @@ const MaybePanelProps = Schema.Struct({
   error: Schema.String,
 });
 
-const BranchModeSchema = Schema.Literals([
-  "replace-start",
-  "splice",
-  "replace-end",
-]);
+const BranchModeSchema = Schema.Literals(["replace-start", "splice", "replace-end"]);
 
 const BranchStopSchema = Schema.Struct({
   name: Schema.String,
@@ -183,7 +171,7 @@ const BranchStopSchema = Schema.Struct({
   nights: Schema.Number,
 });
 
-export const MaybePanelEvents = UiSchema.TaggedEnum({
+const MaybePanelEvents = UiSchema.TaggedEnum({
   Close: {},
   PreviewDetour: {
     name: Schema.String,
@@ -230,14 +218,7 @@ export const MaybePanelEvents = UiSchema.TaggedEnum({
   OpenHistory: {},
 });
 
-const SearchResultSchema = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  address: Schema.String,
-  lat: Schema.Number,
-  lon: Schema.Number,
-});
-type SearchResult = typeof SearchResultSchema.Type;
+const SearchResultSchema = FoundPlaceBaseSchema;
 
 const SearchBiasSchema = Schema.Struct({
   lat: Schema.Number,
@@ -245,15 +226,7 @@ const SearchBiasSchema = Schema.Struct({
 });
 type SearchBias = typeof SearchBiasSchema.Type;
 
-const SearchStateSchema = UiSchema.TaggedEnum({
-  Idle: {},
-  Loading: { query: Schema.String },
-  Loaded: {
-    query: Schema.String,
-    results: Schema.Array(SearchResultSchema),
-  },
-  Failed: { query: Schema.String, message: Schema.String },
-});
+const SearchStateSchema = BaseRemoteSearchStateSchema;
 
 const MaybeModelSchema = Schema.Struct({
   query: Schema.String,
@@ -326,8 +299,7 @@ const SearchCities = Command.make(
   ({ query, bias }) =>
     Effect.tryPromise({
       try: () => searchPhoton(query, undefined, bias),
-      catch: (error) =>
-        error instanceof Error ? error.message : SEARCH_FAILURE_FALLBACK,
+      catch: (error) => (error instanceof Error ? error.message : SEARCH_FAILURE_FALLBACK),
     }).pipe(
       Effect.match({
         onSuccess: (results) =>
@@ -362,8 +334,7 @@ function initialModel(candidate: Candidate | null): MaybeModel {
     customLat: "",
     customLon: "",
     customError: "",
-    nights:
-      candidate === null ? DEFAULT_NIGHTS : normalizeNights(candidate.nights),
+    nights: candidate === null ? DEFAULT_NIGHTS : normalizeNights(candidate.nights),
     tab: TAB_ADD_STOP,
     branchMode: DEFAULT_BRANCH_MODE,
     branchStops: [],
@@ -373,10 +344,7 @@ function initialModel(candidate: Candidate | null): MaybeModel {
   };
 }
 
-function sameCandidate(
-  left: Candidate | null,
-  right: Candidate | null,
-): boolean {
+function sameCandidate(left: Candidate | null, right: Candidate | null): boolean {
   if (left === right) {
     return true;
   }
@@ -407,11 +375,7 @@ function tripBias(trip: Trip): SearchBias | undefined {
   for (const place of trip.places) {
     const lat = place.lat;
     const lon = place.lon;
-    if (
-      typeof lat !== "number" ||
-      typeof lon !== "number" ||
-      !validCoordinates(lat, lon)
-    ) {
+    if (typeof lat !== "number" || typeof lon !== "number" || !validCoordinates(lat, lon)) {
       continue;
     }
     return { lat, lon };
@@ -420,9 +384,7 @@ function tripBias(trip: Trip): SearchBias | undefined {
 }
 
 function searchCommand(query: string, bias: SearchBias | undefined) {
-  return bias === undefined
-    ? SearchCities.make({ query })
-    : SearchCities.make({ query, bias });
+  return bias === undefined ? SearchCities.make({ query }) : SearchCities.make({ query, bias });
 }
 
 function parseFiniteNumber(raw: string): number | undefined {
@@ -449,15 +411,13 @@ function formatSignedKm(km: number): string {
 function formatUnsignedHours(minutes: number): string {
   const safeMinutes = Number.isFinite(minutes) ? Math.max(0, minutes) : 0;
   const hours =
-    Math.round((safeMinutes / MINUTES_PER_HOUR) * HOURS_ROUNDING_FACTOR) /
-    HOURS_ROUNDING_FACTOR;
+    Math.round((safeMinutes / MINUTES_PER_HOUR) * HOURS_ROUNDING_FACTOR) / HOURS_ROUNDING_FACTOR;
   return Number.isInteger(hours) ? `${hours}h` : `${hours.toFixed(1)}h`;
 }
 
 function formatSignedTrainHours(minutes: number): string {
   const safe = Number.isFinite(minutes) ? minutes : 0;
-  const roundedTenths =
-    Math.round((safe / MINUTES_PER_HOUR) * HOURS_ROUNDING_FACTOR) || 0;
+  const roundedTenths = Math.round((safe / MINUTES_PER_HOUR) * HOURS_ROUNDING_FACTOR) || 0;
   if (roundedTenths < 0) {
     return `−${formatUnsignedHours(Math.abs(safe))}`;
   }
@@ -477,22 +437,14 @@ function formatSignedDays(days: number): string {
   return `+${INTEGER_FORMAT.format(rounded)}`;
 }
 
-function formatCountUnit(
-  count: number,
-  singular: string,
-  plural: string,
-): string {
+function formatCountUnit(count: number, singular: string, plural: string): string {
   const safeCount = Number.isFinite(count) ? Math.round(count) : 0;
-  return `${INTEGER_FORMAT.format(safeCount)} ${
-    safeCount === 1 ? singular : plural
-  }`;
+  return `${INTEGER_FORMAT.format(safeCount)} ${safeCount === 1 ? singular : plural}`;
 }
 
 function formatSignedDaysUnit(days: number): string {
   const rounded = Math.round(Number.isFinite(days) ? days : 0) || 0;
-  return `${formatSignedDays(rounded)} ${
-    Math.abs(rounded) === 1 ? DAY_SINGULAR : DAY_PLURAL
-  }`;
+  return `${formatSignedDays(rounded)} ${Math.abs(rounded) === 1 ? DAY_SINGULAR : DAY_PLURAL}`;
 }
 
 function branchAnchorDays(trip: Trip): BranchAnchorDay[] {
@@ -531,9 +483,7 @@ function resolveBranchRejoinDayId(
 // Keep anchor selections valid and auto-pick the rejoin day unless overridden.
 function withResolvedBranchAnchors(model: MaybeModel, trip: Trip): MaybeModel {
   const fromDayId =
-    model.branchFromDayId !== EMPTY_DAY_ID
-      ? model.branchFromDayId
-      : defaultFromDayId(trip);
+    model.branchFromDayId !== EMPTY_DAY_ID ? model.branchFromDayId : defaultFromDayId(trip);
   const rejoinDayId = resolveBranchRejoinDayId(
     trip,
     model.branchStops,
@@ -578,10 +528,7 @@ function branchAnchorLabel(anchor: BranchAnchorDay): string {
   return anchor.label;
 }
 
-function isPresetInStops(
-  preset: CityPreset,
-  stops: readonly RouteBranchStop[],
-): boolean {
+function isPresetInStops(preset: CityPreset, stops: readonly RouteBranchStop[]): boolean {
   return stops.some(
     (stop) =>
       stop.name.trim().toLowerCase() === preset.name.trim().toLowerCase() &&
@@ -590,10 +537,7 @@ function isPresetInStops(
   );
 }
 
-function isPresetActive(
-  preset: CityPreset,
-  candidate: Candidate | null,
-): boolean {
+function isPresetActive(preset: CityPreset, candidate: Candidate | null): boolean {
   if (candidate === null) {
     return false;
   }
@@ -604,10 +548,7 @@ function isPresetActive(
   );
 }
 
-function findActiveSlot(
-  slots: readonly DetourSlot[],
-  index: number,
-): DetourSlot | undefined {
+function findActiveSlot(slots: readonly DetourSlot[], index: number): DetourSlot | undefined {
   if (!Number.isInteger(index) || index < 0 || index >= slots.length) {
     return undefined;
   }
@@ -639,10 +580,7 @@ export const MaybePanel = Html.component({
     if (props.trip.id !== previous.trip.id) {
       return MaybeMessage.ResetForTrip();
     }
-    if (
-      !sameCandidate(props.candidate, previous.candidate) &&
-      props.candidate !== null
-    ) {
+    if (!sameCandidate(props.candidate, previous.candidate) && props.candidate !== null) {
       return MaybeMessage.SyncedCandidateNights({
         nights: props.candidate.nights,
       });
@@ -751,13 +689,7 @@ export const MaybePanel = Html.component({
         return $.model;
       }
       if ($.model.tab === TAB_BRANCH) {
-        const appended = appendBranchStopModel(
-          $.model,
-          $.props.trip,
-          name,
-          lat,
-          lon,
-        );
+        const appended = appendBranchStopModel($.model, $.props.trip, name, lat, lon);
         const next = {
           ...appended,
           query: "",
@@ -799,12 +731,9 @@ export const MaybePanel = Html.component({
         manualOpen: !$.model.manualOpen,
         customError: "",
       }),
-    UpdatedCustomName: ($, { value }) =>
-      $.evolve({ customName: value, customError: "" }),
-    UpdatedCustomLat: ($, { value }) =>
-      $.evolve({ customLat: value, customError: "" }),
-    UpdatedCustomLon: ($, { value }) =>
-      $.evolve({ customLon: value, customError: "" }),
+    UpdatedCustomName: ($, { value }) => $.evolve({ customName: value, customError: "" }),
+    UpdatedCustomLat: ($, { value }) => $.evolve({ customLat: value, customError: "" }),
+    UpdatedCustomLon: ($, { value }) => $.evolve({ customLon: value, customError: "" }),
     SubmittedManual: ($) => {
       if ($.props.busy) {
         return $.model;
@@ -813,10 +742,7 @@ export const MaybePanel = Html.component({
       const lat = parseFiniteNumber($.model.customLat);
       const lon = parseFiniteNumber($.model.customLon);
       const valid =
-        name !== "" &&
-        lat !== undefined &&
-        lon !== undefined &&
-        validCoordinates(lat, lon);
+        name !== "" && lat !== undefined && lon !== undefined && validCoordinates(lat, lon);
       if (!valid || lat === undefined || lon === undefined) {
         return $.evolve({ customError: CUSTOM_CITY_ERROR });
       }
@@ -901,10 +827,7 @@ export const MaybePanel = Html.component({
       if ($.model.branchMode === mode) {
         return $.model;
       }
-      const next = withResolvedBranchAnchors(
-        { ...$.model, branchMode: mode },
-        $.props.trip,
-      );
+      const next = withResolvedBranchAnchors({ ...$.model, branchMode: mode }, $.props.trip);
       if (next.branchStops.length === 0) {
         return $.set(next);
       }
@@ -914,32 +837,21 @@ export const MaybePanel = Html.component({
       if ($.props.busy) {
         return $.model;
       }
-      if (
-        !Number.isInteger(index) ||
-        index < 0 ||
-        index >= $.model.branchStops.length
-      ) {
+      if (!Number.isInteger(index) || index < 0 || index >= $.model.branchStops.length) {
         return $.model;
       }
       const normalized = normalizeNights(nights);
       const branchStops = $.model.branchStops.map((stop, stopIndex) =>
         stopIndex === index ? { ...stop, nights: normalized } : stop,
       );
-      const next = withResolvedBranchAnchors(
-        { ...$.model, branchStops },
-        $.props.trip,
-      );
+      const next = withResolvedBranchAnchors({ ...$.model, branchStops }, $.props.trip);
       return $.set(next).emit(branchPreviewEvent(next));
     },
     ClickedBranchMoveUp: ($, { index }) => {
       if ($.props.busy) {
         return $.model;
       }
-      if (
-        !Number.isInteger(index) ||
-        index <= 0 ||
-        index >= $.model.branchStops.length
-      ) {
+      if (!Number.isInteger(index) || index <= 0 || index >= $.model.branchStops.length) {
         return $.model;
       }
       const branchStops = [...$.model.branchStops];
@@ -947,21 +859,14 @@ export const MaybePanel = Html.component({
       const current = branchStops[index];
       branchStops[index - 1] = current;
       branchStops[index] = previous;
-      const next = withResolvedBranchAnchors(
-        { ...$.model, branchStops },
-        $.props.trip,
-      );
+      const next = withResolvedBranchAnchors({ ...$.model, branchStops }, $.props.trip);
       return $.set(next).emit(branchPreviewEvent(next));
     },
     ClickedBranchMoveDown: ($, { index }) => {
       if ($.props.busy) {
         return $.model;
       }
-      if (
-        !Number.isInteger(index) ||
-        index < 0 ||
-        index >= $.model.branchStops.length - 1
-      ) {
+      if (!Number.isInteger(index) || index < 0 || index >= $.model.branchStops.length - 1) {
         return $.model;
       }
       const branchStops = [...$.model.branchStops];
@@ -969,26 +874,17 @@ export const MaybePanel = Html.component({
       const nextStop = branchStops[index + 1];
       branchStops[index] = nextStop;
       branchStops[index + 1] = current;
-      const next = withResolvedBranchAnchors(
-        { ...$.model, branchStops },
-        $.props.trip,
-      );
+      const next = withResolvedBranchAnchors({ ...$.model, branchStops }, $.props.trip);
       return $.set(next).emit(branchPreviewEvent(next));
     },
     ClickedBranchRemove: ($, { index }) => {
       if ($.props.busy) {
         return $.model;
       }
-      if (
-        !Number.isInteger(index) ||
-        index < 0 ||
-        index >= $.model.branchStops.length
-      ) {
+      if (!Number.isInteger(index) || index < 0 || index >= $.model.branchStops.length) {
         return $.model;
       }
-      const branchStops = $.model.branchStops.filter(
-        (_stop, stopIndex) => stopIndex !== index,
-      );
+      const branchStops = $.model.branchStops.filter((_stop, stopIndex) => stopIndex !== index);
       if (branchStops.length === 0) {
         const cleared = {
           ...$.model,
@@ -999,10 +895,7 @@ export const MaybePanel = Html.component({
         };
         return $.set(cleared).emit(MaybePanelEvents.ClearDetour());
       }
-      const next = withResolvedBranchAnchors(
-        { ...$.model, branchStops },
-        $.props.trip,
-      );
+      const next = withResolvedBranchAnchors({ ...$.model, branchStops }, $.props.trip);
       return $.set(next).emit(branchPreviewEvent(next));
     },
     ClickedBranchClearStops: ($) => {
@@ -1114,8 +1007,7 @@ export const MaybePanel = Html.component({
     const isBranchTab = model.tab === TAB_BRANCH;
     const branchAnchors = branchAnchorDays(trip);
     const queryTrimmed = model.query.trim();
-    const isSearching =
-      model.search._tag === "Loading" && model.search.query === queryTrimmed;
+    const isSearching = model.search._tag === "Loading" && model.search.query === queryTrimmed;
     const searchFailure =
       model.search._tag === "Failed" && model.search.query === queryTrimmed
         ? model.search.message
@@ -1129,15 +1021,9 @@ export const MaybePanel = Html.component({
       model.search._tag === "Loaded" &&
       model.search.query === queryTrimmed &&
       results.length === 0;
-    const fitName = (
-      candidate?.name ??
-      activeDetourSlots[0]?.candidateName ??
-      ""
-    ).trim();
+    const fitName = (candidate?.name ?? activeDetourSlots[0]?.candidateName ?? "").trim();
     const slotsTitle =
-      fitName === ""
-        ? "Best places to fit a city"
-        : `Best places to fit ${fitName}`;
+      fitName === "" ? "Best places to fit a city" : `Best places to fit ${fitName}`;
     const canClear = candidate !== null || activeDetourSlots.length > 0;
     const customReady =
       !busy &&
@@ -1187,9 +1073,7 @@ export const MaybePanel = Html.component({
       .children(
         h.div
           .class("wb-maybe__section-head")
-          .children(
-            h.h3.class("wb-maybe__section-title").children("Find a city"),
-          ),
+          .children(h.h3.class("wb-maybe__section-title").children("Find a city")),
         searchForm,
         isSearching
           ? h.p
@@ -1198,10 +1082,7 @@ export const MaybePanel = Html.component({
               .children(SEARCH_LOADING_MESSAGE)
           : null,
         searchFailure !== ""
-          ? h.p
-              .class("wb-maybe__search-error")
-              .attr("role", "alert")
-              .children(searchFailure)
+          ? h.p.class("wb-maybe__search-error").attr("role", "alert").children(searchFailure)
           : null,
         results.length > 0
           ? h.ul
@@ -1222,13 +1103,9 @@ export const MaybePanel = Html.component({
                       )
                       .on("click", MaybeMessage.PickedResult({ result }))
                       .children(
-                        h.span
-                          .class("wb-maybe__result-name")
-                          .children(result.name),
+                        h.span.class("wb-maybe__result-name").children(result.name),
                         result.address !== ""
-                          ? h.span
-                              .class("wb-maybe__result-address")
-                              .children(result.address)
+                          ? h.span.class("wb-maybe__result-address").children(result.address)
                           : null,
                       ),
                   ),
@@ -1249,9 +1126,7 @@ export const MaybePanel = Html.component({
       .children(
         h.div
           .class("wb-maybe__section-head")
-          .children(
-            h.h3.class("wb-maybe__section-title").children("Quick presets"),
-          ),
+          .children(h.h3.class("wb-maybe__section-title").children("Quick presets")),
         h.div
           .class("wb-maybe__presets")
           .attrs({ role: "group", "aria-label": "Quick city presets" })
@@ -1322,10 +1197,7 @@ export const MaybePanel = Html.component({
           .attr("aria-label", MANUAL_TOGGLE_LABEL)
           .on("click", MaybeMessage.ToggledManual())
           .children(
-            h.span
-              .class("wb-maybe__chevron")
-              .attr("aria-hidden", "true")
-              .children("▾"),
+            h.span.class("wb-maybe__chevron").attr("aria-hidden", "true").children("▾"),
             MANUAL_TOGGLE_LABEL,
           ),
         model.manualOpen
@@ -1344,9 +1216,7 @@ export const MaybePanel = Html.component({
                   })
                   .value(model.customName)
                   .disabled(busy)
-                  .on("input", ({ value }) =>
-                    MaybeMessage.UpdatedCustomName({ value }),
-                  ),
+                  .on("input", ({ value }) => MaybeMessage.UpdatedCustomName({ value })),
                 h.div.class("wb-maybe__manual-coords").children(
                   h.input
                     .class("wb-maybe__input")
@@ -1359,9 +1229,7 @@ export const MaybePanel = Html.component({
                     })
                     .value(model.customLat)
                     .disabled(busy)
-                    .on("input", ({ value }) =>
-                      MaybeMessage.UpdatedCustomLat({ value }),
-                    ),
+                    .on("input", ({ value }) => MaybeMessage.UpdatedCustomLat({ value })),
                   h.input
                     .class("wb-maybe__input")
                     .attrs({
@@ -1373,9 +1241,7 @@ export const MaybePanel = Html.component({
                     })
                     .value(model.customLon)
                     .disabled(busy)
-                    .on("input", ({ value }) =>
-                      MaybeMessage.UpdatedCustomLon({ value }),
-                    ),
+                    .on("input", ({ value }) => MaybeMessage.UpdatedCustomLon({ value })),
                 ),
                 h.button
                   .attr("type", "submit")
@@ -1400,10 +1266,7 @@ export const MaybePanel = Html.component({
           .class("wb-maybe__section-head")
           .children(
             h.h3
-              .class(
-                "wb-maybe__section-title",
-                "wb-maybe__section-title--sentence",
-              )
+              .class("wb-maybe__section-title", "wb-maybe__section-title--sentence")
               .children(slotsTitle),
             canClear
               ? h.button
@@ -1417,9 +1280,7 @@ export const MaybePanel = Html.component({
         activeDetourSlots.length === 0
           ? h.p
               .class("wb-maybe__hint")
-              .children(
-                candidate !== null ? NO_SLOTS_WITH_CANDIDATE : NO_SLOTS_HINT,
-              )
+              .children(candidate !== null ? NO_SLOTS_WITH_CANDIDATE : NO_SLOTS_HINT)
           : h.ol
               .class("wb-maybe__slots")
               .attrs({ "aria-label": "Ranked detour slots" })
@@ -1437,22 +1298,15 @@ export const MaybePanel = Html.component({
                           .disabled(busy)
                           .attr("aria-pressed", isActive ? "true" : "false")
                           .attr("title", "Spotlight this option on the map")
-                          .on(
-                            "click",
-                            MaybeMessage.ClickedDetourSlot({ index }),
-                          )
+                          .on("click", MaybeMessage.ClickedDetourSlot({ index }))
                           .children(
-                            h.span
-                              .class("wb-maybe__slot-rank")
-                              .children(String(index + 1)),
+                            h.span.class("wb-maybe__slot-rank").children(String(index + 1)),
                             h.span
                               .class("wb-maybe__slot-body")
                               .children(
                                 h.span
                                   .class("wb-maybe__slot-route")
-                                  .children(
-                                    `${slot.fromLabel} → ${slot.toLabel}`,
-                                  ),
+                                  .children(`${slot.fromLabel} → ${slot.toLabel}`),
                                 h.span
                                   .class("wb-maybe__slot-metrics")
                                   .children(
@@ -1464,35 +1318,26 @@ export const MaybePanel = Html.component({
                           .attr("type", "button")
                           .class("wb-maybe__slot-apply")
                           .disabled(busy)
-                          .attr(
-                            "title",
-                            `Try ${slot.candidateName} here as an option`,
-                          )
-                          .on(
-                            "click",
-                            MaybeMessage.ClickedApplyDetour({ index }),
-                          )
+                          .attr("title", `Try ${slot.candidateName} here as an option`)
+                          .on("click", MaybeMessage.ClickedApplyDetour({ index }))
                           .children("Try as option"),
                       ),
                       slot.bookedAnchorWarnings.length > 0
                         ? h.ul
                             .class("wb-maybe__warnings")
                             .children(
-                              slot.bookedAnchorWarnings.map(
-                                (warning, warningIndex) =>
-                                  h.li
-                                    .key(`${slot.id}-warning-${warningIndex}`)
-                                    .class("wb-maybe__warning")
-                                    .children(warning),
+                              slot.bookedAnchorWarnings.map((warning, warningIndex) =>
+                                h.li
+                                  .key(`${slot.id}-warning-${warningIndex}`)
+                                  .class("wb-maybe__warning")
+                                  .children(warning),
                               ),
                             )
                         : null,
                     );
                 }),
               ),
-        activeDetourSlots.length > 0
-          ? h.p.class("wb-maybe__hint").children(HELPER_LINE)
-          : null,
+        activeDetourSlots.length > 0 ? h.p.class("wb-maybe__hint").children(HELPER_LINE) : null,
       );
 
     const branchModeSection = h.section
@@ -1501,11 +1346,7 @@ export const MaybePanel = Html.component({
       .children(
         h.div
           .class("wb-maybe__section-head")
-          .children(
-            h.h3
-              .class("wb-maybe__section-title")
-              .children(BRANCH_MODE_SECTION_TITLE),
-          ),
+          .children(h.h3.class("wb-maybe__section-title").children(BRANCH_MODE_SECTION_TITLE)),
         h.div
           .class("wb-maybe__modes")
           .attrs({ role: "group", "aria-label": BRANCH_MODE_GROUP_LABEL })
@@ -1518,10 +1359,7 @@ export const MaybePanel = Html.component({
                 .class("wb-maybe__mode-pill", isActive && "is-active")
                 .disabled(busy)
                 .attr("aria-pressed", isActive ? "true" : "false")
-                .on(
-                  "click",
-                  MaybeMessage.ClickedBranchMode({ mode: option.mode }),
-                )
+                .on("click", MaybeMessage.ClickedBranchMode({ mode: option.mode }))
                 .children(option.label);
             }),
           ),
@@ -1557,9 +1395,7 @@ export const MaybePanel = Html.component({
                     .class("wb-maybe__stop-card")
                     .children(
                       h.div.class("wb-maybe__stop-head").children(
-                        h.span
-                          .class("wb-maybe__stop-name")
-                          .children(`${index + 1}. ${stop.name}`),
+                        h.span.class("wb-maybe__stop-name").children(`${index + 1}. ${stop.name}`),
                         h.div.class("wb-maybe__stop-actions").children(
                           h.button
                             .attr("type", "button")
@@ -1569,41 +1405,27 @@ export const MaybePanel = Html.component({
                               "aria-label": `${STOP_MOVE_UP_ARIA} ${stop.name}`,
                               title: STOP_MOVE_UP_ARIA,
                             })
-                            .on(
-                              "click",
-                              MaybeMessage.ClickedBranchMoveUp({ index }),
-                            )
+                            .on("click", MaybeMessage.ClickedBranchMoveUp({ index }))
                             .children(STOP_MOVE_UP_LABEL),
                           h.button
                             .attr("type", "button")
                             .class("wb-maybe__stop-action")
-                            .disabled(
-                              busy || index === model.branchStops.length - 1,
-                            )
+                            .disabled(busy || index === model.branchStops.length - 1)
                             .attrs({
                               "aria-label": `${STOP_MOVE_DOWN_ARIA} ${stop.name}`,
                               title: STOP_MOVE_DOWN_ARIA,
                             })
-                            .on(
-                              "click",
-                              MaybeMessage.ClickedBranchMoveDown({ index }),
-                            )
+                            .on("click", MaybeMessage.ClickedBranchMoveDown({ index }))
                             .children(STOP_MOVE_DOWN_LABEL),
                           h.button
                             .attr("type", "button")
-                            .class(
-                              "wb-maybe__stop-action",
-                              "wb-maybe__stop-action--remove",
-                            )
+                            .class("wb-maybe__stop-action", "wb-maybe__stop-action--remove")
                             .disabled(busy)
                             .attrs({
                               "aria-label": `${STOP_REMOVE_ARIA} ${stop.name}`,
                               title: STOP_REMOVE_ARIA,
                             })
-                            .on(
-                              "click",
-                              MaybeMessage.ClickedBranchRemove({ index }),
-                            )
+                            .on("click", MaybeMessage.ClickedBranchRemove({ index }))
                             .children(STOP_REMOVE_LABEL),
                         ),
                       ),
@@ -1621,21 +1443,13 @@ export const MaybePanel = Html.component({
                               return h.button
                                 .key(String(nights))
                                 .attr("type", "button")
-                                .class(
-                                  "wb-maybe__night",
-                                  isActive && "is-active",
-                                )
+                                .class("wb-maybe__night", isActive && "is-active")
                                 .disabled(busy)
-                                .attr(
-                                  "aria-pressed",
-                                  isActive ? "true" : "false",
-                                )
+                                .attr("aria-pressed", isActive ? "true" : "false")
                                 .attr(
                                   "aria-label",
                                   `${nights} ${
-                                    nights === 1
-                                      ? NIGHTS_SINGULAR
-                                      : NIGHTS_PLURAL
+                                    nights === 1 ? NIGHTS_SINGULAR : NIGHTS_PLURAL
                                   } in ${stop.name}`,
                                 )
                                 .on(
@@ -1655,11 +1469,9 @@ export const MaybePanel = Html.component({
       );
 
     const showLeaveAfter =
-      model.branchMode === BRANCH_MODE_SPLICE ||
-      model.branchMode === BRANCH_MODE_REPLACE_END;
+      model.branchMode === BRANCH_MODE_SPLICE || model.branchMode === BRANCH_MODE_REPLACE_END;
     const showRejoin =
-      model.branchMode === BRANCH_MODE_REPLACE_START ||
-      model.branchMode === BRANCH_MODE_SPLICE;
+      model.branchMode === BRANCH_MODE_REPLACE_START || model.branchMode === BRANCH_MODE_SPLICE;
 
     const anchorsSection = h.section
       .class("wb-maybe__section")
@@ -1667,11 +1479,7 @@ export const MaybePanel = Html.component({
       .children(
         h.div
           .class("wb-maybe__section-head")
-          .children(
-            h.h3
-              .class("wb-maybe__section-title")
-              .children(BRANCH_ANCHORS_LABEL),
-          ),
+          .children(h.h3.class("wb-maybe__section-title").children(BRANCH_ANCHORS_LABEL)),
         h.div.class("wb-maybe__anchors").children(
           showLeaveAfter
             ? h.label.class("wb-maybe__anchor").children(
@@ -1681,13 +1489,9 @@ export const MaybePanel = Html.component({
                   .attr("aria-label", LEAVE_AFTER_LABEL)
                   .value(model.branchFromDayId)
                   .disabled(busy)
-                  .on("change", ({ value }) =>
-                    MaybeMessage.UpdatedBranchFromDay({ dayId: value }),
-                  )
+                  .on("change", ({ value }) => MaybeMessage.UpdatedBranchFromDay({ dayId: value }))
                   .children(
-                    h.option
-                      .attr("value", EMPTY_DAY_ID)
-                      .children(ANCHOR_PLACEHOLDER_LABEL),
+                    h.option.attr("value", EMPTY_DAY_ID).children(ANCHOR_PLACEHOLDER_LABEL),
                     branchAnchors.map((anchor) =>
                       h.option
                         .key(anchor.dayId)
@@ -1709,9 +1513,7 @@ export const MaybePanel = Html.component({
                     MaybeMessage.UpdatedBranchRejoinDay({ dayId: value }),
                   )
                   .children(
-                    h.option
-                      .attr("value", EMPTY_DAY_ID)
-                      .children(ANCHOR_PLACEHOLDER_LABEL),
+                    h.option.attr("value", EMPTY_DAY_ID).children(ANCHOR_PLACEHOLDER_LABEL),
                     branchAnchors.map((anchor) =>
                       h.option
                         .key(anchor.dayId)
@@ -1736,9 +1538,7 @@ export const MaybePanel = Html.component({
               h.div.class("wb-maybe__compare").children(
                 h.p
                   .class("wb-maybe__compare-route")
-                  .children(
-                    `${routeBranchPreview.fromLabel} → ${routeBranchPreview.rejoinLabel}`,
-                  ),
+                  .children(`${routeBranchPreview.fromLabel} → ${routeBranchPreview.rejoinLabel}`),
                 routeBranchPreview.removedDays > 0
                   ? h.p
                       .class("wb-maybe__compare-line")
@@ -1768,10 +1568,7 @@ export const MaybePanel = Html.component({
                     )} ${KM_UNIT}`,
                   ),
                 h.p
-                  .class(
-                    "wb-maybe__compare-line",
-                    "wb-maybe__compare-line--net",
-                  )
+                  .class("wb-maybe__compare-line", "wb-maybe__compare-line--net")
                   .children(
                     `${BRANCH_COMPARE_NET} ${formatSignedDaysUnit(
                       routeBranchPreview.netDays,
@@ -1786,22 +1583,17 @@ export const MaybePanel = Html.component({
                       .class("wb-maybe__warnings")
                       .attrs({ "aria-label": "Booked warnings" })
                       .children(
-                        routeBranchPreview.bookedAnchorWarnings.map(
-                          (warning, warningIndex) =>
-                            h.li
-                              .key(`branch-warning-${warningIndex}`)
-                              .class("wb-maybe__warning")
-                              .children(warning),
+                        routeBranchPreview.bookedAnchorWarnings.map((warning, warningIndex) =>
+                          h.li
+                            .key(`branch-warning-${warningIndex}`)
+                            .class("wb-maybe__warning")
+                            .children(warning),
                         ),
                       )
                   : null,
                 h.button
                   .attr("type", "button")
-                  .class(
-                    "wb-maybe__btn",
-                    "wb-maybe__btn--primary",
-                    "wb-maybe__compare-apply",
-                  )
+                  .class("wb-maybe__btn", "wb-maybe__btn--primary", "wb-maybe__compare-apply")
                   .disabled(busy || model.branchStops.length === 0)
                   .on("click", MaybeMessage.ClickedApplyRouteBranch())
                   .children(BRANCH_COMPARE_BUTTON_LABEL),
@@ -1856,11 +1648,7 @@ export const MaybePanel = Html.component({
               showSavedOptions
                 ? h.div
                     .class("wb-maybe__section-head")
-                    .children(
-                      h.h3
-                        .class("wb-maybe__section-title")
-                        .children(SAVED_OPTIONS_LABEL),
-                    )
+                    .children(h.h3.class("wb-maybe__section-title").children(SAVED_OPTIONS_LABEL))
                 : null,
               showSavedOptions
                 ? h.div
@@ -1878,10 +1666,7 @@ export const MaybePanel = Html.component({
                           .class("wb-maybe__branch", isActive && "is-active")
                           .disabled(busy)
                           .attr("aria-pressed", isActive ? "true" : "false")
-                          .attr(
-                            "title",
-                            isActive ? "Current option" : `Switch to ${branch}`,
-                          )
+                          .attr("title", isActive ? "Current option" : `Switch to ${branch}`)
                           .on(
                             "click",
                             MaybeMessage.ClickedBranch({
@@ -1932,12 +1717,8 @@ export const MaybePanel = Html.component({
               .children(closeIcon),
           ),
           tabs,
-          error !== ""
-            ? h.p.class("wb-maybe__alert").attr("role", "alert").children(error)
-            : null,
-          h.div
-            .class("wb-maybe__body")
-            .children(...bodySections, optionsSection),
+          error !== "" ? h.p.class("wb-maybe__alert").attr("role", "alert").children(error) : null,
+          h.div.class("wb-maybe__body").children(...bodySections, optionsSection),
         ),
     );
   },

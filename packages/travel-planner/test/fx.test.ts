@@ -95,17 +95,8 @@ test("convertMinor converts between zero, two and three digit currencies", () =>
 
 // convertMinor rejects unusable rates, fractional minor amounts and unsafe results.
 test("convertMinor rejects invalid inputs and unsafe overflow", () => {
-  for (const badRate of [
-    0,
-    -1,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    -Infinity,
-  ]) {
-    assert.throws(
-      () => convertMinor(1000, "AUD", "USD", badRate),
-      /positive finite/i,
-    );
+  for (const badRate of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, -Infinity]) {
+    assert.throws(() => convertMinor(1000, "AUD", "USD", badRate), /positive finite/i);
   }
   assert.throws(() => convertMinor(1.5, "AUD", "USD", 1), /integer/i);
   assert.throws(
@@ -151,19 +142,10 @@ test("fetchLiveFxRates filters targets and skips the base currency", async () =>
 test("fetchLiveFxRates rejects invalid base and target currency codes", async () => {
   const { fetchImpl, calls } = jsonFetch({ rates: {} });
   for (const badBase of ["usd", "US", "USDD", ""]) {
-    await assert.rejects(
-      fetchLiveFxRates(badBase, undefined, fetchImpl),
-      /base currency/i,
-    );
+    await assert.rejects(fetchLiveFxRates(badBase, undefined, fetchImpl), /base currency/i);
   }
-  await assert.rejects(
-    fetchLiveFxRates("AUD", ["usd"], fetchImpl),
-    /target currency/i,
-  );
-  await assert.rejects(
-    fetchLiveFxRates("AUD", ["US"], fetchImpl),
-    /target currency/i,
-  );
+  await assert.rejects(fetchLiveFxRates("AUD", ["usd"], fetchImpl), /target currency/i);
+  await assert.rejects(fetchLiveFxRates("AUD", ["US"], fetchImpl), /target currency/i);
   assert.deepEqual(calls, []);
 });
 
@@ -183,18 +165,11 @@ test("fetchLiveFxRates reports HTTP, network, payload and bad rate errors", asyn
     /Failed to fetch live FX rates: network down/,
   );
 
-  const invalidJson = (async () =>
-    new Response("{not json", { status: 200 })) as typeof fetch;
-  await assert.rejects(
-    fetchLiveFxRates("AUD", undefined, invalidJson),
-    /invalid JSON/i,
-  );
+  const invalidJson = (async () => new Response("{not json", { status: 200 })) as typeof fetch;
+  await assert.rejects(fetchLiveFxRates("AUD", undefined, invalidJson), /invalid JSON/i);
 
   const nonObject = jsonFetch("nope");
-  await assert.rejects(
-    fetchLiveFxRates("AUD", undefined, nonObject.fetchImpl),
-    /not an object/i,
-  );
+  await assert.rejects(fetchLiveFxRates("AUD", undefined, nonObject.fetchImpl), /not an object/i);
 
   const missingRates = jsonFetch({ base: "AUD", date: "2026-12-22" });
   await assert.rejects(

@@ -47,11 +47,7 @@
   border-color: var(--wb-line-strong, #d4d1c7);
   box-shadow:
     var(--wb-focus-ring, 0 0 0 3px rgb(222 75 43 / 0.28)),
-    var(
-      --wb-shadow-md,
-      0 8px 24px -12px rgb(23 24 28 / 0.16),
-      0 2px 6px rgb(23 24 28 / 0.05)
-    );
+    var(--wb-shadow-md, 0 8px 24px -12px rgb(23 24 28 / 0.16), 0 2px 6px rgb(23 24 28 / 0.05));
 }
 
 .wb-search__submit {
@@ -74,16 +70,8 @@
 }
 
 .wb-search__submit:hover:not(:disabled) {
-  background: color-mix(
-    in srgb,
-    var(--wb-ink, #17181c) 86%,
-    var(--wb-ink-2, #43464f)
-  );
-  border-color: color-mix(
-    in srgb,
-    var(--wb-ink, #17181c) 86%,
-    var(--wb-ink-2, #43464f)
-  );
+  background: color-mix(in srgb, var(--wb-ink, #17181c) 86%, var(--wb-ink-2, #43464f));
+  border-color: color-mix(in srgb, var(--wb-ink, #17181c) 86%, var(--wb-ink-2, #43464f));
 }
 
 .wb-search__submit:active:not(:disabled) {
@@ -104,8 +92,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  border: 2px solid
-    color-mix(in srgb, var(--wb-paper, #fcfbf8) 32%, transparent);
+  border: 2px solid color-mix(in srgb, var(--wb-paper, #fcfbf8) 32%, transparent);
   border-top-color: var(--wb-paper, #fcfbf8);
   animation: wb-search-spin 700ms linear infinite;
 }
@@ -121,8 +108,7 @@
   border-radius: var(--wb-r-sm, 6px);
   background: transparent;
   color: var(--wb-ink, #17181c);
-  font: 500 16px/1.25
-    var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
+  font: 500 16px/1.25 var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
   letter-spacing: -0.005em;
   outline: none;
   appearance: none;
@@ -289,8 +275,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--wb-ink, #17181c);
-  font: 700 15px/1.3
-    var(--wb-font-display, "Archivo", "IBM Plex Sans", sans-serif);
+  font: 700 15px/1.3 var(--wb-font-display, "Archivo", "IBM Plex Sans", sans-serif);
   letter-spacing: -0.01em;
 }
 
@@ -299,8 +284,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--wb-muted, #676b76);
-  font: 400 12px/1.35
-    var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
+  font: 400 12px/1.35 var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
 }
 
 .wb-search__origin {
@@ -311,8 +295,7 @@
   border-radius: var(--wb-r-pill, 999px);
   background: var(--wb-surface, #f2f0e9);
   color: var(--wb-muted, #676b76);
-  font: 500 9.5px/1.3
-    var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
+  font: 500 9.5px/1.3 var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -320,11 +303,7 @@
 
 .wb-search__option[data-origin="local"] .wb-search__origin {
   color: var(--wb-place, #2456a6);
-  border-color: color-mix(
-    in srgb,
-    var(--wb-place, #2456a6) 26%,
-    var(--wb-line, #e6e4dc)
-  );
+  border-color: color-mix(in srgb, var(--wb-place, #2456a6) 26%, var(--wb-line, #e6e4dc));
   background: var(--wb-place-soft, #eaf1fc);
 }
 
@@ -360,8 +339,7 @@
   margin: 0;
   padding: 3px 9px 5px;
   color: var(--wb-muted, #676b76);
-  font: 400 10px/1.35
-    var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
+  font: 400 10px/1.35 var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
   letter-spacing: 0.02em;
 }
 
@@ -504,8 +482,7 @@
 .wb-search__preview-kicker {
   margin: 0;
   color: var(--wb-muted, #676b76);
-  font: 500 10px/1.35
-    var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
+  font: 500 10px/1.35 var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
   letter-spacing: 0.07em;
   text-align: right;
   text-transform: uppercase;
@@ -514,8 +491,7 @@
 .wb-search__preview-name {
   margin: 0;
   color: var(--wb-ink, #17181c);
-  font: 700 17px/1.25
-    var(--wb-font-display, "Archivo", "IBM Plex Sans", sans-serif);
+  font: 700 17px/1.25 var(--wb-font-display, "Archivo", "IBM Plex Sans", sans-serif);
   letter-spacing: -0.012em;
   overflow-wrap: anywhere;
 }
@@ -523,16 +499,14 @@
 .wb-search__preview-address {
   margin: 3px 0 0;
   color: var(--wb-muted, #676b76);
-  font: 400 12.5px/1.4
-    var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
+  font: 400 12.5px/1.4 var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
   overflow-wrap: anywhere;
 }
 
 .wb-search__preview-coords {
   margin: 5px 0 0;
   color: var(--wb-muted, #676b76);
-  font: 400 10.5px/1.3
-    var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
+  font: 400 10.5px/1.3 var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
   letter-spacing: 0.03em;
 }
 
@@ -571,8 +545,7 @@
   border-radius: var(--wb-r-sm, 6px);
   background: var(--wb-paper, #fcfbf8);
   color: var(--wb-ink, #17181c);
-  font: 500 12px/1.25
-    var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
+  font: 500 12px/1.25 var(--wb-font-sans, "IBM Plex Sans", system-ui, sans-serif);
   cursor: pointer;
   transition:
     border-color var(--wb-transition-base, 180ms ease),
@@ -617,16 +590,8 @@
 }
 
 .wb-search__add:hover:not(:disabled) {
-  background: color-mix(
-    in srgb,
-    var(--wb-ink, #17181c) 86%,
-    var(--wb-ink-2, #43464f)
-  );
-  border-color: color-mix(
-    in srgb,
-    var(--wb-ink, #17181c) 86%,
-    var(--wb-ink-2, #43464f)
-  );
+  background: color-mix(in srgb, var(--wb-ink, #17181c) 86%, var(--wb-ink-2, #43464f));
+  border-color: color-mix(in srgb, var(--wb-ink, #17181c) 86%, var(--wb-ink-2, #43464f));
 }
 
 .wb-search__add:active:not(:disabled) {
@@ -710,8 +675,7 @@
 
 .wb-search__preview-note {
   color: var(--wb-muted, #676b76);
-  font: 400 10.5px/1.35
-    var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
+  font: 400 10.5px/1.35 var(--wb-font-mono, "Inconsolata", ui-monospace, monospace);
   letter-spacing: 0.02em;
 }
 

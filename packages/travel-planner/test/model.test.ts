@@ -281,8 +281,7 @@ test("validateTrip rejects unknown fields, bad values, duplicates and broken ref
   assert.throws(() => validateTrip(fractionalMoney), /cost|money/i);
 
   const unknownEntryField = base();
-  (unknownEntryField.entries[0] as unknown as Record<string, unknown>).extra =
-    1;
+  (unknownEntryField.entries[0] as unknown as Record<string, unknown>).extra = 1;
   assert.throws(() => validateTrip(unknownEntryField), /unknown/i);
 
   const badKind = base();
@@ -315,10 +314,7 @@ test("validateTrip rejects unknown fields, bad values, duplicates and broken ref
 
   assert.throws(() => validateTrip(null));
   assert.throws(() => validateTrip({ ...base(), revision: -1 }), /revision/i);
-  assert.throws(
-    () => validateTrip({ ...base(), currency: "usd" }),
-    /currency/i,
-  );
+  assert.throws(() => validateTrip({ ...base(), currency: "usd" }), /currency/i);
 });
 
 // duplicateTrip clones content and remaps every reference to fresh unique IDs.
@@ -354,9 +350,7 @@ test("duplicateTrip creates an independent copy with remapped IDs", () => {
   const placeById = new Map(source.places.map((place) => [place.id, place]));
   const entryById = new Map(source.entries.map((entry) => [entry.id, entry]));
   for (const entry of copy.entries) {
-    const old = source.entries.find(
-      (candidate) => candidate.title === entry.title,
-    );
+    const old = source.entries.find((candidate) => candidate.title === entry.title);
     if (!old) {
       throw new Error(`Missing source entry for ${entry.title}`);
     }
@@ -370,9 +364,7 @@ test("duplicateTrip creates an independent copy with remapped IDs", () => {
     }
     if (old.parentId) {
       assert.notEqual(entry.parentId, old.parentId);
-      const parent = copy.entries.find(
-        (candidate) => candidate.id === entry.parentId,
-      );
+      const parent = copy.entries.find((candidate) => candidate.id === entry.parentId);
       if (!parent) {
         throw new Error(`Missing copied parent for ${entry.id}`);
       }
@@ -428,23 +420,14 @@ test("propose edits, adds, moves and deletes while preserving order and tree inv
   ]);
   assert.equal(next.revision, trip.revision + 1);
   assert.equal(trip.title, "Sample");
-  assert.equal(
-    trip.entries.find((entry) => entry.id === "e3")?.note,
-    undefined,
-  );
+  assert.equal(trip.entries.find((entry) => entry.id === "e3")?.note, undefined);
   assert.equal(next.title, "Renamed");
   assert.equal(next.startDate, undefined);
   assert.equal(next.source, "notes");
-  assert.equal(
-    next.entries.find((entry) => entry.id === "e3")?.costMinor,
-    1500,
-  );
+  assert.equal(next.entries.find((entry) => entry.id === "e3")?.costMinor, 1500);
   assert.equal(next.entries.find((entry) => entry.id === "e3")?.booked, true);
   assert.equal(next.days.find((day) => day.id === "d2")?.date, "2027-05-03");
-  assert.equal(
-    next.places.find((place) => place.id === "p2")?.address,
-    "1 Road",
-  );
+  assert.equal(next.places.find((place) => place.id === "p2")?.address, "1 Road");
 
   const cleared = run(next, [
     {
@@ -494,20 +477,11 @@ test("day add, move and edit preserve fixed dates and order", () => {
     /id|duplicate/i,
   );
   assert.throws(
-    () =>
-      run(trip, [
-        { op: "day.add", day: { id: "d3", title: "Bad", date: "2027-13-01" } },
-      ]),
+    () => run(trip, [{ op: "day.add", day: { id: "d3", title: "Bad", date: "2027-13-01" } }]),
     /date/i,
   );
-  assert.throws(
-    () => run(trip, [{ op: "day.move", id: "d1", beforeId: "missing" }]),
-    /before/i,
-  );
-  assert.throws(
-    () => run(trip, [{ op: "day.move", id: "d1", beforeId: "d1" }]),
-    /before/i,
-  );
+  assert.throws(() => run(trip, [{ op: "day.move", id: "d1", beforeId: "missing" }]), /before/i);
+  assert.throws(() => run(trip, [{ op: "day.move", id: "d1", beforeId: "d1" }]), /before/i);
 });
 
 // Deleting a day moves all its entries to the notebook and keeps subtrees valid.
@@ -526,10 +500,7 @@ test("day delete moves entries to notebook without leaving dangling parents", ()
   assert.equal(e2?.parentId, "e1");
   assert.equal(e3?.dayId, undefined);
   assert.equal(validateTrip(next).id, trip.id);
-  assert.throws(
-    () => run(trip, [{ op: "day.delete", id: "missing" }]),
-    /unknown|day/i,
-  );
+  assert.throws(() => run(trip, [{ op: "day.delete", id: "missing" }]), /unknown|day/i);
 });
 
 // Deleting an entry promotes children and moving an entry carries its subtree.
@@ -552,21 +523,11 @@ test("entry delete promotes children and entry move carries the subtree", () => 
   assert.equal(nested?.parentId, "e1");
 
   const toNotebook = run(trip, [{ op: "entry.move", id: "e1" }]);
-  assert.equal(
-    toNotebook.entries.find((entry) => entry.id === "e1")?.dayId,
-    undefined,
-  );
-  assert.equal(
-    toNotebook.entries.find((entry) => entry.id === "e2")?.dayId,
-    undefined,
-  );
+  assert.equal(toNotebook.entries.find((entry) => entry.id === "e1")?.dayId, undefined);
+  assert.equal(toNotebook.entries.find((entry) => entry.id === "e2")?.dayId, undefined);
 
-  const reordered = run(trip, [
-    { op: "entry.move", id: "e3", dayId: "d1", beforeId: "e1" },
-  ]);
-  const siblings = reordered.entries.filter(
-    (entry) => entry.dayId === "d1" && !entry.parentId,
-  );
+  const reordered = run(trip, [{ op: "entry.move", id: "e3", dayId: "d1", beforeId: "e1" }]);
+  const siblings = reordered.entries.filter((entry) => entry.dayId === "d1" && !entry.parentId);
   assert.deepEqual(
     siblings.map((entry) => entry.id),
     ["e3", "e1"],
@@ -576,18 +537,13 @@ test("entry delete promotes children and entry move carries the subtree", () => 
     () => run(trip, [{ op: "entry.move", id: "e1", parentId: "e2" }]),
     /cycle|descendant/i,
   );
+  assert.throws(() => run(trip, [{ op: "entry.move", id: "e1", parentId: "e1" }]), /cycle|self/i);
   assert.throws(
-    () => run(trip, [{ op: "entry.move", id: "e1", parentId: "e1" }]),
-    /cycle|self/i,
-  );
-  assert.throws(
-    () =>
-      run(trip, [{ op: "entry.move", id: "e3", dayId: "d2", beforeId: "e1" }]),
+    () => run(trip, [{ op: "entry.move", id: "e3", dayId: "d2", beforeId: "e1" }]),
     /before|sibling/i,
   );
   assert.throws(
-    () =>
-      run(trip, [{ op: "entry.move", id: "e1", dayId: "d2", parentId: "e3" }]),
+    () => run(trip, [{ op: "entry.move", id: "e1", dayId: "d2", parentId: "e3" }]),
     /day|parent/i,
   );
 });
@@ -661,10 +617,7 @@ test("entry and place actions validate references and parent child placement", (
     deletedPlace.places.some((place) => place.id === "p1"),
     false,
   );
-  assert.equal(
-    deletedPlace.entries.find((entry) => entry.id === "e1")?.placeId,
-    undefined,
-  );
+  assert.equal(deletedPlace.entries.find((entry) => entry.id === "e1")?.placeId, undefined);
 
   const deletedEntry = run(trip, [{ op: "entry.delete", id: "e2" }]);
   assert.equal(
@@ -672,15 +625,11 @@ test("entry and place actions validate references and parent child placement", (
     false,
   );
   assert.throws(
-    () =>
-      run(trip, [
-        { op: "entry.edit", id: "e1", fields: { dayId: "d2" } as never },
-      ]),
+    () => run(trip, [{ op: "entry.edit", id: "e1", fields: { dayId: "d2" } as never }]),
     /unknown|field/i,
   );
   assert.throws(
-    () =>
-      run(trip, [{ op: "entry.edit", id: "e1", fields: { placeId: "nope" } }]),
+    () => run(trip, [{ op: "entry.edit", id: "e1", fields: { placeId: "nope" } }]),
     /place/i,
   );
 });
@@ -707,8 +656,7 @@ test("propose rejects bad batches and leaves the original untouched on error", (
     /trip/i,
   );
   assert.throws(
-    () =>
-      propose(trip, { tripId: trip.id, revision: trip.revision, actions: [] }),
+    () => propose(trip, { tripId: trip.id, revision: trip.revision, actions: [] }),
     /action/i,
   );
   assert.throws(
@@ -725,9 +673,7 @@ test("propose rejects bad batches and leaves the original untouched on error", (
       propose(trip, {
         tripId: trip.id,
         revision: trip.revision,
-        actions: [
-          { op: "trip.edit", fields: { title: "X" }, extra: true },
-        ] as never,
+        actions: [{ op: "trip.edit", fields: { title: "X" }, extra: true }] as never,
       }),
     /unknown/i,
   );
@@ -759,9 +705,7 @@ test("propose rejects bad batches and leaves the original untouched on error", (
 // dayDate prefers fixed day dates and otherwise derives relative dates from startDate.
 test("dayDate returns fixed dates, derived dates or empty", () => {
   const trip = createTrip("Dates");
-  const withStart = run(trip, [
-    { op: "trip.edit", fields: { startDate: "2027-12-30" } },
-  ]);
+  const withStart = run(trip, [{ op: "trip.edit", fields: { startDate: "2027-12-30" } }]);
   const withDays = run(withStart, [
     { op: "day.add", day: { id: "d1", title: "A" } },
     { op: "day.add", day: { id: "d2", title: "B" } },
@@ -828,9 +772,7 @@ test("warnings reports date conflicts, reversed spans and dateless bookings", ()
       entry: { id: "e5", kind: "stay", title: "Night", booked: true },
     },
   ]);
-  assert.ok(
-    warnings(datelessBooking).some((message) => /booked/i.test(message)),
-  );
+  assert.ok(warnings(datelessBooking).some((message) => /booked/i.test(message)));
   assert.ok(warnings(datelessBooking).some((message) => /date/i.test(message)));
 });
 
@@ -890,18 +832,9 @@ test("new trip day and entry fields validate strictly and clear on edit", () => 
   assert.equal(next.days.find((day) => day.id === "d1")?.flex, "rainy day");
   assert.equal(next.days.find((day) => day.id === "d2")?.kind, "day");
   assert.equal(next.entries.find((entry) => entry.id === "g1")?.kind, "group");
-  assert.equal(
-    next.entries.find((entry) => entry.id === "g1")?.activeOptionId,
-    "o2",
-  );
-  assert.equal(
-    next.entries.find((entry) => entry.id === "o1")?.durationMin,
-    90,
-  );
-  assert.equal(
-    next.entries.find((entry) => entry.id === "o1")?.softTime,
-    "afternoon",
-  );
+  assert.equal(next.entries.find((entry) => entry.id === "g1")?.activeOptionId, "o2");
+  assert.equal(next.entries.find((entry) => entry.id === "o1")?.durationMin, 90);
+  assert.equal(next.entries.find((entry) => entry.id === "o1")?.softTime, "afternoon");
   assert.deepEqual(validateTrip(JSON.parse(JSON.stringify(next))), next);
 
   const cleared = run(next, [
@@ -917,23 +850,11 @@ test("new trip day and entry fields validate strictly and clear on edit", () => 
   assert.equal(cleared.window, undefined);
   assert.equal(cleared.days.find((day) => day.id === "d1")?.kind, undefined);
   assert.equal(cleared.days.find((day) => day.id === "d1")?.flex, undefined);
-  assert.equal(
-    cleared.entries.find((entry) => entry.id === "g1")?.activeOptionId,
-    undefined,
-  );
-  assert.equal(
-    cleared.entries.find((entry) => entry.id === "o1")?.durationMin,
-    undefined,
-  );
-  assert.equal(
-    cleared.entries.find((entry) => entry.id === "o1")?.softTime,
-    undefined,
-  );
+  assert.equal(cleared.entries.find((entry) => entry.id === "g1")?.activeOptionId, undefined);
+  assert.equal(cleared.entries.find((entry) => entry.id === "o1")?.durationMin, undefined);
+  assert.equal(cleared.entries.find((entry) => entry.id === "o1")?.softTime, undefined);
 
-  assert.throws(
-    () => run(trip, [{ op: "trip.edit", fields: { window: 3 } as never }]),
-    /window/i,
-  );
+  assert.throws(() => run(trip, [{ op: "trip.edit", fields: { window: 3 } as never }]), /window/i);
   assert.throws(
     () =>
       run(trip, [
@@ -945,8 +866,7 @@ test("new trip day and entry fields validate strictly and clear on edit", () => 
     /kind/i,
   );
   assert.throws(
-    () =>
-      run(next, [{ op: "day.edit", id: "d2", fields: { flex: 3 } as never }]),
+    () => run(next, [{ op: "day.edit", id: "d2", fields: { flex: 3 } as never }]),
     /flex/i,
   );
   assert.throws(
@@ -1022,9 +942,7 @@ test("activeOptionOf returns the matching child or first direct child", () => {
   assert.equal(activeOptionOf(trip, "g1"), "o2");
   assert.equal(activeOptionOf(trip, "missing"), undefined);
 
-  const dangling = run(trip, [
-    { op: "entry.edit", id: "g1", fields: { activeOptionId: "o9" } },
-  ]);
+  const dangling = run(trip, [{ op: "entry.edit", id: "g1", fields: { activeOptionId: "o9" } }]);
   assert.equal(activeOptionOf(dangling, "g1"), "o1");
 
   const emptyGroup = run(trip, [
@@ -1039,17 +957,14 @@ test("activeOptionOf returns the matching child or first direct child", () => {
 // isActiveEntry excludes inactive option branches and their descendants.
 test("isActiveEntry walks parent groups to the active option branch", () => {
   const trip = createOptionTrip();
-  const entry = (id: string): Entry =>
-    trip.entries.find((candidate) => candidate.id === id)!;
+  const entry = (id: string): Entry => trip.entries.find((candidate) => candidate.id === id)!;
   assert.equal(isActiveEntry(trip, entry("g1")), true);
   assert.equal(isActiveEntry(trip, entry("o1")), false);
   assert.equal(isActiveEntry(trip, entry("o2")), true);
   assert.equal(isActiveEntry(trip, entry("o2c")), true);
   assert.equal(isActiveEntry(trip, entry("n1")), true);
 
-  const switched = run(trip, [
-    { op: "entry.edit", id: "g1", fields: { activeOptionId: "o1" } },
-  ]);
+  const switched = run(trip, [{ op: "entry.edit", id: "g1", fields: { activeOptionId: "o1" } }]);
   const switchedEntry = (id: string): Entry =>
     switched.entries.find((candidate) => candidate.id === id)!;
   assert.equal(isActiveEntry(switched, switchedEntry("o1")), true);
@@ -1068,9 +983,7 @@ test("tripBudget counts active scheduled entries and unscheduled ideas once", ()
     unconvertedCount: 0,
   });
 
-  const switched = run(trip, [
-    { op: "entry.edit", id: "g1", fields: { activeOptionId: "o1" } },
-  ]);
+  const switched = run(trip, [{ op: "entry.edit", id: "g1", fields: { activeOptionId: "o1" } }]);
   assert.deepEqual(tripBudget(switched), {
     bookedMinor: 51000,
     plannedMinor: 0,
@@ -1190,19 +1103,11 @@ test("duplicateTrip preserves fuzzy fields and remaps active option IDs", () => 
   const bucket = copy.days.find((day) => day.title === "Ideas");
   assert.equal(bucket?.kind, "bucket");
   assert.equal(bucket?.flex, "rainy day");
-  assert.equal(
-    copy.entries.find((entry) => entry.title === "Hotels")?.kind,
-    "group",
-  );
+  assert.equal(copy.entries.find((entry) => entry.title === "Hotels")?.kind, "group");
   const group = copy.entries.find((entry) => entry.title === "Hotels")!;
-  const active = copy.entries.find(
-    (entry) => entry.id === group.activeOptionId,
-  );
+  const active = copy.entries.find((entry) => entry.id === group.activeOptionId);
   assert.equal(active?.title, "Option two");
-  assert.equal(
-    copy.entries.filter((entry) => entry.parentId === group.id).length,
-    2,
-  );
+  assert.equal(copy.entries.filter((entry) => entry.parentId === group.id).length, 2);
 });
 
 // Entry and day nested data survives strict import validation after a round trip.
@@ -1350,8 +1255,7 @@ function createFxTrip(): Trip {
 // resolveEntryCost prefers same-currency, then fixed, then dynamic rates, else marks missing.
 test("resolveEntryCost resolves same, fixed, dynamic and missing currency modes", () => {
   const trip = createFxTrip();
-  const entry = (id: string): Entry =>
-    trip.entries.find((candidate) => candidate.id === id)!;
+  const entry = (id: string): Entry => trip.entries.find((candidate) => candidate.id === id)!;
 
   assert.deepEqual(resolveEntryCost(trip, entry("same")), {
     baseMinor: 1234,
@@ -1512,9 +1416,7 @@ test("cycle mode validates on entries and edits round-trip", () => {
   assert.equal(trip.entries[0].mode, "cycle");
   assert.deepEqual(validateTrip(JSON.parse(JSON.stringify(trip))), trip);
 
-  const edited = run(trip, [
-    { op: "entry.edit", id: "e1", fields: { mode: "cycle" } },
-  ]);
+  const edited = run(trip, [{ op: "entry.edit", id: "e1", fields: { mode: "cycle" } }]);
   assert.equal(edited.entries[0].mode, "cycle");
 
   assert.throws(
@@ -1564,9 +1466,7 @@ test("costCurrency and fxRateFixed validate, persist and clear on edit", () => {
       } as never,
     },
   ]);
-  const editedEntry = edited.entries.find(
-    (candidate) => candidate.id === "e1",
-  )!;
+  const editedEntry = edited.entries.find((candidate) => candidate.id === "e1")!;
   assert.equal(editedEntry.costCurrency, "EUR");
   assert.equal(editedEntry.fxRateFixed, 1.65);
 
@@ -1577,9 +1477,7 @@ test("costCurrency and fxRateFixed validate, persist and clear on edit", () => {
       fields: { costCurrency: "", fxRateFixed: null } as never,
     },
   ]);
-  const clearedEntry = cleared.entries.find(
-    (candidate) => candidate.id === "e1",
-  )!;
+  const clearedEntry = cleared.entries.find((candidate) => candidate.id === "e1")!;
   assert.equal(clearedEntry.costCurrency, undefined);
   assert.equal(clearedEntry.fxRateFixed, undefined);
   assert.equal(Object.hasOwn(clearedEntry, "costCurrency"), false);
@@ -1640,20 +1538,13 @@ test("trip fxRates validates the map and edits replace or clear it", () => {
     EUR: { rate: 1.6, source: "manual", updatedAt: "2026-12-22T10:00:00Z" },
   });
 
-  const cleared = run(replaced, [
-    { op: "trip.edit", fields: { fxRates: null } as never },
-  ]);
+  const cleared = run(replaced, [{ op: "trip.edit", fields: { fxRates: null } as never }]);
   assert.equal(cleared.fxRates, undefined);
   assert.equal(Object.hasOwn(cleared, "fxRates"), false);
 
-  for (const fxRates of [
-    "AUD",
-    [],
-    { jpy: { rate: 1, source: "manual", updatedAt: "x" } },
-  ]) {
+  for (const fxRates of ["AUD", [], { jpy: { rate: 1, source: "manual", updatedAt: "x" } }]) {
     assert.throws(
-      () =>
-        run(trip, [{ op: "trip.edit", fields: { fxRates: fxRates as never } }]),
+      () => run(trip, [{ op: "trip.edit", fields: { fxRates: fxRates as never } }]),
       /fxRates|currency|keys|object/i,
     );
   }
@@ -1735,9 +1626,7 @@ test("duplicateTrip preserves fxRates and entry currency fields independently", 
   assert.equal(source.fxRates!.JPY.rate, 0.02);
 
   const sourceFixed = source.entries.find((entry) => entry.id === "fixed")!;
-  const copiedFixed = copy.entries.find(
-    (entry) => entry.title === sourceFixed.title,
-  )!;
+  const copiedFixed = copy.entries.find((entry) => entry.title === sourceFixed.title)!;
   assert.equal(copiedFixed.costCurrency, "JPY");
   assert.equal(copiedFixed.fxRateFixed, 0.01);
   assert.notEqual(copiedFixed.id, sourceFixed.id);
@@ -1763,10 +1652,7 @@ test("isIdea validates strictly, clears on edit and survives duplicateTrip", () 
     },
   ]);
   assert.equal(trip.entries.find((entry) => entry.id === "e1")?.isIdea, true);
-  assert.equal(
-    trip.entries.find((entry) => entry.id === "e2")?.isIdea,
-    undefined,
-  );
+  assert.equal(trip.entries.find((entry) => entry.id === "e2")?.isIdea, undefined);
   assert.deepEqual(validateTrip(JSON.parse(JSON.stringify(trip))), trip);
 
   for (const badValue of ["true", 1, {}]) {
@@ -1810,9 +1696,7 @@ test("isIdea validates strictly, clears on edit and survives duplicateTrip", () 
   assert.equal(Object.hasOwn(clearedEntry, "isIdea"), false);
 
   const copy = duplicateTrip(trip);
-  const copiedIdea = copy.entries.find(
-    (entry) => entry.title === "Maybe temple",
-  )!;
+  const copiedIdea = copy.entries.find((entry) => entry.title === "Maybe temple")!;
   assert.equal(copiedIdea.isIdea, true);
   assert.notEqual(copiedIdea.id, "e1");
 });

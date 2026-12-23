@@ -6,28 +6,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createBlindSyncClient } from "../src/syncClient.ts";
-import type {
-  OutboxItem,
-  SyncStatus,
-  WebSocketLike,
-} from "../src/syncClient.ts";
+import type { OutboxItem, SyncStatus, WebSocketLike } from "../src/syncClient.ts";
 import {
   decryptEnvelope,
+  deriveAuthToken,
   deriveRoomId,
   encryptEnvelope,
   generateShareKey,
 } from "../src/syncCrypto.ts";
 import {
   SYNC_PROTOCOL_VERSION,
+  WS_CLOSE_CODE_REVOKED,
   parseClientFrame,
   type ClientFrame,
   type ServerFrame,
 } from "../src/syncProtocol.ts";
-import {
-  describeStorageSafety,
-  isIosDevice,
-  isSafariBrowser,
-} from "../src/storageStatus.ts";
+import { describeStorageSafety, isIosDevice, isSafariBrowser } from "../src/storageStatus.ts";
 
 const SOCKET_CONNECTING = 0;
 const SOCKET_OPEN = 1;
@@ -65,9 +59,18 @@ class FakeSocket implements WebSocketLike {
     this.sent.push(data);
   }
 
-  close(): void {
+  close(code?: number, reason?: string): void {
+    void code;
+    void reason;
     this.readyState = SOCKET_CLOSED;
     this.closed = true;
+  }
+
+  // Simulates a server-initiated close with an optional WebSocket close code.
+  serverClose(code?: number, reason?: string): void {
+    this.readyState = SOCKET_CLOSED;
+    this.closed = true;
+    this.onclose?.({ code, reason });
   }
 
   // Transitions to open and invokes the client's open handler.
@@ -173,7 +176,8 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
     assert.equal(socket.url.includes(encodeURIComponent(SHARE_KEY)), false);
     assert.equal(client.getStatus().state, "connecting");
 
-    // Opening the socket sends hello with the local cursor.
+    // Opening the socket sends hello with the local cursor and derived auth token.
+    const expectedAuthToken = await deriveAuthToken(SHARE_KEY);
     socket.open();
     assert.equal(socket.sentFrames().length, 1);
     assert.deepEqual(socket.sentFrames()[0], {
@@ -181,6 +185,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
       protocol: SYNC_PROTOCOL_VERSION,
       clientId: CLIENT_ID,
       lastSeq: 0,
+      authToken: expectedAuthToken,
     });
 
     // Relay sync reply marks synced, updates peer count, and auto-flushes the outbox.
@@ -215,11 +220,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
     assert.deepEqual(outboxChanges.at(-1), []);
 
     // Incoming events with seq <= lastSeq are ignored even if decryptable.
-    const duplicateCiphertext = await encryptEnvelope(
-      SHARE_KEY,
-      "duplicate edit",
-      derivedRoomId,
-    );
+    const duplicateCiphertext = await encryptEnvelope(SHARE_KEY, "duplicate edit", derivedRoomId);
     socket.receive({
       type: "event",
       item: {
@@ -233,11 +234,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
     assert.equal(plaintexts.length, 0);
 
     // A new event is decrypted locally and delivered with its metadata.
-    const remoteCiphertext = await encryptEnvelope(
-      SHARE_KEY,
-      "remote edit",
-      derivedRoomId,
-    );
+    const remoteCiphertext = await encryptEnvelope(SHARE_KEY, "remote edit", derivedRoomId);
     socket.receive({
       type: "event",
       item: {
@@ -271,10 +268,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
 
     // Relay presence updates the displayed peer count.
     socket.receive({ type: "peers", count: 3 });
-    await waitFor(
-      () => client.getStatus().peerCount === 3,
-      "peer count update",
-    );
+    await waitFor(() => client.getStatus().peerCount === 3, "peer count update");
 
     // Compaction encrypts and sends a snapshot frame while connected.
     const compacted = await client.compact(2, "snapshot body");
@@ -285,11 +279,7 @@ test("blind sync client encrypts, flushes, dedupes, and decrypts", async () => {
       assert.equal(compactFrame.snapshotSeq, 2);
       assert.equal(compactFrame.clientId, CLIENT_ID);
       assert.equal(
-        await decryptEnvelope(
-          SHARE_KEY,
-          compactFrame.ciphertext,
-          derivedRoomId,
-        ),
+        await decryptEnvelope(SHARE_KEY, compactFrame.ciphertext, derivedRoomId),
         "snapshot body",
       );
     }
@@ -431,7 +421,268 @@ test("describeStorageSafety selects persisted, Safari-tab, and best-effort notic
   assert.deepEqual(describeStorageSafety({ userAgent: DESKTOP_CHROME_UA }), {
     level: "best-effort",
     shortLabel: "On device · best-effort",
-    advice:
-      "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
+    advice: "Saved locally in this browser. Export backups or enable sync for multi-device safety.",
   });
+
+  // iPadOS desktop-mode UA reports Macintosh + MacIntel + maxTouchPoints > 1.
+  const ipadDesktopUa =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+  assert.equal(isIosDevice(ipadDesktopUa, "MacIntel", 5), true);
+  assert.equal(isIosDevice(ipadDesktopUa, "MacIntel", 0), false);
+  assert.equal(
+    describeStorageSafety({
+      userAgent: ipadDesktopUa,
+      platform: "MacIntel",
+      maxTouchPoints: 5,
+      standalone: false,
+      persisted: false,
+    }).level,
+    "warn-safari-tab",
+  );
+  assert.equal(
+    describeStorageSafety({
+      userAgent: ipadDesktopUa,
+      platform: "MacIntel",
+      maxTouchPoints: 0,
+      standalone: false,
+      persisted: false,
+    }).level,
+    "best-effort",
+  );
+});
+
+// Pre-sync event frames must be buffered until sync completes so snapshot and earlier ops are never skipped.
+test("blind sync client buffers pre-sync events and applies snapshot first", async () => {
+  const roomId = await deriveRoomId(SHARE_KEY);
+  const sockets: FakeSocket[] = [];
+  const applied: Array<{ text: string; seq: number }> = [];
+  const snapshots: Array<{ text: string; seq: number }> = [];
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets.push(fake);
+      return fake;
+    },
+    onPlaintext: (text, meta) => applied.push({ text, seq: meta.seq }),
+    onSnapshot: (text, seq) => snapshots.push({ text, seq }),
+  });
+
+  try {
+    await client.connect();
+    const socket = sockets[0];
+    socket.open();
+
+    // Deliver event(seq=3) BEFORE sync arrives.
+    const event3 = await encryptEnvelope(SHARE_KEY, "event-3", roomId);
+    socket.receive({
+      type: "event",
+      item: { seq: 3, clientId: PEER_CLIENT_ID, ciphertext: event3, createdAt: 3 },
+    });
+    await settle();
+    assert.equal(client.getStatus().lastSeq, 0);
+    assert.equal(applied.length, 0);
+
+    // Now sync arrives with snapshot(seq=1) and item(seq=2).
+    const snap1 = await encryptEnvelope(SHARE_KEY, "snap-1", roomId);
+    const event2 = await encryptEnvelope(SHARE_KEY, "event-2", roomId);
+    socket.receive({
+      type: "sync",
+      protocol: SYNC_PROTOCOL_VERSION,
+      latestSeq: 3,
+      snapshot: { seq: 1, ciphertext: snap1 },
+      items: [{ seq: 2, clientId: PEER_CLIENT_ID, ciphertext: event2, createdAt: 2 }],
+      peerCount: 2,
+    });
+    await waitFor(() => applied.length === 2, "snapshot + item + buffered event");
+    assert.deepEqual(snapshots, [{ text: "snap-1", seq: 1 }]);
+    assert.deepEqual(applied, [
+      { text: "event-2", seq: 2 },
+      { text: "event-3", seq: 3 },
+    ]);
+    assert.equal(client.getStatus().lastSeq, 3);
+  } finally {
+    client.disconnect();
+  }
+});
+
+// Lagging clients receiving compacted(snapshotSeq > lastSeq) must request a resync, never jump lastSeq.
+test("blind sync client requests resync instead of jumping cursor on lagging compacted frame", async () => {
+  const sockets: FakeSocket[] = [];
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    lastSeq: 2,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+  });
+
+  try {
+    await client.connect();
+    const socket = sockets[0];
+    socket.open();
+    socket.receive({
+      type: "sync",
+      protocol: SYNC_PROTOCOL_VERSION,
+      latestSeq: 2,
+      items: [],
+      peerCount: 1,
+    });
+    await waitFor(() => client.getStatus().state === "synced", "synced");
+
+    const hellosBefore = socket.sentFrames().filter((frame) => frame.type === "hello").length;
+    socket.receive({ type: "compacted", snapshotSeq: 10 });
+    await waitFor(
+      () => socket.sentFrames().filter((frame) => frame.type === "hello").length > hellosBefore,
+      "resync hello",
+    );
+    assert.equal(client.getStatus().lastSeq, 2);
+  } finally {
+    client.disconnect();
+  }
+});
+
+// compact() must reject oversized payloads and only fire onCompactConfirmed after relay confirmation.
+test("blind sync client rejects oversized compact and confirms compaction only on relay frame", async () => {
+  const sockets: FakeSocket[] = [];
+  const confirmedSeqs: number[] = [];
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+    onCompactConfirmed: (seq) => confirmedSeqs.push(seq),
+  });
+
+  try {
+    await client.connect();
+    const socket = sockets[0];
+    socket.open();
+    socket.receive({
+      type: "sync",
+      protocol: SYNC_PROTOCOL_VERSION,
+      latestSeq: 5,
+      items: [],
+      peerCount: 1,
+    });
+    await waitFor(() => client.getStatus().state === "synced", "synced");
+
+    // High-entropy string that stays huge even after gzip exceeds MAX_CIPHERTEXT_CHARS.
+    const randomBytes = new Uint8Array(200_000);
+    for (let offset = 0; offset < randomBytes.length; offset += 65_536) {
+      crypto.getRandomValues(
+        randomBytes.subarray(offset, Math.min(offset + 65_536, randomBytes.length)),
+      );
+    }
+    const incompressible = Buffer.from(randomBytes).toString("base64");
+    await assert.rejects(() => client.compact(5, incompressible), /too large/i);
+
+    assert.equal(await client.compact(5, "valid snapshot"), true);
+    assert.deepEqual(confirmedSeqs, []);
+
+    socket.receive({ type: "compacted", snapshotSeq: 5 });
+    await waitFor(() => confirmedSeqs.length === 1, "compact confirmation");
+    assert.deepEqual(confirmedSeqs, [5]);
+  } finally {
+    client.disconnect();
+  }
+});
+
+// Revoked frame or close code 4001 permanently stops reconnecting and fires onRevoked.
+test("blind sync client stops reconnecting permanently on revoked frame or close 4001", async () => {
+  const sockets: FakeSocket[] = [];
+  let revokedCount = 0;
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+    onRevoked: () => {
+      revokedCount += 1;
+    },
+  });
+
+  await client.connect();
+  sockets[0].open();
+  sockets[0].receive({ type: "revoked" });
+  await waitFor(() => revokedCount === 1, "revoked callback");
+  assert.equal(client.getStatus().revoked, true);
+  assert.equal(client.getStatus().state, "error");
+  await client.connect();
+  client.reconnectNow();
+  assert.equal(sockets.length, 1);
+
+  // Close code 4001 without a preceding frame also triggers permanent revocation.
+  const sockets2: FakeSocket[] = [];
+  let revoked2 = 0;
+  const client2 = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets2.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+    onRevoked: () => {
+      revoked2 += 1;
+    },
+  });
+  await client2.connect();
+  sockets2[0].open();
+  sockets2[0].serverClose(WS_CLOSE_CODE_REVOKED, "Room revoked");
+  await waitFor(() => revoked2 === 1, "close 4001 revoked");
+  assert.equal(client2.getStatus().revoked, true);
+  client2.reconnectNow();
+  assert.equal(sockets2.length, 1);
+});
+
+// Heartbeat detects dead half-open sockets when pong never arrives.
+test("blind sync client heartbeat detects missing pong and closes dead socket", async () => {
+  const sockets: FakeSocket[] = [];
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    heartbeatIntervalMs: 25,
+    heartbeatTimeoutMs: 40,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+  });
+
+  try {
+    await client.connect();
+    sockets[0].open();
+    sockets[0].receive(SYNC_REPLY);
+    await waitFor(
+      () => sockets[0].sentFrames().some((frame) => frame.type === "ping"),
+      "heartbeat ping",
+    );
+    await waitFor(() => sockets[0].closed, "dead socket closed on missed pong");
+    assert.equal(client.getStatus().state, "offline");
+  } finally {
+    client.disconnect();
+  }
 });

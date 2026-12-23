@@ -46,11 +46,7 @@ test("summarizeChanges describes moves, edits, removals and no-ops", () => {
     { op: "place.delete", id: "p1" },
   ]);
   const lines = summarizeChanges(trip, after);
-  assert.ok(
-    lines.some((line) =>
-      line.includes("Move visit “Market”: Loose thoughts → Saturday"),
-    ),
-  );
+  assert.ok(lines.some((line) => line.includes("Move visit “Market”: Loose thoughts → Saturday")));
   assert.ok(lines.some((line) => line.includes("Update visit “Night market”")));
   assert.ok(lines.some((line) => line.includes("Remove place “Old town”")));
   assert.deepEqual(summarizeChanges(trip, trip), ["No changes"]);
@@ -106,9 +102,7 @@ test("describeChanges detects same-day reparenting", () => {
       entry: { id: "c1", kind: "note", title: "Child", dayId: "day-1" },
     },
   ]);
-  const after = change(before, [
-    { op: "entry.move", id: "c1", dayId: "day-1", parentId: "p1" },
-  ]);
+  const after = change(before, [{ op: "entry.move", id: "c1", dayId: "day-1", parentId: "p1" }]);
   const items = describeChanges(before, after);
   const move = items.find((item) => item.id === "entry-move-c1");
 
@@ -134,9 +128,7 @@ test("describeChanges detects sibling reordering within the same day", () => {
       entry: { id: "c", kind: "note", title: "Gamma", dayId: "day-1" },
     },
   ]);
-  const after = change(before, [
-    { op: "entry.move", id: "c", dayId: "day-1", beforeId: "a" },
-  ]);
+  const after = change(before, [{ op: "entry.move", id: "c", dayId: "day-1", beforeId: "a" }]);
   const items = describeChanges(before, after);
   const reorder = items.filter((item) => item.id === "entry-move-c");
 
@@ -172,9 +164,7 @@ test("describeChanges labels isIdea changes as status transitions", () => {
       entry: { id: "e1", kind: "visit", title: "Maybe market", dayId: "day-1" },
     },
   ]);
-  const asIdea = change(before, [
-    { op: "entry.edit", id: "e1", fields: { isIdea: true } },
-  ]);
+  const asIdea = change(before, [{ op: "entry.edit", id: "e1", fields: { isIdea: true } }]);
   const ideaItems = describeChanges(before, asIdea);
   const ideaEdit = ideaItems.find((item) => item.id === "entry-edit-e1");
   assert.ok(ideaEdit);
@@ -187,4 +177,65 @@ test("describeChanges labels isIdea changes as status transitions", () => {
   const plannedEdit = plannedItems.find((item) => item.id === "entry-edit-e1");
   assert.ok(plannedEdit);
   assert.match(plannedEdit.summary, /status: idea → planned/);
+});
+
+test("describeChanges formats costMinor with entry.costCurrency and fxRates cleanly", () => {
+  const before = change(createTrip("FX trip"), [
+    { op: "trip.edit", fields: { currency: "JPY" } },
+    { op: "day.add", day: { id: "day-1", title: "Day 1" } },
+    {
+      op: "entry.add",
+      entry: {
+        id: "e1",
+        kind: "visit",
+        title: "Museum",
+        dayId: "day-1",
+        costCurrency: "USD",
+        costMinor: 1500,
+      },
+    },
+  ]);
+
+  const after = change(before, [
+    {
+      op: "trip.edit",
+      fields: {
+        fxRates: {
+          USD: {
+            rate: 150,
+            source: "manual",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        },
+      },
+    },
+    { op: "entry.edit", id: "e1", fields: { costMinor: 2500 } },
+  ]);
+
+  const items = describeChanges(before, after);
+  const costEdit = items.find((item) => item.id === "entry-edit-e1");
+  assert.ok(costEdit);
+  assert.match(costEdit.summary, /cost: \$15 → \$25/);
+
+  const fxEdit = items.find((item) => item.id === "trip-fields");
+  assert.ok(fxEdit);
+  assert.doesNotMatch(fxEdit.summary, /\[object Object\]/);
+  assert.match(fxEdit.summary, /FX rates: \(empty\) → USD: 150 \(manual\)/);
+
+  // Re-setting identical fxRates emits no spurious diff.
+  const sameFx = change(after, [
+    {
+      op: "trip.edit",
+      fields: {
+        fxRates: {
+          USD: {
+            rate: 150,
+            source: "manual",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        },
+      },
+    },
+  ]);
+  assert.deepEqual(describeChanges(after, sameFx), []);
 });

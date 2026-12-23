@@ -18,7 +18,9 @@ let
   };
 
   # Only WebSocket and blind-mailbox API paths invoke Worker code. Every other
-  # request stays on the free, unmetered static-assets path.
+  # request stays on the free, unmetered static-assets path. When enableRelay is
+  # true, configure Cloudflare WAF rate-limiting rules on /ws/* for per-IP abuse
+  # protection in addition to the Durable Object's per-room/per-socket caps.
   relayRoutes = [
     "/ws/*"
     "/api/relay/*"

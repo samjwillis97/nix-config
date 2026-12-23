@@ -3,19 +3,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  GZIP_ENVELOPE_PREFIX,
   SHARE_HASH_PREFIX,
   buildShareLink,
+  compressPlaintext,
+  decompressPlaintext,
   decryptEnvelope,
+  deriveAuthToken,
   deriveRoomId,
   encryptEnvelope,
   generateShareKey,
   parseShareLink,
+  sha256Base64Url,
 } from "../src/syncCrypto.ts";
 import {
+  AUTH_TOKEN_PATTERN,
   CLIENT_ID_PATTERN,
   MAX_CIPHERTEXT_CHARS,
   ROOM_ID_PATTERN,
   SYNC_PROTOCOL_VERSION,
+  WS_CLOSE_CODE_REVOKED,
+  isValidAuthToken,
   isValidRoomId,
   parseClientFrame,
   parseServerFrame,
@@ -26,7 +34,6 @@ const AESGCM_TAG_BYTES = 16;
 const PADDING_BUCKET_BYTES = 256;
 const SHARE_KEY_CHAR_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
-const SAMPLE_ROOM_ID = "AAAAAAAAAAAAAAAAAAAAAAAA";
 const SAMPLE_CLIENT_ID = "client-1";
 const SAMPLE_CIPHERTEXT = "ciphertext_token-1";
 
@@ -38,9 +45,7 @@ function encodeBase64Url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64url");
 }
 
-function validItem(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+function validItem(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     seq: 1,
     clientId: SAMPLE_CLIENT_ID,
@@ -84,12 +89,7 @@ test("deriveRoomId is deterministic, distinct from the share key, and room-shape
 test("encryptEnvelope and decryptEnvelope round-trip varied plaintexts", async () => {
   const shareKey = generateShareKey();
   const roomId = await deriveRoomId(shareKey);
-  const plaintexts = [
-    "",
-    "hello world",
-    "東京 ✈️ 🧳\nline two\twith tabs",
-    "x".repeat(4096),
-  ];
+  const plaintexts = ["", "hello world", "東京 ✈️ 🧳\nline two\twith tabs", "x".repeat(4096)];
 
   for (const plaintext of plaintexts) {
     const envelope = await encryptEnvelope(shareKey, plaintext, roomId);
@@ -118,28 +118,18 @@ test("encryptEnvelope pads plaintext to 256-byte buckets", async () => {
 
   const shortA = await encryptEnvelope(shareKey, "a", roomId);
   const shortB = await encryptEnvelope(shareKey, "b", roomId);
-  const boundaryBelow = await encryptEnvelope(
-    shareKey,
-    "a".repeat(250),
-    roomId,
-  );
-  const boundaryAbove = await encryptEnvelope(
-    shareKey,
-    "a".repeat(260),
-    roomId,
-  );
+  const boundaryBelow = await encryptEnvelope(shareKey, "a".repeat(250), roomId);
+  const boundaryAbove = await encryptEnvelope(shareKey, "a".repeat(260), roomId);
 
   for (const envelope of [shortA, shortB, boundaryBelow, boundaryAbove]) {
     const totalBytes = decodeBase64Url(envelope).length;
-    const ciphertextPayloadBytes =
-      totalBytes - AESGCM_NONCE_BYTES - AESGCM_TAG_BYTES;
+    const ciphertextPayloadBytes = totalBytes - AESGCM_NONCE_BYTES - AESGCM_TAG_BYTES;
     assert.equal(ciphertextPayloadBytes % PADDING_BUCKET_BYTES, 0);
   }
 
   assert.equal(decodeBase64Url(shortA).length, decodeBase64Url(shortB).length);
   assert.equal(
-    decodeBase64Url(boundaryAbove).length -
-      decodeBase64Url(boundaryBelow).length,
+    decodeBase64Url(boundaryAbove).length - decodeBase64Url(boundaryBelow).length,
     PADDING_BUCKET_BYTES,
   );
 });
@@ -152,14 +142,8 @@ test("decryptEnvelope rejects wrong key, wrong room, tampering, and malformed en
   const otherRoomId = await deriveRoomId(otherKey);
   const envelope = await encryptEnvelope(shareKey, "secret itinerary", roomId);
 
-  await assert.rejects(
-    decryptEnvelope(otherKey, envelope, roomId),
-    /authentication/i,
-  );
-  await assert.rejects(
-    decryptEnvelope(shareKey, envelope, otherRoomId),
-    /authentication/i,
-  );
+  await assert.rejects(decryptEnvelope(otherKey, envelope, roomId), /authentication/i);
+  await assert.rejects(decryptEnvelope(shareKey, envelope, otherRoomId), /authentication/i);
 
   const bytes = decodeBase64Url(envelope);
   const tampered = new Uint8Array(bytes);
@@ -170,11 +154,7 @@ test("decryptEnvelope rejects wrong key, wrong room, tampering, and malformed en
   );
 
   await assert.rejects(
-    decryptEnvelope(
-      shareKey,
-      encodeBase64Url(bytes.subarray(0, bytes.length - 1)),
-      roomId,
-    ),
+    decryptEnvelope(shareKey, encodeBase64Url(bytes.subarray(0, bytes.length - 1)), roomId),
     /authentication/i,
   );
   await assert.rejects(
@@ -202,10 +182,7 @@ test("buildShareLink places the key in the fragment and parseShareLink round-tri
 
   assert.equal(beforeFragment, `${origin}/`);
   assert.ok(!beforeFragment.includes(shareKey));
-  assert.equal(
-    fragment,
-    `${SHARE_HASH_PREFIX}${encodeURIComponent(tripId)}/${shareKey}`,
-  );
+  assert.equal(fragment, `${SHARE_HASH_PREFIX}${encodeURIComponent(tripId)}/${shareKey}`);
   assert.deepEqual(parseShareLink(fragment), { tripId, key: shareKey });
 
   const slashKey = "key/with/slashes";
@@ -473,18 +450,15 @@ test("parseServerFrame accepts valid sync, event, ack, compacted, peers, pong, a
     { type: "ack", localId: "local-1", seq: 7, createdAt: 123456 },
   );
 
-  assert.deepEqual(
-    parseServerFrame(JSON.stringify({ type: "compacted", snapshotSeq: 7 })),
-    { type: "compacted", snapshotSeq: 7 },
-  );
+  assert.deepEqual(parseServerFrame(JSON.stringify({ type: "compacted", snapshotSeq: 7 })), {
+    type: "compacted",
+    snapshotSeq: 7,
+  });
 
-  assert.deepEqual(
-    parseServerFrame(JSON.stringify({ type: "peers", count: 3 })),
-    {
-      type: "peers",
-      count: 3,
-    },
-  );
+  assert.deepEqual(parseServerFrame(JSON.stringify({ type: "peers", count: 3 })), {
+    type: "peers",
+    count: 3,
+  });
 
   assert.deepEqual(parseServerFrame(JSON.stringify({ type: "pong" })), {
     type: "pong",
@@ -558,4 +532,78 @@ test("parseServerFrame rejects malformed and oversized frames", () => {
   for (const raw of invalidFrames) {
     assert.equal(parseServerFrame(raw), null);
   }
+});
+
+// Verifies HKDF authToken derivation, domain separation, and SHA-256 digest helper.
+test("deriveAuthToken is deterministic, distinct from shareKey and roomId, and protocol-valid", async () => {
+  const shareKey = generateShareKey();
+  const roomId = await deriveRoomId(shareKey);
+  const authA = await deriveAuthToken(shareKey);
+  const authB = await deriveAuthToken(shareKey);
+  const otherAuth = await deriveAuthToken(generateShareKey());
+
+  assert.equal(authA, authB);
+  assert.notEqual(authA, shareKey);
+  assert.notEqual(authA, roomId);
+  assert.notEqual(authA, otherAuth);
+  assert.match(authA, AUTH_TOKEN_PATTERN);
+  assert.equal(isValidAuthToken(authA), true);
+  assert.equal(isValidAuthToken("short"), false);
+  assert.equal(await sha256Base64Url(authA), await sha256Base64Url(authB));
+  assert.notEqual(await sha256Base64Url(authA), authA);
+});
+
+// Verifies gzip compression shrinks repetitive JSON payloads and passes uncompressed data through unchanged.
+test("compressPlaintext and decompressPlaintext round-trip compressed and raw payloads", async () => {
+  const small = "short plaintext";
+  assert.equal(await compressPlaintext(small), small);
+  assert.equal(await decompressPlaintext(small), small);
+
+  const large = JSON.stringify({
+    tripId: "trip-1",
+    entries: Array.from({ length: 200 }, (_, index) => ({
+      id: `entry-${index}`,
+      kind: "note",
+      title: "Repeated travel itinerary item for compression test",
+    })),
+  });
+  const compressed = await compressPlaintext(large);
+  assert.ok(compressed.startsWith(GZIP_ENVELOPE_PREFIX));
+  assert.ok(compressed.length < large.length / 3);
+  assert.equal(await decompressPlaintext(compressed), large);
+});
+
+// Verifies revoke client frames, optional authToken fields, and revoked server frames.
+test("parseClientFrame and parseServerFrame handle revoke, authToken, and revoked frames", () => {
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  assert.deepEqual(
+    parseClientFrame(
+      JSON.stringify({
+        type: "revoke",
+        clientId: SAMPLE_CLIENT_ID,
+        authToken,
+      }),
+    ),
+    { type: "revoke", clientId: SAMPLE_CLIENT_ID, authToken },
+  );
+  assert.equal(
+    parseClientFrame(JSON.stringify({ type: "revoke", clientId: SAMPLE_CLIENT_ID })),
+    null,
+  );
+  assert.equal(
+    parseClientFrame(
+      JSON.stringify({
+        type: "hello",
+        protocol: 1,
+        clientId: SAMPLE_CLIENT_ID,
+        lastSeq: 0,
+        authToken: "bad!",
+      }),
+    ),
+    null,
+  );
+  assert.deepEqual(parseServerFrame(JSON.stringify({ type: "revoked" })), {
+    type: "revoked",
+  });
+  assert.equal(WS_CLOSE_CODE_REVOKED, 4001);
 });

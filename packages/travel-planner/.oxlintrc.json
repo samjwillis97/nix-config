@@ -1,0 +1,14 @@
+{
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "browser": true,
+    "node": true,
+    "builtin": true
+  },
+  "ignorePatterns": ["dist/**", "node_modules/**", "public/**"],
+  "rules": {
+    "curly": "error"
+  }
+}

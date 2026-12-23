@@ -10,6 +10,7 @@ import {
   searchLocalPlaces,
   searchPhoton,
 } from "./photon.ts";
+import { FoundPlaceSchema, RemoteSearchStateSchema } from "./uiShared.ts";
 import "./search.css";
 
 // Photon is a remote fallback. Local trip places are searched on every keystroke.
@@ -23,12 +24,7 @@ const KEY_ARROW_DOWN = "ArrowDown";
 const KEY_ARROW_UP = "ArrowUp";
 const KEY_ENTER = "Enter";
 const KEY_ESCAPE = "Escape";
-const SEARCH_KEYS = new Set([
-  KEY_ARROW_DOWN,
-  KEY_ARROW_UP,
-  KEY_ENTER,
-  KEY_ESCAPE,
-]);
+const SEARCH_KEYS = new Set([KEY_ARROW_DOWN, KEY_ARROW_UP, KEY_ENTER, KEY_ESCAPE]);
 const PHOTON_FAILURE_FALLBACK = "Photon search failed.";
 const NOTEBOOK_DAY_ID = "";
 const NO_DAY_ID = "";
@@ -54,15 +50,7 @@ const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   timeZone: "UTC",
 });
 
-const OriginSchema = Schema.Literals(["local", "remote"]);
-const PlaceResultSchema = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  address: Schema.String,
-  lat: Schema.Number,
-  lon: Schema.Number,
-  origin: OriginSchema,
-});
+const PlaceResultSchema = FoundPlaceSchema;
 type PlaceResult = typeof PlaceResultSchema.Type;
 
 const PlaceSearchBiasSchema = Schema.Struct({
@@ -80,16 +68,7 @@ const ResolvedBiasSchema = Schema.Struct({
 });
 type ResolvedBias = typeof ResolvedBiasSchema.Type;
 
-const RemoteStateSchema = UiSchema.TaggedEnum({
-  Idle: {},
-  Loading: { query: Schema.String },
-  Loaded: {
-    query: Schema.String,
-    results: Schema.Array(PlaceResultSchema),
-  },
-  Failed: { query: Schema.String, message: Schema.String },
-});
-type RemoteState = typeof RemoteStateSchema.Type;
+const RemoteStateSchema = RemoteSearchStateSchema;
 
 const PlaceSearchModelSchema = Schema.Struct({
   query: Schema.String,
@@ -124,7 +103,7 @@ const PlaceSearchMessage = UiSchema.TaggedEnum({
   ResetForTrip: {},
 });
 
-export const PlaceSearchEvents = UiSchema.TaggedEnum({
+const PlaceSearchEvents = UiSchema.TaggedEnum({
   Clear: {},
   Focus: {
     lat: Schema.Number,
@@ -158,8 +137,7 @@ const SearchPhoton = Command.make(
   ({ query, bias }) =>
     Effect.tryPromise({
       try: () => searchPhoton(query, undefined, bias),
-      catch: (error) =>
-        error instanceof Error ? error.message : PHOTON_FAILURE_FALLBACK,
+      catch: (error) => (error instanceof Error ? error.message : PHOTON_FAILURE_FALLBACK),
     }).pipe(
       Effect.match({
         onSuccess: (results) =>
@@ -167,8 +145,7 @@ const SearchPhoton = Command.make(
             query,
             results: results.map((result) => ({ ...result })),
           }),
-        onFailure: (message) =>
-          PlaceSearchMessage.FailedRemoteSearch({ query, message }),
+        onFailure: (message) => PlaceSearchMessage.FailedRemoteSearch({ query, message }),
       }),
     ),
 );
@@ -185,12 +162,7 @@ function coordinateBias(
   lat: number | undefined,
   lon: number | undefined,
 ): { lat: number; lon: number } | null {
-  if (
-    lat === undefined ||
-    lon === undefined ||
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lon)
-  ) {
+  if (lat === undefined || lon === undefined || !Number.isFinite(lat) || !Number.isFinite(lon)) {
     return null;
   }
   if (lat < MIN_LAT || lat > MAX_LAT || lon < MIN_LON || lon > MAX_LON) {
@@ -365,9 +337,7 @@ function previewModel(
   scopeId: string | undefined,
 ): PlaceSearchModel {
   const targetDayId =
-    model.targetDayId === NO_DAY_ID
-      ? scopeTargetDayId(trip, scopeId)
-      : model.targetDayId;
+    model.targetDayId === NO_DAY_ID ? scopeTargetDayId(trip, scopeId) : model.targetDayId;
   return {
     ...model,
     open: false,
@@ -393,32 +363,19 @@ function visibleResults(
   trip: Trip,
   online = true,
 ): ReadonlyArray<PlaceResult> {
-  return mergeSearchResults(
-    localResults(trip, model.query),
-    online ? remoteResults(model) : [],
-  );
+  return mergeSearchResults(localResults(trip, model.query), online ? remoteResults(model) : []);
 }
 
 function isLoading(model: PlaceSearchModel, online: boolean): boolean {
-  return (
-    online &&
-    model.remote._tag === "Loading" &&
-    model.remote.query === model.query.trim()
-  );
+  return online && model.remote._tag === "Loading" && model.remote.query === model.query.trim();
 }
 
 function isLoaded(model: PlaceSearchModel, online: boolean): boolean {
-  return (
-    online &&
-    model.remote._tag === "Loaded" &&
-    model.remote.query === model.query.trim()
-  );
+  return online && model.remote._tag === "Loaded" && model.remote.query === model.query.trim();
 }
 
 function remoteError(model: PlaceSearchModel, online: boolean): string | null {
-  return online &&
-    model.remote._tag === "Failed" &&
-    model.remote.query === model.query.trim()
+  return online && model.remote._tag === "Failed" && model.remote.query === model.query.trim()
     ? model.remote.message
     : null;
 }
@@ -433,9 +390,7 @@ function backToResultsModel(
       ? -1
       : results.findIndex(
           (result) =>
-            result.id === selected.id &&
-            result.lat === selected.lat &&
-            result.lon === selected.lon,
+            result.id === selected.id && result.lat === selected.lat && result.lon === selected.lon,
         );
   return {
     ...model,
@@ -537,11 +492,10 @@ const PlaceSearchDefinition = Html.component({
         const step = key === KEY_ARROW_DOWN ? 1 : -1;
         const nextIndex = (current + step + results.length) % results.length;
         return $.set({ ...model, open: true, active: nextIndex }).run(
-          HtmlCommand.scrollIntoView(
-            OptionRef.at(optionId(nextIndex)),
-            silent,
-            { block: "nearest", inline: "nearest" },
-          ),
+          HtmlCommand.scrollIntoView(OptionRef.at(optionId(nextIndex)), silent, {
+            block: "nearest",
+            inline: "nearest",
+          }),
         );
       }
       if (key === KEY_ENTER) {
@@ -550,9 +504,7 @@ const PlaceSearchDefinition = Html.component({
           if (model.active >= 0 && model.active < results.length) {
             const result = results[model.active];
             if (result !== undefined) {
-              return $.set(
-                previewModel(model, result, $.props.trip, $.props.scopeId),
-              )
+              return $.set(previewModel(model, result, $.props.trip, $.props.scopeId))
                 .emit(
                   PlaceSearchEvents.Focus({
                     lat: result.lat,
@@ -646,40 +598,24 @@ const PlaceSearchDefinition = Html.component({
         .run(HtmlCommand.focus(BackRef, silent)),
     HoveredResult: ($, { index }) => {
       const model = $.model;
-      if (
-        !model.open ||
-        model.selected !== null ||
-        model.active === index ||
-        index < 0
-      ) {
+      if (!model.open || model.selected !== null || model.active === index || index < 0) {
         return model;
       }
-      const count = visibleResults(
-        model,
-        $.props.trip,
-        $.props.online !== false,
-      ).length;
+      const count = visibleResults(model, $.props.trip, $.props.online !== false).length;
       if (index >= count) {
         return model;
       }
       return $.set({ ...model, active: index });
     },
-    PickedTargetDay: ($, { dayId }) =>
-      $.set({ ...$.model, targetDayId: dayId }),
+    PickedTargetDay: ($, { dayId }) => $.set({ ...$.model, targetDayId: dayId }),
     ClickedClear: ($) =>
-      $.set(emptyModel())
-        .emit(PlaceSearchEvents.Clear())
-        .run(HtmlCommand.focus(InputRef, silent)),
+      $.set(emptyModel()).emit(PlaceSearchEvents.Clear()).run(HtmlCommand.focus(InputRef, silent)),
     ClickedBackToResults: ($) => {
       const model = $.model;
       if (model.selected === null) {
         return model;
       }
-      const results = visibleResults(
-        model,
-        $.props.trip,
-        $.props.online !== false,
-      );
+      const results = visibleResults(model, $.props.trip, $.props.online !== false);
       return $.set(backToResultsModel(model, results))
         .emit(PlaceSearchEvents.Clear())
         .run(HtmlCommand.focus(InputRef, silent));
@@ -738,11 +674,7 @@ const PlaceSearchDefinition = Html.component({
       if (result === null || $.props.busy === true) {
         return model;
       }
-      const results = visibleResults(
-        model,
-        $.props.trip,
-        $.props.online !== false,
-      );
+      const results = visibleResults(model, $.props.trip, $.props.online !== false);
       return $.set(backToResultsModel(model, results)).emit(
         PlaceSearchEvents.Add({
           lat: result.lat,
@@ -781,15 +713,10 @@ const PlaceSearchDefinition = Html.component({
       panelVisible && model.active >= 0 && model.active < results.length
         ? results[model.active]
         : undefined;
-    const targetDayIndex = trip.days.findIndex(
-      (day) => day.id === model.targetDayId,
-    );
-    const targetDay =
-      targetDayIndex >= 0 ? trip.days[targetDayIndex] : undefined;
+    const targetDayIndex = trip.days.findIndex((day) => day.id === model.targetDayId);
+    const targetDay = targetDayIndex >= 0 ? trip.days[targetDayIndex] : undefined;
     const targetDayName =
-      targetDay !== undefined
-        ? dayTargetLabel(trip, targetDay, targetDayIndex)
-        : undefined;
+      targetDay !== undefined ? dayTargetLabel(trip, targetDay, targetDayIndex) : undefined;
 
     const pinIcon = h.svg
       .attrs({
@@ -891,12 +818,7 @@ const PlaceSearchDefinition = Html.component({
       .attr("type", "submit")
       .class("wb-search__submit")
       .disabled(queryTrimmed === "" || !online)
-      .attr(
-        "title",
-        online
-          ? "Search Photon online"
-          : "Offline — searching saved places only",
-      )
+      .attr("title", online ? "Search Photon online" : "Offline — searching saved places only")
       .attr(
         "aria-label",
         !online
@@ -906,9 +828,7 @@ const PlaceSearchDefinition = Html.component({
             : `Search Photon online for ${queryTrimmed}`,
       )
       .children(
-        loading
-          ? h.span.class("wb-search__spinner").attr("aria-hidden", "true")
-          : searchIcon,
+        loading ? h.span.class("wb-search__spinner").attr("aria-hidden", "true") : searchIcon,
       );
 
     const clearButton =
@@ -943,21 +863,12 @@ const PlaceSearchDefinition = Html.component({
       .attr("spellcheck", "false")
       .attr("enterkeyhint", "search")
       .value(model.query)
-      .on("input", ({ value }) =>
-        PlaceSearchMessage.UpdatedQuery({ query: value }),
-      )
+      .on("input", ({ value }) => PlaceSearchMessage.UpdatedQuery({ query: value }))
       .on("focus", PlaceSearchMessage.FocusedInput())
       .on(
         "keydown",
         ({ key, composing, ctrl, alt, meta, shift }) => {
-          if (
-            composing ||
-            ctrl ||
-            alt ||
-            meta ||
-            shift ||
-            !SEARCH_KEYS.has(key)
-          ) {
+          if (composing || ctrl || alt || meta || shift || !SEARCH_KEYS.has(key)) {
             return undefined;
           }
           return PlaceSearchMessage.PressedKey({ key });
@@ -986,9 +897,7 @@ const PlaceSearchDefinition = Html.component({
         .on("mousedown", () => undefined, { preventDefault: "always" })
         .on("pointerdown", () => undefined, { preventDefault: "always" })
         .on("pointerenter", ({ pointerType }) =>
-          pointerType === "mouse"
-            ? PlaceSearchMessage.HoveredResult({ index })
-            : undefined,
+          pointerType === "mouse" ? PlaceSearchMessage.HoveredResult({ index }) : undefined,
         )
         .children(
           h.button
@@ -996,10 +905,7 @@ const PlaceSearchDefinition = Html.component({
             .attr("tabindex", "-1")
             .class("wb-search__option-btn")
             .children(
-              h.span
-                .class("wb-search__pin")
-                .attr("aria-hidden", "true")
-                .children(pinIcon),
+              h.span.class("wb-search__pin").attr("aria-hidden", "true").children(pinIcon),
               h.span
                 .class("wb-search__text")
                 .children(
@@ -1031,9 +937,7 @@ const PlaceSearchDefinition = Html.component({
       online && !loading && error === null && !loaded && local.length > 0
         ? h.p
             .class("wb-search__hint")
-            .children(
-              `Press Enter to search Photon online for “${queryTrimmed}”.`,
-            )
+            .children(`Press Enter to search Photon online for “${queryTrimmed}”.`)
         : null;
     const noOnlineMatches =
       online &&
@@ -1042,10 +946,7 @@ const PlaceSearchDefinition = Html.component({
       loaded &&
       photonResults.length === 0 &&
       local.length > 0
-        ? h.p
-            .class("wb-search__hint")
-            .attr("role", "status")
-            .children("No online Photon matches.")
+        ? h.p.class("wb-search__hint").attr("role", "status").children("No online Photon matches.")
         : null;
     const loadingRow = loading
       ? h.p
@@ -1063,16 +964,11 @@ const PlaceSearchDefinition = Html.component({
             .children(bias.source === "map" ? BIAS_HINT_MAP : BIAS_HINT_TRIP)
         : null;
     const errorRow =
-      error !== null
-        ? h.p.class("wb-search__error").attr("role", "alert").children(error)
-        : null;
+      error !== null ? h.p.class("wb-search__error").attr("role", "alert").children(error) : null;
 
     const panel = showPanel
       ? h.div
-          .class(
-            "wb-search__panel",
-            !panelVisible && "wb-search__panel--hidden",
-          )
+          .class("wb-search__panel", !panelVisible && "wb-search__panel--hidden")
           .attr("aria-hidden", panelVisible ? undefined : "true")
           .attr("inert", panelVisible ? undefined : "")
           .children(
@@ -1106,9 +1002,7 @@ const PlaceSearchDefinition = Html.component({
                           .children("Photon"),
                         " · OpenStreetMap contributors",
                       )
-                  : h.span
-                      .class("wb-search__footer-note")
-                      .children("Offline · Saved places only"),
+                  : h.span.class("wb-search__footer-note").children("Offline · Saved places only"),
               ),
           )
       : null;
@@ -1116,15 +1010,10 @@ const PlaceSearchDefinition = Html.component({
     const daySelect = h.select
       .class("wb-search__day-select")
       .attr("aria-label", "Choose a day to add this place")
-      .attr(
-        "title",
-        targetDayName !== undefined ? targetDayName : "Choose a day",
-      )
+      .attr("title", targetDayName !== undefined ? targetDayName : "Choose a day")
       .value(targetDay !== undefined ? targetDay.id : NO_DAY_ID)
       .disabled(busy || trip.days.length === 0)
-      .on("change", ({ value }) =>
-        PlaceSearchMessage.PickedTargetDay({ dayId: value }),
-      )
+      .on("change", ({ value }) => PlaceSearchMessage.PickedTargetDay({ dayId: value }))
       .children(
         h.option
           .attr("value", NO_DAY_ID)
@@ -1143,20 +1032,14 @@ const PlaceSearchDefinition = Html.component({
       .disabled(busy || targetDay === undefined)
       .attr(
         "title",
-        targetDayName !== undefined
-          ? `Add to ${targetDayName}`
-          : "Choose a day to add this place",
+        targetDayName !== undefined ? `Add to ${targetDayName}` : "Choose a day to add this place",
       )
       .on("click", PlaceSearchMessage.ClickedAddToDay())
       .children(
         addIcon,
         h.span
           .class("wb-search__add-label")
-          .children(
-            targetDayName !== undefined
-              ? `Add to ${targetDayName}`
-              : "Add to day",
-          ),
+          .children(targetDayName !== undefined ? `Add to ${targetDayName}` : "Add to day"),
       );
 
     const preview =
@@ -1202,13 +1085,9 @@ const PlaceSearchDefinition = Html.component({
                   h.div
                     .class("wb-search__preview-body")
                     .children(
-                      h.p
-                        .class("wb-search__preview-name")
-                        .children(selected.name),
+                      h.p.class("wb-search__preview-name").children(selected.name),
                       selected.address !== "" &&
-                        h.p
-                          .class("wb-search__preview-address")
-                          .children(selected.address),
+                        h.p.class("wb-search__preview-address").children(selected.address),
                       h.p
                         .class("wb-search__preview-coords")
                         .children(formatCoords(selected.lat, selected.lon)),
@@ -1227,9 +1106,7 @@ const PlaceSearchDefinition = Html.component({
                         .attr("title", "Save to Notebook")
                         .on("click", PlaceSearchMessage.ClickedSaveIdea())
                         .children(addIcon, "Save idea"),
-                      h.div
-                        .class("wb-search__day")
-                        .children(daySelect, addDayButton),
+                      h.div.class("wb-search__day").children(daySelect, addDayButton),
                     ),
                   h.div
                     .class("wb-search__preview-more")
@@ -1240,9 +1117,7 @@ const PlaceSearchDefinition = Html.component({
                         .disabled(busy)
                         .on("click", PlaceSearchMessage.ClickedEditDetails())
                         .children("Edit details"),
-                      h.span
-                        .class("wb-search__preview-note")
-                        .children("Opens full editor"),
+                      h.span.class("wb-search__preview-note").children("Opens full editor"),
                     ),
                 ),
             )
@@ -1257,9 +1132,7 @@ const PlaceSearchDefinition = Html.component({
       )
       .attr("data-open", panelVisible ? "true" : "false")
       .attr("aria-busy", loading || busy ? "true" : "false")
-      .on("focusout", ({ within }) =>
-        within ? undefined : PlaceSearchMessage.LeftSearch(),
-      )
+      .on("focusout", ({ within }) => (within ? undefined : PlaceSearchMessage.LeftSearch()))
       .children(form, preview, panel);
   },
 });

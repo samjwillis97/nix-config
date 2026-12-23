@@ -26,6 +26,9 @@ const FIELD_LABELS: Record<string, string> = {
   done: "visited status",
   isIdea: "status",
   costMinor: "cost",
+  costCurrency: "cost currency",
+  fxRateFixed: "fixed FX rate",
+  fxRates: "FX rates",
   source: "source",
   mode: "transport mode",
   placeId: "place",
@@ -55,8 +58,6 @@ const TRIP_STRUCTURAL_KEYS = new Set([
   "entries",
   "places",
 ]);
-
-export type ChangeKind = "add" | "edit" | "move" | "delete";
 
 export interface ChangeItem {
   id: string;
@@ -139,15 +140,60 @@ function placeLabel(trip: Trip, placeId: string): string {
   return place ? place.name : placeId;
 }
 
-function formatFieldValue(key: string, value: unknown, trip: Trip): string {
+function formatFxRates(value: unknown): string {
+  if (value === undefined || value === null || typeof value !== "object") {
+    return EMPTY_VALUE;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+  if (entries.length === 0) {
+    return EMPTY_VALUE;
+  }
+  return entries
+    .map(([code, raw]) => {
+      if (raw !== null && typeof raw === "object" && "rate" in raw) {
+        const record = raw as { rate?: unknown; source?: unknown };
+        const rate = typeof record.rate === "number" ? String(record.rate) : "?";
+        const source = typeof record.source === "string" ? ` (${record.source})` : "";
+        return `${code}: ${rate}${source}`;
+      }
+      return `${code}: ${String(raw)}`;
+    })
+    .join(", ");
+}
+
+function valuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (typeof left === "object" && left !== null && typeof right === "object" && right !== null) {
+    try {
+      return JSON.stringify(left) === JSON.stringify(right);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function formatFieldValue(
+  key: string,
+  value: unknown,
+  trip: Trip,
+  currencyOverride?: string,
+): string {
   if (key === "isIdea") {
     return value === true ? "idea" : "planned";
+  }
+  if (key === "fxRates") {
+    return formatFxRates(value);
   }
   if (value === undefined || value === null || value === "") {
     return EMPTY_VALUE;
   }
   if (key === "costMinor" && typeof value === "number") {
-    return formatCostMinor(value, trip.currency);
+    return formatCostMinor(value, currencyOverride ?? trip.currency);
   }
   if (key === "placeId" || key === "toPlaceId") {
     return typeof value === "string" ? placeLabel(trip, value) : String(value);
@@ -155,10 +201,7 @@ function formatFieldValue(key: string, value: unknown, trip: Trip): string {
   if (key === "durationMin" && typeof value === "number") {
     return `${value} min`;
   }
-  if (
-    (key === "title" || key === "name" || key === "note") &&
-    typeof value === "string"
-  ) {
+  if ((key === "title" || key === "name" || key === "note") && typeof value === "string") {
     return quote(value);
   }
   return String(value);
@@ -170,10 +213,12 @@ function formatFieldDiff(
   afterValue: unknown,
   beforeTrip: Trip,
   afterTrip: Trip,
+  beforeCurrency?: string,
+  afterCurrency?: string,
 ): string {
   const label = FIELD_LABELS[key] ?? key;
-  const oldText = formatFieldValue(key, beforeValue, beforeTrip);
-  const newText = formatFieldValue(key, afterValue, afterTrip);
+  const oldText = formatFieldValue(key, beforeValue, beforeTrip, beforeCurrency);
+  const newText = formatFieldValue(key, afterValue, afterTrip, afterCurrency);
   return `${label}: ${oldText} → ${newText}`;
 }
 
@@ -186,10 +231,11 @@ function fieldDiffs(
 ): FieldDiff[] {
   const beforeRecord = before as Record<string, unknown>;
   const afterRecord = after as Record<string, unknown>;
-  const keys = new Set([
-    ...Object.keys(beforeRecord),
-    ...Object.keys(afterRecord),
-  ]);
+  const beforeCurrency =
+    typeof beforeRecord.costCurrency === "string" ? beforeRecord.costCurrency : undefined;
+  const afterCurrency =
+    typeof afterRecord.costCurrency === "string" ? afterRecord.costCurrency : undefined;
+  const keys = new Set([...Object.keys(beforeRecord), ...Object.keys(afterRecord)]);
   const diffs: FieldDiff[] = [];
   for (const key of keys) {
     if (skip.has(key)) {
@@ -197,22 +243,27 @@ function fieldDiffs(
     }
     const oldValue = beforeRecord[key];
     const newValue = afterRecord[key];
-    if (oldValue === newValue) {
+    if (valuesEqual(oldValue, newValue)) {
       continue;
     }
     diffs.push({
       key,
       label: FIELD_LABELS[key] ?? key,
-      text: formatFieldDiff(key, oldValue, newValue, beforeTrip, afterTrip),
+      text: formatFieldDiff(
+        key,
+        oldValue,
+        newValue,
+        beforeTrip,
+        afterTrip,
+        beforeCurrency,
+        afterCurrency,
+      ),
     });
   }
   return diffs;
 }
 
-function placementKey(
-  dayId: string | undefined,
-  parentId: string | undefined,
-): string {
+function placementKey(dayId: string | undefined, parentId: string | undefined): string {
   return `${dayId ?? ""}\u0000${parentId ?? ""}`;
 }
 
@@ -232,10 +283,7 @@ function groupSiblingIds(entries: Entry[]): Map<string, string[]> {
 
 // Finds entries whose relative order changed among siblings that stayed in the
 // same day and parent. Added and removed entries do not count as reorders.
-function findReorders(
-  before: Entry[],
-  after: Entry[],
-): Map<string, ReorderInfo> {
+function findReorders(before: Entry[], after: Entry[]): Map<string, ReorderInfo> {
   const beforeGroups = groupSiblingIds(before);
   const afterGroups = groupSiblingIds(after);
   const reorders = new Map<string, ReorderInfo>();
@@ -270,13 +318,7 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
       id: "trip-title",
       kind: "edit",
       summary: `Rename trip to “${after.title}”`,
-      detail: formatFieldDiff(
-        "title",
-        before.title,
-        after.title,
-        before,
-        after,
-      ),
+      detail: formatFieldDiff("title", before.title, after.title, before, after),
     });
   }
   if (before.currency !== after.currency) {
@@ -284,13 +326,7 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
       id: "trip-currency",
       kind: "edit",
       summary: `Change currency to ${after.currency}`,
-      detail: formatFieldDiff(
-        "currency",
-        before.currency,
-        after.currency,
-        before,
-        after,
-      ),
+      detail: formatFieldDiff("currency", before.currency, after.currency, before, after),
     });
   }
   if (before.startDate !== after.startDate) {
@@ -300,22 +336,10 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
       summary: after.startDate
         ? `Set trip start date to ${after.startDate}`
         : "Remove the trip start date",
-      detail: formatFieldDiff(
-        "startDate",
-        before.startDate,
-        after.startDate,
-        before,
-        after,
-      ),
+      detail: formatFieldDiff("startDate", before.startDate, after.startDate, before, after),
     });
   }
-  const tripDiffs = fieldDiffs(
-    before,
-    after,
-    before,
-    after,
-    TRIP_STRUCTURAL_KEYS,
-  );
+  const tripDiffs = fieldDiffs(before, after, before, after, TRIP_STRUCTURAL_KEYS);
   if (tripDiffs.length > 0) {
     items.push({
       id: "trip-fields",
@@ -356,12 +380,8 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
       });
     }
   }
-  const commonBeforeDays = before.days
-    .filter((day) => afterDays.has(day.id))
-    .map((day) => day.id);
-  const commonAfterDays = after.days
-    .filter((day) => beforeDays.has(day.id))
-    .map((day) => day.id);
+  const commonBeforeDays = before.days.filter((day) => afterDays.has(day.id)).map((day) => day.id);
+  const commonAfterDays = after.days.filter((day) => beforeDays.has(day.id)).map((day) => day.id);
   if (commonBeforeDays.join("|") !== commonAfterDays.join("|")) {
     items.push({
       id: "days-reorder",
@@ -371,9 +391,7 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
     });
   }
 
-  const beforeEntries = new Map(
-    before.entries.map((entry) => [entry.id, entry]),
-  );
+  const beforeEntries = new Map(before.entries.map((entry) => [entry.id, entry]));
   const afterEntries = new Map(after.entries.map((entry) => [entry.id, entry]));
   for (const entry of after.entries) {
     if (!beforeEntries.has(entry.id)) {
@@ -411,9 +429,7 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
         if (parentMoved) {
           summary += `; parent: ${parentLabel(before, beforeParent)} → ${parentLabel(after, afterParent)}`;
         }
-        details.push(
-          `day: ${dayLabel(before, beforeDay)} → ${dayLabel(after, afterDay)}`,
-        );
+        details.push(`day: ${dayLabel(before, beforeDay)} → ${dayLabel(after, afterDay)}`);
       } else if (parentMoved) {
         summary = `Move ${kindLabel(next)} “${entryTitle(entry)}” under new parent: ${parentLabel(before, beforeParent)} → ${parentLabel(after, afterParent)}`;
       } else {
@@ -425,9 +441,7 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
         );
       }
       if (reorder) {
-        details.push(
-          `position: ${reorder.beforeIndex + 1} → ${reorder.afterIndex + 1}`,
-        );
+        details.push(`position: ${reorder.beforeIndex + 1} → ${reorder.afterIndex + 1}`);
       }
       items.push({
         id: `entry-move-${entry.id}`,
@@ -449,12 +463,8 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
     }
   }
 
-  const beforePlaces = new Map<string, Place>(
-    before.places.map((place) => [place.id, place]),
-  );
-  const afterPlaces = new Map<string, Place>(
-    after.places.map((place) => [place.id, place]),
-  );
+  const beforePlaces = new Map<string, Place>(before.places.map((place) => [place.id, place]));
+  const afterPlaces = new Map<string, Place>(after.places.map((place) => [place.id, place]));
   for (const place of after.places) {
     if (!beforePlaces.has(place.id)) {
       items.push({

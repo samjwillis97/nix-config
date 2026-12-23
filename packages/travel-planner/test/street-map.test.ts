@@ -3,12 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Entry, Place, Trip } from "../src/types.ts";
 import type { MapStop } from "../src/geo.ts";
-import {
-  buildMapData,
-  buildMapProjection,
-  normalizeLon,
-  shouldFitMapCamera,
-} from "../src/geo.ts";
+import { buildMapData, buildMapProjection, normalizeLon, shouldFitMapCamera } from "../src/geo.ts";
 import {
   GHOST_OPACITY,
   INITIAL_TILE_HEALTH,
@@ -23,15 +18,14 @@ import {
   groupProjectedPins,
   legVisualStyle,
   pinOpacity,
+  resolveDerivedLegModes,
   tileFailed,
   tileLoaded,
   validCoordinates,
   worldPointToLatLng,
 } from "../src/StreetMap.ts";
 
-function makeTrip(
-  parts: Partial<Pick<Trip, "days" | "entries" | "places">> = {},
-): Trip {
+function makeTrip(parts: Partial<Pick<Trip, "days" | "entries" | "places">> = {}): Trip {
   return {
     id: "trip-1",
     revision: 1,
@@ -261,18 +255,9 @@ test("pinOpacity applies scope dimming and ghost translucency", () => {
   assert.equal(pinOpacity({ role: "stop", inScope: true }), 1);
   assert.equal(pinOpacity({ role: "stay", inScope: true }), 1);
   assert.equal(pinOpacity({ role: "idea", inScope: true }), 1);
-  assert.equal(
-    pinOpacity({ role: "option-inactive", inScope: true }),
-    GHOST_OPACITY,
-  );
-  assert.equal(
-    pinOpacity({ role: "stop", inScope: false }),
-    OUT_OF_SCOPE_OPACITY,
-  );
-  assert.equal(
-    pinOpacity({ role: "option-inactive", inScope: false }),
-    OUT_OF_SCOPE_OPACITY,
-  );
+  assert.equal(pinOpacity({ role: "option-inactive", inScope: true }), GHOST_OPACITY);
+  assert.equal(pinOpacity({ role: "stop", inScope: false }), OUT_OF_SCOPE_OPACITY);
+  assert.equal(pinOpacity({ role: "option-inactive", inScope: false }), OUT_OF_SCOPE_OPACITY);
 });
 
 // Legs map each transit mode, ghost flag, and scope flag to distinct cartographic styles.
@@ -415,10 +400,7 @@ test("groupProjectedPins preserves roles and scope visibility and cycles visits"
   const ideaPin = projection.pins.find((p) => p.role === "idea")!;
   assert.equal(describeProjectedPin(trip, ideaPin).kicker, "Idea");
   const ghostPin = projection.pins.find((p) => p.role === "option-inactive")!;
-  assert.equal(
-    describeProjectedPin(trip, ghostPin).kicker,
-    "Option · inactive",
-  );
+  assert.equal(describeProjectedPin(trip, ghostPin).kicker, "Option · inactive");
   const stopPin = projection.pins.find((p) => p.role === "stop" && p.inScope)!;
   const secondVisitDetails = describeProjectedPin(trip, stopPin, "s2", 3);
   assert.equal(secondVisitDetails.kicker, "Stop 1 · 3 visits");
@@ -427,10 +409,7 @@ test("groupProjectedPins preserves roles and scope visibility and cycles visits"
 
 // Camera auto-fit triggers only on mount, first located pin, or flight visibility changes.
 test("shouldFitMapCamera stays calm across scope and edit updates", () => {
-  assert.equal(
-    shouldFitMapCamera(null, { hasLocations: true, flights: true }),
-    true,
-  );
+  assert.equal(shouldFitMapCamera(null, { hasLocations: true, flights: true }), true);
   assert.equal(
     shouldFitMapCamera(
       { hasLocations: false, flights: true },
@@ -452,4 +431,50 @@ test("shouldFitMapCamera stays calm across scope and edit updates", () => {
     ),
     false,
   );
+});
+
+// Derived inter-city link legs inherit the actual transit mode when a trip leg connects nearby stations.
+test("resolveDerivedLegModes derives train mode from matching inter-city station leg", () => {
+  const trip = makeTrip({
+    days: [
+      { id: "d1", title: "Day 1 · Paris" },
+      { id: "d2", title: "Day 2 · Strasbourg" },
+    ],
+    places: [
+      { id: "p-louvre", name: "Louvre", lat: 48.8606, lon: 2.3376 },
+      { id: "p-est", name: "Gare de l'Est", lat: 48.8768, lon: 2.3592 },
+      { id: "p-sgare", name: "Gare de Strasbourg", lat: 48.5851, lon: 7.734 },
+      { id: "p-cath", name: "Cathedral", lat: 48.5819, lon: 7.751 },
+    ],
+    entries: [
+      {
+        id: "v1",
+        kind: "visit",
+        title: "Louvre",
+        dayId: "d1",
+        placeId: "p-louvre",
+      },
+      {
+        id: "leg1",
+        kind: "leg",
+        title: "TGV",
+        dayId: "d2",
+        placeId: "p-est",
+        toPlaceId: "p-sgare",
+        mode: "train",
+      },
+      {
+        id: "v2",
+        kind: "visit",
+        title: "Cathedral",
+        dayId: "d2",
+        placeId: "p-cath",
+      },
+    ],
+  });
+  const projection = buildMapProjection(trip);
+  const derived = projection.legs.filter((leg) => leg.id.startsWith("link:"));
+  const resolved = resolveDerivedLegModes(derived, trip);
+  assert.ok(resolved.length >= 1);
+  assert.equal(resolved[0].mode, "train");
 });

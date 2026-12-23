@@ -1,1352 +1,165 @@
-import { Effect, Queue, Schema, Stream } from "effect";
-import { Mount, UiSchema } from "effect/ui";
+import { Effect, Queue, Stream } from "effect";
+import { Mount } from "effect/ui";
 import { Html } from "effect/ui/html";
 import type * as Maplibre from "maplibre-gl";
-import type { Feature, FeatureCollection, LineString, Point } from "geojson";
-import type { Mode, Trip } from "./types.ts";
-import { TripData } from "./ui.ts";
 import { bindPinMenu } from "./pinMenu.ts";
-import type {
-  LatLon,
-  MapCameraState,
-  MapStop,
-  ProjectedLeg,
-  ProjectedPin,
-  ProjectedPinRole,
-  ScreenPoint,
-  WorldPoint,
-} from "./geo.ts";
+import type { LatLon, MapCameraState, ProjectedLeg, ProjectedPin } from "./geo.ts";
+import { shouldFitMapCamera } from "./geo.ts";
+import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeEmoji, modeLabel } from "./mapsLinks.ts";
+import type { Trip } from "./types.ts";
 import {
-  WORLD_HEIGHT,
-  WORLD_WIDTH,
-  buildMapProjection,
-  clamp,
-  normalizeLon,
-  shouldFitMapCamera,
-} from "./geo.ts";
+  alignLonToReference,
+  arcLatLngs,
+  boundsFromLatLons,
+  boundsToLngLatBounds,
+  fitPaddingForWidth,
+  getCachedMapProjection,
+  popupMaxWidthForCanvas,
+  validCoordinates,
+  worldPointToLatLng,
+} from "./street/camera.ts";
 import {
-  AREA_PALETTE,
-  DAY_PALETTE,
-  appleLegUrl,
-  applePlaceUrl,
-  distanceKm,
-  entryEmoji,
-  estimateLegMinutes,
-  formatDistance,
-  formatDurationMin,
-  googleLegUrl,
-  legColor,
-  legDash,
-  modeEmoji,
-  modeLabel,
-} from "./mapsLinks.ts";
-
-const LIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
-const DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
-const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
-const OPENFREEMAP_URL = "https://openfreemap.org/";
-const OPENMAPTILES_URL = "https://openmaptiles.org/";
-const GOOGLE_DIRECTIONS_URL =
-  "https://www.google.com/maps/dir/?api=1&destination=";
-const EARTH_RADIUS_METERS = 6_371_000;
-const HALF_WORLD_DEGREES = 180;
-const FULL_TURN_DEGREES = 360;
-const MAX_LATITUDE = 90;
-// MapLibre center is [longitude, latitude] to match the world projection origin.
-const DEFAULT_CENTER: [number, number] = [0, 20];
-const DEFAULT_ZOOM = 2;
-const MAP_MIN_ZOOM = 1;
-const MAP_MAX_ZOOM = 19;
-const SCOPE_FIT_MAX_ZOOM = 15;
-const ALL_FIT_MAX_ZOOM = 14;
-const FIT_MAX_ZOOM = SCOPE_FIT_MAX_ZOOM;
-const STREET_ZOOM = 17;
-const SEARCH_ZOOM = 14;
-const FLY_DURATION_MS = 850;
-const FOCUS_DURATION_MS = 480;
-const ZOOM_BUTTON_DURATION_MS = 220;
-const ICON_SIZE = 32;
-const COMPACT_ICON_SIZE = 26;
-const COMPACT_MAP_WIDTH = 600;
-const SEARCH_ICON_SIZE = 24;
-const MARKER_SELECTED_Z = 1000;
-const MARKER_STOP_Z = 220;
-const MARKER_STAY_Z = 210;
-const MARKER_IDEA_Z = 250;
-const MARKER_GHOST_Z = 80;
-const SEARCH_MARKER_Z = MARKER_SELECTED_Z + 200;
-const IDEA_LABEL_MIN_ZOOM = 11;
-const IDEA_LABEL_FLIP_MARGIN = 120;
-const IDEA_STOP_NUDGE_RADIUS_PX = 18;
-const IDEA_STOP_NUDGE_CLEARANCE_PX = 4;
-const IDEA_NUDGE_EPSILON = 1e-6;
-const FULL_TURN_RADIANS = Math.PI * 2;
-const POPUP_MIN_WIDTH = 224;
-const POPUP_MAX_WIDTH = 272;
-const POPUP_HORIZONTAL_MARGIN = 32;
-const POPUP_OFFSET_PX = 14;
-const POPUP_MIN_VISIBLE_HEIGHT = 96;
-const POPUP_DOCK_GAP = 8;
-const POPUP_COMPACT_HEIGHT = 460;
-const POPUP_COMPACT_TOP_RATIO = 0.2;
-const POPUP_COMPACT_BOTTOM_RATIO = 0.24;
-const POPUP_COMPACT_SIDE_PADDING = 12;
-const POPUP_COMPACT_SIDE_RATIO = 0.05;
-const POPUP_PAN_EPSILON_PX = 1;
-// Parent search occupies 65px at the top; parent controls occupy 55px at bottom left.
-const RESERVED_TOP = 65;
-const RESERVED_BOTTOM = 55;
-const FIT_PADDING_LEFT = 40;
-const FIT_PADDING_TOP = RESERVED_TOP + 28;
-const FIT_PADDING_RIGHT = 64;
-const FIT_PADDING_BOTTOM = RESERVED_BOTTOM + 40;
-const MOBILE_FIT_BREAKPOINT = 800;
-const MOBILE_FIT_PADDING_BOTTOM = 300;
-const MAX_VERTICAL_FIT_PADDING_RATIO = 0.42;
-const MAX_HORIZONTAL_FIT_PADDING_RATIO = 0.24;
-const DEFAULT_FIT_VIEWPORT_WIDTH = 1024;
-const DEFAULT_FIT_VIEWPORT_HEIGHT = 640;
-const POPUP_PADDING_TOP = RESERVED_TOP + 20;
-const POPUP_PADDING_BOTTOM = 84;
-const POPUP_PADDING_SIDE = 24;
-const NEARBY_THRESHOLD_METERS = 180;
-const FLIGHT_ARC_SEGMENTS = 18;
-const FLIGHT_ARC_BEND = 0.16;
-const COORD_EPSILON = 1e-6;
-const ROUTE_CASING_LIGHT = "#ffffff";
-const ROUTE_CASING_DARK = "#0f1115";
-const LABEL_HALO_LIGHT = "#ffffff";
-const LABEL_HALO_DARK = "#15181e";
-const LABEL_TEXT_LIGHT = "#17181c";
-const LABEL_TEXT_DARK = "#f1efe9";
-const ROUTE_GHOST_COLOR = "#676b76";
-const DETOUR_COLOR_LIGHT = "#7c3aed";
-const DETOUR_COLOR_DARK = "#ff7757";
-const DETOUR_DASH_LENGTH = 5.2;
-const DETOUR_GAP_LENGTH = 3.6;
-const DETOUR_LINE_WIDTH = 2.8;
-const DETOUR_CASING_WIDTH = 5.2;
-const DETOUR_CASING_OPACITY = 0.82;
-const DETOUR_LINE_OPACITY = 0.95;
-const DETOUR_MARKER_BOX = 24;
-const DETOUR_MARKER_Z = MARKER_SELECTED_Z + 400; // keep above selected pins
-const DETOUR_KEY_DECIMALS = 5;
-const DETOUR_MAYBE_PREFIX = "Maybe: ";
-const DETOUR_NUMBERED_MAYBE_PREFIX = "Maybe ";
-const DETOUR_NUMBER_LABEL_SEPARATOR = ": ";
-const DETOUR_FALLBACK_LABEL = "Maybe";
-const DETOUR_MIN_WAYPOINTS = 2;
-const DETOUR_FIRST_STOP_NUMBER = 1;
-const DETOUR_WAYPOINT_KIND_STOP = "stop";
-const DETOUR_STOP_MARKER_KEY_PREFIX = "stop:";
-const DETOUR_LEGACY_MARKER_KEY = "legacy";
-const GHOST_DASH_ARRAY = "5 5";
-const LEG_HIT_WEIGHT = 18;
-const LEG_HIT_COLOR = "#000000";
-const LEG_ROUTE_ARROW = " → ";
-const LEG_ORIGIN_FALLBACK = "Start";
-const LEG_DESTINATION_FALLBACK = "End";
-const LEG_DISTANCE_SEPARATOR = " · ";
-const LEG_ESTIMATE_PREFIX = "~";
-const LEG_ESTIMATE_SUFFIX = " (straight-line est.)";
-const LEG_FIT_PADDING = 64;
-const LEG_ACTION_ZOOM = "Zoom to leg";
-const LEG_ACTION_GOOGLE = "Google Maps";
-const LEG_ACTION_APPLE = "Apple Maps";
-const LEG_POPUP_CLASS = "street-popup street-popup--leg";
-const LEG_POPUP_SHELL_CLASS = "street-popup-shell street-popup-shell--leg";
-const PLACE_ACTION_GOOGLE = "Google Maps";
-const PLACE_ACTION_APPLE = "Apple Maps";
-const LEGEND_ID = "street-map-legend";
-const LEGS_SOURCE_ID = "street-legs";
-const LEG_LABELS_SOURCE_ID = "street-leg-labels";
-const DETOUR_SOURCE_ID = "street-detour";
-const LEGS_CASING_LAYER = "legs-casing";
-const LEGS_LINE_LAYER = "legs-line";
-const LEGS_HIT_LAYER = "legs-hit";
-const LEGS_LABELS_LAYER = "legs-labels";
-const DETOUR_CASING_LAYER = "detour-casing";
-const DETOUR_LINE_LAYER = "detour-line";
-const LEG_INTERACTIVE_LAYERS = [LEGS_HIT_LAYER, LEGS_LABELS_LAYER];
-const LABEL_FONT = ["Noto Sans Regular"];
-const DASHED_MODES: readonly Mode[] = [
-  "walk",
-  "cycle",
-  "train",
-  "bus",
-  "ferry",
-  "flight",
-  "other",
-];
-const LEGEND_MODES: readonly Mode[] = [
-  "walk",
-  "cycle",
-  "train",
-  "drive",
-  "bus",
-  "ferry",
-  "flight",
-];
-const MAP_LAYER_PROPERTY_LEG_ID = "legId";
-const MAP_LAYER_PROPERTY_DASH_KEY = "dashKey";
-const MAP_LAYER_PROPERTY_SORT_KEY = "sortKey";
-
-export const OUT_OF_SCOPE_OPACITY = 0.24;
-export const GHOST_OPACITY = 0.52;
-export const TILE_ERROR_THRESHOLD = 3;
-
-export interface ScreenOffset {
-  readonly x: number;
-  readonly y: number;
-}
-
-interface LegEntryLinks {
-  readonly entryId?: string;
-  readonly fromEntryId?: string;
-  readonly toEntryId?: string;
-}
-
-interface PinProximity {
-  readonly nearby?: boolean;
-}
-
-interface StreetThemePalette {
-  readonly casingColor: string;
-  readonly labelHaloColor: string;
-  readonly labelTextColor: string;
-  readonly detourColor: string;
-}
-
-interface ViewBounds {
-  readonly south: number;
-  readonly north: number;
-  readonly west: number;
-  readonly east: number;
-}
-
-interface StreetLegProperties {
-  readonly legId: string;
-  readonly mode: Mode;
-  readonly color: string;
-  readonly opacity: number;
-  readonly weight: number;
-  readonly dashKey: string;
-  readonly showCasing: number;
-  readonly active: number;
-  readonly hovered: number;
-}
-
-interface StreetLegLabelProperties {
-  readonly legId: string;
-  readonly label: string;
-  readonly opacity: number;
-  readonly sortKey: number;
-}
-
-type StreetLegCollection = FeatureCollection<LineString, StreetLegProperties>;
-type StreetLegLabelCollection = FeatureCollection<
-  Point,
-  StreetLegLabelProperties
->;
-
-interface StreetLegCollections {
-  readonly legs: StreetLegCollection;
-  readonly labels: StreetLegLabelCollection;
-}
-
-type MapLibreLib = typeof import("maplibre-gl");
-
-interface DetourMarkerRecord {
-  readonly key: string;
-  readonly marker: Maplibre.Marker;
-  readonly element: HTMLElement;
-  readonly label: HTMLSpanElement;
-  readonly delta: HTMLSpanElement;
-  lat: number;
-  lon: number;
-}
-
-interface DetourMarkerParts {
-  readonly element: HTMLElement;
-  readonly label: HTMLSpanElement;
-  readonly delta: HTMLSpanElement;
-}
-
-export interface StreetDetourStopMarker {
-  readonly key: string;
-  readonly lat: number;
-  readonly lon: number;
-  readonly label: string;
-  readonly delta: string;
-}
-
-// Legs select the explicit transit entry first, then their endpoint entry fallback.
-export function legSelectionTargetId(leg: ProjectedLeg): string {
-  const links = leg as ProjectedLeg & LegEntryLinks;
-  return links.entryId ?? links.fromEntryId ?? links.toEntryId ?? "";
-}
-
-// Nearby is optional in the projection model; absent means not marked nearby.
-export function pinIsNearby(pin: ProjectedPin): boolean {
-  return (pin as ProjectedPin & PinProximity).nearby === true;
-}
-
-// Prefer the place label, then fall back to the entry title.
-export function projectedPinLabel(pin: ProjectedPin): string {
-  const label = pin.label.trim();
-  if (label !== "") {
-    return label;
-  }
-  return pin.title.trim();
-}
-
-function deterministicSeedAngle(seed: string): number {
-  let hash = 0;
-  for (let index = 0; index < seed.length; index += 1) {
-    hash = (hash * 31 + seed.charCodeAt(index)) >>> 0;
-  }
-  return ((hash % FULL_TURN_DEGREES) * FULL_TURN_RADIANS) / FULL_TURN_DEGREES;
-}
-
-// Deterministically nudges an idea pin away from any stop center within the proximity radius.
-export function ideaPinNudge(
-  idea: ScreenPoint,
-  stops: readonly ScreenPoint[],
-  seed: string,
-  radiusPx: number = IDEA_STOP_NUDGE_RADIUS_PX,
-): ScreenOffset {
-  let pushX = 0;
-  let pushY = 0;
-  for (const stop of stops) {
-    const dx = idea.x - stop.x;
-    const dy = idea.y - stop.y;
-    const distance = Math.hypot(dx, dy);
-    if (distance >= radiusPx) {
-      continue;
-    }
-    if (distance < IDEA_NUDGE_EPSILON) {
-      const angle = deterministicSeedAngle(seed);
-      const nudge = radiusPx + IDEA_STOP_NUDGE_CLEARANCE_PX;
-      pushX += Math.cos(angle) * nudge;
-      pushY += Math.sin(angle) * nudge;
-      continue;
-    }
-    const nudge = radiusPx + IDEA_STOP_NUDGE_CLEARANCE_PX - distance;
-    pushX += (dx / distance) * nudge;
-    pushY += (dy / distance) * nudge;
-  }
-  const magnitude = Math.hypot(pushX, pushY);
-  if (magnitude < IDEA_NUDGE_EPSILON) {
-    return { x: 0, y: 0 };
-  }
-  const maxNudge = radiusPx + IDEA_STOP_NUDGE_CLEARANCE_PX;
-  if (magnitude <= maxNudge) {
-    return { x: pushX, y: pushY };
-  }
-  return {
-    x: (pushX / magnitude) * maxNudge,
-    y: (pushY / magnitude) * maxNudge,
-  };
-}
-
-export interface MapFitPadding {
-  readonly topLeft: readonly [number, number];
-  readonly bottomRight: readonly [number, number];
-}
-
-// Mobile layouts overlay a bottom sheet on the map, so fit bounds reserves extra bottom space.
-// Both axes clamp to a share of the pane so short mobile viewports never collapse the usable area.
-export function fitPaddingForWidth(
-  viewportWidth: number,
-  viewportHeight: number = DEFAULT_FIT_VIEWPORT_HEIGHT,
-): MapFitPadding {
-  const width =
-    Number.isFinite(viewportWidth) && viewportWidth > 0
-      ? viewportWidth
-      : DEFAULT_FIT_VIEWPORT_WIDTH;
-  const height =
-    Number.isFinite(viewportHeight) && viewportHeight > 0
-      ? viewportHeight
-      : DEFAULT_FIT_VIEWPORT_HEIGHT;
-  const baseBottom =
-    width <= MOBILE_FIT_BREAKPOINT
-      ? MOBILE_FIT_PADDING_BOTTOM
-      : FIT_PADDING_BOTTOM;
-  const baseHorizontalTotal = FIT_PADDING_LEFT + FIT_PADDING_RIGHT;
-  const baseVerticalTotal = FIT_PADDING_TOP + baseBottom;
-  const maxHorizontalTotal = width * MAX_HORIZONTAL_FIT_PADDING_RATIO;
-  const maxVerticalTotal = height * MAX_VERTICAL_FIT_PADDING_RATIO;
-  const horizontalScale = Math.min(1, maxHorizontalTotal / baseHorizontalTotal);
-  const verticalScale = Math.min(1, maxVerticalTotal / baseVerticalTotal);
-  const scalePx = (value: number, scale: number): number =>
-    Math.max(0, Math.floor(value * scale));
-  return {
-    topLeft: [
-      scalePx(FIT_PADDING_LEFT, horizontalScale),
-      scalePx(FIT_PADDING_TOP, verticalScale),
-    ],
-    bottomRight: [
-      scalePx(FIT_PADDING_RIGHT, horizontalScale),
-      scalePx(baseBottom, verticalScale),
-    ],
-  };
-}
-
-// Popup width never exceeds the canvas minus its horizontal breathing room.
-export function popupMaxWidthForCanvas(canvasWidth: number): number {
-  if (!Number.isFinite(canvasWidth) || canvasWidth <= 0) {
-    return POPUP_MAX_WIDTH;
-  }
-  return Math.max(
-    0,
-    Math.min(POPUP_MAX_WIDTH, canvasWidth - POPUP_HORIZONTAL_MARGIN),
-  );
-}
-
-export interface StopGroup {
-  readonly number: number;
-  readonly lat: number;
-  readonly lon: number;
-  readonly stops: readonly MapStop[];
-  readonly selected: MapStop | null;
-  readonly targetId: string;
-}
-
-export interface ProjectedPinGroup {
-  readonly key: string;
-  readonly role: ProjectedPinRole;
-  readonly inScope: boolean;
-  readonly number?: number;
-  readonly lat: number;
-  readonly lon: number;
-  readonly primaryPin: ProjectedPin;
-  readonly pins: readonly ProjectedPin[];
-  readonly visitIds: readonly string[];
-  readonly selectedId: string | null;
-  readonly targetId: string;
-}
-
-export interface LegVisualStyle {
-  readonly mode: Mode;
-  readonly ghost: boolean;
-  readonly inScope: boolean;
-  readonly color: string;
-  readonly dashArray: string | null;
-  readonly weight: number;
-  readonly opacity: number;
-  readonly curved: boolean;
-  readonly showCasing: boolean;
-  readonly className: string;
-}
-
-export interface StopDetails {
-  readonly kicker: string;
-  readonly title: string;
-  readonly visit: string;
-  readonly note: string;
-  readonly address: string;
-  readonly meta: string;
-  readonly directions: string;
-}
-
-export interface TileHealthState {
-  readonly errors: number;
-  readonly reported: boolean;
-}
-
-export interface TileErrorOutcome {
-  readonly state: TileHealthState;
-  readonly offline: boolean;
-}
-
-type FitTarget = "none" | "all" | "focus" | "detour";
-
-// Repeated tile errors (without an intervening tile load) mean the tile host is unreachable.
-export const INITIAL_TILE_HEALTH: TileHealthState = {
-  errors: 0,
-  reported: false,
-};
-
-export function tileFailed(
-  state: TileHealthState,
-  threshold: number = TILE_ERROR_THRESHOLD,
-): TileErrorOutcome {
-  const errors = state.errors + 1;
-  const offline = !state.reported && errors >= threshold;
-  return {
-    state: { errors, reported: state.reported || offline },
-    offline,
-  };
-}
-
-export function tileLoaded(): TileHealthState {
-  return INITIAL_TILE_HEALTH;
-}
-
-export function pinOpacity(
-  pin: Pick<ProjectedPin, "role" | "inScope">,
-): number {
-  if (!pin.inScope) {
-    return OUT_OF_SCOPE_OPACITY;
-  }
-  if (pin.role === "option-inactive") {
-    return GHOST_OPACITY;
-  }
-  return 1;
-}
-
-export function legVisualStyle(
-  leg: Pick<ProjectedLeg, "mode" | "ghost" | "inScope">,
-): LegVisualStyle {
-  const opacity = !leg.inScope
-    ? OUT_OF_SCOPE_OPACITY
-    : leg.ghost
-      ? GHOST_OPACITY
-      : 0.92;
-  const scopeClass = leg.inScope ? "is-in-scope" : "is-out-of-scope";
-  const ghostClass = leg.ghost ? "is-ghost" : "";
-
-  if (leg.ghost) {
-    return {
-      mode: leg.mode,
-      ghost: true,
-      inScope: leg.inScope,
-      color: ROUTE_GHOST_COLOR,
-      dashArray: GHOST_DASH_ARRAY,
-      weight: 2,
-      opacity,
-      curved: leg.mode === "flight",
-      showCasing: false,
-      className: `street-leg street-leg--${leg.mode} ${ghostClass} ${scopeClass}`,
-    };
-  }
-
-  const dashArray = legDash(leg.mode) ?? null;
-  let weight = 2.6;
-  let curved = false;
-  let showCasing = leg.inScope;
-
-  switch (leg.mode) {
-    case "walk": {
-      weight = 2.4;
-      break;
-    }
-    case "cycle": {
-      weight = 2.6;
-      break;
-    }
-    case "train": {
-      weight = 2.8;
-      break;
-    }
-    case "drive": {
-      weight = 2.8;
-      break;
-    }
-    case "bus": {
-      weight = 2.6;
-      break;
-    }
-    case "ferry": {
-      weight = 2.6;
-      break;
-    }
-    case "flight": {
-      weight = 2.4;
-      curved = true;
-      showCasing = false;
-      break;
-    }
-    case "other": {
-      weight = 2.4;
-      break;
-    }
-  }
-
-  return {
-    mode: leg.mode,
-    ghost: false,
-    inScope: leg.inScope,
-    color: legColor(leg.mode),
-    dashArray,
-    weight,
-    opacity,
-    curved,
-    showCasing,
-    className: `street-leg street-leg--${leg.mode} ${scopeClass}`,
-  };
-}
-
-// Produces a gentle curved path between two lat/lng points for flight legs.
-export function arcLatLngs(
-  from: [number, number],
-  to: [number, number],
-  segments: number = FLIGHT_ARC_SEGMENTS,
-): [number, number][] {
-  const [fromLat, fromLon] = from;
-  const [toLat, toLon] = to;
-  const dx = toLon - fromLon;
-  const dy = toLat - fromLat;
-  const distance = Math.hypot(dx, dy);
-  if (distance < COORD_EPSILON || segments < 2) {
-    return [from, to];
-  }
-
-  // Bend the quadratic midpoint perpendicular to the chord; bias poleward slightly.
-  const midLat = (fromLat + toLat) / 2;
-  const midLon = (fromLon + toLon) / 2;
-  let normalX = -dy / distance;
-  let normalY = dx / distance;
-  if (normalY < 0 && midLat >= 0) {
-    normalX = -normalX;
-    normalY = -normalY;
-  }
-  const offset = distance * FLIGHT_ARC_BEND;
-  const controlLat = clamp(midLat + normalY * offset, -85, 85);
-  const controlLon = midLon + normalX * offset;
-
-  const points: [number, number][] = [];
-  for (let index = 0; index <= segments; index += 1) {
-    const t = index / segments;
-    const inv = 1 - t;
-    const lat = inv * inv * fromLat + 2 * inv * t * controlLat + t * t * toLat;
-    const lon = inv * inv * fromLon + 2 * inv * t * controlLon + t * t * toLon;
-    points.push([clamp(lat, -MAX_LATITUDE, MAX_LATITUDE), lon]);
-  }
-  return points;
-}
-
-export function haversineMeters(a: LatLon, b: LatLon): number {
-  const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
-  const lat1 = toRadians(a.lat);
-  const lat2 = toRadians(b.lat);
-  const dLat = lat2 - lat1;
-  const dLon = toRadians(
-    ((((b.lon - a.lon + HALF_WORLD_DEGREES) % FULL_TURN_DEGREES) +
-      FULL_TURN_DEGREES) %
-      FULL_TURN_DEGREES) -
-      HALF_WORLD_DEGREES,
-  );
-  const sinLat = Math.sin(dLat / 2);
-  const sinLon = Math.sin(dLon / 2);
-  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLon * sinLon;
-  return 2 * EARTH_RADIUS_METERS * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
-// Converts geo.ts world coordinates while preserving unwrapped longitudes across the dateline.
-export function worldPointToLatLng(point: WorldPoint): [number, number] {
-  return [
-    clamp(90 - (point.y / WORLD_HEIGHT) * 180, -MAX_LATITUDE, MAX_LATITUDE),
-    (point.x / WORLD_WIDTH) * FULL_TURN_DEGREES - HALF_WORLD_DEGREES,
-  ];
-}
-
-export function alignLonToReference(lon: number, reference: number): number {
-  const delta =
-    ((((lon - reference) % FULL_TURN_DEGREES) +
-      FULL_TURN_DEGREES +
-      HALF_WORLD_DEGREES) %
-      FULL_TURN_DEGREES) -
-    HALF_WORLD_DEGREES;
-  return reference + delta;
-}
-
-export function validCoordinates(
-  lat: number | null | undefined,
-  lon: number | null | undefined,
-): LatLon | null {
-  if (typeof lat !== "number" || typeof lon !== "number") {
-    return null;
-  }
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    return null;
-  }
-  if (lat < -MAX_LATITUDE || lat > MAX_LATITUDE) {
-    return null;
-  }
-  // Keep already-normalized longitudes exact so strings and links do not pick up rounding noise.
-  const normalizedLon =
-    lon >= -HALF_WORLD_DEGREES && lon < HALF_WORLD_DEGREES
-      ? Object.is(lon, -0)
-        ? 0
-        : lon
-      : normalizeLon(lon);
-  return { lat, lon: normalizedLon };
-}
-
-function formatCoordinate(value: number): string {
-  const fixed = value.toFixed(6);
-  const trimmed = fixed.replace(/0+$/, "").replace(/\.$/, "");
-  return trimmed === "-0" ? "0" : trimmed;
-}
-
-export function directionsUrl(lat: number, lon: number): string {
-  const coords = validCoordinates(lat, lon) ?? { lat: 0, lon: 0 };
-  return `${GOOGLE_DIRECTIONS_URL}${formatCoordinate(coords.lat)},${formatCoordinate(coords.lon)}`;
-}
-
-// Groups repeated visits to the same place and places close enough to share one numbered marker.
-export function groupMapStops(
-  stops: readonly MapStop[],
-  selectedId: string,
-  nearbyMeters: number = NEARBY_THRESHOLD_METERS,
-): StopGroup[] {
-  const buckets: Array<{ anchor: MapStop; stops: MapStop[] }> = [];
-  for (const stop of stops) {
-    const bucket = buckets.find(
-      (candidate) =>
-        candidate.stops.some((existing) => existing.placeId === stop.placeId) ||
-        haversineMeters(candidate.anchor, stop) <= nearbyMeters,
-    );
-    if (bucket !== undefined) {
-      bucket.stops.push(stop);
-    } else {
-      buckets.push({ anchor: stop, stops: [stop] });
-    }
-  }
-  return buckets.map((bucket, index) => {
-    const selectedIndex = bucket.stops.findIndex(
-      (item) => item.id === selectedId,
-    );
-    const selected = selectedIndex >= 0 ? bucket.stops[selectedIndex]! : null;
-    const target =
-      selectedIndex >= 0
-        ? bucket.stops[(selectedIndex + 1) % bucket.stops.length]!
-        : bucket.stops[0]!;
-    const [lat, lon] = worldPointToLatLng({
-      x: bucket.anchor.x,
-      y: bucket.anchor.y,
-    });
-    return {
-      number: index + 1,
-      lat,
-      lon,
-      stops: bucket.stops,
-      selected,
-      targetId: target.id,
-    };
-  });
-}
-
-// Groups projected pins that share role and scope visibility without mixing stays, ideas, or ghosts.
-export function groupProjectedPins(
-  pins: readonly ProjectedPin[],
-  selectedId: string,
-  nearbyMeters: number = NEARBY_THRESHOLD_METERS,
-): ProjectedPinGroup[] {
-  const buckets: Array<{ anchor: ProjectedPin; pins: ProjectedPin[] }> = [];
-  for (const pin of pins) {
-    const canMerge = pin.role === "stop";
-    const bucket = canMerge
-      ? buckets.find(
-          (candidate) =>
-            candidate.anchor.role === pin.role &&
-            candidate.anchor.inScope === pin.inScope &&
-            (candidate.pins.some(
-              (existing) => existing.placeId === pin.placeId,
-            ) ||
-              haversineMeters(candidate.anchor, pin) <= nearbyMeters),
-        )
-      : undefined;
-    if (bucket !== undefined) {
-      bucket.pins.push(pin);
-    } else {
-      buckets.push({ anchor: pin, pins: [pin] });
-    }
-  }
-
-  return buckets.map((bucket) => {
-    const visitIds: string[] = [];
-    for (const pin of bucket.pins) {
-      for (const id of pin.visitIds) {
-        if (!visitIds.includes(id)) {
-          visitIds.push(id);
-        }
-      }
-    }
-    const selectedVisitIndex =
-      selectedId === "" ? -1 : visitIds.indexOf(selectedId);
-    const activePin =
-      selectedVisitIndex >= 0
-        ? bucket.pins.find((pin) => pin.visitIds.includes(selectedId))
-        : undefined;
-    const primaryPin = activePin ?? bucket.anchor;
-    const targetId =
-      selectedVisitIndex >= 0
-        ? visitIds[(selectedVisitIndex + 1) % visitIds.length]!
-        : (visitIds[0] ?? bucket.anchor.entryId);
-    const [lat, lon] = worldPointToLatLng({
-      x: bucket.anchor.x,
-      y: bucket.anchor.y,
-    });
-    const group: ProjectedPinGroup = {
-      key: bucket.anchor.id,
-      role: bucket.anchor.role,
-      inScope: bucket.anchor.inScope,
-      lat,
-      lon,
-      primaryPin,
-      pins: bucket.pins,
-      visitIds,
-      selectedId: selectedVisitIndex >= 0 ? selectedId : null,
-      targetId,
-    };
-    if (bucket.anchor.role === "stop" && bucket.anchor.number !== undefined) {
-      return { ...group, number: bucket.anchor.number };
-    }
-    return group;
-  });
-}
-
-function roleKickerLabel(
-  role: ProjectedPinRole,
-  number: number | undefined,
-  visitCount: number,
-): string {
-  const visits = visitCount > 1 ? ` · ${visitCount} visits` : "";
-  switch (role) {
-    case "stop": {
-      return `Stop ${number ?? 1}${visits}`;
-    }
-    case "stay": {
-      return `Stay${visits}`;
-    }
-    case "idea": {
-      return `Idea${visits}`;
-    }
-    case "option-inactive": {
-      return `Option · inactive${visits}`;
-    }
-  }
-}
-
-export function describeProjectedPin(
-  trip: Trip,
-  pin: ProjectedPin,
-  selectedId: string = "",
-  visitCount: number = pin.visitIds.length,
-): StopDetails {
-  const entryId =
-    selectedId !== "" && pin.visitIds.includes(selectedId)
-      ? selectedId
-      : pin.entryId;
-  const entry = trip.entries.find((item) => item.id === entryId);
-  const place = trip.places.find((item) => item.id === pin.placeId);
-  const placeName = place?.name?.trim() ?? "";
-  const entryTitle = entry?.title?.trim() ?? "";
-  const title =
-    placeName || entryTitle || pin.title.trim() || pin.label.trim() || "Place";
-  const visit = entryTitle !== "" && entryTitle !== title ? entryTitle : "";
-  const note = entry?.note?.trim() ?? "";
-  const address = place?.address?.trim() ?? "";
-  const metaParts: string[] = [];
-  if (entry?.time?.trim()) {
-    metaParts.push(entry.time.trim());
-  }
-  if (entry?.date?.trim()) {
-    metaParts.push(entry.date.trim());
-  } else if (entry?.dayId !== undefined) {
-    const day = trip.days.find((candidate) => candidate.id === entry.dayId);
-    const dayTitle = day?.title.trim() ?? "";
-    if (dayTitle !== "") {
-      metaParts.push(dayTitle);
-    }
-  }
-  const coords = validCoordinates(pin.lat, pin.lon) ?? { lat: 0, lon: 0 };
-  return {
-    kicker: roleKickerLabel(pin.role, pin.number, visitCount),
-    title,
-    visit,
-    note,
-    address,
-    meta: metaParts.join(" · "),
-    directions: directionsUrl(coords.lat, coords.lon),
-  };
-}
-
-export function describeStop(trip: Trip, stop: MapStop): StopDetails {
-  const entry = trip.entries.find((item) => item.id === stop.id);
-  const place = trip.places.find((item) => item.id === stop.placeId);
-  const placeName = place?.name?.trim() ?? "";
-  const entryTitle = entry?.title?.trim() ?? "";
-  const title =
-    placeName ||
-    entryTitle ||
-    stop.title.trim() ||
-    stop.label.trim() ||
-    "Place";
-  const visit = entryTitle !== "" && entryTitle !== title ? entryTitle : "";
-  const note = entry?.note?.trim() ?? "";
-  const address = place?.address?.trim() ?? "";
-  const metaParts: string[] = [];
-  if (entry?.time?.trim()) {
-    metaParts.push(entry.time.trim());
-  }
-  if (entry?.date?.trim()) {
-    metaParts.push(entry.date.trim());
-  } else if (entry?.dayId !== undefined) {
-    const day = trip.days.find((candidate) => candidate.id === entry.dayId);
-    const dayTitle = day?.title.trim() ?? "";
-    if (dayTitle !== "") {
-      metaParts.push(dayTitle);
-    }
-  }
-  const coords = validCoordinates(stop.lat, stop.lon) ?? { lat: 0, lon: 0 };
-  return {
-    kicker: `Stop ${stop.number}`,
-    title,
-    visit,
-    note,
-    address,
-    meta: metaParts.join(" · "),
-    directions: directionsUrl(coords.lat, coords.lon),
-  };
-}
-
-function legEndpoints(leg: ProjectedLeg): {
-  from: LatLon;
-  to: LatLon;
-} {
-  return {
-    from: validCoordinates(leg.fromLat, leg.fromLon) ?? { lat: 0, lon: 0 },
-    to: validCoordinates(leg.toLat, leg.toLon) ?? { lat: 0, lon: 0 },
-  };
-}
-
-function legLabel(raw: string | undefined, fallback: string): string {
-  const trimmed = raw?.trim() ?? "";
-  return trimmed === "" ? fallback : trimmed;
-}
-
-function legPopupContentKeyFor(leg: ProjectedLeg): string {
-  return JSON.stringify([
-    leg.id,
-    leg.mode,
-    leg.fromLat.toFixed(5),
-    leg.fromLon.toFixed(5),
-    leg.toLat.toFixed(5),
-    leg.toLon.toFixed(5),
-    leg.fromLabel ?? "",
-    leg.toLabel ?? "",
-  ]);
-}
-
-function legTravelMinutes(leg: ProjectedLeg): number {
-  if (leg.estimatedMin !== undefined && Number.isFinite(leg.estimatedMin)) {
-    return leg.estimatedMin;
-  }
-  const { from, to } = legEndpoints(leg);
-  const km = leg.distanceKm ?? distanceKm(from, to);
-  return estimateLegMinutes(km, leg.mode);
-}
-
-function dashArrayForLayer(dash: string, weight: number): number[] {
-  const values = dash
-    .trim()
-    .split(/\s+/)
-    .map((part) => Number(part))
-    .filter((value) => Number.isFinite(value) && value > 0);
-  if (values.length === 0) {
-    return [2, 2];
-  }
-  const scale = weight > 0 ? weight : 1;
-  return values.map((value) => Math.max(0.05, value / scale));
-}
-
-function styleUrlForFinish(finish: "light" | "dark"): string {
-  return finish === "dark" ? DARK_STYLE_URL : LIGHT_STYLE_URL;
-}
-
-function currentFinish(doc: Document): "light" | "dark" {
-  return doc.documentElement.dataset.finish === "dark" ? "dark" : "light";
-}
-
-function themePaletteForFinish(finish: "light" | "dark"): StreetThemePalette {
-  if (finish === "dark") {
-    return {
-      casingColor: ROUTE_CASING_DARK,
-      labelHaloColor: LABEL_HALO_DARK,
-      labelTextColor: LABEL_TEXT_DARK,
-      detourColor: DETOUR_COLOR_DARK,
-    };
-  }
-  return {
-    casingColor: ROUTE_CASING_LIGHT,
-    labelHaloColor: LABEL_HALO_LIGHT,
-    labelTextColor: LABEL_TEXT_LIGHT,
-    detourColor: DETOUR_COLOR_LIGHT,
-  };
-}
-
-function boundsFromLatLons(points: readonly LatLon[]): ViewBounds | null {
-  if (points.length === 0) {
-    return null;
-  }
-  let south = Number.POSITIVE_INFINITY;
-  let north = Number.NEGATIVE_INFINITY;
-  let west = Number.POSITIVE_INFINITY;
-  let east = Number.NEGATIVE_INFINITY;
-  for (const point of points) {
-    south = Math.min(south, point.lat);
-    north = Math.max(north, point.lat);
-    west = Math.min(west, point.lon);
-    east = Math.max(east, point.lon);
-  }
-  if (
-    !Number.isFinite(south) ||
-    !Number.isFinite(north) ||
-    !Number.isFinite(west) ||
-    !Number.isFinite(east)
-  ) {
-    return null;
-  }
-  return { south, north, west, east };
-}
-
-function boundsToLngLatBounds(
-  bounds: ViewBounds,
-): [[number, number], [number, number]] {
-  return [
-    [bounds.west, bounds.south],
-    [bounds.east, bounds.north],
-  ];
-}
-
-function emptyLegCollection(): StreetLegCollection {
-  return { type: "FeatureCollection", features: [] };
-}
-
-function emptyLegLabelCollection(): StreetLegLabelCollection {
-  return { type: "FeatureCollection", features: [] };
-}
-
-// Keeps only finite, in-range waypoints while preserving their route order.
-export function validDetourWaypoints(
-  detour: StreetDetour,
-): StreetDetourWaypoint[] {
-  const waypoints = detour.waypoints;
-  if (waypoints === undefined) {
-    return [];
-  }
-  const valid: StreetDetourWaypoint[] = [];
-  for (const waypoint of waypoints) {
-    const coordinates = validCoordinates(waypoint.lat, waypoint.lon);
-    if (coordinates === null) {
-      continue;
-    }
-    valid.push({
-      lat: coordinates.lat,
-      lon: coordinates.lon,
-      label: waypoint.label,
-      kind: waypoint.kind,
-    });
-  }
-  return valid;
-}
-
-// Aligns waypoint or legacy detour vertices into one continuous longitude frame.
-export function detourLinePoints(
-  detour: StreetDetour,
-  referenceLon: number,
-): LatLon[] | null {
-  const waypoints = validDetourWaypoints(detour);
-  if (waypoints.length >= DETOUR_MIN_WAYPOINTS) {
-    const aligned: LatLon[] = [];
-    let previousLon = referenceLon;
-    for (const waypoint of waypoints) {
-      const alignedLon = alignLonToReference(waypoint.lon, previousLon);
-      aligned.push({ lat: waypoint.lat, lon: alignedLon });
-      previousLon = alignedLon;
-    }
-    return aligned;
-  }
-  const from = validCoordinates(detour.fromLat, detour.fromLon);
-  const candidate = validCoordinates(detour.lat, detour.lon);
-  const to = validCoordinates(detour.toLat, detour.toLon);
-  if (from === null || candidate === null || to === null) {
-    return null;
-  }
-  const fromLon = alignLonToReference(from.lon, referenceLon);
-  const candidateLon = alignLonToReference(candidate.lon, fromLon);
-  const toLon = alignLonToReference(to.lon, candidateLon);
-  return [
-    { lat: from.lat, lon: fromLon },
-    { lat: candidate.lat, lon: candidateLon },
-    { lat: to.lat, lon: toLon },
-  ];
-}
-
-export function detourCandidateKeyFor(detour: StreetDetour | null): string {
-  if (detour === null) {
-    return "";
-  }
-  const parts = [
-    detour.fromLat.toFixed(DETOUR_KEY_DECIMALS),
-    detour.fromLon.toFixed(DETOUR_KEY_DECIMALS),
-    detour.toLat.toFixed(DETOUR_KEY_DECIMALS),
-    detour.toLon.toFixed(DETOUR_KEY_DECIMALS),
-    detour.lat.toFixed(DETOUR_KEY_DECIMALS),
-    detour.lon.toFixed(DETOUR_KEY_DECIMALS),
-    detour.label,
-  ];
-  if (detour.waypoints === undefined) {
-    return parts.join(":");
-  }
-  for (const waypoint of detour.waypoints) {
-    parts.push(
-      waypoint.lat.toFixed(DETOUR_KEY_DECIMALS),
-      waypoint.lon.toFixed(DETOUR_KEY_DECIMALS),
-      waypoint.kind,
-      waypoint.label,
-    );
-  }
-  return parts.join(":");
-}
-
-function maybeMarkerLabel(text: string): string {
-  const label = text.trim();
-  if (label === "") {
-    return DETOUR_FALLBACK_LABEL;
-  }
-  return `${DETOUR_MAYBE_PREFIX}${label}`;
-}
-
-function numberedMaybeMarkerLabel(stopNumber: number, text: string): string {
-  const label = text.trim();
-  const prefix = `${DETOUR_NUMBERED_MAYBE_PREFIX}${stopNumber}`;
-  if (label === "") {
-    return prefix;
-  }
-  return `${prefix}${DETOUR_NUMBER_LABEL_SEPARATOR}${label}`;
-}
-
-export function detourMarkerLabel(detour: StreetDetour): string {
-  return maybeMarkerLabel(detour.label);
-}
-
-// Builds one stop marker per route stop, carrying the delta only on the first stop.
-export function detourStopMarkers(
-  detour: StreetDetour,
-): StreetDetourStopMarker[] {
-  const waypoints = validDetourWaypoints(detour);
-  if (waypoints.length >= DETOUR_MIN_WAYPOINTS) {
-    const stops = waypoints.filter(
-      (waypoint) => waypoint.kind === DETOUR_WAYPOINT_KIND_STOP,
-    );
-    const delta = detour.delta.trim();
-    return stops.map((stop, index) => ({
-      key: `${DETOUR_STOP_MARKER_KEY_PREFIX}${index}`,
-      lat: stop.lat,
-      lon: stop.lon,
-      label:
-        stops.length > DETOUR_FIRST_STOP_NUMBER
-          ? numberedMaybeMarkerLabel(
-              index + DETOUR_FIRST_STOP_NUMBER,
-              stop.label,
-            )
-          : maybeMarkerLabel(stop.label),
-      delta: index === 0 ? delta : "",
-    }));
-  }
-  const candidate = validCoordinates(detour.lat, detour.lon);
-  if (candidate === null) {
-    return [];
-  }
-  return [
-    {
-      key: DETOUR_LEGACY_MARKER_KEY,
-      lat: candidate.lat,
-      lon: candidate.lon,
-      label: detourMarkerLabel(detour),
-      delta: detour.delta.trim(),
-    },
-  ];
-}
-
-function legVisualFeatures(
-  legs: readonly ProjectedLeg[],
-  activeLegId: string,
-  hoveredLegId: string,
-): StreetLegCollections {
-  const legFeatures: Array<Feature<LineString, StreetLegProperties>> = [];
-  const labelFeatures: Array<Feature<Point, StreetLegLabelProperties>> = [];
-  for (const leg of legs) {
-    const style = legVisualStyle(leg);
-    const fromLatLng = worldPointToLatLng({ x: leg.fromX, y: leg.fromY });
-    const toLatLng = worldPointToLatLng({ x: leg.toX, y: leg.toY });
-    const points = style.curved
-      ? arcLatLngs(fromLatLng, toLatLng)
-      : [fromLatLng, toLatLng];
-    const coordinates = points.map(([lat, lon]): [number, number] => [
-      lon,
-      lat,
-    ]);
-    const dashKey = style.ghost
-      ? "ghost"
-      : leg.mode === "drive"
-        ? "solid"
-        : leg.mode;
-    const active = leg.id === activeLegId ? 1 : 0;
-    const hovered = leg.id === hoveredLegId ? 1 : 0;
-    legFeatures.push({
-      type: "Feature",
-      geometry: { type: "LineString", coordinates },
-      properties: {
-        legId: leg.id,
-        mode: leg.mode,
-        color: style.color,
-        opacity: style.opacity,
-        weight: style.weight,
-        dashKey,
-        showCasing: style.showCasing ? 1 : 0,
-        active,
-        hovered,
-      },
-    });
-
-    const midPoint = style.curved
-      ? (points[Math.floor(points.length / 2)] ?? fromLatLng)
-      : ([
-          (fromLatLng[0] + toLatLng[0]) / 2,
-          (fromLatLng[1] + toLatLng[1]) / 2,
-        ] as [number, number]);
-    const labelOpacity = !leg.inScope
-      ? OUT_OF_SCOPE_OPACITY
-      : leg.ghost
-        ? GHOST_OPACITY
-        : 1;
-    const labelPriority =
-      active === 1
-        ? 60
-        : hovered === 1
-          ? 50
-          : !leg.inScope
-            ? 0
-            : leg.ghost
-              ? 10
-              : leg.mode === "other" && leg.id.startsWith("link:")
-                ? 20
-                : 30;
-    const minutesLabel = formatDurationMin(legTravelMinutes(leg));
-    const fromLabel = legLabel(leg.fromLabel, LEG_ORIGIN_FALLBACK);
-    const toLabel = legLabel(leg.toLabel, LEG_DESTINATION_FALLBACK);
-    labelFeatures.push({
-      type: "Feature",
-      geometry: {
-        type: "Point",
-        coordinates: [midPoint[1], midPoint[0]],
-      },
-      properties: {
-        legId: leg.id,
-        // OpenFreeMap SDF glyphs omit color emoji; keep text crisp with zero 404s.
-        label: `${modeLabel(leg.mode)} ${minutesLabel}`,
-        opacity: labelOpacity,
-        sortKey: labelPriority,
-      },
-    });
-  }
-  return {
-    legs: { type: "FeatureCollection", features: legFeatures },
-    labels: { type: "FeatureCollection", features: labelFeatures },
-  };
-}
-
-export const StreetDetourWaypointSchema = Schema.Struct({
-  lat: Schema.Number,
-  lon: Schema.Number,
-  label: Schema.String,
-  kind: Schema.Literals(["anchor", "stop"]),
-});
-export type StreetDetourWaypoint = typeof StreetDetourWaypointSchema.Type;
-
-export const StreetDetourSchema = Schema.Struct({
-  fromLat: Schema.Number,
-  fromLon: Schema.Number,
-  toLat: Schema.Number,
-  toLon: Schema.Number,
-  lat: Schema.Number,
-  lon: Schema.Number,
-  label: Schema.String,
-  delta: Schema.String,
-  waypoints: Schema.optional(Schema.Array(StreetDetourWaypointSchema)),
-});
-export type StreetDetour = typeof StreetDetourSchema.Type;
-
-const StreetMapProps = Schema.Struct({
-  trip: TripData,
-  selectedId: Schema.String,
-  scopeId: Schema.String,
-  flights: Schema.Boolean,
-  lat: Schema.NullOr(Schema.Number),
-  lon: Schema.NullOr(Schema.Number),
-  label: Schema.String,
-  detour: Schema.optional(Schema.NullOr(StreetDetourSchema)),
-});
-
-export const StreetMapEvents = UiSchema.TaggedEnum({
-  Select: { id: Schema.String },
-  Locate: { lat: Schema.Number, lon: Schema.Number },
-  Offline: {},
-});
-
-const StreetMapMessage = UiSchema.TaggedEnum({
-  Select: { id: Schema.String },
-  Locate: { lat: Schema.Number, lon: Schema.Number },
-  Offline: {},
-  ClickedZoomIn: {},
-  ClickedZoomOut: {},
-  ClickedFit: {},
-  ClickedFitFocus: {},
-  ClickedToggleLegend: {},
-});
-type StreetMapMessage = typeof StreetMapMessage.Type;
-
-const StreetMapModel = Schema.Struct({
-  zoomIn: Schema.Number,
-  zoomOut: Schema.Number,
-  fit: Schema.Number,
-  fitFocus: Schema.Number,
-  legendOpen: Schema.Boolean,
-});
-
-const StreetMapMountArgs = Schema.Struct({
-  trip: TripData,
-  selectedId: Schema.String,
-  scopeId: Schema.String,
-  flights: Schema.Boolean,
-  lat: Schema.NullOr(Schema.Number),
-  lon: Schema.NullOr(Schema.Number),
-  label: Schema.String,
-  detour: Schema.optional(Schema.NullOr(StreetDetourSchema)),
-  zoomIn: Schema.Number,
-  zoomOut: Schema.Number,
-  fit: Schema.Number,
-  fitFocus: Schema.Number,
-});
-
-type PopupIcon = "close" | "street" | "external";
-
-const POPUP_ICON_PATHS: Record<PopupIcon, readonly string[]> = {
-  close: ["M3.5 3.5l9 9", "M12.5 3.5l-9 9"],
-  street: ["M7 2.5a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9", "M10.4 10.4L14 14"],
-  external: ["M9 3h4v4", "M13 3L7.5 8.5", "M11 9.5V13H3V5h3.5"],
-};
-
-const STAY_ICON_PATHS: readonly string[] = [
-  "M2.5 7.6L8 3l5.5 4.6",
-  "M4.2 6.8V13h7.6V6.8",
-];
-
-const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
-
-interface MarkerRecord {
-  readonly marker: Maplibre.Marker;
-  readonly element: HTMLElement;
-  readonly disc: HTMLElement;
-  readonly label: HTMLSpanElement;
-  group: ProjectedPinGroup;
-  renderedSignature: string;
-}
+  detourCandidateKeyFor,
+  detourLinePoints,
+  detourStopMarkers,
+  emptyLegCollection,
+  emptyLegLabelCollection,
+  groupProjectedPins,
+  legEndpoints,
+  legPopupContentKeyFor,
+  legSelectionTargetId,
+  legVisualFeatures,
+  pinIsNearby,
+  projectedPinLabel,
+  resolveDerivedLegModes,
+} from "./street/geometry.ts";
+import { fillPinDisc, markerZOffset, pinGroupLabel } from "./street/markers.ts";
+import {
+  buildLegPopupContent as buildLegPopupDom,
+  buildPlacePopupContent as buildPlacePopupDom,
+  placePopupKeyFor,
+} from "./street/popups.ts";
+import {
+  INITIAL_TILE_HEALTH,
+  currentFinish,
+  dashArrayForLayer,
+  legVisualStyle,
+  pinOpacity,
+  styleUrlForFinish,
+  themePaletteForFinish,
+  tileFailed,
+  tileLoaded,
+} from "./street/style.ts";
+import {
+  ALL_FIT_MAX_ZOOM,
+  COMPACT_ICON_SIZE,
+  COMPACT_MAP_WIDTH,
+  COORD_EPSILON,
+  DASHED_MODES,
+  DEFAULT_CENTER,
+  DEFAULT_ZOOM,
+  DETOUR_CASING_LAYER,
+  DETOUR_CASING_OPACITY,
+  DETOUR_CASING_WIDTH,
+  DETOUR_DASH_LENGTH,
+  DETOUR_GAP_LENGTH,
+  DETOUR_LINE_LAYER,
+  DETOUR_LINE_OPACITY,
+  DETOUR_LINE_WIDTH,
+  DETOUR_MARKER_BOX,
+  DETOUR_MARKER_Z,
+  DETOUR_SOURCE_ID,
+  FLY_DURATION_MS,
+  FOCUS_DURATION_MS,
+  GHOST_DASH_ARRAY,
+  ICON_SIZE,
+  IDEA_LABEL_FLIP_MARGIN,
+  IDEA_LABEL_MIN_ZOOM,
+  LABEL_FONT,
+  LEGEND_ID,
+  LEGEND_MODES,
+  LEGS_CASING_LAYER,
+  LEGS_HIT_LAYER,
+  LEGS_LABELS_LAYER,
+  LEGS_LINE_LAYER,
+  LEGS_SOURCE_ID,
+  LEG_DISTANCE_SEPARATOR,
+  LEG_FIT_PADDING,
+  LEG_HIT_COLOR,
+  LEG_HIT_WEIGHT,
+  LEG_INTERACTIVE_LAYERS,
+  LEG_LABELS_SOURCE_ID,
+  LEG_POPUP_SHELL_CLASS,
+  MAP_LAYER_PROPERTY_DASH_KEY,
+  MAP_LAYER_PROPERTY_LEG_ID,
+  MAP_LAYER_PROPERTY_SORT_KEY,
+  MAP_MAX_ZOOM,
+  MAP_MIN_ZOOM,
+  OPENFREEMAP_URL,
+  OPENMAPTILES_URL,
+  OSM_COPYRIGHT_URL,
+  POPUP_COMPACT_BOTTOM_RATIO,
+  POPUP_COMPACT_HEIGHT,
+  POPUP_COMPACT_SIDE_PADDING,
+  POPUP_COMPACT_SIDE_RATIO,
+  POPUP_COMPACT_TOP_RATIO,
+  POPUP_DOCK_GAP,
+  POPUP_MIN_VISIBLE_HEIGHT,
+  POPUP_OFFSET_PX,
+  POPUP_PADDING_BOTTOM,
+  POPUP_PADDING_SIDE,
+  POPUP_PADDING_TOP,
+  POPUP_PAN_EPSILON_PX,
+  RESERVED_BOTTOM,
+  RESERVED_TOP,
+  SCOPE_FIT_MAX_ZOOM,
+  SEARCH_ICON_SIZE,
+  SEARCH_MARKER_Z,
+  SEARCH_ZOOM,
+  STREET_ZOOM,
+  ZOOM_BUTTON_DURATION_MS,
+  StreetMapEvents,
+  StreetMapMessage,
+  StreetMapModel,
+  StreetMapMountArgs,
+  StreetMapProps,
+  type DetourMarkerParts,
+  type DetourMarkerRecord,
+  type FitTarget,
+  type GeoFeatureCollection,
+  type GeoLineString,
+  type MapLibreLib,
+  type MarkerRecord,
+  type ProjectedPinGroup,
+  type StreetDetour,
+  type StreetDetourStopMarker,
+  type StreetLegCollections,
+  type ViewBounds,
+} from "./street/types.ts";
+
+// Re-export pure helpers and schemas for consumers and tests.
+export { GHOST_OPACITY, OUT_OF_SCOPE_OPACITY, TILE_ERROR_THRESHOLD } from "./street/types.ts";
+export {
+  alignLonToReference,
+  arcLatLngs,
+  directionsUrl,
+  validCoordinates,
+  worldPointToLatLng,
+} from "./street/camera.ts";
+export {
+  INITIAL_TILE_HEALTH,
+  legVisualStyle,
+  pinOpacity,
+  tileFailed,
+  tileLoaded,
+} from "./street/style.ts";
+export {
+  describeProjectedPin,
+  describeStop,
+  groupMapStops,
+  groupProjectedPins,
+  resolveDerivedLegModes,
+} from "./street/geometry.ts";
 
 let runtimePromise: Promise<MapLibreLib> | null = null;
 
@@ -1368,113 +181,6 @@ function loadMapLibre(): Promise<MapLibreLib> {
       });
   }
   return runtimePromise;
-}
-
-function createSvgIcon(
-  doc: Document,
-  paths: readonly string[],
-  size: number,
-  strokeWidth: string,
-): SVGSVGElement {
-  const svg = doc.createElementNS(SVG_NAMESPACE, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", strokeWidth);
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  for (const d of paths) {
-    const path = doc.createElementNS(SVG_NAMESPACE, "path");
-    path.setAttribute("d", d);
-    svg.appendChild(path);
-  }
-  return svg;
-}
-
-function createPopupIcon(doc: Document, icon: PopupIcon): SVGSVGElement {
-  return createSvgIcon(doc, POPUP_ICON_PATHS[icon], 14, "1.5");
-}
-
-function fillPinDisc(
-  doc: Document,
-  disc: HTMLElement,
-  group: ProjectedPinGroup,
-): void {
-  const pin = group.primaryPin;
-  disc.textContent = "";
-  disc.className = `street-pin street-pin--${group.role}`;
-  if (pin.color !== undefined && pin.color !== "") {
-    disc.style.setProperty("--pin-color", pin.color);
-  } else {
-    disc.style.removeProperty("--pin-color");
-  }
-  if (group.role === "stop") {
-    disc.textContent = String(group.number ?? pin.number ?? 1);
-    return;
-  }
-  if (group.role === "stay") {
-    disc.appendChild(createSvgIcon(doc, STAY_ICON_PATHS, 14, "1.7"));
-    return;
-  }
-  if (group.role === "idea") {
-    const emoji = doc.createElement("span");
-    emoji.className = "street-pin__emoji";
-    emoji.textContent = pin.emoji ?? entryEmoji(pin.kind ?? "note");
-    disc.appendChild(emoji);
-    return;
-  }
-  if (group.role === "option-inactive") {
-    const dot = doc.createElement("span");
-    dot.className = "street-pin__dot";
-    disc.appendChild(dot);
-  }
-}
-
-function pinGroupLabel(group: ProjectedPinGroup): string {
-  const pin = group.primaryPin;
-  const place = pin.label.trim() || pin.title.trim() || "Place";
-  const count =
-    group.visitIds.length > 1 ? `, ${group.visitIds.length} visits` : "";
-  const dimmed = group.inScope ? "" : " (out of focus)";
-  switch (group.role) {
-    case "stop": {
-      return `Stop ${group.number ?? pin.number ?? 1}: ${place}${count}${dimmed}`;
-    }
-    case "stay": {
-      return `Stay: ${place}${count}${dimmed}`;
-    }
-    case "idea": {
-      return `Idea: ${place}${count}${dimmed}`;
-    }
-    case "option-inactive": {
-      return `Inactive option: ${place}${count}${dimmed}`;
-    }
-  }
-}
-
-function markerZOffset(group: ProjectedPinGroup): number {
-  if (group.selectedId !== null) {
-    return MARKER_SELECTED_Z;
-  }
-  const base = !group.inScope ? 0 : 40;
-  switch (group.role) {
-    case "stop": {
-      return base + MARKER_STOP_Z;
-    }
-    case "stay": {
-      return base + MARKER_STAY_Z;
-    }
-    case "idea": {
-      return base + MARKER_IDEA_Z;
-    }
-    case "option-inactive": {
-      return base + MARKER_GHOST_Z;
-    }
-  }
 }
 
 const StreetMapMount = Mount.makeStream(
@@ -1545,7 +251,6 @@ const StreetMapMount = Mount.makeStream(
         let searchLabel = "";
         let observer: ResizeObserver | null = null;
         let themeObserver: MutationObserver | null = null;
-        let layerEventsBound = false;
 
         const offer = (message: StreetMapMessage): void => {
           if (!disposed) {
@@ -1561,8 +266,7 @@ const StreetMapMount = Mount.makeStream(
         };
         const reducedMotion = (): boolean =>
           win?.matchMedia("(prefers-reduced-motion: reduce)").matches ?? false;
-        const hasUsableSize = (): boolean =>
-          node.clientWidth > 0 && node.clientHeight > 0;
+        const hasUsableSize = (): boolean => node.clientWidth > 0 && node.clientHeight > 0;
 
         if (win?.navigator?.onLine === false) {
           emitOffline();
@@ -1602,9 +306,7 @@ const StreetMapMount = Mount.makeStream(
           if (disposed) {
             return;
           }
-          const error = event.error as
-            | (Error & { url?: string; status?: number })
-            | undefined;
+          const error = event.error as (Error & { url?: string; status?: number }) | undefined;
           const message = error?.message ?? "";
           const url = error?.url ?? "";
           if (/glyph/i.test(message) || url.includes("/fonts/")) {
@@ -1634,6 +336,17 @@ const StreetMapMount = Mount.makeStream(
           styleLoaded = true;
           installRouteLayers();
         };
+        const handleStyleImageMissing = (event: { id: string }): void => {
+          if (disposed || event.id === "" || map.hasImage(event.id)) {
+            return;
+          }
+          // Register a transparent pixel for optional basemap sprites (e.g. circle-11) to avoid console warnings.
+          map.addImage(event.id, {
+            width: 1,
+            height: 1,
+            data: new Uint8Array([0, 0, 0, 0]),
+          });
+        };
         const handleIdle = (): void => {
           tileHealth = tileLoaded();
         };
@@ -1652,14 +365,7 @@ const StreetMapMount = Mount.makeStream(
             "line-width": [
               "+",
               ["get", "weight"],
-              [
-                "case",
-                ["==", ["get", "active"], 1],
-                1.8,
-                ["==", ["get", "hovered"], 1],
-                1,
-                0,
-              ],
+              ["case", ["==", ["get", "active"], 1], 1.8, ["==", ["get", "hovered"], 1], 1, 0],
             ],
           };
           if (dash !== undefined) {
@@ -1730,11 +436,7 @@ const StreetMapMount = Mount.makeStream(
                 },
               } as unknown as Maplibre.LineLayerSpecification);
             }
-            addLineLayer(LEGS_LINE_LAYER, [
-              "==",
-              ["get", MAP_LAYER_PROPERTY_DASH_KEY],
-              "solid",
-            ]);
+            addLineLayer(LEGS_LINE_LAYER, ["==", ["get", MAP_LAYER_PROPERTY_DASH_KEY], "solid"]);
             for (const mode of DASHED_MODES) {
               const dash = legDash(mode) ?? "6 6";
               const baseStyle = legVisualStyle({
@@ -1810,6 +512,7 @@ const StreetMapMount = Mount.makeStream(
                 id: LEGS_LABELS_LAYER,
                 type: "symbol",
                 source: LEG_LABELS_SOURCE_ID,
+                minzoom: 5.5,
                 layout: {
                   "text-field": ["get", "label"],
                   "text-font": LABEL_FONT,
@@ -1818,7 +521,7 @@ const StreetMapMount = Mount.makeStream(
                   "text-overlap": "never",
                   "text-ignore-placement": false,
                   "text-optional": true,
-                  "text-padding": 4,
+                  "text-padding": 10,
                   "text-max-width": 12,
                   "symbol-sort-key": ["get", MAP_LAYER_PROPERTY_SORT_KEY],
                 },
@@ -1839,7 +542,7 @@ const StreetMapMount = Mount.makeStream(
           }
         }
 
-        function buildDetourCollection(): FeatureCollection<LineString> {
+        function buildDetourCollection(): GeoFeatureCollection<GeoLineString> {
           if (currentDetour === null) {
             return { type: "FeatureCollection", features: [] };
           }
@@ -1854,10 +557,7 @@ const StreetMapMount = Mount.makeStream(
                 type: "Feature",
                 geometry: {
                   type: "LineString",
-                  coordinates: points.map((point): [number, number] => [
-                    point.lon,
-                    point.lat,
-                  ]),
+                  coordinates: points.map((point): [number, number] => [point.lon, point.lat]),
                 },
                 properties: {},
               },
@@ -1878,17 +578,11 @@ const StreetMapMount = Mount.makeStream(
         }
 
         const publishLegData = (): void => {
-          legCollections = legVisualFeatures(
-            visibleLegs,
-            activeLegId,
-            hoveredLegId,
-          );
+          legCollections = legVisualFeatures(visibleLegs, activeLegId, hoveredLegId);
           if (!routeLayersInstalled) {
             return;
           }
-          const legSource = map.getSource(LEGS_SOURCE_ID) as
-            | Maplibre.GeoJSONSource
-            | undefined;
+          const legSource = map.getSource(LEGS_SOURCE_ID) as Maplibre.GeoJSONSource | undefined;
           if (legSource !== undefined) {
             legSource.setData(legCollections.legs);
           }
@@ -1901,10 +595,7 @@ const StreetMapMount = Mount.makeStream(
         };
 
         const updateZoomClass = (): void => {
-          node.classList.toggle(
-            "street-map--zoomed-out",
-            map.getZoom() < IDEA_LABEL_MIN_ZOOM,
-          );
+          node.classList.toggle("street-map--zoomed-out", map.getZoom() < IDEA_LABEL_MIN_ZOOM);
         };
 
         const featureLegId = (event: Maplibre.MapLayerMouseEvent): string => {
@@ -1923,10 +614,7 @@ const StreetMapMount = Mount.makeStream(
           }
         };
 
-        const openLegPopup = (
-          leg: ProjectedLeg,
-          anchor?: Maplibre.LngLatLike,
-        ): void => {
+        const openLegPopup = (leg: ProjectedLeg, anchor?: Maplibre.LngLatLike): void => {
           if (disposed) {
             return;
           }
@@ -1964,9 +652,7 @@ const StreetMapMount = Mount.makeStream(
           schedulePopupPan();
         };
 
-        const handleLegLayerClick = (
-          event: Maplibre.MapLayerMouseEvent,
-        ): void => {
+        const handleLegLayerClick = (event: Maplibre.MapLayerMouseEvent): void => {
           const legId = featureLegId(event);
           if (legId === "") {
             return;
@@ -1976,9 +662,7 @@ const StreetMapMount = Mount.makeStream(
             openLegPopup(leg, event.lngLat);
           }
         };
-        const handleLegLayerMove = (
-          event: Maplibre.MapLayerMouseEvent,
-        ): void => {
+        const handleLegLayerMove = (event: Maplibre.MapLayerMouseEvent): void => {
           const legId = featureLegId(event);
           if (legId !== "") {
             setHoveredLeg(legId);
@@ -2063,6 +747,7 @@ const StreetMapMount = Mount.makeStream(
         map.on("error", handleMapError);
         map.on("load", handleMapLoad);
         map.on("style.load", handleStyleLoad);
+        map.on("styleimagemissing", handleStyleImageMissing);
         map.on("idle", handleIdle);
         map.on("click", handleMapClick);
         map.on("zoom", handleZoom);
@@ -2073,15 +758,12 @@ const StreetMapMount = Mount.makeStream(
         map.on("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerLeave);
         map.on("mouseenter", LEG_INTERACTIVE_LAYERS, handleLegLayerEnter);
         map.on("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerExit);
-        layerEventsBound = true;
 
         const handleWebglContextLost = (event: Event): void => {
           event.preventDefault();
           emitOffline();
         };
-        map
-          .getCanvas()
-          .addEventListener("webglcontextlost", handleWebglContextLost);
+        map.getCanvas().addEventListener("webglcontextlost", handleWebglContextLost);
 
         // Theme switches swap between OpenFreeMap light and dark vector styles.
         const handleThemeMutation = (): void => {
@@ -2141,10 +823,7 @@ const StreetMapMount = Mount.makeStream(
         doc.addEventListener(
           "keydown",
           (event) => {
-            if (
-              event.key !== "Escape" ||
-              doc.querySelector("dialog[open]") !== null
-            ) {
+            if (event.key !== "Escape" || doc.querySelector("dialog[open]") !== null) {
               return;
             }
             if (legPopupOpen) {
@@ -2175,6 +854,7 @@ const StreetMapMount = Mount.makeStream(
             map.off("error", handleMapError);
             map.off("load", handleMapLoad);
             map.off("style.load", handleStyleLoad);
+            map.off("styleimagemissing", handleStyleImageMissing);
             map.off("idle", handleIdle);
             map.off("click", handleMapClick);
             map.off("zoom", handleZoom);
@@ -2185,9 +865,7 @@ const StreetMapMount = Mount.makeStream(
             map.off("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerLeave);
             map.off("mouseenter", LEG_INTERACTIVE_LAYERS, handleLegLayerEnter);
             map.off("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerExit);
-            map
-              .getCanvas()
-              .removeEventListener("webglcontextlost", handleWebglContextLost);
+            map.getCanvas().removeEventListener("webglcontextlost", handleWebglContextLost);
             if (popupPanFrame && win) {
               win.cancelAnimationFrame(popupPanFrame);
               popupPanFrame = 0;
@@ -2220,11 +898,7 @@ const StreetMapMount = Mount.makeStream(
           }),
         );
 
-        function fitToBounds(
-          bounds: ViewBounds | null,
-          animate: boolean,
-          target: FitTarget,
-        ): void {
+        function fitToBounds(bounds: ViewBounds | null, animate: boolean, target: FitTarget): void {
           if (disposed) {
             return;
           }
@@ -2238,23 +912,14 @@ const StreetMapMount = Mount.makeStream(
             map.jumpTo({ center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM });
             return;
           }
-          const padding = fitPaddingForWidth(
-            node.clientWidth,
-            node.clientHeight,
-          );
+          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
           const maxZoom =
-            target === "focus" || target === "detour"
-              ? SCOPE_FIT_MAX_ZOOM
-              : ALL_FIT_MAX_ZOOM;
-          const duration =
-            target === "detour" ? FLY_DURATION_MS : FOCUS_DURATION_MS;
+            target === "focus" || target === "detour" ? SCOPE_FIT_MAX_ZOOM : ALL_FIT_MAX_ZOOM;
+          const duration = target === "detour" ? FLY_DURATION_MS : FOCUS_DURATION_MS;
           // Extra top headroom clears the search dock and Maybe-city readout pill.
           const topPad =
             target === "detour"
-              ? Math.max(
-                  padding.topLeft[1],
-                  Math.min(148, Math.round(node.clientHeight * 0.28)),
-                )
+              ? Math.max(padding.topLeft[1], Math.min(148, Math.round(node.clientHeight * 0.28)))
               : padding.topLeft[1];
           map.fitBounds(boundsToLngLatBounds(bounds), {
             padding: {
@@ -2295,10 +960,7 @@ const StreetMapMount = Mount.makeStream(
           if (coords === null) {
             return;
           }
-          const targetLon = alignLonToReference(
-            coords.lon,
-            map.getCenter().lng,
-          );
+          const targetLon = alignLonToReference(coords.lon, map.getCenter().lng);
           pendingPopupClamp = true;
           map.flyTo({
             center: [targetLon, coords.lat],
@@ -2325,84 +987,7 @@ const StreetMapMount = Mount.makeStream(
         }
 
         function buildLegPopupContent(leg: ProjectedLeg): HTMLElement {
-          const { from, to } = legEndpoints(leg);
-          const fromLabel = legLabel(leg.fromLabel, LEG_ORIGIN_FALLBACK);
-          const toLabel = legLabel(leg.toLabel, LEG_DESTINATION_FALLBACK);
-          const distance = leg.distanceKm ?? distanceKm(from, to);
-          const minutes =
-            leg.estimatedMin ?? estimateLegMinutes(distance, leg.mode);
-          const root = doc.createElement("article");
-          root.className = LEG_POPUP_CLASS;
-          root.setAttribute("role", "group");
-          root.setAttribute(
-            "aria-label",
-            `Route leg from ${fromLabel} to ${toLabel}`,
-          );
-
-          const header = doc.createElement("header");
-          header.className = "street-popup__head";
-          const kicker = doc.createElement("span");
-          kicker.className = "street-popup__kicker";
-          kicker.textContent = `${modeEmoji(leg.mode)} ${modeLabel(leg.mode)}`;
-          const closeButton = doc.createElement("button");
-          closeButton.type = "button";
-          closeButton.className = "street-popup__close";
-          closeButton.setAttribute("aria-label", "Close route leg");
-          closeButton.appendChild(createPopupIcon(doc, "close"));
-          closeButton.addEventListener("click", closeLegPopup);
-          header.append(kicker, closeButton);
-
-          const title = doc.createElement("h3");
-          title.className = "street-popup__title";
-          title.textContent = `${fromLabel}${LEG_ROUTE_ARROW}${toLabel}`;
-
-          const meta = doc.createElement("p");
-          meta.className = "street-popup__meta";
-          meta.textContent = `${formatDistance(distance)}${LEG_DISTANCE_SEPARATOR}${LEG_ESTIMATE_PREFIX}${formatDurationMin(minutes)}${LEG_ESTIMATE_SUFFIX}`;
-
-          const actions = doc.createElement("div");
-          actions.className = "street-popup__actions";
-          const googleLink = doc.createElement("a");
-          googleLink.className =
-            "street-popup__action street-popup__action--primary";
-          googleLink.href = googleLegUrl(from, to, leg.mode);
-          googleLink.target = "_blank";
-          googleLink.rel = "noopener noreferrer";
-          googleLink.setAttribute(
-            "aria-label",
-            `Directions from ${fromLabel} to ${toLabel} in Google Maps`,
-          );
-          googleLink.appendChild(createPopupIcon(doc, "external"));
-          const googleText = doc.createElement("span");
-          googleText.textContent = LEG_ACTION_GOOGLE;
-          googleLink.appendChild(googleText);
-
-          const appleLink = doc.createElement("a");
-          appleLink.className = "street-popup__action";
-          appleLink.href = appleLegUrl(from, to, leg.mode);
-          appleLink.target = "_blank";
-          appleLink.rel = "noopener noreferrer";
-          appleLink.setAttribute(
-            "aria-label",
-            `Directions from ${fromLabel} to ${toLabel} in Apple Maps`,
-          );
-          appleLink.appendChild(createPopupIcon(doc, "external"));
-          const appleText = doc.createElement("span");
-          appleText.textContent = LEG_ACTION_APPLE;
-          appleLink.appendChild(appleText);
-
-          const zoomButton = doc.createElement("button");
-          zoomButton.type = "button";
-          zoomButton.className = "street-popup__action";
-          zoomButton.appendChild(createPopupIcon(doc, "street"));
-          const zoomText = doc.createElement("span");
-          zoomText.textContent = LEG_ACTION_ZOOM;
-          zoomButton.appendChild(zoomText);
-          zoomButton.addEventListener("click", () => zoomToLeg(leg));
-
-          actions.append(googleLink, appleLink, zoomButton);
-          root.append(header, title, meta, actions);
-          return root;
+          return buildLegPopupDom(doc, leg, closeLegPopup, zoomToLeg);
         }
 
         function zoomToLeg(leg: ProjectedLeg): void {
@@ -2424,7 +1009,7 @@ const StreetMapMount = Mount.makeStream(
           pendingPopupClamp = true;
           map.fitBounds(boundsToLngLatBounds(bounds), {
             padding: LEG_FIT_PADDING,
-            maxZoom: FIT_MAX_ZOOM,
+            maxZoom: SCOPE_FIT_MAX_ZOOM,
             duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
           });
         }
@@ -2467,111 +1052,15 @@ const StreetMapMount = Mount.makeStream(
           group: ProjectedPinGroup | undefined,
           selectedId: string,
         ): HTMLElement {
-          const visitCount = group?.visitIds.length ?? pin.visitIds.length;
-          const details = describeProjectedPin(
+          return buildPlacePopupDom(
+            doc,
             trip,
             pin,
+            group,
             selectedId,
-            visitCount,
+            closePopupFromUser,
+            zoomToStreet,
           );
-          const root = doc.createElement("article");
-          root.className = `street-popup street-popup--${pin.role}`;
-          root.setAttribute("role", "group");
-          root.setAttribute("aria-label", `Place details for ${details.title}`);
-
-          const header = doc.createElement("header");
-          header.className = "street-popup__head";
-          const kicker = doc.createElement("span");
-          kicker.className = "street-popup__kicker";
-          kicker.textContent = details.kicker;
-          const closeButton = doc.createElement("button");
-          closeButton.type = "button";
-          closeButton.className = "street-popup__close";
-          closeButton.setAttribute("aria-label", "Close place details");
-          closeButton.appendChild(createPopupIcon(doc, "close"));
-          closeButton.addEventListener("click", closePopupFromUser);
-          header.append(kicker, closeButton);
-
-          const title = doc.createElement("h3");
-          title.className = "street-popup__title";
-          title.textContent = details.title;
-          root.append(header, title);
-
-          if (details.visit !== "") {
-            const visit = doc.createElement("p");
-            visit.className = "street-popup__visit";
-            visit.textContent = details.visit;
-            root.append(visit);
-          }
-          if (details.meta !== "") {
-            const meta = doc.createElement("p");
-            meta.className = "street-popup__meta";
-            meta.textContent = details.meta;
-            root.append(meta);
-          }
-          if (details.note !== "") {
-            const note = doc.createElement("p");
-            note.className = "street-popup__note";
-            note.textContent = details.note;
-            root.append(note);
-          }
-          if (details.address !== "") {
-            const address = doc.createElement("p");
-            address.className = "street-popup__address";
-            address.textContent = details.address;
-            root.append(address);
-          }
-
-          const actions = doc.createElement("div");
-          actions.className = "street-popup__actions";
-          const zoomButton = doc.createElement("button");
-          zoomButton.type = "button";
-          zoomButton.className = "street-popup__action";
-          zoomButton.appendChild(createPopupIcon(doc, "street"));
-          const zoomText = doc.createElement("span");
-          zoomText.textContent = "Zoom to street";
-          zoomButton.appendChild(zoomText);
-          zoomButton.addEventListener("click", () => zoomToStreet(pin));
-
-          const directions = doc.createElement("a");
-          directions.className =
-            "street-popup__action street-popup__action--primary";
-          directions.href = details.directions;
-          directions.target = "_blank";
-          directions.rel = "noopener noreferrer";
-          directions.setAttribute(
-            "aria-label",
-            `Directions to ${details.title} in Google Maps`,
-          );
-          directions.appendChild(createPopupIcon(doc, "external"));
-          const directionsText = doc.createElement("span");
-          directionsText.textContent = PLACE_ACTION_GOOGLE;
-          directions.appendChild(directionsText);
-
-          const placeCoords = validCoordinates(pin.lat, pin.lon) ?? {
-            lat: 0,
-            lon: 0,
-          };
-          const apple = doc.createElement("a");
-          apple.className = "street-popup__action";
-          apple.href = applePlaceUrl(
-            placeCoords.lat,
-            placeCoords.lon,
-            details.title,
-          );
-          apple.target = "_blank";
-          apple.rel = "noopener noreferrer";
-          apple.setAttribute(
-            "aria-label",
-            `Open ${details.title} in Apple Maps`,
-          );
-          apple.appendChild(createPopupIcon(doc, "external"));
-          const appleText = doc.createElement("span");
-          appleText.textContent = PLACE_ACTION_APPLE;
-          apple.appendChild(appleText);
-          actions.append(zoomButton, directions, apple);
-          root.append(actions);
-          return root;
         }
 
         function popupKeyFor(
@@ -2580,26 +1069,8 @@ const StreetMapMount = Mount.makeStream(
           group: ProjectedPinGroup | undefined,
           selectedId: string,
         ): string {
-          const details = describeProjectedPin(
-            trip,
-            pin,
-            selectedId,
-            group?.visitIds.length ?? pin.visitIds.length,
-          );
-          return JSON.stringify([
-            pin.id,
-            selectedId,
-            pin.role,
-            details.kicker,
-            details.title,
-            details.visit,
-            details.note,
-            details.address,
-            details.meta,
-            details.directions,
-          ]);
+          return placePopupKeyFor(trip, pin, group, selectedId);
         }
-
         // Pan just enough to keep the whole popup inside the visible map pane.
         function clampPopupIntoView(): void {
           popupPanFrame = 0;
@@ -2625,10 +1096,7 @@ const StreetMapMount = Mount.makeStream(
           }
           const compact = mapRect.height < POPUP_COMPACT_HEIGHT;
           const sidePad = compact
-            ? Math.min(
-                POPUP_COMPACT_SIDE_PADDING,
-                mapRect.width * POPUP_COMPACT_SIDE_RATIO,
-              )
+            ? Math.min(POPUP_COMPACT_SIDE_PADDING, mapRect.width * POPUP_COMPACT_SIDE_RATIO)
             : POPUP_PADDING_SIDE;
           // Keep the readout clear of the sticky search dock at the top and map switches at the bottom.
           const dockTopPad = RESERVED_TOP + POPUP_DOCK_GAP;
@@ -2642,28 +1110,22 @@ const StreetMapMount = Mount.makeStream(
           const bottomPad = compact
             ? Math.min(
                 POPUP_PADDING_BOTTOM,
-                Math.max(
-                  dockBottomPad,
-                  mapRect.height * POPUP_COMPACT_BOTTOM_RATIO,
-                ),
+                Math.max(dockBottomPad, mapRect.height * POPUP_COMPACT_BOTTOM_RATIO),
               )
             : POPUP_PADDING_BOTTOM;
           const availableHeight = Math.max(
             POPUP_MIN_VISIBLE_HEIGHT,
             mapRect.height - topPad - bottomPad,
           );
-          const popupContent =
-            popupElement.querySelector<HTMLElement>(".street-popup");
+          const popupContent = popupElement.querySelector<HTMLElement>(".street-popup");
           if (popupContent !== null) {
             popupContent.style.maxHeight = `${Math.floor(availableHeight)}px`;
           }
           const rect = popupElement.getBoundingClientRect();
           const availableWidth = mapRect.width - sidePad * 2;
           const fitSlotHeight = mapRect.height - topPad - bottomPad;
-          const canFitHorizontally =
-            rect.width <= availableWidth + POPUP_PAN_EPSILON_PX;
-          const canFitVertically =
-            rect.height <= fitSlotHeight + POPUP_PAN_EPSILON_PX;
+          const canFitHorizontally = rect.width <= availableWidth + POPUP_PAN_EPSILON_PX;
+          const canFitVertically = rect.height <= fitSlotHeight + POPUP_PAN_EPSILON_PX;
           let dx = 0;
           let dy = 0;
           // MapLibre panBy moves map content by the offset, so clamp by shifting the popup toward the pane.
@@ -2681,10 +1143,7 @@ const StreetMapMount = Mount.makeStream(
               dy = mapRect.bottom - bottomPad - rect.bottom;
             }
           }
-          if (
-            Math.abs(dx) >= POPUP_PAN_EPSILON_PX ||
-            Math.abs(dy) >= POPUP_PAN_EPSILON_PX
-          ) {
+          if (Math.abs(dx) >= POPUP_PAN_EPSILON_PX || Math.abs(dy) >= POPUP_PAN_EPSILON_PX) {
             map.panBy([Math.round(dx), Math.round(dy)], {
               duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
             });
@@ -2707,12 +1166,8 @@ const StreetMapMount = Mount.makeStream(
           const selectedPin =
             selectedId === ""
               ? undefined
-              : pins.find(
-                  (pin) =>
-                    pin.id === selectedId || pin.visitIds.includes(selectedId),
-                );
-          const legSelectionSettled =
-            legPopupOpen && selectedId === legPopupSelectedId;
+              : pins.find((pin) => pin.id === selectedId || pin.visitIds.includes(selectedId));
+          const legSelectionSettled = legPopupOpen && selectedId === legPopupSelectedId;
           if (
             selectedPin === undefined ||
             selectedId === suppressedPopupSelection ||
@@ -2762,9 +1217,7 @@ const StreetMapMount = Mount.makeStream(
           if (!popupOpen) {
             popup
               .setLngLat(lngLat)
-              .setDOMContent(
-                buildPopupContent(trip, selectedPin, group, selectedId),
-              )
+              .setDOMContent(buildPopupContent(trip, selectedPin, group, selectedId))
               .addTo(map);
             popupOpen = true;
             popupKey = key;
@@ -2775,9 +1228,7 @@ const StreetMapMount = Mount.makeStream(
           const contentChanged = key !== popupKey;
           const locationChanged = latlngKey !== popupLatLngKey;
           if (contentChanged) {
-            popup.setDOMContent(
-              buildPopupContent(trip, selectedPin, group, selectedId),
-            );
+            popup.setDOMContent(buildPopupContent(trip, selectedPin, group, selectedId));
             popupKey = key;
           }
           if (locationChanged || pinChanged) {
@@ -2833,9 +1284,7 @@ const StreetMapMount = Mount.makeStream(
           record.delta.hidden = spec.delta === "";
           record.element.setAttribute(
             "aria-label",
-            spec.delta === ""
-              ? spec.label
-              : `${spec.label}${LEG_DISTANCE_SEPARATOR}${spec.delta}`,
+            spec.delta === "" ? spec.label : `${spec.label}${LEG_DISTANCE_SEPARATOR}${spec.delta}`,
           );
         }
 
@@ -2934,14 +1383,11 @@ const StreetMapMount = Mount.makeStream(
           const active = group.selectedId !== null;
           const label = pinGroupLabel(group);
           const primaryPin = group.primaryPin;
-          const ideaLabel =
-            group.role === "idea" ? projectedPinLabel(primaryPin) : "";
+          const ideaLabel = group.role === "idea" ? projectedPinLabel(primaryPin) : "";
           const labelPinned =
             group.role === "idea" &&
             ideaLabel !== "" &&
-            (pinIsNearby(primaryPin) ||
-              (group.inScope && focusedScope) ||
-              active);
+            (pinIsNearby(primaryPin) || (group.inScope && focusedScope) || active);
           const signature = JSON.stringify([
             group.role,
             group.number ?? null,
@@ -2974,36 +1420,15 @@ const StreetMapMount = Mount.makeStream(
           }
           record.element.setAttribute("aria-label", label);
           record.element.setAttribute("title", label);
-          record.element.setAttribute(
-            "aria-pressed",
-            active ? "true" : "false",
-          );
+          record.element.setAttribute("aria-pressed", active ? "true" : "false");
           record.element.setAttribute("data-role", group.role);
-          record.element.setAttribute(
-            "data-in-scope",
-            group.inScope ? "true" : "false",
-          );
+          record.element.setAttribute("data-in-scope", group.inScope ? "true" : "false");
           record.element.classList.toggle("street-marker--selected", active);
-          record.element.classList.toggle(
-            "street-marker--out-of-scope",
-            !group.inScope,
-          );
-          record.element.classList.toggle(
-            "street-marker--stay",
-            group.role === "stay",
-          );
-          record.element.classList.toggle(
-            "street-marker--idea",
-            group.role === "idea",
-          );
-          record.element.classList.toggle(
-            "street-marker--idea-labeled",
-            labelPinned,
-          );
-          record.element.classList.toggle(
-            "street-marker--ghost",
-            group.role === "option-inactive",
-          );
+          record.element.classList.toggle("street-marker--out-of-scope", !group.inScope);
+          record.element.classList.toggle("street-marker--stay", group.role === "stay");
+          record.element.classList.toggle("street-marker--idea", group.role === "idea");
+          record.element.classList.toggle("street-marker--idea-labeled", labelPinned);
+          record.element.classList.toggle("street-marker--ghost", group.role === "option-inactive");
           record.element.style.opacity = String(
             pinOpacity({ role: group.role, inScope: group.inScope }),
           );
@@ -3111,20 +1536,14 @@ const StreetMapMount = Mount.makeStream(
             return;
           }
           searchLabelElement.textContent = label;
-          searchMarkerElement.classList.toggle(
-            "street-search-marker--labeled",
-            label !== "",
-          );
+          searchMarkerElement.classList.toggle("street-search-marker--labeled", label !== "");
         }
 
         function repositionSearchMarker(): void {
           if (searchMarker === null || searchCoords === null) {
             return;
           }
-          const aligned = alignLonToReference(
-            searchCoords.lon,
-            map.getCenter().lng,
-          );
+          const aligned = alignLonToReference(searchCoords.lon, map.getCenter().lng);
           const current = searchMarker.getLngLat();
           if (Math.abs(current.lng - aligned) > COORD_EPSILON) {
             searchMarker.setLngLat([aligned, searchCoords.lat]);
@@ -3159,11 +1578,7 @@ const StreetMapMount = Mount.makeStream(
           searchLabel = "";
         }
 
-        function syncSearch(
-          lat: number | null,
-          lon: number | null,
-          label: string,
-        ): void {
+        function syncSearch(lat: number | null, lon: number | null, label: string): void {
           const coords = validCoordinates(lat, lon);
           if (coords === null) {
             cancelSearch();
@@ -3180,8 +1595,7 @@ const StreetMapMount = Mount.makeStream(
             repositionSearchMarker();
             return;
           }
-          const coordsChanged =
-            searchMarker === null || searchCoordKey !== coordKey;
+          const coordsChanged = searchMarker === null || searchCoordKey !== coordKey;
           searchCoords = coords;
           searchCoordKey = coordKey;
           const aligned = alignLonToReference(coords.lon, map.getCenter().lng);
@@ -3224,10 +1638,8 @@ const StreetMapMount = Mount.makeStream(
           }
           const previousScopeId = lastScopeId;
           const scopeChanged = args.scopeId !== lastScopeId;
-          const scopeCleared =
-            scopeChanged && args.scopeId === "" && previousScopeId !== "";
-          const selectionCleared =
-            args.selectedId === "" && lastSelectedId !== "";
+          const scopeCleared = scopeChanged && args.scopeId === "" && previousScopeId !== "";
+          const selectionCleared = args.selectedId === "" && lastSelectedId !== "";
           lastScopeId = args.scopeId;
           if (scopeCleared) {
             closePopupProgrammatically();
@@ -3253,10 +1665,7 @@ const StreetMapMount = Mount.makeStream(
             map.zoomOut({ duration: ZOOM_BUTTON_DURATION_MS });
           }
 
-          const projection = buildMapProjection(args.trip, {
-            scopeId: args.scopeId,
-            showFlights: args.flights,
-          });
+          const projection = getCachedMapProjection(args.trip, args.scopeId, args.flights);
           pins = projection.pins;
 
           const nextAllPoints: LatLon[] = [];
@@ -3285,63 +1694,31 @@ const StreetMapMount = Mount.makeStream(
           // Drop derived generic links when an explicit mode leg connects the same endpoints.
           const explicitLegPairs = new Set<string>();
           for (const leg of projection.legs) {
-            if (
-              !leg.id.startsWith("link:") &&
-              leg.fromPlaceId &&
-              leg.toPlaceId
-            ) {
+            if (!leg.id.startsWith("link:") && leg.fromPlaceId && leg.toPlaceId) {
               explicitLegPairs.add(`${leg.fromPlaceId}->${leg.toPlaceId}`);
             }
           }
-          const visibleLegsNext = projection.legs.filter((leg) => {
-            if (
-              !leg.id.startsWith("link:") ||
-              !leg.fromPlaceId ||
-              !leg.toPlaceId
-            ) {
-              return true;
-            }
-            return !explicitLegPairs.has(
-              `${leg.fromPlaceId}->${leg.toPlaceId}`,
-            );
-          });
+          const visibleLegsNext = resolveDerivedLegModes(
+            projection.legs.filter((leg) => {
+              if (!leg.id.startsWith("link:") || !leg.fromPlaceId || !leg.toPlaceId) {
+                return true;
+              }
+              return !explicitLegPairs.has(`${leg.fromPlaceId}->${leg.toPlaceId}`);
+            }),
+            args.trip,
+          );
           syncLegs(visibleLegsNext);
           const detourFitRequested = syncDetour(args.detour ?? null);
           syncMarkers(projection.pins, args.selectedId, args.scopeId);
 
-          // Close any popup whose entry disappeared or dropped out of a newly chosen scope.
+          // Always close open popups when changing focus day/scope so stale cards never linger.
           if (scopeChanged) {
-            const selectedId = args.selectedId;
-            const selectedPin =
-              selectedId === ""
-                ? undefined
-                : projection.pins.find(
-                    (pin) =>
-                      pin.id === selectedId ||
-                      pin.visitIds.includes(selectedId),
-                  );
-            const selectedHidden =
-              selectedId !== "" &&
-              (selectedPin === undefined ||
-                (args.scopeId !== "" && !selectedPin.inScope));
-            if (selectedHidden) {
-              closePopupProgrammatically();
-              suppressedPopupSelection = args.selectedId;
-              lastPopupPinId = "";
-              popupKey = "";
-              popupLatLngKey = "";
-            }
-            if (legPopupOpen) {
-              const activeLeg = visibleLegsNext.find(
-                (leg) => leg.id === activeLegId,
-              );
-              if (
-                activeLeg === undefined ||
-                (args.scopeId !== "" && !activeLeg.inScope)
-              ) {
-                closeLegPopup();
-              }
-            }
+            closePopupProgrammatically();
+            closeLegPopup();
+            suppressedPopupSelection = args.selectedId;
+            lastPopupPinId = "";
+            popupKey = "";
+            popupLatLngKey = "";
           }
 
           syncPopup(args.trip, args.selectedId);
@@ -3353,8 +1730,7 @@ const StreetMapMount = Mount.makeStream(
           };
           const fitRequested = args.fit !== lastFit;
           const fitFocusRequested = args.fitFocus !== lastFitFocus;
-          const flightsChanged =
-            cameraState !== null && cameraState.flights !== nextCamera.flights;
+          const flightsChanged = cameraState !== null && cameraState.flights !== nextCamera.flights;
           if (fitRequested) {
             lastFit = args.fit;
           }
@@ -3371,16 +1747,10 @@ const StreetMapMount = Mount.makeStream(
               fitToBounds(scopeBounds, true, "focus");
             } else if (args.scopeId === "" && allBounds !== null) {
               fitToBounds(allBounds, true, "all");
-            } else if (
-              shouldFitMapCamera(cameraState, nextCamera) ||
-              fitRequested
-            ) {
+            } else if (shouldFitMapCamera(cameraState, nextCamera) || fitRequested) {
               fitToBounds(allBounds, fitRequested || flightsChanged, "all");
             }
-          } else if (
-            shouldFitMapCamera(cameraState, nextCamera) ||
-            fitRequested
-          ) {
+          } else if (shouldFitMapCamera(cameraState, nextCamera) || fitRequested) {
             fitToBounds(allBounds, fitRequested || flightsChanged, "all");
           }
           cameraState = nextCamera;
@@ -3389,9 +1759,7 @@ const StreetMapMount = Mount.makeStream(
         }
 
         apply(initialArgs);
-        yield* Stream.runForEach(changes, (args) =>
-          Effect.sync(() => apply(args)),
-        );
+        yield* Stream.runForEach(changes, (args) => Effect.sync(() => apply(args)));
       }),
     ),
 );
@@ -3423,10 +1791,7 @@ export const StreetMap = Html.component({
   view: (h, model) => {
     const trip = h.props.trip;
     const scopeId = h.props.scopeId;
-    const projection = buildMapProjection(trip, {
-      scopeId,
-      showFlights: h.props.flights,
-    });
+    const projection = getCachedMapProjection(trip, scopeId, h.props.flights);
     const showFitFocus = scopeId !== "" && projection.scopeBounds !== null;
     const title = trip.title.trim();
     const mapLabel = title === "" ? "Street map" : `Street map for ${title}`;
@@ -3514,17 +1879,13 @@ export const StreetMap = Html.component({
               .class("street-legend__section")
               .children(
                 h.div.class("street-legend__heading").children("Day stops"),
-                h.div
-                  .class("street-legend__swatches")
-                  .children(legendDaySwatches),
+                h.div.class("street-legend__swatches").children(legendDaySwatches),
               ),
             h.div
               .class("street-legend__section")
               .children(
                 h.div.class("street-legend__heading").children("Loose ideas"),
-                h.div
-                  .class("street-legend__swatches")
-                  .children(legendIdeaSwatches),
+                h.div.class("street-legend__swatches").children(legendIdeaSwatches),
               ),
             h.div
               .class("street-legend__section")
@@ -3546,10 +1907,7 @@ export const StreetMap = Html.component({
       .key("legend-toggle")
       .attr("type", "button")
       .class("street-control", "street-map__legend-toggle")
-      .attr(
-        "aria-label",
-        model.legendOpen ? "Hide map legend" : "Show map legend",
-      )
+      .attr("aria-label", model.legendOpen ? "Hide map legend" : "Show map legend")
       .attr("aria-expanded", model.legendOpen ? "true" : "false")
       .attr("aria-controls", LEGEND_ID)
       .attr("title", "Map legend")
@@ -3598,23 +1956,14 @@ export const StreetMap = Html.component({
         .class("street-map__actions")
         .attrs({ role: "group", "aria-label": "Map controls" })
         .children(
-          control("Zoom in", "zoom-in", StreetMapMessage.ClickedZoomIn(), [
-            "M8 3v10",
-            "M3 8h10",
-          ]),
-          control("Zoom out", "zoom-out", StreetMapMessage.ClickedZoomOut(), [
-            "M3 8h10",
-          ]),
+          control("Zoom in", "zoom-in", StreetMapMessage.ClickedZoomIn(), ["M8 3v10", "M3 8h10"]),
+          control("Zoom out", "zoom-out", StreetMapMessage.ClickedZoomOut(), ["M3 8h10"]),
           showFitFocus
             ? control(
                 "Fit focus on map",
                 "fit-focus",
                 StreetMapMessage.ClickedFitFocus(),
-                [
-                  "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11",
-                  "M8 5.5v5",
-                  "M5.5 8h5",
-                ],
+                ["M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11", "M8 5.5v5", "M5.5 8h5"],
                 "street-control--focus",
               )
             : null,

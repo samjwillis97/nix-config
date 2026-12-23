@@ -1,27 +1,20 @@
 import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import {
-  dayDate,
-  daySummary,
-  formatCost,
-  isActiveEntry,
-  resolveEntryCost,
-} from "./model.ts";
+import { dayDate, daySummary, formatCost, isActiveEntry, resolveEntryCost } from "./model.ts";
 import { formatMoney } from "./fx.ts";
 import { computeLegTiming, type FlightDurationInfo } from "./timezones.ts";
 import { appleLegUrl, googleLegUrl } from "./mapsLinks.ts";
+import { normalizeSoftTime } from "./recognize.ts";
+import {
+  KIND_EMOJI as SHARED_KIND_EMOJI,
+  KIND_LABELS as SHARED_KIND_LABELS,
+  MODE_EMOJI as SHARED_MODE_EMOJI,
+  MODE_LABELS as SHARED_MODE_LABELS,
+  SOFT_TIME_RANK as SHARED_SOFT_TIME_RANK,
+} from "./uiShared.ts";
 import type { LatLon } from "./geo.ts";
-import type {
-  Action,
-  Day,
-  Entry,
-  Id,
-  Kind,
-  Mode,
-  Place,
-  Trip,
-} from "./types.ts";
+import type { Action, Day, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
 import "./travel-day.css";
 
@@ -55,53 +48,22 @@ const SOFT_TIME_OTHER_RANK = 4;
 const MINUTES_PER_HOUR = 60;
 const FALLBACK_ID_ATTEMPTS = 8;
 
-const SOFT_TIME_RANK: Record<string, number> = {
-  morning: 0,
-  afternoon: 1,
-  evening: 2,
-  late: 3,
-};
+const SOFT_TIME_RANK = SHARED_SOFT_TIME_RANK;
 
 const KIND_LABELS: Record<Kind, string> = {
-  visit: "Visit",
-  meal: "Meal",
-  stay: "Stay",
+  ...SHARED_KIND_LABELS,
   leg: "Transit",
-  note: "Note",
   group: "Options",
 };
 
 const MODE_LABELS: Record<Mode, string> = {
-  walk: "Walk",
-  cycle: "Cycle",
-  drive: "Drive",
-  train: "Train",
-  flight: "Flight",
-  ferry: "Ferry",
-  bus: "Bus",
+  ...SHARED_MODE_LABELS,
   other: "Transit",
 };
 
-// Consistent emoji vocabulary mirrors the outline and details drawer.
-const KIND_EMOJI: Record<Kind, string> = {
-  visit: "📍",
-  meal: "🍽️",
-  stay: "🏨",
-  leg: "🧭",
-  note: "📝",
-  group: "🔀",
-};
+const KIND_EMOJI = SHARED_KIND_EMOJI;
 
-const MODE_EMOJI: Record<Mode, string> = {
-  walk: "🚶",
-  cycle: "🚲",
-  drive: "🚗",
-  train: "🚆",
-  flight: "✈️",
-  ferry: "⛴️",
-  bus: "🚌",
-  other: "🧭",
-};
+const MODE_EMOJI = SHARED_MODE_EMOJI;
 
 const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
@@ -128,12 +90,12 @@ const TravelDayModelSchema = Schema.Struct({
 });
 type TravelDayModel = typeof TravelDayModelSchema.Type;
 
-export const TravelDayProps = Schema.Struct({
+const TravelDayProps = Schema.Struct({
   trip: TripData,
   selectedId: Schema.String,
 });
 
-export const TravelDayEvents = UiSchema.TaggedEnum({
+const TravelDayEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Inspect: { entry: EntryData },
   Commit: { actions: Actions },
@@ -199,8 +161,7 @@ const CopyToClipboard = Command.make(
       catch: () => "copy_failed",
     }).pipe(
       Effect.match({
-        onSuccess: () =>
-          TravelDayMessage.CopySucceeded({ entryId, kind, token }),
+        onSuccess: () => TravelDayMessage.CopySucceeded({ entryId, kind, token }),
         onFailure: () => TravelDayMessage.CopyFailed({ entryId, kind, token }),
       }),
     ),
@@ -215,10 +176,7 @@ function localTodayIso(): string {
 }
 
 function generateUuid(): string {
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-  ) {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
   return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
@@ -259,17 +217,14 @@ function resolveActiveDayId(trip: Trip, currentDayId: string): string {
   if (days.length === 0) {
     return NO_DAY_ID;
   }
-  if (
-    currentDayId !== NO_DAY_ID &&
-    days.some((day) => day.id === currentDayId)
-  ) {
+  if (currentDayId !== NO_DAY_ID && days.some((day) => day.id === currentDayId)) {
     return currentDayId;
   }
   return defaultDayId(trip);
 }
 
 function softTimeRank(softTime: string): number {
-  const normalized = softTime.trim().toLowerCase();
+  const normalized = normalizeSoftTime(softTime);
   return SOFT_TIME_RANK[normalized] ?? SOFT_TIME_OTHER_RANK;
 }
 
@@ -295,11 +250,11 @@ function clockMinutes(time: string | undefined): number | undefined {
 }
 
 function formatSoftTime(softTime: string): string {
-  const trimmed = softTime.trim();
-  if (trimmed === "") {
+  const normalized = normalizeSoftTime(softTime);
+  if (normalized === "") {
     return "";
   }
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
 
 // Projects active non-group entries for a day in chronological order:
@@ -323,9 +278,7 @@ function projectDayEntries(trip: Trip, dayId: string): Entry[] {
     const leftMinutes = clockMinutes(left.entry.time);
     const rightMinutes = clockMinutes(right.entry.time);
     if (leftMinutes !== undefined && rightMinutes !== undefined) {
-      return leftMinutes !== rightMinutes
-        ? leftMinutes - rightMinutes
-        : left.index - right.index;
+      return leftMinutes !== rightMinutes ? leftMinutes - rightMinutes : left.index - right.index;
     }
     if (leftMinutes !== undefined) {
       return -1;
@@ -473,19 +426,13 @@ function resolvePlaces(
   toPlace: Place | undefined;
   targetPlace: Place | undefined;
 } {
-  const place =
-    entry.placeId !== undefined ? placeById.get(entry.placeId) : undefined;
-  const toPlace =
-    entry.toPlaceId !== undefined ? placeById.get(entry.toPlaceId) : undefined;
+  const place = entry.placeId !== undefined ? placeById.get(entry.placeId) : undefined;
+  const toPlace = entry.toPlaceId !== undefined ? placeById.get(entry.toPlaceId) : undefined;
   const targetPlace = entry.kind === "leg" ? (toPlace ?? place) : place;
   return { place, toPlace, targetPlace };
 }
 
-function placeHeading(
-  entry: Entry,
-  place: Place | undefined,
-  toPlace: Place | undefined,
-): string {
+function placeHeading(entry: Entry, place: Place | undefined, toPlace: Place | undefined): string {
   if (entry.kind === "leg" && place !== undefined && toPlace !== undefined) {
     return `${place.name} → ${toPlace.name}`;
   }
@@ -501,9 +448,7 @@ interface EntryRoute {
   mode: Mode;
 }
 
-function hasCoordinates(
-  place: Place | undefined,
-): place is Place & { lat: number; lon: number } {
+function hasCoordinates(place: Place | undefined): place is Place & { lat: number; lon: number } {
   if (place === undefined) {
     return false;
   }
@@ -523,10 +468,7 @@ function placeQuery(place: Place): string {
   return place.name.trim();
 }
 
-function mapsDirectionsUrl(
-  baseUrl: string,
-  place: Place | undefined,
-): string | undefined {
+function mapsDirectionsUrl(baseUrl: string, place: Place | undefined): string | undefined {
   if (place === undefined) {
     return undefined;
   }
@@ -640,10 +582,7 @@ function buildEntryRoutes(
     if (targetPlace === undefined) {
       continue;
     }
-    const mode =
-      entry.kind === "leg"
-        ? (entry.mode ?? DEFAULT_ROUTE_MODE)
-        : DEFAULT_ROUTE_MODE;
+    const mode = entry.kind === "leg" ? (entry.mode ?? DEFAULT_ROUTE_MODE) : DEFAULT_ROUTE_MODE;
     if (entry.kind === "leg" && place !== undefined && toPlace !== undefined) {
       routes.set(entry.id, { origin: place, destination: toPlace, mode });
     } else {
@@ -672,11 +611,7 @@ function copyLabel(
   kind: CopyKind,
   fallback: string,
 ): string {
-  if (
-    model.copied !== null &&
-    model.copied.entryId === entryId &&
-    model.copied.kind === kind
-  ) {
+  if (model.copied !== null && model.copied.entryId === entryId && model.copied.kind === kind) {
     return "Copied";
   }
   if (
@@ -694,11 +629,7 @@ function copyState(
   entryId: string,
   kind: CopyKind,
 ): "idle" | "copied" | "failed" {
-  if (
-    model.copied !== null &&
-    model.copied.entryId === entryId &&
-    model.copied.kind === kind
-  ) {
+  if (model.copied !== null && model.copied.entryId === entryId && model.copied.kind === kind) {
     return "copied";
   }
   if (
@@ -782,8 +713,7 @@ const TravelDayDefinition = Html.component({
       return $.emit(TravelDayEvents.Commit({ actions: [action] }));
     },
     ClickedSelectEntry: ($, { id }) => $.emit(TravelDayEvents.Select({ id })),
-    ClickedInspectEntry: ($, { entry }) =>
-      $.emit(TravelDayEvents.Inspect({ entry })),
+    ClickedInspectEntry: ($, { entry }) => $.emit(TravelDayEvents.Inspect({ entry })),
     ClickedToggleDone: ($, { id, done }) => {
       const action: Action = {
         op: "entry.edit",
@@ -831,10 +761,8 @@ const TravelDayDefinition = Html.component({
       });
     },
     ClearedCopyNotice: ($, { token }) => {
-      const clearCopied =
-        $.model.copied !== null && $.model.copied.token === token;
-      const clearFailed =
-        $.model.copyFailed !== null && $.model.copyFailed.token === token;
+      const clearCopied = $.model.copied !== null && $.model.copied.token === token;
+      const clearFailed = $.model.copyFailed !== null && $.model.copyFailed.token === token;
       if (!clearCopied && !clearFailed) {
         return $.model;
       }
@@ -844,8 +772,7 @@ const TravelDayDefinition = Html.component({
         copyFailed: clearFailed ? null : $.model.copyFailed,
       });
     },
-    UpdatedImpromptuTitle: ($, { value }) =>
-      $.set({ ...$.model, impromptuTitle: value }),
+    UpdatedImpromptuTitle: ($, { value }) => $.set({ ...$.model, impromptuTitle: value }),
     SubmittedImpromptu: ($) => {
       const title = $.model.impromptuTitle.trim();
       const activeDayId = resolveActiveDayId($.props.trip, $.model.activeDayId);
@@ -983,8 +910,7 @@ const TravelDayDefinition = Html.component({
 
     const timeRow = (entry: Entry, className: string) => {
       const legTiming = legTimingForEntry(entry);
-      const validTiming =
-        legTiming !== null && !legTiming.invalidOrder ? legTiming : null;
+      const validTiming = legTiming !== null && !legTiming.invalidOrder ? legTiming : null;
       const duration =
         validTiming !== null
           ? validTiming.dayShiftLabel !== ""
@@ -992,15 +918,13 @@ const TravelDayDefinition = Html.component({
             : validTiming.formatted
           : formatDuration(entry.durationMin);
       const hasTime = entry.time !== undefined;
-      const softLabel =
-        !hasTime && entry.softTime ? formatSoftTime(entry.softTime) : "";
+      const softLabel = !hasTime && entry.softTime ? formatSoftTime(entry.softTime) : "";
       if (!hasTime && softLabel === "" && duration === "") {
         return null;
       }
       const showZonePair =
         validTiming !== null &&
-        (entry.mode === "flight" ||
-          (entry.zone ?? "") !== (entry.endZone ?? ""));
+        (entry.mode === "flight" || (entry.zone ?? "") !== (entry.endZone ?? ""));
       const zoneText = showZonePair
         ? `${validTiming.departureZoneLabel} → ${validTiming.arrivalZoneLabel}`
         : (entry.zone ?? "");
@@ -1010,9 +934,7 @@ const TravelDayDefinition = Html.component({
               .class("td-time__clock")
               .children(
                 h.time.children(entry.time ?? ""),
-                entry.endTime
-                  ? h.span.class("td-time__end").children(`–${entry.endTime}`)
-                  : null,
+                entry.endTime ? h.span.class("td-time__end").children(`–${entry.endTime}`) : null,
               )
           : softLabel !== ""
             ? h.span.class("td-time__soft").children(softLabel)
@@ -1022,9 +944,7 @@ const TravelDayDefinition = Html.component({
               .class("td-zone")
               .attr(
                 "title",
-                showZonePair
-                  ? `Local time zones: ${zoneText}`
-                  : `Local time zone: ${zoneText}`,
+                showZonePair ? `Local time zones: ${zoneText}` : `Local time zone: ${zoneText}`,
               )
               .children(zoneText)
           : null,
@@ -1042,9 +962,7 @@ const TravelDayDefinition = Html.component({
             .class("td-empty-trip")
             .children(
               h.p.class("td-empty-trip__eyebrow").children("TODAY"),
-              h.h2
-                .class("td-empty-trip__title")
-                .children("No scheduled days yet"),
+              h.h2.class("td-empty-trip__title").children("No scheduled days yet"),
               h.p
                 .class("td-empty-trip__body")
                 .children(
@@ -1060,20 +978,14 @@ const TravelDayDefinition = Html.component({
     }
 
     const activeDayId = resolveActiveDayId(trip, model.activeDayId);
-    const activeDayIndex = scheduledDays.findIndex(
-      (day) => day.id === activeDayId,
-    );
-    const activeDay =
-      activeDayIndex >= 0 ? scheduledDays[activeDayIndex] : scheduledDays[0];
+    const activeDayIndex = scheduledDays.findIndex((day) => day.id === activeDayId);
+    const activeDay = activeDayIndex >= 0 ? scheduledDays[activeDayIndex] : scheduledDays[0];
     const entries = projectDayEntries(trip, activeDay.id);
     const doneCount = entries.filter((entry) => entry.done === true).length;
     const totalCount = entries.length;
-    const progressPercent =
-      totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+    const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
     const summary = daySummary(trip, activeDay.id);
-    const placeById = new Map<Id, Place>(
-      trip.places.map((place) => [place.id, place]),
-    );
+    const placeById = new Map<Id, Place>(trip.places.map((place) => [place.id, place]));
     const entryRoutes = buildEntryRoutes(entries, placeById);
     const upNext = entries.find((entry) => entry.done !== true);
 
@@ -1091,11 +1003,7 @@ const TravelDayDefinition = Html.component({
               .ref(DayChipRef.at(day.id))
               .attr("type", "button")
               .attr("aria-pressed", isActive ? "true" : "false")
-              .class(
-                "td-day-chip",
-                isActive && "is-active",
-                isToday && "is-today",
-              )
+              .class("td-day-chip", isActive && "is-active", isToday && "is-today")
               .on("click", TravelDayMessage.PickedDay({ id: day.id }))
               .children(
                 h.span
@@ -1107,13 +1015,9 @@ const TravelDayDefinition = Html.component({
                           .attr("aria-hidden", "true")
                           .children(TODAY_EMOJI)
                       : null,
-                    h.span
-                      .class("td-day-chip__title")
-                      .children(dayTitleLabel(day, index)),
+                    h.span.class("td-day-chip__title").children(dayTitleLabel(day, index)),
                   ),
-                h.span
-                  .class("td-day-chip__date")
-                  .children(dayDateLabel(trip, day)),
+                h.span.class("td-day-chip__date").children(dayDateLabel(trip, day)),
               );
           }),
         ),
@@ -1153,32 +1057,20 @@ const TravelDayDefinition = Html.component({
                 .attr("aria-valuemin", "0")
                 .attr("aria-valuemax", String(totalCount))
                 .attr("aria-valuenow", String(doneCount))
-                .children(
-                  h.span
-                    .class("td-progress__fill")
-                    .style({ width: `${progressPercent}%` }),
-                )
+                .children(h.span.class("td-progress__fill").style({ width: `${progressPercent}%` }))
             : null,
         ),
       ),
-      activeDay.note
-        ? h.p.class("td-day-head__note").children(activeDay.note)
-        : null,
+      activeDay.note ? h.p.class("td-day-head__note").children(activeDay.note) : null,
       summary.warnings.length > 0
-        ? h.p
-            .class("td-day-head__warn")
-            .attr("role", "status")
-            .children(summary.warnings[0])
+        ? h.p.class("td-day-head__warn").attr("role", "status").children(summary.warnings[0])
         : null,
     );
 
     // Pinned Up Next section highlighting the first unvisited active stop.
     const pinnedUpNext = (() => {
       if (upNext !== undefined) {
-        const { place, toPlace, targetPlace } = resolvePlaces(
-          placeById,
-          upNext,
-        );
+        const { place, toPlace, targetPlace } = resolvePlaces(placeById, upNext);
         const route = entryRoutes.get(upNext.id);
         const dirUrl = googleRouteUrl(route);
         const appleUrl = appleRouteUrl(route);
@@ -1202,26 +1094,17 @@ const TravelDayDefinition = Html.component({
                       .children(kindOrModeEmoji(upNext)),
                     h.span.children(kindOrModeLabel(upNext)),
                   ),
-                upNext.booked === true
-                  ? h.span.class("td-booked").children("Booked")
-                  : null,
+                upNext.booked === true ? h.span.class("td-booked").children("Booked") : null,
               ),
             h.button
               .attr("type", "button")
               .class("td-upnext__body")
-              .on(
-                "click",
-                TravelDayMessage.ClickedSelectEntry({ id: upNext.id }),
-              )
+              .on("click", TravelDayMessage.ClickedSelectEntry({ id: upNext.id }))
               .children(
                 timeRow(upNext, "td-time td-time--hero"),
                 h.span.class("td-upnext__title").children(upNext.title),
-                heading !== ""
-                  ? h.span.class("td-upnext__place").children(heading)
-                  : null,
-                address !== ""
-                  ? h.span.class("td-upnext__address").children(address)
-                  : null,
+                heading !== "" ? h.span.class("td-upnext__place").children(heading) : null,
+                address !== "" ? h.span.class("td-upnext__address").children(address) : null,
               ),
             h.div.class("td-upnext__actions").children(
               h.button
@@ -1269,9 +1152,7 @@ const TravelDayDefinition = Html.component({
                     )
                     .children(
                       copyIcon(),
-                      h.span.children(
-                        copyLabel(model, upNext.id, "address", "Copy"),
-                      ),
+                      h.span.children(copyLabel(model, upNext.id, "address", "Copy")),
                     )
                 : null,
             ),
@@ -1284,9 +1165,7 @@ const TravelDayDefinition = Html.component({
           .attr("role", "status")
           .children(
             h.span.class("td-all-done__mark").children(checkIcon()),
-            h.span
-              .class("td-all-done__text")
-              .children("All stops done for this day"),
+            h.span.class("td-all-done__text").children("All stops done for this day"),
           );
       }
 
@@ -1313,12 +1192,7 @@ const TravelDayDefinition = Html.component({
       return h.article
         .key(entry.id)
         .attr("role", "listitem")
-        .class(
-          "td-stop",
-          isDone && "is-done",
-          isSelected && "is-selected",
-          isNext && "is-next",
-        )
+        .class("td-stop", isDone && "is-done", isSelected && "is-selected", isNext && "is-next")
         .children(
           h.div.class("td-stop__rail").children(
             h.button
@@ -1327,9 +1201,7 @@ const TravelDayDefinition = Html.component({
               .attr("aria-pressed", isDone ? "true" : "false")
               .attr(
                 "aria-label",
-                isDone
-                  ? `Mark ${entry.title} not done`
-                  : `Mark ${entry.title} done`,
+                isDone ? `Mark ${entry.title} not done` : `Mark ${entry.title} done`,
               )
               .on(
                 "click",
@@ -1338,20 +1210,13 @@ const TravelDayDefinition = Html.component({
                   done: !isDone,
                 }),
               )
-              .children(
-                h.span
-                  .class("td-check__circle")
-                  .children(isDone ? checkIcon() : null),
-              ),
+              .children(h.span.class("td-check__circle").children(isDone ? checkIcon() : null)),
           ),
           h.div.class("td-stop__main").children(
             h.button
               .attr("type", "button")
               .class("td-stop__body")
-              .on(
-                "click",
-                TravelDayMessage.ClickedSelectEntry({ id: entry.id }),
-              )
+              .on("click", TravelDayMessage.ClickedSelectEntry({ id: entry.id }))
               .children(
                 h.div
                   .class("td-stop__meta")
@@ -1366,26 +1231,14 @@ const TravelDayDefinition = Html.component({
                           .children(kindOrModeEmoji(entry)),
                         h.span.children(kindOrModeLabel(entry)),
                       ),
-                    isNext
-                      ? h.span.class("td-next-tag").children("Next")
-                      : null,
-                    entry.booked === true
-                      ? h.span.class("td-booked").children("Booked")
-                      : null,
-                    costLabel !== ""
-                      ? h.span.class("td-cost").children(costLabel)
-                      : null,
+                    isNext ? h.span.class("td-next-tag").children("Next") : null,
+                    entry.booked === true ? h.span.class("td-booked").children("Booked") : null,
+                    costLabel !== "" ? h.span.class("td-cost").children(costLabel) : null,
                   ),
                 h.span.class("td-stop__title").children(entry.title),
-                heading !== ""
-                  ? h.span.class("td-stop__place").children(heading)
-                  : null,
-                address !== ""
-                  ? h.span.class("td-stop__address").children(address)
-                  : null,
-                entry.note
-                  ? h.span.class("td-stop__note").children(entry.note)
-                  : null,
+                heading !== "" ? h.span.class("td-stop__place").children(heading) : null,
+                address !== "" ? h.span.class("td-stop__address").children(address) : null,
+                entry.note ? h.span.class("td-stop__note").children(entry.note) : null,
               ),
             h.div.class("td-stop__actions").children(
               dirUrl !== undefined
@@ -1422,9 +1275,7 @@ const TravelDayDefinition = Html.component({
                     )
                     .children(
                       copyIcon(),
-                      h.span.children(
-                        copyLabel(model, entry.id, "address", "Copy address"),
-                      ),
+                      h.span.children(copyLabel(model, entry.id, "address", "Copy address")),
                     )
                 : null,
               refText !== ""
@@ -1445,9 +1296,7 @@ const TravelDayDefinition = Html.component({
                     )
                     .children(
                       copyIcon(),
-                      h.span.children(
-                        copyLabel(model, entry.id, "ref", "Copy ref"),
-                      ),
+                      h.span.children(copyLabel(model, entry.id, "ref", "Copy ref")),
                     )
                 : null,
               h.button
@@ -1461,21 +1310,15 @@ const TravelDayDefinition = Html.component({
     };
 
     const pinnedId = upNext?.id;
-    const laterEntries = entries.filter(
-      (entry) => entry.id !== pinnedId && entry.done !== true,
-    );
-    const doneEntries = entries.filter(
-      (entry) => entry.id !== pinnedId && entry.done === true,
-    );
+    const laterEntries = entries.filter((entry) => entry.id !== pinnedId && entry.done !== true);
+    const doneEntries = entries.filter((entry) => entry.id !== pinnedId && entry.done === true);
 
     const timeline =
       entries.length === 0
         ? h.div
             .class("td-empty-day")
             .children(
-              h.p
-                .class("td-empty-day__title")
-                .children("Nothing scheduled for this day yet."),
+              h.p.class("td-empty-day__title").children("Nothing scheduled for this day yet."),
               h.p
                 .class("td-empty-day__hint")
                 .children("Use the bar below to jot down a stop as you go."),
@@ -1524,9 +1367,7 @@ const TravelDayDefinition = Html.component({
             .attr("autocomplete", "off")
             .attr("enterkeyhint", "done")
             .value(model.impromptuTitle)
-            .on("input", ({ value }) =>
-              TravelDayMessage.UpdatedImpromptuTitle({ value }),
-            ),
+            .on("input", ({ value }) => TravelDayMessage.UpdatedImpromptuTitle({ value })),
         ),
         h.button
           .attr("type", "submit")

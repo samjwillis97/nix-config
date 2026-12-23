@@ -128,10 +128,7 @@ test("checkDraftClashes flags booked stay and booked flight clashes for idea dra
     isIdea: true,
   });
   assert.equal(flightClashes.length, 1);
-  assert.match(
-    flightClashes[0].message,
-    /Clashes with booked flight Fly to Paris/,
-  );
+  assert.match(flightClashes[0].message, /Clashes with booked flight Fly to Paris/);
   assert.match(flightClashes[0].message, /2026-10-12/);
 
   const boundary = checkDraftClashes(trip, {
@@ -202,17 +199,12 @@ test("timelineGaps reports booked clashes for planned entries and explicit idea 
     },
   ];
   const trip = makeTrip(days, entries, places);
-  const clashes = timelineGaps(trip).filter(
-    (gap) => gap.kind === "booked-clash",
-  );
+  const clashes = timelineGaps(trip).filter((gap) => gap.kind === "booked-clash");
 
   assert.equal(clashes.length, 2);
   const stayClash = clashes.find((gap) => gap.toEntryId === "stay-booked");
   assert.ok(stayClash);
-  assert.equal(
-    stayClash.message,
-    "Clashes with booked stay Hotel Paris Lafayette (2026-10-12)",
-  );
+  assert.equal(stayClash.message, "Clashes with booked stay Hotel Paris Lafayette (2026-10-12)");
   assert.equal(stayClash.fromEntryId, "idea-dated");
 
   const flightClash = clashes.find((gap) => gap.toEntryId === "flight-booked");
@@ -240,9 +232,7 @@ test("timelineGaps reports missing stays except on the last scheduled day and ho
     ],
     places,
   );
-  const singleNightGaps = timelineGaps(singleNight).filter(
-    (gap) => gap.kind === "missing-stay",
-  );
+  const singleNightGaps = timelineGaps(singleNight).filter((gap) => gap.kind === "missing-stay");
   assert.deepEqual(
     singleNightGaps.map((gap) => gap.dayId),
     ["d2"],
@@ -267,11 +257,7 @@ test("timelineGaps reports missing stays except on the last scheduled day and ho
     ],
     places,
   );
-  assert.equal(
-    timelineGaps(multiNight).filter((gap) => gap.kind === "missing-stay")
-      .length,
-    0,
-  );
+  assert.equal(timelineGaps(multiNight).filter((gap) => gap.kind === "missing-stay").length, 0);
 });
 
 // Unbooked stays and booked-transit legs raise info prompts; walk legs and booked transit stay quiet.
@@ -391,9 +377,7 @@ test("timelineGaps reports a missing 355 km cross-day leg and within-day leg gap
   ];
   const trip = makeTrip([parisDay, stuttgartDay], entries, places);
   const expectedKm = distanceKm(PARIS, STUTTGART);
-  const missing = timelineGaps(trip).filter(
-    (gap) => gap.kind === "missing-leg",
-  );
+  const missing = timelineGaps(trip).filter((gap) => gap.kind === "missing-leg");
   assert.equal(missing.length, 1);
   assert.equal(missing[0].dayId, "d-stuttgart");
   assert.equal(missing[0].fromEntryId, "visit-paris");
@@ -425,19 +409,14 @@ test("timelineGaps reports a missing 355 km cross-day leg and within-day leg gap
     ],
     places,
   );
-  assert.equal(
-    timelineGaps(bridged).filter((gap) => gap.kind === "missing-leg").length,
-    0,
-  );
+  assert.equal(timelineGaps(bridged).filter((gap) => gap.kind === "missing-leg").length, 0);
 
   const sameDay = makeTrip(
     [parisDay],
     entries.map((entry) => ({ ...entry, dayId: "d1" })),
     places,
   );
-  const sameDayMissing = timelineGaps(sameDay).filter(
-    (gap) => gap.kind === "missing-leg",
-  );
+  const sameDayMissing = timelineGaps(sameDay).filter((gap) => gap.kind === "missing-leg");
   assert.equal(sameDayMissing.length, 1);
   assert.equal(sameDayMissing[0].dayId, "d1");
 
@@ -467,10 +446,7 @@ test("timelineGaps reports a missing 355 km cross-day leg and within-day leg gap
     ],
     [...places, nearPlace],
   );
-  assert.equal(
-    timelineGaps(nearTrip).filter((gap) => gap.kind === "missing-leg").length,
-    0,
-  );
+  assert.equal(timelineGaps(nearTrip).filter((gap) => gap.kind === "missing-leg").length, 0);
 });
 
 // Same-day timed entries overlap against the latest running prior entry while ideas are ignored.
@@ -516,9 +492,7 @@ test("timelineGaps reports time overlaps between active non-idea timed entries",
     },
   ];
   const trip = makeTrip([days[0]], entries, places);
-  const overlaps = timelineGaps(trip).filter(
-    (gap) => gap.kind === "time-overlap",
-  );
+  const overlaps = timelineGaps(trip).filter((gap) => gap.kind === "time-overlap");
   assert.equal(overlaps.length, 1);
   assert.equal(overlaps[0].dayId, "d1");
   assert.equal(overlaps[0].fromEntryId, "louvre");
@@ -598,4 +572,46 @@ test("timelineGaps skips bucket days and inactive branches and flag empty schedu
   assert.equal(empty[0].severity, "info");
   assert.equal(empty[0].message, "Nothing planned yet");
   assert.equal(empty[0].actionLabel, "Add stop");
+});
+
+// Inter-city transit legs whose station pins sit near the attractions suppress false-positive missing-leg gaps.
+test("timelineGaps accepts nearby station legs for inter-city transitions", () => {
+  const places: Place[] = [
+    { id: "p-louvre", name: "Louvre Museum", lat: 48.8606, lon: 2.3376 },
+    { id: "p-est", name: "Gare de l'Est", lat: 48.8768, lon: 2.3592 },
+    { id: "p-stras-gare", name: "Gare de Strasbourg", lat: 48.5851, lon: 7.734 },
+    { id: "p-cath", name: "Strasbourg Cathedral", lat: 48.5819, lon: 7.751 },
+  ];
+  const days: Day[] = [
+    { id: "d1", title: "Day 1 · Paris", date: "2026-10-12" },
+    { id: "d2", title: "Day 2 · Strasbourg", date: "2026-10-13" },
+  ];
+  const entries: Entry[] = [
+    {
+      id: "v1",
+      kind: "visit",
+      title: "Louvre",
+      dayId: "d1",
+      placeId: "p-louvre",
+    },
+    {
+      id: "leg-train",
+      kind: "leg",
+      title: "High-speed train",
+      dayId: "d2",
+      placeId: "p-est",
+      toPlaceId: "p-stras-gare",
+      mode: "train",
+      booked: true,
+    },
+    {
+      id: "v2",
+      kind: "visit",
+      title: "Cathedral",
+      dayId: "d2",
+      placeId: "p-cath",
+    },
+  ];
+  const trip = makeTrip(days, entries, places);
+  assert.equal(timelineGaps(trip).filter((gap) => gap.kind === "missing-leg").length, 0);
 });

@@ -798,6 +798,28 @@
   box-shadow: var(--wb-focus-ring);
 }
 
+/* Mobile / map-sheet: keep UP NEXT and timeline smoothly scrollable instead of clipping. */
+@media (max-width: 800px) {
+  .td-shell {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .td-scroll {
+    flex: 0 0 auto;
+    overflow-y: visible;
+  }
+
+  .td-day-head {
+    padding: 8px 14px;
+  }
+
+  .td-upnext {
+    padding: 10px 14px;
+  }
+}
+
 .td-empty-day {
   padding: 28px 16px;
   text-align: left;

@@ -129,17 +129,15 @@ test("previewDetour ranks Berlin lower between Strasbourg-Munich than Budapest-B
   assert.equal(strasbourgMunich.insertBeforeDayId, "d3");
   assert.equal(slots.filter((slot) => slot.toLabel === "Munich").length, 1);
   assert.equal(
-    slots.filter(
-      (slot) => slot.fromLabel === "Munich" && slot.toLabel === "Budapest",
-    )[0].insertAfterDayId,
+    slots.filter((slot) => slot.fromLabel === "Munich" && slot.toLabel === "Budapest")[0]
+      .insertAfterDayId,
     "d4",
   );
 
   assert.ok(strasbourgMunich.addedKm < budapestBelgrade.addedKm);
 
   const expectedReplaced = distanceKm(STRASBOURG, MUNICH_DAY3);
-  const expectedNew =
-    distanceKm(STRASBOURG, BERLIN) + distanceKm(BERLIN, MUNICH_DAY3);
+  const expectedNew = distanceKm(STRASBOURG, BERLIN) + distanceKm(BERLIN, MUNICH_DAY3);
   approx(strasbourgMunich.replacedKm, expectedReplaced, 0.01);
   approx(strasbourgMunich.newKm, expectedNew, 0.01);
   approx(strasbourgMunich.addedKm, expectedNew - expectedReplaced, 0.01);
@@ -169,17 +167,12 @@ test("previewDetour scores Amsterdam in the Paris-Strasbourg gap", () => {
   assert.equal(parisStrasbourg.candidateName, "Amsterdam");
 
   const expectedReplaced = distanceKm(PARIS, STRASBOURG);
-  const expectedNew =
-    distanceKm(PARIS, AMSTERDAM) + distanceKm(AMSTERDAM, STRASBOURG);
+  const expectedNew = distanceKm(PARIS, AMSTERDAM) + distanceKm(AMSTERDAM, STRASBOURG);
   approx(parisStrasbourg.replacedKm, expectedReplaced, 0.01);
   approx(parisStrasbourg.newKm, expectedNew, 0.01);
   approx(parisStrasbourg.addedKm, expectedNew - expectedReplaced, 0.01);
   assert.ok(parisStrasbourg.addedKm > 0);
-  approx(
-    parisStrasbourg.addedTrainMin,
-    estimateLegMinutes(parisStrasbourg.addedKm, "train"),
-    0.01,
-  );
+  approx(parisStrasbourg.addedTrainMin, estimateLegMinutes(parisStrasbourg.addedKm, "train"), 0.01);
   approx(parisStrasbourg.fromLat, PARIS.lat, 1e-9);
   approx(parisStrasbourg.fromLon, PARIS.lon, 1e-9);
   approx(parisStrasbourg.toLat, STRASBOURG.lat, 1e-9);
@@ -484,35 +477,23 @@ test("previewRouteBranch replace-start branches Amsterdam-Berlin before Vienna",
     distanceKm(PARIS, STRASBOURG) +
     distanceKm(STRASBOURG, MUNICH_DAY3) +
     distanceKm(MUNICH_DAY3, VIENNA);
-  const expectedAdded =
-    distanceKm(AMSTERDAM, BERLIN) + distanceKm(BERLIN, VIENNA);
+  const expectedAdded = distanceKm(AMSTERDAM, BERLIN) + distanceKm(BERLIN, VIENNA);
   approx(preview.removedKm, expectedRemoved, 0.01);
   approx(preview.addedKm, expectedAdded, 0.01);
   approx(preview.netKm, expectedAdded - expectedRemoved, 0.01);
   assert.equal(preview.addedDays, 5);
   assert.equal(preview.netDays, 2);
-  approx(
-    preview.addedTrainMin,
-    estimateLegMinutes(expectedAdded, "train"),
-    0.01,
-  );
+  approx(preview.addedTrainMin, estimateLegMinutes(expectedAdded, "train"), 0.01);
   approx(
     preview.netTrainMin,
-    estimateLegMinutes(expectedAdded, "train") -
-      estimateLegMinutes(expectedRemoved, "train"),
+    estimateLegMinutes(expectedAdded, "train") - estimateLegMinutes(expectedRemoved, "train"),
     0.01,
   );
 
   assert.equal(preview.bookedAnchorWarnings.length, 2);
+  assert.ok(preview.bookedAnchorWarnings.includes("Replaces booked Hotel Paris on Day 1 · Paris"));
   assert.ok(
-    preview.bookedAnchorWarnings.includes(
-      "Replaces booked Hotel Paris on Day 1 · Paris",
-    ),
-  );
-  assert.ok(
-    preview.bookedAnchorWarnings.includes(
-      "Shifts booked Hotel Vienna (2026-10-15) by +2 days",
-    ),
+    preview.bookedAnchorWarnings.includes("Shifts booked Hotel Vienna (2026-10-15) by +2 days"),
   );
 });
 
@@ -550,9 +531,7 @@ test("previewRouteBranch splice branches between Paris and Vienna", () => {
     distanceKm(STRASBOURG, MUNICH_DAY3) +
     distanceKm(MUNICH_DAY3, VIENNA);
   const expectedAdded =
-    distanceKm(PARIS, AMSTERDAM) +
-    distanceKm(AMSTERDAM, BERLIN) +
-    distanceKm(BERLIN, VIENNA);
+    distanceKm(PARIS, AMSTERDAM) + distanceKm(AMSTERDAM, BERLIN) + distanceKm(BERLIN, VIENNA);
   approx(preview.removedKm, expectedRemoved, 0.01);
   approx(preview.addedKm, expectedAdded, 0.01);
   approx(preview.netKm, expectedAdded - expectedRemoved, 0.01);
@@ -577,11 +556,7 @@ test("previewRouteBranch replace-end branches after Vienna", () => {
     date: "2026-10-16",
     booked: true,
   };
-  const trip = makeTrip(
-    base.days,
-    [...base.entries, budapestStay],
-    base.places,
-  );
+  const trip = makeTrip(base.days, [...base.entries, budapestStay], base.places);
   const preview = previewRouteBranch(trip, {
     mode: "replace-end",
     stops: [PRAGUE_STOP, BERLIN_STOP],
@@ -718,11 +693,7 @@ test("formatBranchLabel formats single and multi-stop branch labels", () => {
   assert.equal(formatBranchLabel([]), "Alt route");
   assert.equal(formatBranchLabel([AMSTERDAM_STOP]), "Alt: Amsterdam");
   assert.equal(
-    formatBranchLabel([
-      AMSTERDAM_STOP,
-      { name: "  ", lat: 0, lon: 0, nights: 1 },
-      BERLIN_STOP,
-    ]),
+    formatBranchLabel([AMSTERDAM_STOP, { name: "  ", lat: 0, lon: 0, nights: 1 }, BERLIN_STOP]),
     "Alt: Amsterdam → Berlin",
   );
   assert.equal(
@@ -770,10 +741,7 @@ test("previewRouteBranch returns null for invalid mode boundaries and stops", ()
     }),
     null,
   );
-  assert.equal(
-    previewRouteBranch(trip, { mode: "replace-start", stops }),
-    null,
-  );
+  assert.equal(previewRouteBranch(trip, { mode: "replace-start", stops }), null);
   assert.equal(
     previewRouteBranch(trip, {
       mode: "splice",
@@ -792,10 +760,7 @@ test("previewRouteBranch returns null for invalid mode boundaries and stops", ()
     }),
     null,
   );
-  assert.equal(
-    previewRouteBranch(trip, { mode: "splice", stops, fromDayId: "d1" }),
-    null,
-  );
+  assert.equal(previewRouteBranch(trip, { mode: "splice", stops, fromDayId: "d1" }), null);
   assert.equal(previewRouteBranch(trip, { mode: "replace-end", stops }), null);
   assert.equal(
     previewRouteBranch(trip, {

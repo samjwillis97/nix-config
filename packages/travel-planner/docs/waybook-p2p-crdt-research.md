@@ -1,5 +1,8 @@
 # Waybook P2P + WebMCP Synthesis — 2026-12-23
 
+> [!NOTE]
+> **Historical research doc.** The live implementation adopted the **Cloudflare Workers + hibernatable SQLite Durable Object blind relay** recommendation, but diverged on the sync engine and MCP model: Waybook currently ships a **deterministic field-level patch log** (`src/syncEngine.ts` + `src/tripPatch.ts`) instead of **Loro CRDT**, and external agents connect via **local stdio MCP + SSE bridge** (`server/mcp.ts`, `nix run .#waybook-mcp`) rather than a remote OAuth MCP Worker. See [`../README.md`](../README.md).
+
 **Verdict:** Do not build Waybook on pure serverless P2P. Build the zero-backend single-player app first, then add **Cloudflare Workers Static Assets + a hibernatable, SQLite-backed Durable Object that acts as a blind encrypted relay/mailbox, with Loro as the local-first CRDT**. Add WebRTC/Trystero later only as an optional foreground accelerator for large LAN transfers or if direct transfer is a product requirement. WebMCP stays for in-tab browser agents; OpenCode and Claude Code join through local/remote MCP, not WebMCP.
 
 The stack starts at **$0/month** for personal and small-group use and stays inside Cloudflare's free limits at that scale. Reliability comes from the mailbox and local outbox, not from NAT traversal luck.

@@ -16,7 +16,7 @@ import type { WaybookToolMutation } from "./toolRegistry.ts";
 import { fetchLiveFxRates, parseDecimalInput } from "./fx.ts";
 import { previewDetour, previewRouteBranch } from "./detour.ts";
 import type { RouteBranchInput, RouteBranchStop } from "./detour.ts";
-import { activeOptionOf, dayDate } from "./model.ts";
+import { activeOptionOf } from "./model.ts";
 import {
   createSyncManager,
   defaultRelayUrlFromLocation,
@@ -24,15 +24,7 @@ import {
   type SyncEngineEvent,
 } from "./syncEngine.ts";
 import { parseShareLink } from "./syncCrypto.ts";
-import type {
-  Day,
-  Entry,
-  FxRate,
-  Mode as TransportMode,
-  Trip,
-  Batch,
-  Action,
-} from "./types.ts";
+import type { Day, Entry, FxRate, Mode as TransportMode, Trip, Batch, Action } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 
 declare global {
@@ -47,7 +39,6 @@ const TRIP_HASH_PREFIX = "#/trip/";
 const BRIDGE_ORIGIN = "http://127.0.0.1:4181";
 const BRIDGE_HEALTH_URL = `${BRIDGE_ORIGIN}/api/health`;
 const BRIDGE_EVENTS_URL = `${BRIDGE_ORIGIN}/api/events`;
-const BRIDGE_TRIPS_URL = `${BRIDGE_ORIGIN}/api/trips`;
 const BRIDGE_PREF_KEY = "waybook-bridge";
 const BRIDGE_PREF_ON = "on";
 const BRIDGE_PREF_OFF = "off";
@@ -94,6 +85,11 @@ const BOOKED_SWAP_NOTICE_SUFFIX = " — Undo to restore";
 const MAP_PIN_MENU_SELECTOR = ".pin-menu";
 const SHARE_NOTICE_JOINING = "Joining encrypted shared trip…";
 const SYNC_LOCK_NAME = "waybook-sync";
+const SYNC_STATUS_CHANNEL_NAME = "waybook-sync-status";
+const SYNC_REVOKED_PEER_NOTICE = "Sharing was stopped for everyone. Your local copy is safe.";
+const SYNC_REVOKED_SELF_NOTICE = "Stopped sharing for everyone. Your local copy is safe.";
+const SYNC_LEFT_NOTICE = "Left shared trip. Your local copy is safe.";
+const SYNC_ROTATED_NOTICE = "Rotated share link and wiped the old relay mailbox.";
 const REMOTE_SYNC_NOTICE = "Synced change from peer";
 const REMOTE_AGENT_SYNC_PREFIX = "Agent (";
 const REMOTE_AGENT_SYNC_SUFFIX = ") updated this trip";
@@ -109,7 +105,7 @@ const SYNC_STATUS_POLL_MS = 750;
 const EMPTY_TRIP_ID = "";
 const SYNC_SETTINGS_FOCUS_SELECTOR = "[data-wb-sync-settings]";
 const SYNC_SETTINGS_FOCUSABLE_SELECTOR =
-  "input:not([disabled]), button:not([disabled])";
+  ".wb-sync-link button:not([disabled]), .wb-sync-relay input:not([disabled]), button:not([disabled])";
 const BERLIN_DETOUR = {
   name: "Berlin",
   lat: 52.52,
@@ -150,15 +146,9 @@ function normalizeDecimalText(raw: string): string {
 }
 
 // Returns a calm notice when a commit switches away from a booked option.
-function bookedOptionSwapNotice(
-  trip: Trip,
-  actions: readonly Action[],
-): string {
+function bookedOptionSwapNotice(trip: Trip, actions: readonly Action[]): string {
   for (const action of actions) {
-    if (
-      action.op !== "entry.edit" ||
-      action.fields.activeOptionId === undefined
-    ) {
+    if (action.op !== "entry.edit" || action.fields.activeOptionId === undefined) {
       continue;
     }
     const nextActiveId = action.fields.activeOptionId;
@@ -166,9 +156,7 @@ function bookedOptionSwapNotice(
     if (previousActiveId === undefined || previousActiveId === nextActiveId) {
       continue;
     }
-    const previous = trip.entries.find(
-      (entry) => entry.id === previousActiveId,
-    );
+    const previous = trip.entries.find((entry) => entry.id === previousActiveId);
     if (previous?.booked !== true) {
       continue;
     }
@@ -177,10 +165,7 @@ function bookedOptionSwapNotice(
   return "";
 }
 
-function collectUsedForeignCurrencies(
-  trip: Trip,
-  baseCurrency: string,
-): Set<string> {
+function collectUsedForeignCurrencies(trip: Trip, baseCurrency: string): Set<string> {
   const used = new Set<string>();
   for (const entry of trip.entries) {
     if (entry.costCurrency && entry.costCurrency !== baseCurrency) {
@@ -283,9 +268,7 @@ function readTripLocation(): TripLocation {
   if (id === "") {
     return empty;
   }
-  const params = new URLSearchParams(
-    separator >= 0 ? rest.slice(separator + 1) : "",
-  );
+  const params = new URLSearchParams(separator >= 0 ? rest.slice(separator + 1) : "");
   return {
     id,
     mode: params.get("mode") === "travel" ? "travel" : "plan",
@@ -297,11 +280,7 @@ function writeTripHash(hash: string) {
   if (location.hash === hash) {
     return;
   }
-  history.replaceState(
-    null,
-    "",
-    hash === "" ? `${location.pathname}${location.search}` : hash,
-  );
+  history.replaceState(null, "", hash === "" ? `${location.pathname}${location.search}` : hash);
 }
 
 // Request durable storage when the browser supports it and report the result honestly.
@@ -335,6 +314,7 @@ const initial: State = {
   saved: "",
   savedAgentEdit: false,
   focus: null,
+  online: navigator.onLine,
   street: navigator.onLine && localStorage.getItem("waybook-map") !== "atlas",
   mapOpen: false,
   mode: initialLocation.mode,
@@ -387,6 +367,41 @@ function run(store: Store) {
   const acknowledgedAgentHeads = new Map<string, string>();
   let pendingAgentCheckTripId: string | null = null;
   let pendingShareJoinTripId: string | null = null;
+  let preserveShareHash = false;
+  let syncStatusTimer: number | undefined;
+  const tabId = crypto.randomUUID();
+  const revokingTripIds = new Set<string>();
+  interface SharedSyncStatus {
+    state: State["syncState"];
+    peerCount: number;
+    pendingCount: number;
+    error: string;
+    shareLink: string;
+    updatedAt: number;
+    leaderId: string;
+  }
+  type SyncChannelMessage =
+    | { type: "status"; tripId: string; status: SharedSyncStatus }
+    | { type: "disabled"; tripId: string }
+    | { type: "revoked"; tripId: string }
+    | { type: "request-status" }
+    | { type: "leader-bye"; leaderId: string };
+  const remoteSyncStatuses = new Map<string, SharedSyncStatus>();
+  let syncStatusChannel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      syncStatusChannel = new BroadcastChannel(SYNC_STATUS_CHANNEL_NAME);
+    } catch {
+      syncStatusChannel = null;
+    }
+  }
+  function postSyncChannel(message: SyncChannelMessage): void {
+    try {
+      syncStatusChannel?.postMessage(message);
+    } catch {
+      /* cross-tab channel is optional */
+    }
+  }
 
   const current = () => state.trips.find((t) => t.id === state.id);
 
@@ -403,9 +418,7 @@ function run(store: Store) {
     }
     const active = document.activeElement;
     const candidate =
-      active instanceof HTMLElement && active !== document.body
-        ? active
-        : lastFocusedElement;
+      active instanceof HTMLElement && active !== document.body ? active : lastFocusedElement;
     if (candidate === null || !candidate.isConnected) {
       return;
     }
@@ -423,9 +436,7 @@ function run(store: Store) {
 
   // Native pin-menu popovers live on document.body and must close with pane switches.
   function closeMapPopups() {
-    for (const menu of document.querySelectorAll<HTMLElement>(
-      MAP_PIN_MENU_SELECTOR,
-    )) {
+    for (const menu of document.querySelectorAll<HTMLElement>(MAP_PIN_MENU_SELECTOR)) {
       if (menu.matches(":popover-open")) {
         menu.hidePopover();
       }
@@ -439,7 +450,9 @@ function run(store: Store) {
       ...state,
       canUndo: !!trip && api.canUndo(trip.id, trip.revision),
     };
-    writeTripHash(tripHash(state.id, state.mode, state.scopeId));
+    if (!preserveShareHash) {
+      writeTripHash(tripHash(state.id, state.mode, state.scopeId));
+    }
     document.documentElement.dataset.finish = state.dark ? "dark" : "light";
     document.title = `${trip?.title || "Trips"} · Waybook`;
     render(state);
@@ -459,8 +472,7 @@ function run(store: Store) {
 
   // Announces an external agent edit with a one-click Undo for the latest agent node.
   function notifyAgentEdit(agentLabel: string, label: string) {
-    const agent =
-      agentLabel.trim() === "" ? AGENT_LABEL_FALLBACK : agentLabel.trim();
+    const agent = agentLabel.trim() === "" ? AGENT_LABEL_FALLBACK : agentLabel.trim();
     const editLabel = label.trim();
     window.clearTimeout(savedTimer);
     set({
@@ -534,12 +546,9 @@ function run(store: Store) {
     }
     try {
       const localGraph = await api.getHistoryGraph(trip.id);
-      const bridgeGraph = state.bridgeConnected
-        ? await fetchBridgeHistory(trip.id)
-        : null;
+      const bridgeGraph = state.bridgeConnected ? await fetchBridgeHistory(trip.id) : null;
       const graph =
-        bridgeGraph !== null &&
-        graphHeadRevision(bridgeGraph) >= graphHeadRevision(localGraph)
+        bridgeGraph !== null && graphHeadRevision(bridgeGraph) >= graphHeadRevision(localGraph)
           ? bridgeGraph
           : localGraph;
       if (current()?.id !== trip.id) {
@@ -625,8 +634,7 @@ function run(store: Store) {
       mode: event.mode,
       stops: event.stops,
       fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
-      rejoinDayId:
-        event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
+      rejoinDayId: event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
     });
     set({
       routeBranchPreview: preview,
@@ -645,8 +653,7 @@ function run(store: Store) {
     }
     const nextTrip = trips.find((t) => t.id === state.id);
     const pendingShareJoin = pendingShareJoinTripId === state.id;
-    const removed =
-      state.id !== "" && nextTrip === undefined && !pendingShareJoin;
+    const removed = state.id !== "" && nextTrip === undefined && !pendingShareJoin;
     const revisionChanged = current()?.revision !== nextTrip?.revision;
     const scopeValid =
       state.scopeId === "" ||
@@ -688,6 +695,65 @@ function run(store: Store) {
     updateSyncStateFromManager();
   }
 
+  function snapshotStatusForTrip(tripId: string): SharedSyncStatus | null {
+    const config = syncManager.getConfig(tripId);
+    if (config === null) {
+      return null;
+    }
+    const status = syncManager.getStatus(tripId);
+    const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    if (status === null) {
+      const prior = remoteSyncStatuses.get(tripId);
+      if (prior !== undefined) {
+        return { ...prior, shareLink };
+      }
+      return {
+        state: navigator.onLine === false ? "offline" : "connecting",
+        peerCount: 0,
+        pendingCount: config.pending.length,
+        error: "",
+        shareLink,
+        updatedAt: Date.now(),
+        leaderId: tabId,
+      };
+    }
+    return {
+      state: status.state,
+      peerCount: status.peerCount,
+      pendingCount: status.pendingCount,
+      error: status.error ?? "",
+      shareLink,
+      updatedAt: Date.now(),
+      leaderId: tabId,
+    };
+  }
+
+  function broadcastSyncStatus(tripId: string): void {
+    if (!isSyncLeader) {
+      return;
+    }
+    const snapshot = snapshotStatusForTrip(tripId);
+    if (snapshot === null) {
+      remoteSyncStatuses.delete(tripId);
+      postSyncChannel({ type: "disabled", tripId });
+      return;
+    }
+    remoteSyncStatuses.set(tripId, snapshot);
+    postSyncChannel({ type: "status", tripId, status: snapshot });
+  }
+
+  function broadcastAllSyncStatuses(): void {
+    if (!isSyncLeader) {
+      return;
+    }
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key !== null && key.startsWith("waybook-sync:")) {
+        broadcastSyncStatus(key.slice("waybook-sync:".length));
+      }
+    }
+  }
+
   // Builds the State patch that reflects the current trip's live sync configuration and status.
   function syncStatePatchForTrip(tripId: string): Partial<State> {
     if (tripId === EMPTY_TRIP_ID) {
@@ -702,6 +768,7 @@ function run(store: Store) {
     }
     const config = syncManager.getConfig(tripId);
     if (config === null) {
+      remoteSyncStatuses.delete(tripId);
       return {
         syncEnabled: false,
         syncState: "local",
@@ -711,16 +778,40 @@ function run(store: Store) {
         syncShareLink: "",
       };
     }
-    const status = syncManager.getStatus(tripId);
-    const shareLink =
-      syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    if (isSyncLeader) {
+      const live = syncManager.getStatus(tripId);
+      const prior = remoteSyncStatuses.get(tripId);
+      const nextState =
+        live?.state ?? prior?.state ?? (navigator.onLine === false ? "offline" : "connecting");
+      return {
+        syncEnabled: true,
+        syncState: nextState,
+        syncPeerCount: live?.peerCount ?? prior?.peerCount ?? 0,
+        syncPendingCount: live?.pendingCount ?? config.pending.length,
+        syncError: live?.error ?? "",
+        syncShareLink: shareLink,
+      };
+    }
+    const shared = remoteSyncStatuses.get(tripId);
+    if (shared === undefined) {
+      postSyncChannel({ type: "request-status" });
+      return {
+        syncEnabled: true,
+        syncState: navigator.onLine === false ? "offline" : "connecting",
+        syncPeerCount: 0,
+        syncPendingCount: config.pending.length,
+        syncError: "",
+        syncShareLink: shareLink,
+      };
+    }
     return {
       syncEnabled: true,
-      syncState: status?.state ?? "connecting",
-      syncPeerCount: status?.peerCount ?? 0,
-      syncPendingCount: status?.pendingCount ?? 0,
-      syncError: status?.error ?? "",
-      syncShareLink: shareLink,
+      syncState: shared.state,
+      syncPeerCount: shared.peerCount,
+      syncPendingCount: shared.pendingCount,
+      syncError: shared.error,
+      syncShareLink: shared.shareLink || shareLink,
     };
   }
 
@@ -763,8 +854,7 @@ function run(store: Store) {
     }
     if (event.author === AGENT_AUTHOR) {
       const rawLabel = event.authorLabel ?? "";
-      const agent =
-        rawLabel.trim() === "" ? AGENT_LABEL_FALLBACK : rawLabel.trim();
+      const agent = rawLabel.trim() === "" ? AGENT_LABEL_FALLBACK : rawLabel.trim();
       notify(`${REMOTE_AGENT_SYNC_PREFIX}${agent}${REMOTE_AGENT_SYNC_SUFFIX}`);
       return;
     }
@@ -774,10 +864,12 @@ function run(store: Store) {
   // Reacts to status, error, and remote-edit events from the sync engine.
   function handleSyncEngineEvent(event: SyncEngineEvent): void {
     if (event.type === "status") {
+      broadcastSyncStatus(event.tripId);
       updateSyncStateFromManager();
       return;
     }
     if (event.type === "error") {
+      broadcastSyncStatus(event.tripId);
       if (event.tripId === state.id || state.id === EMPTY_TRIP_ID) {
         set({ syncState: "error", syncError: event.message });
       }
@@ -786,11 +878,23 @@ function run(store: Store) {
     void handleRemoteApplied(event).catch(fail);
   }
 
+  // Handles permanent revocation pushed by the relay when another device stops sharing.
+  function handleRoomRevoked(tripId: string): void {
+    if (revokingTripIds.has(tripId)) {
+      return;
+    }
+    remoteSyncStatuses.delete(tripId);
+    syncManager.leaveSharedTrip(tripId);
+    postSyncChannel({ type: "revoked", tripId });
+    updateSyncStateFromManager();
+    if (state.id === tripId) {
+      notify(SYNC_REVOKED_PEER_NOTICE);
+    }
+  }
+
   // Handles a WebMCP mutation: refresh the UI and announce it. The sync engine
   // publishes the edit from the store.
-  async function handleWebMcpMutation(
-    event: WaybookToolMutation,
-  ): Promise<void> {
+  async function handleWebMcpMutation(event: WaybookToolMutation): Promise<void> {
     await refresh();
     if (event.tripId === undefined || event.tripId === state.id) {
       notifyAgentEdit(event.authorLabel, event.label ?? event.toolName);
@@ -802,47 +906,164 @@ function run(store: Store) {
     agent: api,
     storage: window.localStorage,
     onEvent: handleSyncEngineEvent,
+    onRevoked: handleRoomRevoked,
   });
 
   // Makes this tab the only one that syncs. Tabs share the trip store and the
-  // sync records, so the tab in use takes over and the previous tab goes quiet.
-  // Browsers without Web Locks sync from every tab.
+  // sync records, so the active tab leads and follower tabs render live status
+  // broadcast over BroadcastChannel instead of getting stuck on "Syncing…".
   let isSyncLeader = false;
-  let releaseSyncLock: () => void = () => undefined;
-  async function leadSync(): Promise<void> {
+  let syncGeneration = 0;
+  let leadPromise: Promise<void> | null = null;
+  let releaseSyncLock: (() => void) | null = null;
+
+  function cacheCurrentStatusesBeforeSuspend(): void {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key !== null && key.startsWith("waybook-sync:")) {
+        const tripId = key.slice("waybook-sync:".length);
+        const snap = snapshotStatusForTrip(tripId);
+        if (snap !== null) {
+          remoteSyncStatuses.set(tripId, snap);
+        }
+      }
+    }
+  }
+
+  function stepDownSyncLeader(): void {
     if (isSyncLeader) {
-      return;
+      cacheCurrentStatusesBeforeSuspend();
     }
-
-    isSyncLeader = true;
-    if (navigator.locks !== undefined) {
-      await new Promise<void>((resolve, reject) => {
-        navigator.locks
-          .request(SYNC_LOCK_NAME, { steal: true }, () => {
-            resolve();
-            return new Promise<void>((release) => {
-              releaseSyncLock = release;
-            });
-          })
-          .catch((error: unknown) => {
-            // Another tab stole the lock.
-            isSyncLeader = false;
-            syncManager.suspend();
-            reject(error);
-          });
-      });
-    }
-
-    await syncManager.resumeAll();
+    syncGeneration += 1;
+    isSyncLeader = false;
+    const release = releaseSyncLock;
+    releaseSyncLock = null;
+    syncManager.suspend();
+    release?.();
+    postSyncChannel({ type: "request-status" });
     updateSyncStateFromManager();
   }
 
-  // Stops syncing while the page is unloaded or kept for the Back button, which
-  // closes sockets without restarting them. wakeSync starts again.
-  function pauseSync(): void {
-    isSyncLeader = false;
-    syncManager.suspend();
-    releaseSyncLock();
+  async function leadSync(steal = true): Promise<void> {
+    if (isSyncLeader) {
+      return;
+    }
+    if (leadPromise !== null) {
+      return leadPromise;
+    }
+
+    const attempt = (async () => {
+      const thisGen = ++syncGeneration;
+      if (navigator.locks !== undefined) {
+        const acquired = await new Promise<boolean>((resolve) => {
+          let settled = false;
+          const finish = (value: boolean) => {
+            if (!settled) {
+              settled = true;
+              resolve(value);
+            }
+          };
+          const lockOptions: LockOptions = steal ? { steal: true } : { ifAvailable: true };
+          navigator.locks
+            .request(SYNC_LOCK_NAME, lockOptions, (lock) => {
+              if (lock === null) {
+                finish(false);
+                return;
+              }
+              if (thisGen !== syncGeneration) {
+                finish(false);
+                return;
+              }
+              isSyncLeader = true;
+              finish(true);
+              return new Promise<void>((release) => {
+                releaseSyncLock = release;
+              });
+            })
+            .catch(() => {
+              // Another tab stole the lock or aborted this attempt.
+              if (thisGen === syncGeneration) {
+                cacheCurrentStatusesBeforeSuspend();
+                isSyncLeader = false;
+                releaseSyncLock = null;
+                syncManager.suspend();
+                postSyncChannel({ type: "request-status" });
+                updateSyncStateFromManager();
+              }
+              finish(false);
+            });
+        });
+        if (!acquired || thisGen !== syncGeneration) {
+          postSyncChannel({ type: "request-status" });
+          updateSyncStateFromManager();
+          return;
+        }
+      } else {
+        isSyncLeader = true;
+      }
+
+      if (thisGen !== syncGeneration || !isSyncLeader) {
+        return;
+      }
+      await syncManager.resumeAll();
+      if (thisGen === syncGeneration && isSyncLeader) {
+        broadcastAllSyncStatuses();
+        updateSyncStateFromManager();
+      }
+    })();
+
+    leadPromise = attempt;
+    try {
+      await attempt;
+    } finally {
+      if (leadPromise === attempt) {
+        leadPromise = null;
+      }
+    }
+  }
+
+  if (syncStatusChannel !== null) {
+    syncStatusChannel.onmessage = (event: MessageEvent<unknown>) => {
+      const data = event.data as SyncChannelMessage | null;
+      if (typeof data !== "object" || data === null) {
+        return;
+      }
+      if (data.type === "request-status") {
+        if (isSyncLeader) {
+          broadcastAllSyncStatuses();
+        }
+        return;
+      }
+      if (data.type === "status") {
+        remoteSyncStatuses.set(data.tripId, data.status);
+        if (!isSyncLeader) {
+          updateSyncStateFromManager();
+        }
+        return;
+      }
+      if (data.type === "disabled") {
+        remoteSyncStatuses.delete(data.tripId);
+        if (!isSyncLeader) {
+          updateSyncStateFromManager();
+        }
+        return;
+      }
+      if (data.type === "revoked") {
+        remoteSyncStatuses.delete(data.tripId);
+        if (!isSyncLeader) {
+          updateSyncStateFromManager();
+          if (state.id === data.tripId) {
+            notify(SYNC_REVOKED_PEER_NOTICE);
+          }
+        }
+        return;
+      }
+      if (data.type === "leader-bye" && data.leaderId !== tabId) {
+        if (!isSyncLeader) {
+          void leadSync(false).catch(() => undefined);
+        }
+      }
+    };
   }
 
   // Takes over syncing in the visible tab and replaces dead connections.
@@ -851,8 +1072,11 @@ function run(store: Store) {
       return;
     }
 
-    void leadSync().catch(() => undefined);
-    syncManager.wake();
+    if (isSyncLeader) {
+      syncManager.wake();
+    } else {
+      void leadSync(true).catch(() => undefined);
+    }
   }
 
   // Rewrites the URL bar from a secret share fragment to the plain trip route.
@@ -865,11 +1089,9 @@ function run(store: Store) {
   }
 
   // Joins a shared trip from a #share/<tripId>/<key> link and opens it locally.
-  async function joinSharedTripFromHash(link: {
-    tripId: string;
-    key: string;
-  }): Promise<void> {
-    replaceShareHash(link.tripId);
+  // Preserves the secret #share fragment in the URL bar while offline or until saved.
+  async function joinSharedTripFromHash(link: { tripId: string; key: string }): Promise<void> {
+    preserveShareHash = true;
     pendingShareJoinTripId = link.tripId;
     set({
       ...closed,
@@ -889,13 +1111,11 @@ function run(store: Store) {
       const savedConfig = syncManager.getConfig(link.tripId);
       const savedRelay = savedConfig?.relayUrl ?? "";
       const relayUrl =
-        savedRelay !== ""
-          ? savedRelay
-          : defaultRelayUrlFromLocation(window.location);
+        savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location);
       if (relayUrl === "") {
         throw new Error(SYNC_JOIN_NO_RELAY_ERROR);
       }
-      await leadSync();
+      await leadSync(true);
       await syncManager.joinSharedTrip({
         tripId: link.tripId,
         shareKey: link.key,
@@ -906,8 +1126,11 @@ function run(store: Store) {
       if (!state.trips.some((trip) => trip.id === link.tripId)) {
         throw new Error(SYNC_JOIN_MISSING_TRIP_ERROR);
       }
+      preserveShareHash = false;
+      replaceShareHash(link.tripId);
       open(link.tripId);
       notify(SHARE_NOTICE_JOINING);
+      broadcastSyncStatus(link.tripId);
       updateSyncStateFromManager();
     } catch (error) {
       pendingShareJoinTripId = null;
@@ -919,16 +1142,12 @@ function run(store: Store) {
   // Scrolls and focuses the Share & Live Sync section after Trip settings opens.
   function focusSyncSettingsSection(): void {
     const focusTarget = () => {
-      const section = container.querySelector<HTMLElement>(
-        SYNC_SETTINGS_FOCUS_SELECTOR,
-      );
+      const section = container.querySelector<HTMLElement>(SYNC_SETTINGS_FOCUS_SELECTOR);
       if (section === null) {
         return;
       }
       section.scrollIntoView?.({ block: "nearest" });
-      const target = section.querySelector<HTMLElement>(
-        SYNC_SETTINGS_FOCUSABLE_SELECTOR,
-      );
+      const target = section.querySelector<HTMLElement>(SYNC_SETTINGS_FOCUSABLE_SELECTOR);
       target?.focus({ preventScroll: true });
     };
     focusTarget();
@@ -938,7 +1157,25 @@ function run(store: Store) {
     });
   }
 
-  function openSettingsDialog(focusSync: boolean): void {
+  function openShareDialog(): void {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    const savedRelay = syncManager.getConfig(trip.id)?.relayUrl ?? "";
+    const syncPatch = syncStatePatchForTrip(trip.id);
+    set({
+      ...closed,
+      dialog: "share",
+      draftTrip: trip,
+      syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
+      ...syncPatch,
+    });
+    focusSyncSettingsSection();
+  }
+
+  function openSettingsDialog(): void {
     const trip = current();
     if (!trip) {
       return;
@@ -955,15 +1192,9 @@ function run(store: Store) {
       currency: trip.currency,
       startDate: trip.startDate ?? "",
       fxRows: buildFxRows(trip, trip.currency),
-      syncRelayUrl:
-        savedRelay !== ""
-          ? savedRelay
-          : defaultRelayUrlFromLocation(window.location),
+      syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
-    if (focusSync) {
-      focusSyncSettingsSection();
-    }
   }
 
   async function enableSyncForCurrentTrip(): Promise<void> {
@@ -975,8 +1206,9 @@ function run(store: Store) {
     if (relayUrl === "") {
       throw new Error(SYNC_RELAY_REQUIRED_ERROR);
     }
-    await leadSync();
+    await leadSync(true);
     const config = await syncManager.enableTripSync(trip, relayUrl);
+    broadcastSyncStatus(trip.id);
     set({
       ...syncStatePatchForTrip(trip.id),
       syncRelayUrl: config.relayUrl,
@@ -984,16 +1216,57 @@ function run(store: Store) {
     });
   }
 
+  async function rotateSyncLinkForCurrentTrip(): Promise<void> {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    await leadSync(true);
+    const config = await syncManager.rotateShareLink(trip.id, window.location.origin);
+    broadcastSyncStatus(trip.id);
+    set({
+      ...syncStatePatchForTrip(trip.id),
+      syncRelayUrl: config.relayUrl,
+      syncError: "",
+      error: "",
+    });
+    notify(SYNC_ROTATED_NOTICE);
+  }
+
+  async function stopSharingForCurrentTrip(): Promise<void> {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    revokingTripIds.add(trip.id);
+    try {
+      await leadSync(true);
+      await syncManager.stopSharingForEveryone(trip.id);
+      remoteSyncStatuses.delete(trip.id);
+      postSyncChannel({ type: "revoked", tripId: trip.id });
+      set({
+        ...syncStatePatchForTrip(trip.id),
+        error: "",
+      });
+      notify(SYNC_REVOKED_SELF_NOTICE);
+    } finally {
+      revokingTripIds.delete(trip.id);
+    }
+  }
+
   async function disableSyncForCurrentTrip(): Promise<void> {
     const trip = current();
     if (!trip) {
       return;
     }
-    syncManager.disableTripSync(trip.id);
+    syncManager.leaveSharedTrip(trip.id);
+    remoteSyncStatuses.delete(trip.id);
+    postSyncChannel({ type: "disabled", tripId: trip.id });
     set({
       ...syncStatePatchForTrip(trip.id),
       error: "",
     });
+    notify(SYNC_LEFT_NOTICE);
   }
 
   let bridgeEventSource: EventSource | null = null;
@@ -1004,10 +1277,7 @@ function run(store: Store) {
   // Probe the optional localhost bridge without logging when it is not running.
   async function bridgeHealthy(): Promise<boolean> {
     const controller = new AbortController();
-    const timeout = window.setTimeout(
-      () => controller.abort(),
-      BRIDGE_PROBE_TIMEOUT_MS,
-    );
+    const timeout = window.setTimeout(() => controller.abort(), BRIDGE_PROBE_TIMEOUT_MS);
     try {
       const response = await fetch(BRIDGE_HEALTH_URL, {
         signal: controller.signal,
@@ -1028,10 +1298,7 @@ function run(store: Store) {
     }
   }
 
-  async function bridgeRequest<T>(
-    path: string,
-    init?: RequestInit,
-  ): Promise<T | null> {
+  async function bridgeRequest<T>(path: string, init?: RequestInit): Promise<T | null> {
     try {
       const response = await fetch(`${BRIDGE_ORIGIN}${path}`, init);
       if (!response.ok) {
@@ -1043,10 +1310,7 @@ function run(store: Store) {
     }
   }
 
-  async function pushBridgeTrip(
-    trip: Trip,
-    expectedRevision: number | null,
-  ): Promise<boolean> {
+  async function pushBridgeTrip(trip: Trip, expectedRevision: number | null): Promise<boolean> {
     const headers = { "Content-Type": HTTP_JSON_CONTENT_TYPE };
     if (expectedRevision === null) {
       const result = await bridgeRequest<BridgeWritePayload>("/api/trips", {
@@ -1219,7 +1483,7 @@ function run(store: Store) {
     } catch {
       preference = null;
     }
-    if (preference === BRIDGE_PREF_OFF) {
+    if (preference !== BRIDGE_PREF_ON) {
       return;
     }
     const healthy = await bridgeHealthy();
@@ -1260,11 +1524,7 @@ function run(store: Store) {
   async function refreshFxRates(): Promise<void> {
     const base = state.currency.trim().toUpperCase();
     if (!FX_CODE_PATTERN.test(base)) {
-      fail(
-        new Error(
-          "Enter a three-letter base currency (e.g. AUD) before refreshing FX rates.",
-        ),
-      );
+      fail(new Error("Enter a three-letter base currency (e.g. AUD) before refreshing FX rates."));
       return;
     }
     if (state.fxRows.length === 0) {
@@ -1276,9 +1536,7 @@ function run(store: Store) {
       const live = await fetchLiveFxRates(base, codes);
       const updatedCount = Object.keys(live).length;
       if (updatedCount === 0) {
-        throw new Error(
-          "No live FX rates returned for the selected currencies.",
-        );
+        throw new Error("No live FX rates returned for the selected currencies.");
       }
       const rows = state.fxRows.map((row) => {
         const fx = live[row.code];
@@ -1300,6 +1558,7 @@ function run(store: Store) {
   }
 
   function open(id: string) {
+    preserveShareHash = false;
     set({
       ...closed,
       id,
@@ -1348,17 +1607,14 @@ function run(store: Store) {
     const batch = (): Batch => {
       const value = JSON.parse(state.json);
       if (value.tripId !== trip.id || value.revision !== draft.revision) {
-        throw Error(
-          "The proposal must target this trip and its opening revision.",
-        );
+        throw Error("The proposal must target this trip and its opening revision.");
       }
       return value;
     };
 
     switch (event._tag) {
       case "QuickSave": {
-        const destination =
-          trip.days.find((day) => day.id === event.dayId)?.title ?? "Inbox";
+        const destination = trip.days.find((day) => day.id === event.dayId)?.title ?? "Inbox";
         const actions = savePlaceActions(trip, event);
         const result = await api.apply({
           tripId: trip.id,
@@ -1366,10 +1622,7 @@ function run(store: Store) {
           actions,
         });
         await refresh();
-        if (
-          current()?.id === trip.id &&
-          current()?.revision === result.revision
-        ) {
+        if (current()?.id === trip.id && current()?.revision === result.revision) {
           set({ focus: null, lastSavedAt: SAVED_TIMESTAMP });
           notify(`Saved ${event.name} to ${destination}`);
         }
@@ -1471,15 +1724,9 @@ function run(store: Store) {
         const actions = [...event.actions];
         // A dropped pin is only persisted when its new entry is saved.
         const placeId = state.entry?.placeId;
-        if (
-          placeId &&
-          !trip.places.some((p) => p.id === placeId) &&
-          event._tag === "Save"
-        ) {
+        if (placeId && !trip.places.some((p) => p.id === placeId) && event._tag === "Save") {
           const pinned = draft.places.find((p) => p.id === placeId);
-          const edited = actions.find(
-            (a) => a.op === "place.edit" && a.id === placeId,
-          );
+          const edited = actions.find((a) => a.op === "place.edit" && a.id === placeId);
           if (
             pinned &&
             actions.some(
@@ -1543,8 +1790,7 @@ function run(store: Store) {
     if (trimmed === "") {
       throw new Error("Branch name is required.");
     }
-    const fromNodeId =
-      fromNodeIdRaw.trim() === "" ? undefined : fromNodeIdRaw.trim();
+    const fromNodeId = fromNodeIdRaw.trim() === "" ? undefined : fromNodeIdRaw.trim();
     const graph = await api.forkBranch(trip.id, trimmed, fromNodeId);
     if (current()?.id === trip.id) {
       set({ historyGraph: graph });
@@ -1596,9 +1842,7 @@ function run(store: Store) {
     const freshSlots = previewDetour(trip, candidate);
     const slot =
       freshSlots.find((item) => item.insertAfterDayId === params.afterDayId) ??
-      state.detourSlots.find(
-        (item) => item.insertAfterDayId === params.afterDayId,
-      ) ??
+      state.detourSlots.find((item) => item.insertAfterDayId === params.afterDayId) ??
       freshSlots[0];
     if (slot === undefined) {
       throw new Error("This trip has no insertion slot for a detour yet.");
@@ -1628,9 +1872,7 @@ function run(store: Store) {
       lon: slot.candidateLon,
     };
     const newDayId = crypto.randomUUID();
-    const afterIndex = trip.days.findIndex(
-      (day) => day.id === slot.insertAfterDayId,
-    );
+    const afterIndex = trip.days.findIndex((day) => day.id === slot.insertAfterDayId);
     const nextDay = afterIndex >= 0 ? trip.days[afterIndex + 1] : undefined;
     const actions: Action[] = [];
     if (existingPlace === undefined) {
@@ -1668,16 +1910,12 @@ function run(store: Store) {
     });
     await refresh();
     await syncHistoryGraph();
-    notify(
-      `Forked “${branchName}” with ${cityName} — original branch kept intact`,
-    );
+    notify(`Forked “${branchName}” with ${cityName} — original branch kept intact`);
   }
 
   // Builds a concise branch label from the ordered stop names.
   function routeBranchNameForStops(stops: readonly RouteBranchStop[]): string {
-    const names = stops
-      .map((stop) => stop.name.trim())
-      .filter((name) => name !== "");
+    const names = stops.map((stop) => stop.name.trim()).filter((name) => name !== "");
     if (names.length === 0) {
       return BRANCH_NAME_FALLBACK;
     }
@@ -1708,8 +1946,7 @@ function run(store: Store) {
       mode: event.mode,
       stops: event.stops,
       fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
-      rejoinDayId:
-        event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
+      rejoinDayId: event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
     });
     await api.forkBranch(trip.id, branchName);
     await api.apply({
@@ -1731,9 +1968,7 @@ function run(store: Store) {
 
   // Resolves the day commands act on: focused or selected scheduled day, else first scheduled day.
   function commandTargetDayId(trip: Trip): string | undefined {
-    const scopedEntry = trip.entries.find(
-      (entry) => entry.id === state.scopeId,
-    );
+    const scopedEntry = trip.entries.find((entry) => entry.id === state.scopeId);
     const focusedDayId = scopedEntry?.dayId ?? state.scopeId;
     const focusedDay = trip.days.find(
       (day) => day.id === focusedDayId && day.kind !== BUCKET_DAY_KIND,
@@ -1741,9 +1976,7 @@ function run(store: Store) {
     if (focusedDay !== undefined) {
       return focusedDay.id;
     }
-    const selectedEntry = trip.entries.find(
-      (entry) => entry.id === state.selectedId,
-    );
+    const selectedEntry = trip.entries.find((entry) => entry.id === state.selectedId);
     const selectedDay = trip.days.find(
       (day) => day.id === selectedEntry?.dayId && day.kind !== BUCKET_DAY_KIND,
     );
@@ -1768,8 +2001,7 @@ function run(store: Store) {
         : {
             id: crypto.randomUUID(),
             title: `${DEFAULT_DAY_TITLE_PREFIX}${
-              trip.days.filter((item) => item.kind !== BUCKET_DAY_KIND).length +
-              DAY_NUMBER_OFFSET
+              trip.days.filter((item) => item.kind !== BUCKET_DAY_KIND).length + DAY_NUMBER_OFFSET
             }`,
           };
     receive(Message.Commit({ actions: [{ op: "day.add", day }] }));
@@ -1850,12 +2082,7 @@ function run(store: Store) {
     chooseDetourCandidate({ ...candidate });
   }
 
-  function runDetourCommand(candidate: {
-    name: string;
-    lat: number;
-    lon: number;
-    nights: number;
-  }) {
+  function runDetourCommand(candidate: { name: string; lat: number; lon: number; nights: number }) {
     if (current()) {
       openDetourPreview(candidate);
       return;
@@ -1968,10 +2195,7 @@ function run(store: Store) {
     if (event.altKey || event.isComposing) {
       return;
     }
-    if (
-      !(event.metaKey || event.ctrlKey) ||
-      event.key.toLowerCase() !== COMMAND_PALETTE_KEY
-    ) {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== COMMAND_PALETTE_KEY) {
       return;
     }
     event.preventDefault();
@@ -1986,9 +2210,7 @@ function run(store: Store) {
         saved: "",
         focus: null,
         selectedId: event.id,
-        flights:
-          state.flights ||
-          trip?.entries.find((e) => e.id === event.id)?.mode === "flight",
+        flights: state.flights || trip?.entries.find((e) => e.id === event.id)?.mode === "flight",
       });
       return;
     }
@@ -2006,7 +2228,12 @@ function run(store: Store) {
         return;
       case "SetMode":
         closeMapPopups();
-        set({ mode: event.mode, focus: null, dismiss: state.dismiss + 1 });
+        set({
+          mode: event.mode,
+          focus: null,
+          mapOpen: event.mode === "travel" ? false : state.mapOpen,
+          dismiss: state.dismiss + 1,
+        });
         return;
       case "SetGapFilter":
         set({ gapFilter: event.filter });
@@ -2231,12 +2458,12 @@ function run(store: Store) {
         return;
       case "Settings":
         if (trip) {
-          openSettingsDialog(false);
+          openSettingsDialog();
         }
         return;
       case "SyncSettings":
         if (trip) {
-          openSettingsDialog(true);
+          openShareDialog();
         }
         return;
       case "SyncRelayUrl":
@@ -2244,6 +2471,12 @@ function run(store: Store) {
         return;
       case "EnableSync":
         runAction(() => enableSyncForCurrentTrip());
+        return;
+      case "RotateSyncLink":
+        runAction(() => rotateSyncLinkForCurrentTrip());
+        return;
+      case "StopSharingForEveryone":
+        runAction(() => stopSharingForCurrentTrip());
         return;
       case "DisableSync":
         runAction(() => disableSyncForCurrentTrip());
@@ -2308,9 +2541,7 @@ function run(store: Store) {
             ...closed,
             focus: null,
             dialog: "editor",
-            draftTrip: existing
-              ? trip
-              : { ...trip, places: [...trip.places, place] },
+            draftTrip: existing ? trip : { ...trip, places: [...trip.places, place] },
             entry: {
               id: crypto.randomUUID(),
               kind: "visit",
@@ -2385,7 +2616,26 @@ function run(store: Store) {
     },
   });
   set({ webmcpStatus: webmcp.status });
-  window.addEventListener("pagehide", pauseSync);
+  window.addEventListener("beforeunload", () => {
+    webmcp.unregister();
+    if (isSyncLeader) {
+      postSyncChannel({ type: "leader-bye", leaderId: tabId });
+      stepDownSyncLeader();
+    } else {
+      syncManager.suspend();
+    }
+    syncStatusChannel?.close();
+    if (syncStatusTimer !== undefined) {
+      window.clearInterval(syncStatusTimer);
+      syncStatusTimer = undefined;
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    if (isSyncLeader) {
+      postSyncChannel({ type: "leader-bye", leaderId: tabId });
+      stepDownSyncLeader();
+    }
+  });
 
   Effect.runFork(
     Effect.scoped(
@@ -2396,9 +2646,27 @@ function run(store: Store) {
         render = root.setProps;
         window.addEventListener("hashchange", applyLocationHash);
         window.addEventListener("keydown", handleGlobalKeydown);
-        window.addEventListener("online", updateSyncStateFromManager);
-        window.addEventListener("offline", updateSyncStateFromManager);
-        window.setInterval(updateSyncStateFromManager, SYNC_STATUS_POLL_MS);
+        window.addEventListener("online", () => {
+          set({ online: true });
+          if (isSyncLeader) {
+            syncManager.wake();
+          } else {
+            void leadSync(false).catch(() => undefined);
+          }
+          updateSyncStateFromManager();
+        });
+        window.addEventListener("offline", () => {
+          set({ online: false });
+          updateSyncStateFromManager();
+        });
+        document.addEventListener("visibilitychange", wakeSync);
+        window.addEventListener("pageshow", (event) => {
+          if (event.persisted) {
+            void refresh().catch(() => undefined);
+          }
+          wakeSync();
+        });
+        syncStatusTimer = window.setInterval(updateSyncStateFromManager, SYNC_STATUS_POLL_MS);
         void requestStoragePersistence().then((storagePersisted) => {
           set({ storagePersisted });
         });
@@ -2415,10 +2683,7 @@ function run(store: Store) {
         }
         void bootBridge();
         window.addEventListener("focus", wakeSync);
-        window.addEventListener("pageshow", wakeSync);
-        window.addEventListener("online", wakeSync);
-        document.addEventListener("visibilitychange", wakeSync);
-        void leadSync().catch(() => undefined);
+        void leadSync(false).catch(() => undefined);
         yield* Effect.never;
       }),
     ),
@@ -2430,8 +2695,7 @@ function run(store: Store) {
       if (!hadController) {
         return;
       }
-      const dialogOpen =
-        document.querySelector("dialog[open], .drawer-shell") !== null;
+      const dialogOpen = document.querySelector("dialog[open], .drawer-shell") !== null;
       // Reload silently only on the idle library; keep an open trip intact.
       if (state.id === "" && !dialogOpen) {
         location.reload();
@@ -2439,14 +2703,12 @@ function run(store: Store) {
       }
       notify("Update ready — reload when you finish this trip.");
     });
-    navigator.serviceWorker
-      .register("./sw.js", { updateViaCache: "none" })
-      .catch(() => {
-        container.insertAdjacentText(
-          "beforebegin",
-          "Offline launch unavailable. Keep this tab open while travelling.",
-        );
-      });
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {
+      container.insertAdjacentText(
+        "beforebegin",
+        "Offline launch unavailable. Keep this tab open while travelling.",
+      );
+    });
   }
 }
 
