@@ -277,7 +277,7 @@ export interface ProposalMarkerRecord {
 }
 
 export const PROPOSAL_MARKER_BOX = 26;
-export const PROPOSAL_MARKER_Z = MARKER_IDEA_Z + 40;
+export const PROPOSAL_MARKER_Z = 1450; // strictly above detour/selected/stop/stay/idea pins and below popups (1500)
 
 export interface MapFitPadding {
   readonly topLeft: readonly [number, number];

@@ -1239,9 +1239,16 @@ const StreetMapMount = Mount.makeStream(
             return;
           }
           const compact = mapRect.height < POPUP_COMPACT_HEIGHT;
-          const sidePad = compact
-            ? Math.min(POPUP_COMPACT_SIDE_PADDING, mapRect.width * POPUP_COMPACT_SIDE_RATIO)
-            : POPUP_PADDING_SIDE;
+          const compactSidePad = Math.min(
+            POPUP_COMPACT_SIDE_PADDING,
+            mapRect.width * POPUP_COMPACT_SIDE_RATIO,
+          );
+          const sidePad =
+            mapRect.width <= 480
+              ? Math.max(8, compactSidePad)
+              : compact
+                ? compactSidePad
+                : POPUP_PADDING_SIDE;
           // Keep the readout clear of the sticky search dock at the top and map switches at the bottom.
           const dockTopPad = RESERVED_TOP + POPUP_DOCK_GAP;
           const dockBottomPad = RESERVED_BOTTOM + POPUP_DOCK_GAP;
@@ -1272,7 +1279,7 @@ const StreetMapMount = Mount.makeStream(
           const canFitVertically = rect.height <= fitSlotHeight + POPUP_PAN_EPSILON_PX;
           let dx = 0;
           let dy = 0;
-          // MapLibre panBy moves map content by the offset, so clamp by shifting the popup toward the pane.
+          // MapLibre panBy shifts the camera center by the offset, so negate screen-space popup shifts.
           if (canFitHorizontally) {
             if (rect.left < mapRect.left + sidePad) {
               dx = mapRect.left + sidePad - rect.left;
@@ -1288,7 +1295,7 @@ const StreetMapMount = Mount.makeStream(
             }
           }
           if (Math.abs(dx) >= POPUP_PAN_EPSILON_PX || Math.abs(dy) >= POPUP_PAN_EPSILON_PX) {
-            map.panBy([Math.round(dx), Math.round(dy)], {
+            map.panBy([-Math.round(dx), -Math.round(dy)], {
               duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
             });
           }
@@ -1461,7 +1468,7 @@ const StreetMapMount = Mount.makeStream(
               record.lat = spec.lat;
               record.lon = spec.lon;
             }
-            record.label.textContent = spec.label;
+            record.label.textContent = spec.name;
             record.element.setAttribute("title", spec.label);
             record.element.setAttribute("aria-label", spec.label);
             record.element.setAttribute("data-proposal-id", spec.proposalId);

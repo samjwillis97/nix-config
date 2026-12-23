@@ -1400,6 +1400,16 @@
   text-underline-offset: 0.14rem;
 }
 
+.wb-out__fact--cost {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.wb-out__icon--lock {
+  flex-shrink: 0;
+}
+
 .wb-out__fact--booked {
   color: var(--wb-booked);
   font-family: var(--wb-font-sans);
@@ -2276,7 +2286,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
-  max-height: 14rem;
+  max-height: 22rem;
   overflow-y: auto;
 }
 
