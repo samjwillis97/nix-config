@@ -7,18 +7,41 @@ import test from "node:test";
 
 import {
   BlindMailboxCore,
+  CSP_HEADER_VALUE,
+  INACTIVITY_TTL_MS,
+  MAX_CONNECTIONS_PER_ROOM,
   MAX_MESSAGES_PER_ROOM,
+  MAX_ROOM_BYTES,
+  RATE_LIMIT_SOCKET_MAX_FRAMES,
+  TripMailbox,
+  hashAuthToken,
+  withSecurityHeaders,
+  type RelayEnv,
   type SqlLike,
 } from "../relay/index.ts";
-import { MAX_CIPHERTEXT_CHARS } from "../src/syncProtocol.ts";
+import {
+  MAX_CIPHERTEXT_CHARS,
+  RELAY_ERROR_MAILBOX_FULL,
+  RELAY_ERROR_RATE_LIMITED,
+  RELAY_ERROR_ROOM_FULL,
+  RELAY_ERROR_UNAUTHORIZED,
+  WS_CLOSE_CODE_REVOKED,
+  type ServerFrame,
+} from "../src/syncProtocol.ts";
 
 const CREATE_TABLE_PREFIX = "create table";
 const COUNT_SQL = "select count(*) as total from messages";
+const SUM_BYTES_SQL =
+  "select coalesce(sum(length(ciphertext)), 0) as total_bytes from messages";
+const SUM_BYTES_AFTER_SQL =
+  "select coalesce(sum(length(ciphertext)), 0) as total_bytes from messages where seq > ?";
 const LAST_SEQ_SQL = "select seq from messages order by seq desc limit 1";
 const INSERT_MESSAGE_PREFIX = "insert into messages";
 const SELECT_AFTER_SQL =
   "select seq, client_id, ciphertext, created_at from messages where seq > ? order by seq asc";
 const DELETE_THROUGH_PREFIX = "delete from messages where seq <= ?";
+const CLEAR_MESSAGES_SQL = "delete from messages";
+const CLEAR_META_SQL = "delete from meta";
 const SELECT_META_PREFIX = "select value from meta where key = ?";
 const UPSERT_META_PREFIX = "insert into meta";
 const FIRST_SEQ = 1;
@@ -66,6 +89,35 @@ class MemorySql implements SqlLike {
 
     if (sql === COUNT_SQL) {
       return resultRows([{ total: this.#messages.size }]);
+    }
+
+    if (sql === SUM_BYTES_SQL) {
+      let totalBytes = 0;
+      for (const message of this.#messages.values()) {
+        totalBytes += message.ciphertext.length;
+      }
+      return resultRows([{ total_bytes: totalBytes }]);
+    }
+
+    if (sql === SUM_BYTES_AFTER_SQL) {
+      const after = Number(bindings[0]);
+      let totalBytes = 0;
+      for (const message of this.#messages.values()) {
+        if (message.seq > after) {
+          totalBytes += message.ciphertext.length;
+        }
+      }
+      return resultRows([{ total_bytes: totalBytes }]);
+    }
+
+    if (sql === CLEAR_MESSAGES_SQL) {
+      this.#messages.clear();
+      return resultRows([]);
+    }
+
+    if (sql === CLEAR_META_SQL) {
+      this.#meta.clear();
+      return resultRows([]);
     }
 
     if (sql === LAST_SEQ_SQL) {
@@ -255,4 +307,328 @@ test("append rejects when the room quota is reached until compaction frees space
   assert.equal(sync.items.length, MAX_MESSAGES_PER_ROOM - half + 1);
   assert.equal(sync.items.at(-1)?.seq, MAX_MESSAGES_PER_ROOM + 1);
   assert.equal(sync.latestSeq, MAX_MESSAGES_PER_ROOM + 1);
+});
+
+// Minimal fake WebSocket implementing hibernation attachment hooks and recording frames/close codes.
+class MockRelaySocket {
+  readyState = 1;
+  readonly sent: ServerFrame[] = [];
+  closedCode: number | undefined;
+  closedReason: string | undefined;
+  attachment: unknown;
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as ServerFrame);
+  }
+
+  close(code?: number, reason?: string): void {
+    this.readyState = 3;
+    this.closedCode = code;
+    this.closedReason = reason;
+  }
+
+  serializeAttachment(value: unknown): void {
+    this.attachment = value;
+  }
+
+  deserializeAttachment(): unknown {
+    return this.attachment;
+  }
+}
+
+function makeMailbox(opts?: {
+  sockets?: MockRelaySocket[];
+  sql?: MemorySql;
+  onSetAlarm?: (time: number) => void;
+  onDeleteAlarm?: () => void;
+  onDeleteAll?: () => void;
+}) {
+  const sockets = opts?.sockets ?? [];
+  const sql = opts?.sql ?? new MemorySql();
+  const mailbox = new TripMailbox(
+    {
+      storage: {
+        sql,
+        setAlarm: async (time) => {
+          opts?.onSetAlarm?.(time);
+        },
+        deleteAlarm: async () => {
+          opts?.onDeleteAlarm?.();
+        },
+        deleteAll: async () => {
+          opts?.onDeleteAll?.();
+        },
+      },
+      acceptWebSocket: () => undefined,
+      getWebSockets: () => sockets as unknown as WebSocket[],
+    },
+    {} as RelayEnv,
+  );
+  return { mailbox, sockets, sql };
+}
+
+// Tests per-room byte cap enforcement and recovery after compaction.
+test("append enforces the per-room total ciphertext byte cap", () => {
+  const core = makeCore();
+  const chunk = "a".repeat(MAX_CIPHERTEXT_CHARS);
+  const countToFill = Math.floor(MAX_ROOM_BYTES / MAX_CIPHERTEXT_CHARS);
+  for (let index = 0; index < countToFill; index += 1) {
+    core.append("alice", chunk, FIRST_TIME_MS + index);
+  }
+
+  assert.throws(
+    () => core.append("alice", chunk, FIRST_TIME_MS + countToFill),
+    (error: unknown) =>
+      error instanceof Error &&
+      "code" in error &&
+      (error as { code?: unknown }).code === RELAY_ERROR_MAILBOX_FULL,
+  );
+
+  // Compaction frees space so new messages can append again.
+  assert.equal(core.compact(countToFill, "small-snapshot"), true);
+  const after = core.append("bob", "after-bytes-freed", THIRD_TIME_MS);
+  assert.equal(after.seq, countToFill + 1);
+});
+
+// Tests pre-sync isolation: unsynced sockets NEVER receive event or compacted broadcasts.
+test("TripMailbox never broadcasts event or compacted to unsynced sockets", async () => {
+  const syncedSocket = new MockRelaySocket();
+  const pendingSocket = new MockRelaySocket();
+  const { mailbox } = makeMailbox({ sockets: [syncedSocket, pendingSocket] });
+  const authToken = "tok_1234567890abcdef1234567890abcdef";
+
+  // Only syncedSocket finishes hello/sync.
+  await mailbox.webSocketMessage(
+    syncedSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "alice",
+      lastSeq: 0,
+      authToken,
+    }),
+  );
+  assert.equal(syncedSocket.sent[0]?.type, "sync");
+
+  // Push from syncedSocket creates seq 1; pendingSocket must NOT receive event.
+  await mailbox.webSocketMessage(
+    syncedSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "push",
+      clientId: "alice",
+      localId: "l1",
+      ciphertext: "cipher-1",
+      authToken,
+    }),
+  );
+  assert.equal(
+    pendingSocket.sent.some((frame) => frame.type === "event"),
+    false,
+  );
+
+  // Compact must NOT broadcast compacted to pendingSocket either.
+  await mailbox.webSocketMessage(
+    syncedSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "compact",
+      clientId: "alice",
+      snapshotSeq: 1,
+      ciphertext: "snap-1",
+      authToken,
+    }),
+  );
+  assert.equal(
+    pendingSocket.sent.some((frame) => frame.type === "compacted"),
+    false,
+  );
+  assert.equal(
+    syncedSocket.sent.some((frame) => frame.type === "compacted"),
+    true,
+  );
+});
+
+// Tests auth token enforcement on hello, push, compact, and revoke, plus full revoke wipe + 4001 close.
+test("TripMailbox enforces authToken hash and wipes room on authenticated revoke", async () => {
+  const owner = new MockRelaySocket();
+  const peer = new MockRelaySocket();
+  let alarmDeleted = false;
+  const { mailbox } = makeMailbox({
+    sockets: [owner, peer],
+    onDeleteAlarm: () => {
+      alarmDeleted = true;
+    },
+  });
+  const goodToken = "good_1234567890abcdef1234567890abcdef";
+  const badToken = "bad__1234567890abcdef1234567890abcdef";
+
+  // Owner claims the room on hello with goodToken.
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "owner",
+      lastSeq: 0,
+      authToken: goodToken,
+    }),
+  );
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "push",
+      clientId: "owner",
+      localId: "l1",
+      ciphertext: "secret",
+      authToken: goodToken,
+    }),
+  );
+
+  // Peer with wrong or missing token is rejected.
+  await mailbox.webSocketMessage(
+    peer as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "peer",
+      lastSeq: 0,
+      authToken: badToken,
+    }),
+  );
+  assert.equal(peer.sent.at(-1)?.type, "error");
+  assert.equal(
+    peer.sent.at(-1)?.type === "error" && peer.sent.at(-1)?.code,
+    RELAY_ERROR_UNAUTHORIZED,
+  );
+
+  // Unauthorized compact and revoke are rejected without destroying data.
+  await mailbox.webSocketMessage(
+    peer as unknown as WebSocket,
+    JSON.stringify({
+      type: "compact",
+      clientId: "peer",
+      snapshotSeq: 1,
+      ciphertext: "evil-snap",
+      authToken: badToken,
+    }),
+  );
+  await mailbox.webSocketMessage(
+    peer as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "peer",
+      authToken: badToken,
+    }),
+  );
+  assert.equal(alarmDeleted, false);
+
+  // Authorized revoke wipes data, cancels alarm, notifies all sockets, and closes with 4001.
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "owner",
+      authToken: goodToken,
+    }),
+  );
+  assert.equal(alarmDeleted, true);
+  assert.equal(
+    owner.sent.some((frame) => frame.type === "revoked"),
+    true,
+  );
+  assert.equal(
+    peer.sent.some((frame) => frame.type === "revoked"),
+    true,
+  );
+  assert.equal(owner.closedCode, WS_CLOSE_CODE_REVOKED);
+  assert.equal(peer.closedCode, WS_CLOSE_CODE_REVOKED);
+
+  // Verify hashAuthToken returns a deterministic base64url SHA-256 digest.
+  assert.equal(await hashAuthToken(goodToken), await hashAuthToken(goodToken));
+  assert.notEqual(await hashAuthToken(goodToken), goodToken);
+});
+
+// Tests DO alarm() inactivity TTL cleanup and rescheduling when still active.
+test("TripMailbox alarm wipes inactive rooms and reschedules active ones", async () => {
+  let scheduledAt: number | undefined;
+  let wipedAll = false;
+  const sql = new MemorySql();
+  const core = new BlindMailboxCore(sql);
+  core.append("alice", "hello", Date.now() - 1_000);
+  const { mailbox } = makeMailbox({
+    sql,
+    onSetAlarm: (time) => {
+      scheduledAt = time;
+    },
+    onDeleteAll: () => {
+      wipedAll = true;
+    },
+  });
+
+  // Active room reschedules instead of wiping.
+  await mailbox.alarm();
+  assert.equal(wipedAll, false);
+  assert.ok(scheduledAt !== undefined && scheduledAt > Date.now());
+  assert.equal(core.readSync(0).items.length, 1);
+
+  // Expired room wipes messages, meta, and invokes storage.deleteAll().
+  core.touchActivity(Date.now() - INACTIVITY_TTL_MS - 1_000);
+  await mailbox.alarm();
+  assert.equal(wipedAll, true);
+  assert.equal(core.readSync(0).items.length, 0);
+});
+
+// Tests per-socket frame rate limit and max concurrent connection cap.
+test("TripMailbox enforces socket rate limits and room connection caps", async () => {
+  const socket = new MockRelaySocket();
+  const { mailbox } = makeMailbox({ sockets: [socket] });
+  for (let index = 0; index < RATE_LIMIT_SOCKET_MAX_FRAMES; index += 1) {
+    await mailbox.webSocketMessage(
+      socket as unknown as WebSocket,
+      JSON.stringify({ type: "ping" }),
+    );
+  }
+  await mailbox.webSocketMessage(
+    socket as unknown as WebSocket,
+    JSON.stringify({ type: "ping" }),
+  );
+  const last = socket.sent.at(-1);
+  assert.equal(last?.type, "error");
+  assert.equal(
+    last?.type === "error" && last.code,
+    RELAY_ERROR_RATE_LIMITED,
+  );
+
+  // Room full check returns HTTP 429 with ROOM_FULL error frame.
+  const fullSockets = Array.from(
+    { length: MAX_CONNECTIONS_PER_ROOM },
+    () => new MockRelaySocket(),
+  );
+  const fullRoom = makeMailbox({ sockets: fullSockets });
+  const response = await fullRoom.mailbox.fetch(
+    new Request("https://relay.example/ws/aaaaaaaaaaaaaaaa", {
+      headers: { Upgrade: "websocket" },
+    }),
+  );
+  assert.equal(response.status, 429);
+  const body = (await response.json()) as ServerFrame;
+  assert.equal(body.type, "error");
+  assert.equal(body.type === "error" && body.code, RELAY_ERROR_ROOM_FULL);
+});
+
+// Tests CSP and hardening headers attached to static asset responses.
+test("withSecurityHeaders adds CSP and security headers to responses", () => {
+  const secured = withSecurityHeaders(
+    new Response("<html></html>", {
+      status: 200,
+      headers: { "content-type": "text/html" },
+    }),
+  );
+  assert.equal(secured.headers.get("content-security-policy"), CSP_HEADER_VALUE);
+  assert.match(CSP_HEADER_VALUE, /worker-src 'self' blob:/);
+  assert.match(CSP_HEADER_VALUE, /tiles\.openfreemap\.org/);
+  assert.match(CSP_HEADER_VALUE, /photon\.komoot\.io/);
+  assert.match(CSP_HEADER_VALUE, /api\.frankfurter\.dev/);
+  assert.equal(secured.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(secured.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(secured.headers.get("x-frame-options"), "DENY");
 });

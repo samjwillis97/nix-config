@@ -101,3 +101,47 @@ test("concurrent nesting that forms a cycle is broken", () => {
   );
   assert.equal(merged.entries.length, 2);
 });
+
+// Concurrent FX updates to distinct currencies merge per key instead of overwriting the whole map.
+test("fxRates merges per currency key across concurrent patches", () => {
+  const base: Trip = {
+    ...tripWith([]),
+    fxRates: {
+      EUR: { rate: 1.08, source: "live", updatedAt: "2027-01-01T00:00:00Z" },
+    },
+  };
+  const jpyAdded: Trip = {
+    ...base,
+    fxRates: {
+      ...base.fxRates,
+      JPY: { rate: 0.0067, source: "live", updatedAt: "2027-01-02T00:00:00Z" },
+    },
+  };
+  const gbpAdded: Trip = {
+    ...base,
+    fxRates: {
+      ...base.fxRates,
+      GBP: { rate: 1.27, source: "manual", updatedAt: "2027-01-02T00:00:00Z" },
+    },
+  };
+
+  const merged = applyPatch(
+    applyPatch(base, diffTrips(base, jpyAdded)),
+    diffTrips(base, gbpAdded),
+  );
+  assert.deepEqual(merged.fxRates, {
+    EUR: { rate: 1.08, source: "live", updatedAt: "2027-01-01T00:00:00Z" },
+    JPY: { rate: 0.0067, source: "live", updatedAt: "2027-01-02T00:00:00Z" },
+    GBP: { rate: 1.27, source: "manual", updatedAt: "2027-01-02T00:00:00Z" },
+  });
+
+  // Clearing one currency removes only that key; clearing all removes fxRates.
+  const withoutEur: Trip = { ...merged, fxRates: { JPY: merged.fxRates!.JPY, GBP: merged.fxRates!.GBP } };
+  const afterEurRemoved = applyPatch(merged, diffTrips(merged, withoutEur));
+  assert.equal(afterEurRemoved.fxRates?.EUR, undefined);
+  assert.ok(afterEurRemoved.fxRates?.JPY);
+  assert.ok(afterEurRemoved.fxRates?.GBP);
+
+  const cleared = applyPatch(merged, diffTrips(merged, tripWith([])));
+  assert.equal(cleared.fxRates, undefined);
+});

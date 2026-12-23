@@ -13,7 +13,6 @@ const TRIP_FIELDS = [
   "startDate",
   "source",
   "window",
-  "fxRates",
 ] as const;
 const ID_FIELD = "id";
 
@@ -38,6 +37,8 @@ interface CollectionPatch {
 
 export interface TripPatch {
   fields: Fields;
+  // Per-currency FX rate diffs; null removes that currency key.
+  fxRates?: Record<string, unknown | null>;
   days: CollectionPatch;
   entries: CollectionPatch;
   places: CollectionPatch;
@@ -152,15 +153,40 @@ function diffCollection(
   };
 }
 
+// Diffs per-currency FX rate maps so concurrent updates to distinct currencies merge cleanly.
+function diffFxRates(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+): Record<string, unknown | null> | undefined {
+  const left = before ?? {};
+  const right = after ?? {};
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  const diff: Record<string, unknown | null> = {};
+  for (const key of keys) {
+    if (isSameValue(left[key], right[key])) {
+      continue;
+    }
+
+    diff[key] = right[key] ?? null;
+  }
+
+  return Object.keys(diff).length > 0 ? diff : undefined;
+}
+
 // Builds the patch that turns `before` into `after`, ignoring revisions because
 // each device counts its own.
 export function diffTrips(before: Trip, after: Trip): TripPatch {
-  return structuredClone({
+  const fxRates = diffFxRates(
+    before.fxRates as Record<string, unknown> | undefined,
+    after.fxRates as Record<string, unknown> | undefined,
+  );
+  const patch: TripPatch = {
     fields: diffFields(
       before as unknown as Fields,
       after as unknown as Fields,
       TRIP_FIELDS,
     ),
+    ...(fxRates === undefined ? {} : { fxRates }),
     days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
     entries: diffCollection(
       recordsOf(before, "entries"),
@@ -170,13 +196,15 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
       recordsOf(before, "places"),
       recordsOf(after, "places"),
     ),
-  });
+  };
+  return structuredClone(patch);
 }
 
 // Reports whether a patch changes nothing.
 export function isEmptyPatch(patch: TripPatch): boolean {
   return (
     Object.keys(patch.fields).length === 0 &&
+    (patch.fxRates === undefined || Object.keys(patch.fxRates).length === 0) &&
     COLLECTIONS.every(
       (collection) =>
         patch[collection].removed.length === 0 &&
@@ -304,12 +332,42 @@ function repairReferences(trip: Trip): void {
   }
 }
 
+// Applies per-currency FX rate updates without overwriting unrelated currency entries.
+function applyFxRatesPatch(
+  target: Trip,
+  patch: Record<string, unknown | null> | undefined,
+): void {
+  if (patch === undefined) {
+    return;
+  }
+
+  const nextRates: Fields = {
+    ...((target.fxRates as Record<string, unknown> | undefined) ?? {}),
+  };
+  for (const [currency, value] of Object.entries(patch)) {
+    if (value === null) {
+      delete nextRates[currency];
+      continue;
+    }
+
+    nextRates[currency] = value;
+  }
+
+  if (Object.keys(nextRates).length === 0) {
+    delete target.fxRates;
+    return;
+  }
+
+  target.fxRates = nextRates as unknown as Trip["fxRates"];
+}
+
 // Applies a patch and returns a new valid trip with an unchanged revision.
 // Throws when the result is invalid, in the same way on every device.
 export function applyPatch(trip: Trip, patch: TripPatch): Trip {
   const next = structuredClone(trip);
   const cloned = structuredClone(patch);
   assignFields(next as unknown as Fields, cloned.fields);
+  applyFxRatesPatch(next, cloned.fxRates);
   for (const collection of COLLECTIONS) {
     applyCollection(recordsOf(next, collection), cloned[collection]);
   }

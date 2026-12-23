@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { decode, encode } from "../src/store.ts";
+import { decode, encode, openStore } from "../src/store.ts";
 import { validateTrip } from "../src/model.ts";
 import type { Trip } from "../src/types.ts";
 
@@ -400,4 +400,87 @@ test("backup round-trips isIdea and treats omitted values as planned", () => {
   const decoded = decode(JSON.stringify(legacy));
   assert.equal(decoded.entries[0].isIdea, undefined);
   assert.equal(Object.hasOwn(decoded.entries[0], "isIdea"), false);
+});
+
+// openStore() works without BroadcastChannel and list() skips corrupt records instead of failing.
+test("openStore tolerates missing BroadcastChannel and skips corrupt records in list()", async () => {
+  const valid = validateTrip(fullTrip());
+  const corrupt = { id: "corrupt-id", broken: true };
+  const fakeDb = {
+    objectStoreNames: { contains: () => true },
+    onversionchange: null as (() => void) | null,
+    close: () => undefined,
+    transaction: () => {
+      const tx = {
+        error: null as Error | null,
+        oncomplete: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        onabort: null as (() => void) | null,
+        abort: () => {
+          queueMicrotask(() => tx.onabort?.());
+        },
+        objectStore: () => ({
+          getAll: () => {
+            const req = {
+              result: [valid, corrupt],
+              onsuccess: null as (() => void) | null,
+            };
+            queueMicrotask(() => {
+              req.onsuccess?.();
+              tx.oncomplete?.();
+            });
+            return req;
+          },
+        }),
+      };
+      return tx;
+    },
+  };
+
+  const originalIndexedDb = globalThis.indexedDB;
+  const originalBroadcastChannel = globalThis.BroadcastChannel;
+  const originalWarn = console.warn;
+  const warnings: unknown[] = [];
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args);
+  };
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    value: {
+      open: () => {
+        const req = {
+          result: fakeDb,
+          error: null,
+          onupgradeneeded: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          onblocked: null as (() => void) | null,
+          onsuccess: null as (() => void) | null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    },
+  });
+  Object.defineProperty(globalThis, "BroadcastChannel", {
+    configurable: true,
+    value: undefined,
+  });
+
+  try {
+    const store = await openStore();
+    const trips = await store.list();
+    assert.equal(trips.length, 1);
+    assert.equal(trips[0].id, valid.id);
+    assert.equal(warnings.length, 1);
+  } finally {
+    console.warn = originalWarn;
+    Object.defineProperty(globalThis, "indexedDB", {
+      configurable: true,
+      value: originalIndexedDb,
+    });
+    Object.defineProperty(globalThis, "BroadcastChannel", {
+      configurable: true,
+      value: originalBroadcastChannel,
+    });
+  }
 });

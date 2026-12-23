@@ -225,17 +225,17 @@ export async function openStore(): Promise<Store> {
     throw new Error("IndexedDB is not available");
   }
 
-  if (typeof BroadcastChannel === "undefined") {
-    throw new Error("BroadcastChannel is not available");
-  }
-
   const db = await openDatabase();
-  let channel: BroadcastChannel;
-  try {
-    channel = new BroadcastChannel(CHANGE_CHANNEL_NAME);
-  } catch (error) {
-    db.close();
-    throw error;
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      channel = new BroadcastChannel(CHANGE_CHANNEL_NAME);
+    } catch (error) {
+      console.warn(
+        "BroadcastChannel unavailable; cross-tab notifications disabled",
+        error,
+      );
+    }
   }
   const listeners = new Set<() => void>();
 
@@ -249,19 +249,24 @@ export async function openStore(): Promise<Store> {
     }
   };
 
-  channel.onmessage = (event: MessageEvent<unknown>) => {
-    const data = event.data;
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      (data as Record<string, unknown>).type === CHANGE_MESSAGE_TYPE
-    ) {
-      notify();
-    }
-  };
+  if (channel !== null) {
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      const data = event.data;
+      if (
+        typeof data === "object" &&
+        data !== null &&
+        (data as Record<string, unknown>).type === CHANGE_MESSAGE_TYPE
+      ) {
+        notify();
+      }
+    };
+  }
 
   const announce = () => {
     notify();
+    if (channel === null) {
+      return;
+    }
     try {
       channel.postMessage({ type: CHANGE_MESSAGE_TYPE });
     } catch (error) {
@@ -285,7 +290,7 @@ export async function openStore(): Promise<Store> {
         }
 
         const store = transaction.objectStore(TRIP_STORE_NAME);
-        let trips: Trip[] = [];
+        const trips: Trip[] = [];
         let failure: Error | null = null;
 
         transaction.oncomplete = () => {
@@ -308,13 +313,13 @@ export async function openStore(): Promise<Store> {
 
         const request = store.getAll();
         request.onsuccess = () => {
-          try {
-            trips = (request.result as unknown[]).map((record) =>
-              validateTrip(record),
-            );
-          } catch (error) {
-            failure = toError(error);
-            transaction.abort();
+          for (const record of request.result as unknown[]) {
+            try {
+              trips.push(validateTrip(record));
+            } catch (error) {
+              // Skip unreadable records so one corrupt trip cannot brick the app.
+              console.warn("Skipping invalid stored trip record", error);
+            }
           }
         };
       });

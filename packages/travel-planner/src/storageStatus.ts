@@ -7,6 +7,8 @@ const NON_SAFARI_USER_AGENT_PATTERN =
 
 export interface StorageEnvironment {
   userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
   standalone?: boolean;
   persisted?: boolean;
 }
@@ -22,9 +24,17 @@ export interface StorageSafetyDescription {
   advice: string;
 }
 
-// Checks the UA for iPhone, iPad, or iPod identifiers, including iPadOS desktop-mode tokens.
-export function isIosDevice(userAgent: string): boolean {
-  return IOS_USER_AGENT_PATTERN.test(userAgent);
+// Checks the UA for iPhone, iPad, or iPod identifiers, plus iPadOS desktop-mode (MacIntel with touch).
+export function isIosDevice(
+  userAgent: string,
+  platform?: string,
+  maxTouchPoints?: number,
+): boolean {
+  if (IOS_USER_AGENT_PATTERN.test(userAgent)) {
+    return true;
+  }
+
+  return platform === "MacIntel" && (maxTouchPoints ?? 0) > 1;
 }
 
 // Checks for WebKit Safari while excluding iOS browsers that also include the Safari token.
@@ -51,7 +61,7 @@ export function describeStorageSafety(
 
   const userAgent = env.userAgent ?? "";
   if (
-    isIosDevice(userAgent) &&
+    isIosDevice(userAgent, env.platform, env.maxTouchPoints) &&
     isSafariBrowser(userAgent) &&
     env.standalone !== true
   ) {

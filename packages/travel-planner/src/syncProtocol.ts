@@ -6,18 +6,42 @@ export const RELAY_WS_PATH_PREFIX = "/ws/";
 export const MAX_CIPHERTEXT_CHARS = 240_000;
 export const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 export const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const AUTH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+
+export const WS_CLOSE_CODE_REVOKED = 4001;
+export const WS_CLOSE_REASON_REVOKED = "Room revoked";
+
+export const RELAY_ERROR_UNAUTHORIZED = "UNAUTHORIZED";
+export const RELAY_ERROR_RATE_LIMITED = "RATE_LIMITED";
+export const RELAY_ERROR_ROOM_FULL = "ROOM_FULL";
+export const RELAY_ERROR_COMPACT_REJECTED = "COMPACT_REJECTED";
+export const RELAY_ERROR_MAILBOX_FULL = "MAILBOX_FULL";
 
 const MAX_LOCAL_ID_CHARS = 128;
 
 export type ClientFrame =
-  | { type: "hello"; protocol: 1; clientId: string; lastSeq: number }
-  | { type: "push"; clientId: string; localId: string; ciphertext: string }
+  | {
+      type: "hello";
+      protocol: 1;
+      clientId: string;
+      lastSeq: number;
+      authToken?: string;
+    }
+  | {
+      type: "push";
+      clientId: string;
+      localId: string;
+      ciphertext: string;
+      authToken?: string;
+    }
   | {
       type: "compact";
       clientId: string;
       snapshotSeq: number;
       ciphertext: string;
+      authToken?: string;
     }
+  | { type: "revoke"; clientId: string; authToken: string }
   | { type: "ping" };
 
 export interface RelayMessageItem {
@@ -39,6 +63,7 @@ export type ServerFrame =
   | { type: "event"; item: RelayMessageItem }
   | { type: "ack"; localId: string; seq: number; createdAt: number }
   | { type: "compacted"; snapshotSeq: number }
+  | { type: "revoked" }
   | { type: "peers"; count: number }
   | { type: "pong" }
   | { type: "error"; code: string; message: string };
@@ -116,6 +141,22 @@ export function isValidRoomId(roomId: string): boolean {
   return typeof roomId === "string" && ROOM_ID_PATTERN.test(roomId);
 }
 
+// Returns true when an auth token matches the 16-128 character base64url pattern.
+export function isValidAuthToken(authToken: string): boolean {
+  return typeof authToken === "string" && AUTH_TOKEN_PATTERN.test(authToken);
+}
+
+// Reads an optional auth token, returning undefined when absent and null when malformed.
+function parseOptionalAuthToken(value: unknown): string | undefined | null {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return typeof value === "string" && AUTH_TOKEN_PATTERN.test(value)
+    ? value
+    : null;
+}
+
 // Parses and validates a client-to-relay frame, returning null for malformed, unknown, or oversized frames.
 export function parseClientFrame(raw: string): ClientFrame | null {
   if (typeof raw !== "string") {
@@ -150,11 +191,17 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return null;
     }
 
+    const authToken = parseOptionalAuthToken(parsed.authToken);
+    if (authToken === null) {
+      return null;
+    }
+
     return {
       type: "hello",
       protocol: SYNC_PROTOCOL_VERSION,
       clientId: parsed.clientId,
       lastSeq: parsed.lastSeq,
+      ...(authToken === undefined ? {} : { authToken }),
     };
   }
 
@@ -171,11 +218,17 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return null;
     }
 
+    const authToken = parseOptionalAuthToken(parsed.authToken);
+    if (authToken === null) {
+      return null;
+    }
+
     return {
       type: "push",
       clientId: parsed.clientId,
       localId: parsed.localId,
       ciphertext: parsed.ciphertext,
+      ...(authToken === undefined ? {} : { authToken }),
     };
   }
 
@@ -192,11 +245,36 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return null;
     }
 
+    const authToken = parseOptionalAuthToken(parsed.authToken);
+    if (authToken === null) {
+      return null;
+    }
+
     return {
       type: "compact",
       clientId: parsed.clientId,
       snapshotSeq: parsed.snapshotSeq,
       ciphertext: parsed.ciphertext,
+      ...(authToken === undefined ? {} : { authToken }),
+    };
+  }
+
+  if (parsed.type === "revoke") {
+    if (!isClientId(parsed.clientId)) {
+      return null;
+    }
+
+    if (
+      typeof parsed.authToken !== "string" ||
+      !AUTH_TOKEN_PATTERN.test(parsed.authToken)
+    ) {
+      return null;
+    }
+
+    return {
+      type: "revoke",
+      clientId: parsed.clientId,
+      authToken: parsed.authToken,
     };
   }
 
@@ -222,6 +300,10 @@ export function parseServerFrame(raw: string): ServerFrame | null {
 
   if (parsed.type === "pong") {
     return { type: "pong" };
+  }
+
+  if (parsed.type === "revoked") {
+    return { type: "revoked" };
   }
 
   if (parsed.type === "sync") {

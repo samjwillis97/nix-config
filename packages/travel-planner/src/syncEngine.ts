@@ -13,6 +13,7 @@ import type { Agent } from "./agent.ts";
 import { validateTrip } from "./model.ts";
 import type { Store } from "./store.ts";
 import {
+  ROOM_REVOKED_ERROR,
   createBlindSyncClient,
   type BlindSyncClient,
   type SyncStatus,
@@ -35,6 +36,10 @@ export const LOCAL_CHANGE_SETTLE_MS = 100;
 
 const MAX_SEEN_OP_IDS = 500;
 const MAX_WRITE_ATTEMPTS = 5;
+const REVOKE_TIMEOUT_MS = 5_000;
+const ROTATE_ACK_TIMEOUT_MS = 10_000;
+const FLUSH_TIMEOUT_MS = 5_000;
+const OP_POLL_INTERVAL_MS = 25;
 const OP_KIND = "op" as const;
 const SNAPSHOT_KIND = "snapshot" as const;
 const MISSING_SNAPSHOT_ERROR =
@@ -47,6 +52,10 @@ const WRITE_CONTENTION_ERROR = "Trip changed too quickly to sync; retrying";
 const REJECTED_EDIT_ERROR =
   "An edit conflicted with another device and was skipped";
 const SYNC_STOPPED_ERROR = "Sync stopped before the shared trip arrived";
+const MISSING_TRIP_ERROR = "Trip not found locally";
+const MISSING_SYNC_CONFIG_ERROR = "Trip is not currently synced";
+const ROTATE_TIMEOUT_ERROR =
+  "Could not confirm new shared room before rotating link";
 const RESTORE_LABEL = "Restored version";
 const REMOTE_EDIT_LABEL = "Synced edit";
 const JOINED_LABEL = "Joined shared trip";
@@ -115,6 +124,8 @@ export interface SyncManagerOptions {
   storage: KeyValueStorage;
   createSocket?: (url: string) => WebSocketLike;
   onEvent?: (event: SyncEngineEvent) => void;
+  // Called when the relay reports permanent revocation for a trip room.
+  onRevoked?: (tripId: string) => void;
 }
 
 export interface JoinSharedTripInput {
@@ -127,6 +138,18 @@ export interface SyncManager {
   enableTripSync(trip: Trip, relayUrl: string): Promise<PersistedSyncConfig>;
   joinSharedTrip(input: JoinSharedTripInput): Promise<void>;
   disableTripSync(tripId: string): void;
+  // Semantic alias for disableTripSync: disconnects locally without touching the relay.
+  leaveSharedTrip(tripId: string): void;
+  // Authenticates and wipes the shared relay mailbox for everyone, then disconnects locally.
+  stopSharingForEveryone(tripId: string): Promise<void>;
+  // Moves the trip to a fresh shareKey/room, confirms snapshot upload, and revokes the old mailbox.
+  rotateShareLink(tripId: string, origin: string): Promise<PersistedSyncConfig>;
+  // Captures local edits and waits for queued ops to clear while connected.
+  flush(tripId?: string): Promise<void>;
+  // Captures local edits and immediately attempts reconnection for lagging/offline sockets.
+  syncNow(tripId?: string): Promise<void>;
+  // Immediately retries socket connection on all active runtimes.
+  reconnectNow(): void;
   // Connects every trip shared from this browser, reloading saved state.
   resumeAll(): Promise<void>;
   // Disconnects without forgetting shared trips; resumeAll reconnects.
@@ -357,10 +380,17 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     return runtime.queue;
   }
 
-  // Reads the stored trip, separating "deleted" from a storage failure.
+  // Reads the stored trip directly by ID, separating "deleted" from storage failures.
   async function readStored(tripId: string): Promise<Trip | null> {
-    const trips = await store.list();
-    return trips.find((trip) => trip.id === tripId) ?? null;
+    try {
+      return await store.get(tripId);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Missing trip:")) {
+        return null;
+      }
+
+      throw error;
+    }
   }
 
   async function readHistoryHead(tripId: string) {
@@ -552,6 +582,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   }
 
   // Uploads the confirmed trip so the relay can drop the ops it contains.
+  // compactedSeq only advances once the relay confirms compaction via onCompactConfirmed.
   async function compact(runtime: TripRuntime): Promise<void> {
     const { config, client } = runtime;
     if (config.confirmed === null) {
@@ -564,13 +595,10 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       trip: config.confirmed,
       seenOpIds: config.seenOpIds,
     };
-    const didSend = await client.compact(
-      config.confirmedSeq,
-      JSON.stringify(payload),
-    );
-    if (didSend) {
-      config.compactedSeq = config.confirmedSeq;
-      save(runtime);
+    try {
+      await client.compact(config.confirmedSeq, JSON.stringify(payload));
+    } catch (error) {
+      emitError(config.tripId, errorMessageFrom(error));
     }
   }
 
@@ -698,6 +726,24 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
           }
         });
       },
+      onCompactConfirmed: (snapshotSeq) => {
+        void enqueue(runtime, async () => {
+          if (snapshotSeq > config.compactedSeq) {
+            config.compactedSeq = snapshotSeq;
+            save(runtime);
+          }
+        });
+      },
+      onRevoked: () => {
+        if (!runtime.isActive) {
+          return;
+        }
+
+        runtime.joinWaiter?.reject(new Error(ROOM_REVOKED_ERROR));
+        runtime.joinWaiter = null;
+        emitError(config.tripId, ROOM_REVOKED_ERROR);
+        options.onRevoked?.(config.tripId);
+      },
       onStatus: (status) => {
         handleStatus(runtime, status);
       },
@@ -747,6 +793,75 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       pending: [],
       seenOpIds: [],
     };
+  }
+
+  // Opens a short-lived client to send an authenticated revoke frame to a mailbox.
+  async function revokeMailbox(config: PersistedSyncConfig): Promise<void> {
+    let settleDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      settleDone = resolve;
+    });
+    let sentRevoke = false;
+    const helper = createBlindSyncClient({
+      relayUrl: config.relayUrl,
+      shareKey: config.shareKey,
+      clientId: config.clientId,
+      lastSeq: config.confirmedSeq,
+      createSocket: options.createSocket,
+      onPlaintext: () => undefined,
+      onRevoked: () => {
+        settleDone();
+      },
+      onStatus: (status) => {
+        if (status.revoked === true) {
+          settleDone();
+          return;
+        }
+
+        if (status.state === "synced" && !sentRevoke) {
+          sentRevoke = true;
+          void helper.revoke().then((sent) => {
+            if (!sent) {
+              settleDone();
+            }
+          });
+        }
+      },
+    });
+    const timer = setTimeout(settleDone, REVOKE_TIMEOUT_MS);
+    try {
+      await helper.connect();
+      await done;
+    } finally {
+      clearTimeout(timer);
+      helper.disconnect();
+    }
+  }
+
+  // Polls until a condition holds or the timeout elapses.
+  async function waitUntil(
+    condition: () => boolean,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (!condition()) {
+      if (Date.now() >= deadline) {
+        return false;
+      }
+
+      await delay(OP_POLL_INTERVAL_MS);
+    }
+
+    return true;
+  }
+
+  function targetRuntimes(tripId?: string): TripRuntime[] {
+    if (tripId !== undefined) {
+      const runtime = runtimes.get(tripId);
+      return runtime === undefined ? [] : [runtime];
+    }
+
+    return [...runtimes.values()];
   }
 
   // Capture edits from any tab or tool shortly after they reach the store.
@@ -824,6 +939,124 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     },
 
     disableTripSync,
+
+    leaveSharedTrip(tripId) {
+      disableTripSync(tripId);
+    },
+
+    async stopSharingForEveryone(tripId) {
+      const live = runtimes.get(tripId);
+      const config =
+        live === undefined ? loadSyncConfig(storage, tripId) : structuredClone(live.config);
+      if (config === null) {
+        return;
+      }
+
+      if (live !== undefined && live.client.getStatus().state === "synced") {
+        const sent = await live.client.revoke();
+        if (sent) {
+          await waitUntil(
+            () => live.client.getStatus().revoked === true,
+            REVOKE_TIMEOUT_MS,
+          );
+        } else {
+          await revokeMailbox(config);
+        }
+      } else {
+        await revokeMailbox(config);
+      }
+
+      disableTripSync(tripId);
+    },
+
+    async rotateShareLink(tripId, origin) {
+      void origin;
+      const oldLive = runtimes.get(tripId);
+      const oldConfig =
+        oldLive === undefined
+          ? loadSyncConfig(storage, tripId)
+          : structuredClone(oldLive.config);
+      if (oldConfig === null) {
+        throw new Error(MISSING_SYNC_CONFIG_ERROR);
+      }
+
+      const trip = await readStored(tripId);
+      if (trip === null) {
+        throw new Error(MISSING_TRIP_ERROR);
+      }
+
+      const newConfig = createConfig({
+        tripId,
+        shareKey: generateShareKey(),
+        relayUrl: oldConfig.relayUrl,
+      });
+
+      if (oldLive !== undefined) {
+        stop(oldLive);
+      }
+
+      const runtime = start(newConfig);
+      await enqueue(runtime, () =>
+        pushOp(runtime, {
+          opId: crypto.randomUUID(),
+          author: "user",
+          trip: validateTrip(trip),
+        }),
+      );
+      await runtime.client.connect();
+      const confirmed = await waitUntil(
+        () =>
+          runtime.isActive &&
+          runtime.config.confirmed !== null &&
+          runtime.config.pending.length === 0,
+        ROTATE_ACK_TIMEOUT_MS,
+      );
+      if (!confirmed) {
+        // Restore the old config so a failed rotation does not strand the trip.
+        stop(runtime);
+        saveSyncConfig(storage, oldConfig);
+        await start(oldConfig).client.connect();
+        throw new Error(ROTATE_TIMEOUT_ERROR);
+      }
+
+      save(runtime);
+      await revokeMailbox(oldConfig);
+      return structuredClone(runtime.config);
+    },
+
+    async flush(tripId) {
+      const targets = targetRuntimes(tripId);
+      await Promise.all(
+        targets.map(async (runtime) => {
+          await enqueue(runtime, () => captureLocal(runtime));
+          if (runtime.client.getStatus().state === "synced") {
+            await waitUntil(
+              () =>
+                !runtime.isActive ||
+                runtime.config.pending.length === 0 ||
+                runtime.client.getStatus().state !== "synced",
+              FLUSH_TIMEOUT_MS,
+            );
+          }
+        }),
+      );
+    },
+
+    async syncNow(tripId) {
+      const targets = targetRuntimes(tripId);
+      await Promise.all(
+        targets.map(async (runtime) => {
+          runtime.client.reconnectNow();
+          await enqueue(runtime, () => captureLocal(runtime));
+        }),
+      );
+    },
+
+    reconnectNow() {
+      for (const runtime of runtimes.values()) {
+        runtime.client.reconnectNow();
+      }
+    },
 
     async resumeAll() {
       for (const tripId of listSyncedTripIds(storage)) {

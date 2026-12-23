@@ -3,19 +3,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  GZIP_ENVELOPE_PREFIX,
   SHARE_HASH_PREFIX,
   buildShareLink,
+  compressPlaintext,
+  decompressPlaintext,
   decryptEnvelope,
+  deriveAuthToken,
   deriveRoomId,
   encryptEnvelope,
   generateShareKey,
   parseShareLink,
+  sha256Base64Url,
 } from "../src/syncCrypto.ts";
 import {
+  AUTH_TOKEN_PATTERN,
   CLIENT_ID_PATTERN,
   MAX_CIPHERTEXT_CHARS,
   ROOM_ID_PATTERN,
   SYNC_PROTOCOL_VERSION,
+  WS_CLOSE_CODE_REVOKED,
+  isValidAuthToken,
   isValidRoomId,
   parseClientFrame,
   parseServerFrame,
@@ -558,4 +566,80 @@ test("parseServerFrame rejects malformed and oversized frames", () => {
   for (const raw of invalidFrames) {
     assert.equal(parseServerFrame(raw), null);
   }
+});
+
+// Verifies HKDF authToken derivation, domain separation, and SHA-256 digest helper.
+test("deriveAuthToken is deterministic, distinct from shareKey and roomId, and protocol-valid", async () => {
+  const shareKey = generateShareKey();
+  const roomId = await deriveRoomId(shareKey);
+  const authA = await deriveAuthToken(shareKey);
+  const authB = await deriveAuthToken(shareKey);
+  const otherAuth = await deriveAuthToken(generateShareKey());
+
+  assert.equal(authA, authB);
+  assert.notEqual(authA, shareKey);
+  assert.notEqual(authA, roomId);
+  assert.notEqual(authA, otherAuth);
+  assert.match(authA, AUTH_TOKEN_PATTERN);
+  assert.equal(isValidAuthToken(authA), true);
+  assert.equal(isValidAuthToken("short"), false);
+  assert.equal(await sha256Base64Url(authA), await sha256Base64Url(authB));
+  assert.notEqual(await sha256Base64Url(authA), authA);
+});
+
+// Verifies gzip compression shrinks repetitive JSON payloads and passes uncompressed data through unchanged.
+test("compressPlaintext and decompressPlaintext round-trip compressed and raw payloads", async () => {
+  const small = "short plaintext";
+  assert.equal(await compressPlaintext(small), small);
+  assert.equal(await decompressPlaintext(small), small);
+
+  const large = JSON.stringify({
+    tripId: "trip-1",
+    entries: Array.from({ length: 200 }, (_, index) => ({
+      id: `entry-${index}`,
+      kind: "note",
+      title: "Repeated travel itinerary item for compression test",
+    })),
+  });
+  const compressed = await compressPlaintext(large);
+  assert.ok(compressed.startsWith(GZIP_ENVELOPE_PREFIX));
+  assert.ok(compressed.length < large.length / 3);
+  assert.equal(await decompressPlaintext(compressed), large);
+});
+
+// Verifies revoke client frames, optional authToken fields, and revoked server frames.
+test("parseClientFrame and parseServerFrame handle revoke, authToken, and revoked frames", () => {
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  assert.deepEqual(
+    parseClientFrame(
+      JSON.stringify({
+        type: "revoke",
+        clientId: SAMPLE_CLIENT_ID,
+        authToken,
+      }),
+    ),
+    { type: "revoke", clientId: SAMPLE_CLIENT_ID, authToken },
+  );
+  assert.equal(
+    parseClientFrame(
+      JSON.stringify({ type: "revoke", clientId: SAMPLE_CLIENT_ID }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseClientFrame(
+      JSON.stringify({
+        type: "hello",
+        protocol: 1,
+        clientId: SAMPLE_CLIENT_ID,
+        lastSeq: 0,
+        authToken: "bad!",
+      }),
+    ),
+    null,
+  );
+  assert.deepEqual(parseServerFrame(JSON.stringify({ type: "revoked" })), {
+    type: "revoked",
+  });
+  assert.equal(WS_CLOSE_CODE_REVOKED, 4001);
 });

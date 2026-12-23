@@ -458,7 +458,11 @@ test("compaction serves new and returning devices", async () => {
     );
   }
 
-  assert.ok((a.manager.getConfig(tripId)?.compactedSeq ?? 0) > 0);
+  // Compaction now advances compactedSeq only after relay confirmation.
+  await waitFor(
+    () => (a.manager.getConfig(tripId)?.compactedSeq ?? 0) > 0,
+    "compaction confirmation",
+  );
   const c = createDevice(relay);
   await join(c);
   const reloadedB = createDevice(relay, b);
@@ -583,4 +587,91 @@ test("sync helpers normalize URLs and reject corrupt records", () => {
   const storage = new MemoryStorage();
   storage.setItem("waybook-sync:broken", "{not json");
   assert.equal(loadSyncConfig(storage, "broken"), null);
+});
+
+// Tests stopSharingForEveryone: wipes the relay mailbox, notifies peers, and preserves local trips.
+test("stopSharingForEveryone revokes room for all peers while keeping local trips", async () => {
+  const relay = new MemoryRelay();
+  const { tripId, a, b } = await sharePair(relay);
+  const revokedPeers: string[] = [];
+  let peerRevoked = false;
+  const origB = b.manager;
+  // Re-attach a listener on a third device with onRevoked to observe revocation directly.
+  const cStore = new MemoryStore();
+  const cStorage = new MemoryStorage();
+  const cAgent = createAgent(cStore);
+  const cManager = createSyncManager({
+    store: cStore,
+    agent: cAgent,
+    storage: cStorage,
+    createSocket: EXTERNAL_RELAY_URL === "" ? relay.createSocket : undefined,
+    onRevoked: (id) => {
+      peerRevoked = true;
+      revokedPeers.push(id);
+    },
+  });
+  const link = a.manager.getShareLink(tripId, "https://waybook.example") ?? "";
+  const parsed = parseShareLink(link.slice(link.indexOf("#")));
+  assert.ok(parsed);
+  await cManager.joinSharedTrip({
+    tripId: parsed.tripId,
+    shareKey: parsed.key,
+    relayUrl: RELAY_URL,
+  });
+
+  await a.manager.stopSharingForEveryone(tripId);
+  await waitFor(() => peerRevoked, "peer revoked notification");
+  assert.deepEqual(revokedPeers, [tripId]);
+  assert.equal(a.manager.getConfig(tripId), null);
+  assert.equal(cManager.getStatus(tripId)?.revoked, true);
+  // Both owner and peer retain their local trip data untouched.
+  assert.deepEqual(titlesOn(a, tripId), ["base"]);
+  assert.ok(cStore.trips.get(tripId));
+  origB.suspend();
+  cManager.suspend();
+});
+
+// Tests rotateShareLink: creates a new shareKey/room, pushes snapshot, revokes old mailbox.
+test("rotateShareLink moves to a new room and revokes the old mailbox", async () => {
+  const relay = new MemoryRelay();
+  const { tripId, a, b } = await sharePair(relay);
+  const oldKey = a.manager.getConfig(tripId)?.shareKey ?? "";
+  const rotated = await a.manager.rotateShareLink(
+    tripId,
+    "https://waybook.example",
+  );
+  assert.notEqual(rotated.shareKey, oldKey);
+  assert.equal(a.manager.getConfig(tripId)?.shareKey, rotated.shareKey);
+  await waitFor(
+    () => b.manager.getStatus(tripId)?.revoked === true,
+    "old peer revoked on rotation",
+  );
+
+  // A new device joining with the rotated link gets the full trip.
+  const d = createDevice(relay);
+  const newLink = a.manager.getShareLink(tripId, "https://waybook.example") ?? "";
+  const parsed = parseShareLink(newLink.slice(newLink.indexOf("#")));
+  assert.ok(parsed);
+  await d.manager.joinSharedTrip({
+    tripId: parsed.tripId,
+    shareKey: parsed.key,
+    relayUrl: RELAY_URL,
+  });
+  await assertConverged([a, d], tripId, ["base"]);
+  suspendAll(a, b, d);
+});
+
+// Tests flush(), syncNow(), and reconnectNow() Step 2 primitives.
+test("flush and syncNow capture local edits and push them promptly", async () => {
+  const relay = new MemoryRelay();
+  const { tripId, a, b } = await sharePair(relay);
+  await edit(a, tripId, [addNote("flushed-note")]);
+  await a.manager.flush(tripId);
+  await assertConverged([a, b], tripId, ["base", "flushed-note"]);
+
+  await edit(a, tripId, [addNote("synced-now")]);
+  await a.manager.syncNow(tripId);
+  a.manager.reconnectNow();
+  await assertConverged([a, b], tripId, ["base", "flushed-note", "synced-now"]);
+  suspendAll(a, b);
 });

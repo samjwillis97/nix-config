@@ -1,27 +1,37 @@
-// Blind mailbox WebSocket client: encrypts locally, keeps a durable outbox, and never sends the share key.
+// Blind mailbox WebSocket client: encrypts and compresses locally, keeps a
+// durable outbox, authenticates room actions with a derived token, and never
+// sends the share key.
 
 import {
+  compressPlaintext,
+  decompressPlaintext,
   decryptEnvelope,
+  deriveAuthToken,
   deriveRoomId,
   encryptEnvelope,
 } from "./syncCrypto.ts";
 import {
   MAX_CIPHERTEXT_CHARS,
+  RELAY_ERROR_COMPACT_REJECTED,
   RELAY_WS_PATH_PREFIX,
   SYNC_PROTOCOL_VERSION,
+  WS_CLOSE_CODE_REVOKED,
   parseServerFrame,
   type ClientFrame,
   type RelayMessageItem,
   type ServerFrame,
 } from "./syncProtocol.ts";
 
-const ERROR_FRAME_COMPACT_REJECTED = "COMPACT_REJECTED";
 const TOO_LARGE_ERROR = "This change is too large to sync";
+export const ROOM_REVOKED_ERROR = "Sharing was stopped by the owner";
 const SOCKET_OPEN_STATE = 1;
 const SOCKET_CONNECTING_STATE = 0;
 const RECONNECT_INITIAL_DELAY_MS = 1_000;
 const RECONNECT_BACKOFF_FACTOR = 2;
 const RECONNECT_MAX_DELAY_MS = 30_000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
+const MAX_BUFFERED_EVENTS = 1_000;
 const EMPTY_ERROR = "";
 const EMPTY_TIMESTAMP = "";
 
@@ -39,6 +49,7 @@ export interface SyncStatus {
   lastSeq: number;
   lastSyncedAt: string;
   error: string;
+  revoked?: boolean;
 }
 
 export interface OutboxItem {
@@ -49,7 +60,7 @@ export interface OutboxItem {
 export interface WebSocketLike {
   readonly readyState: number;
   send(data: string): void;
-  close(): void;
+  close(code?: number, reason?: string): void;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
   onclose: ((event: unknown) => void) | null;
@@ -62,6 +73,8 @@ export interface BlindSyncClientOptions {
   clientId: string;
   lastSeq?: number;
   outbox?: OutboxItem[];
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
   createSocket?: (url: string) => WebSocketLike;
   onPlaintext: (
     plaintext: string,
@@ -70,6 +83,10 @@ export interface BlindSyncClientOptions {
   onSnapshot?: (plaintext: string, seq: number) => void;
   // Reports the relay position given to one of this client's own pushes.
   onAck?: (localId: string, seq: number) => void;
+  // Reports when the relay confirms a compaction initiated by this client.
+  onCompactConfirmed?: (snapshotSeq: number) => void;
+  // Reports permanent room revocation (server revoked frame or close code 4001).
+  onRevoked?: () => void;
   onStatus?: (status: SyncStatus) => void;
   onOutboxChange?: (items: OutboxItem[]) => void;
 }
@@ -77,8 +94,10 @@ export interface BlindSyncClientOptions {
 export interface BlindSyncClient {
   connect(): Promise<void>;
   disconnect(): void;
+  reconnectNow(): void;
   push(plaintext: string): Promise<string>;
   compact(snapshotSeq: number, plaintext: string): Promise<boolean>;
+  revoke(): Promise<boolean>;
   getStatus(): SyncStatus;
   getOutbox(): OutboxItem[];
 }
@@ -111,6 +130,16 @@ function errorMessageFrom(value: unknown): string {
   }
 
   return "Connection failed";
+}
+
+// Extracts a numeric WebSocket close code when present.
+function closeCodeFrom(event: unknown): number | undefined {
+  if (typeof event === "object" && event !== null && "code" in event) {
+    const code = (event as { code?: unknown }).code;
+    return typeof code === "number" ? code : undefined;
+  }
+
+  return undefined;
 }
 
 // Converts an incoming WebSocket payload into text for the protocol parser.
@@ -148,9 +177,23 @@ export function createBlindSyncClient(
 ): BlindSyncClient {
   const outbox: OutboxItem[] = [...(options.outbox ?? [])];
   const roomIdPromise = deriveRoomId(options.shareKey);
+  const authTokenPromise = deriveAuthToken(options.shareKey);
+  const heartbeatIntervalMs =
+    options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const heartbeatTimeoutMs =
+    options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+
   let socket: WebSocketLike | null = null;
+  let cachedAuthToken: string | null = null;
+  let hasSynced = false;
+  let bufferedEvents: RelayMessageItem[] = [];
+  let pendingCompactSeq: number | null = null;
   let manuallyDisconnected = false;
+  let permanentlyRevoked = false;
+  let revokedNotified = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let heartbeatDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectAttempt = 0;
   let processingChain: Promise<void> = Promise.resolve();
   let status: SyncStatus = {
@@ -177,6 +220,108 @@ export function createBlindSyncClient(
     options.onOutboxChange?.(outbox.map((item) => ({ ...item })));
   }
 
+  // Clears both periodic ping and pending pong timeout timers.
+  function clearHeartbeatTimers(): void {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+
+    if (heartbeatDeadlineTimer !== null) {
+      clearTimeout(heartbeatDeadlineTimer);
+      heartbeatDeadlineTimer = null;
+    }
+  }
+
+  // Cancels any pending reconnect backoff timer.
+  function clearReconnectTimer(): void {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  // Closes and detaches the active socket without triggering handlers.
+  function detachAndCloseSocket(): void {
+    const activeSocket = socket;
+    socket = null;
+    hasSynced = false;
+    bufferedEvents = [];
+    if (activeSocket !== null) {
+      activeSocket.onopen = null;
+      activeSocket.onmessage = null;
+      activeSocket.onclose = null;
+      activeSocket.onerror = null;
+      activeSocket.close();
+    }
+  }
+
+  // Marks the room permanently revoked and halts all reconnect attempts.
+  function markRevoked(): void {
+    if (permanentlyRevoked) {
+      return;
+    }
+
+    permanentlyRevoked = true;
+    manuallyDisconnected = true;
+    pendingCompactSeq = null;
+    clearHeartbeatTimers();
+    clearReconnectTimer();
+    detachAndCloseSocket();
+    updateStatus({
+      state: "error",
+      revoked: true,
+      peerCount: 0,
+      error: ROOM_REVOKED_ERROR,
+    });
+    if (!revokedNotified) {
+      revokedNotified = true;
+      options.onRevoked?.();
+    }
+  }
+
+  // Notes that the relay responded, cancelling the dead-socket timer.
+  function markHeartbeatAlive(): void {
+    if (heartbeatDeadlineTimer !== null) {
+      clearTimeout(heartbeatDeadlineTimer);
+      heartbeatDeadlineTimer = null;
+    }
+  }
+
+  // Starts periodic ping/pong liveness probes to detect half-open mobile sockets.
+  function startHeartbeat(target: WebSocketLike): void {
+    clearHeartbeatTimers();
+    if (heartbeatIntervalMs <= 0) {
+      return;
+    }
+
+    heartbeatTimer = setInterval(() => {
+      if (socket !== target || manuallyDisconnected || permanentlyRevoked) {
+        clearHeartbeatTimers();
+        return;
+      }
+
+      if (!sendFrame(target, { type: "ping" })) {
+        clearHeartbeatTimers();
+        return;
+      }
+
+      if (heartbeatDeadlineTimer === null) {
+        heartbeatDeadlineTimer = setTimeout(() => {
+          heartbeatDeadlineTimer = null;
+          if (socket !== target || manuallyDisconnected || permanentlyRevoked) {
+            return;
+          }
+
+          clearHeartbeatTimers();
+          detachAndCloseSocket();
+          updateStatus({ state: "offline", error: "Connection timed out" });
+          scheduleReconnect();
+        }, heartbeatTimeoutMs);
+      }
+    }, heartbeatIntervalMs);
+  }
+
   // Sends a validated client frame when the socket is open, returning whether it was written.
   function sendFrame(target: WebSocketLike, frame: ClientFrame): boolean {
     if (target.readyState !== SOCKET_OPEN_STATE) {
@@ -187,6 +332,19 @@ export function createBlindSyncClient(
     return true;
   }
 
+  // Sends a hello handshake frame with the derived room auth token.
+  function sendHello(target: WebSocketLike, authToken: string): boolean {
+    hasSynced = false;
+    bufferedEvents = [];
+    return sendFrame(target, {
+      type: "hello",
+      protocol: SYNC_PROTOCOL_VERSION,
+      clientId: options.clientId,
+      lastSeq: status.lastSeq,
+      authToken,
+    });
+  }
+
   // Sends one outbox item as a blinded push frame; the relay never sees plaintext.
   function sendOutboxItem(target: WebSocketLike, item: OutboxItem): boolean {
     return sendFrame(target, {
@@ -194,6 +352,7 @@ export function createBlindSyncClient(
       clientId: options.clientId,
       localId: item.localId,
       ciphertext: item.ciphertext,
+      ...(cachedAuthToken === null ? {} : { authToken: cachedAuthToken }),
     });
   }
 
@@ -205,6 +364,19 @@ export function createBlindSyncClient(
         return;
       }
     }
+  }
+
+  // Decrypts and decompresses a relay payload.
+  async function openEnvelope(
+    roomId: string,
+    ciphertext: string,
+  ): Promise<string> {
+    const decrypted = await decryptEnvelope(
+      options.shareKey,
+      ciphertext,
+      roomId,
+    );
+    return decompressPlaintext(decrypted);
   }
 
   // Decrypts a relay item locally and forwards plaintext to the app callback exactly once.
@@ -228,11 +400,7 @@ export function createBlindSyncClient(
 
     let plaintext: string;
     try {
-      plaintext = await decryptEnvelope(
-        options.shareKey,
-        item.ciphertext,
-        roomId,
-      );
+      plaintext = await openEnvelope(roomId, item.ciphertext);
     } catch (error) {
       updateStatus({ error: errorMessageFrom(error) });
       return;
@@ -252,7 +420,7 @@ export function createBlindSyncClient(
     updateStatus();
   }
 
-  // Applies a sync frame: optional snapshot, catch-up items, peer count, then outbox flush.
+  // Applies a sync frame: optional snapshot, catch-up items, buffered pre-sync events, then outbox flush.
   async function handleSyncFrame(
     target: WebSocketLike,
     roomId: string,
@@ -260,11 +428,7 @@ export function createBlindSyncClient(
   ): Promise<void> {
     if (frame.snapshot !== undefined && frame.snapshot.seq > status.lastSeq) {
       try {
-        const plaintext = await decryptEnvelope(
-          options.shareKey,
-          frame.snapshot.ciphertext,
-          roomId,
-        );
+        const plaintext = await openEnvelope(roomId, frame.snapshot.ciphertext);
         status = {
           ...status,
           lastSeq: frame.snapshot.seq,
@@ -281,7 +445,17 @@ export function createBlindSyncClient(
       await handleRelayItem(roomId, item);
     }
 
+    // Drain any event frames buffered before sync completed, in relay sequence order.
+    if (bufferedEvents.length > 0) {
+      const pending = bufferedEvents.sort((left, right) => left.seq - right.seq);
+      bufferedEvents = [];
+      for (const item of pending) {
+        await handleRelayItem(roomId, item);
+      }
+    }
+
     const nextSeq = Math.max(status.lastSeq, frame.latestSeq);
+    hasSynced = true;
     status = {
       ...status,
       state: "synced",
@@ -312,6 +486,37 @@ export function createBlindSyncClient(
     updateStatus();
   }
 
+  // Handles relay compaction confirmations without jumping a lagging client's cursor.
+  function handleCompactedFrame(
+    target: WebSocketLike,
+    snapshotSeq: number,
+  ): void {
+    if (
+      pendingCompactSeq !== null &&
+      snapshotSeq >= pendingCompactSeq &&
+      snapshotSeq <= status.lastSeq
+    ) {
+      const confirmed = pendingCompactSeq;
+      pendingCompactSeq = null;
+      options.onCompactConfirmed?.(
+        snapshotSeq === confirmed ? snapshotSeq : confirmed,
+      );
+    }
+
+    if (snapshotSeq > status.lastSeq) {
+      // Never blindly jump lastSeq past ops we have not applied: request a fresh sync.
+      if (cachedAuthToken !== null) {
+        sendHello(target, cachedAuthToken);
+      }
+      return;
+    }
+
+    updateStatus({
+      lastSyncedAt: new Date().toISOString(),
+      error: EMPTY_ERROR,
+    });
+  }
+
   // Dispatches one parsed server frame; only the active socket may mutate state.
   async function handleServerFrame(
     target: WebSocketLike,
@@ -322,29 +527,39 @@ export function createBlindSyncClient(
       return;
     }
 
+    markHeartbeatAlive();
+
     switch (frame.type) {
       case "sync":
         await handleSyncFrame(target, roomId, frame);
         return;
       case "event":
+        // Buffer events that arrive before hello/sync completes so cursors never jump ahead.
+        if (!hasSynced) {
+          if (bufferedEvents.length < MAX_BUFFERED_EVENTS) {
+            bufferedEvents.push(frame.item);
+          }
+          return;
+        }
+
         await handleRelayItem(roomId, frame.item);
         return;
       case "ack":
         handleAckFrame(frame.localId, frame.seq);
         return;
       case "compacted":
-        updateStatus({
-          lastSeq: Math.max(status.lastSeq, frame.snapshotSeq),
-          lastSyncedAt: new Date().toISOString(),
-          error: EMPTY_ERROR,
-        });
+        handleCompactedFrame(target, frame.snapshotSeq);
+        return;
+      case "revoked":
+        markRevoked();
         return;
       case "peers":
         updateStatus({ peerCount: frame.count });
         return;
       case "error":
         // Another device compacted first, so the room already has a snapshot.
-        if (frame.code === ERROR_FRAME_COMPACT_REJECTED) {
+        if (frame.code === RELAY_ERROR_COMPACT_REJECTED) {
+          pendingCompactSeq = null;
           return;
         }
 
@@ -378,20 +593,21 @@ export function createBlindSyncClient(
       });
   }
 
-  // Schedules an exponential-backoff reconnect only while the user has not disconnected.
+  // Schedules a jittered exponential-backoff reconnect while not disconnected or revoked.
   function scheduleReconnect(): void {
-    if (manuallyDisconnected || reconnectTimer !== null) {
+    if (manuallyDisconnected || permanentlyRevoked || reconnectTimer !== null) {
       return;
     }
 
-    const delay = Math.min(
+    const baseDelay = Math.min(
       RECONNECT_INITIAL_DELAY_MS * RECONNECT_BACKOFF_FACTOR ** reconnectAttempt,
       RECONNECT_MAX_DELAY_MS,
     );
+    const delay = Math.round(baseDelay * (0.5 + Math.random() * 0.5));
     reconnectAttempt += 1;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      if (manuallyDisconnected) {
+      if (manuallyDisconnected || permanentlyRevoked) {
         return;
       }
 
@@ -403,19 +619,19 @@ export function createBlindSyncClient(
   }
 
   // Wires socket lifecycle callbacks for a freshly created connection.
-  function attachSocketHandlers(target: WebSocketLike, roomId: string): void {
+  function attachSocketHandlers(
+    target: WebSocketLike,
+    roomId: string,
+    authToken: string,
+  ): void {
     target.onopen = () => {
-      if (socket !== target || manuallyDisconnected) {
+      if (socket !== target || manuallyDisconnected || permanentlyRevoked) {
         return;
       }
 
       reconnectAttempt = 0;
-      sendFrame(target, {
-        type: "hello",
-        protocol: SYNC_PROTOCOL_VERSION,
-        clientId: options.clientId,
-        lastSeq: status.lastSeq,
-      });
+      sendHello(target, authToken);
+      startHeartbeat(target);
     };
 
     target.onmessage = (event) => {
@@ -433,20 +649,29 @@ export function createBlindSyncClient(
     };
 
     target.onerror = (event) => {
-      if (socket !== target || manuallyDisconnected) {
+      if (socket !== target || manuallyDisconnected || permanentlyRevoked) {
         return;
       }
 
       updateStatus({ state: "error", error: errorMessageFrom(event) });
     };
 
-    target.onclose = () => {
+    target.onclose = (event) => {
       if (socket !== target) {
         return;
       }
 
+      clearHeartbeatTimers();
       socket = null;
-      if (manuallyDisconnected) {
+      hasSynced = false;
+      bufferedEvents = [];
+
+      if (closeCodeFrom(event) === WS_CLOSE_CODE_REVOKED) {
+        markRevoked();
+        return;
+      }
+
+      if (manuallyDisconnected || permanentlyRevoked) {
         return;
       }
 
@@ -455,9 +680,9 @@ export function createBlindSyncClient(
     };
   }
 
-  // Establishes one socket attempt after the derived room identifier is ready.
+  // Establishes one socket attempt after the derived room id and auth token are ready.
   async function openSocket(): Promise<void> {
-    if (manuallyDisconnected) {
+    if (manuallyDisconnected || permanentlyRevoked) {
       return;
     }
 
@@ -470,8 +695,12 @@ export function createBlindSyncClient(
       return;
     }
 
-    const roomId = await roomIdPromise;
-    if (manuallyDisconnected) {
+    const [roomId, authToken] = await Promise.all([
+      roomIdPromise,
+      authTokenPromise,
+    ]);
+    cachedAuthToken = authToken;
+    if (manuallyDisconnected || permanentlyRevoked) {
       return;
     }
 
@@ -489,40 +718,56 @@ export function createBlindSyncClient(
     }
 
     socket = nextSocket;
-    attachSocketHandlers(nextSocket, roomId);
+    hasSynced = false;
+    bufferedEvents = [];
+    attachSocketHandlers(nextSocket, roomId, authToken);
   }
 
   return {
     async connect(): Promise<void> {
+      if (permanentlyRevoked) {
+        return;
+      }
+
       manuallyDisconnected = false;
       await openSocket();
     },
 
     disconnect(): void {
       manuallyDisconnected = true;
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
+      pendingCompactSeq = null;
+      clearHeartbeatTimers();
+      clearReconnectTimer();
+      detachAndCloseSocket();
+
+      if (!permanentlyRevoked) {
+        updateStatus({ state: "local", peerCount: 0, error: EMPTY_ERROR });
+      }
+    },
+
+    reconnectNow(): void {
+      if (manuallyDisconnected || permanentlyRevoked) {
+        return;
       }
 
-      const activeSocket = socket;
-      socket = null;
-      if (activeSocket !== null) {
-        activeSocket.onopen = null;
-        activeSocket.onmessage = null;
-        activeSocket.onclose = null;
-        activeSocket.onerror = null;
-        activeSocket.close();
-      }
-
-      updateStatus({ state: "local", peerCount: 0, error: EMPTY_ERROR });
+      clearReconnectTimer();
+      reconnectAttempt = 0;
+      void openSocket().catch((error: unknown) => {
+        updateStatus({ state: "error", error: errorMessageFrom(error) });
+        scheduleReconnect();
+      });
     },
 
     async push(plaintext: string): Promise<string> {
-      const roomId = await roomIdPromise;
+      const [roomId, authToken] = await Promise.all([
+        roomIdPromise,
+        authTokenPromise,
+      ]);
+      cachedAuthToken = authToken;
+      const compressed = await compressPlaintext(plaintext);
       const ciphertext = await encryptEnvelope(
         options.shareKey,
-        plaintext,
+        compressed,
         roomId,
       );
       if (ciphertext.length > MAX_CIPHERTEXT_CHARS) {
@@ -535,7 +780,7 @@ export function createBlindSyncClient(
       updateStatus();
 
       const activeSocket = socket;
-      if (activeSocket !== null && status.state === "synced") {
+      if (activeSocket !== null && hasSynced && status.state === "synced") {
         sendOutboxItem(activeSocket, item);
       }
 
@@ -543,22 +788,52 @@ export function createBlindSyncClient(
     },
 
     async compact(snapshotSeq: number, plaintext: string): Promise<boolean> {
-      const roomId = await roomIdPromise;
+      const [roomId, authToken] = await Promise.all([
+        roomIdPromise,
+        authTokenPromise,
+      ]);
+      cachedAuthToken = authToken;
+      const compressed = await compressPlaintext(plaintext);
       const ciphertext = await encryptEnvelope(
         options.shareKey,
-        plaintext,
+        compressed,
         roomId,
       );
+      if (ciphertext.length > MAX_CIPHERTEXT_CHARS) {
+        throw new Error(TOO_LARGE_ERROR);
+      }
+
       const activeSocket = socket;
-      if (activeSocket === null || status.state !== "synced") {
+      if (activeSocket === null || !hasSynced || status.state !== "synced") {
         return false;
       }
 
-      return sendFrame(activeSocket, {
+      const sent = sendFrame(activeSocket, {
         type: "compact",
         clientId: options.clientId,
         snapshotSeq,
         ciphertext,
+        authToken,
+      });
+      if (sent) {
+        pendingCompactSeq = snapshotSeq;
+      }
+
+      return sent;
+    },
+
+    async revoke(): Promise<boolean> {
+      const authToken = await authTokenPromise;
+      cachedAuthToken = authToken;
+      const activeSocket = socket;
+      if (activeSocket === null || activeSocket.readyState !== SOCKET_OPEN_STATE) {
+        return false;
+      }
+
+      return sendFrame(activeSocket, {
+        type: "revoke",
+        clientId: options.clientId,
+        authToken,
       });
     },
 
