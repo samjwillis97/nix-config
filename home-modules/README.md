@@ -48,6 +48,27 @@ through to the game. The only `Alt` binding retained in game mode is
 A local Noctalia plugin reads the same game-mode state marker and displays a
 `Game` indicator in the bar on each output while the mode is enabled.
 
+### Antigravity
+
+`my.antigravity.enable` installs the Antigravity CLI (`agy`) and, on desktop
+hosts, the desktop app. `my.antigravity.remoteControl.enable` also registers the
+CLI's Remote Control daemon, so `antigravity.google.com` and the mobile apps can
+drive the machine when signed in to the same Google account. That access runs
+with the user's own permissions; protect the Google account accordingly.
+
+Sign-in is a manual step, separate from the desktop app's:
+
+```sh
+agy login
+systemctl --user restart antigravity-remote-control
+agy remote-control status
+```
+
+The daemon runs only while the user is logged in graphically, because the CLI
+keeps its credentials in the login keyring. Restart the unit rather than running
+`agy remote-control start` by hand, which registers a boot-time daemon instead.
+Daemon logs are in `journalctl --user -u antigravity-cli-daemon`.
+
 ## User configuration and state versions
 
 A user's `home.nix` is discovered from `users/<name>/home.nix` and attached when that user is selected and Home Manager is enabled on the host. It should set `home.username`, preserve the existing `home.stateVersion`, and enable the `my.*` features that user wants. `home.stateVersion` is Home Manager compatibility history, independent from a host's `system.stateVersion`; do not change either merely because a newer channel is available. See [`users/README.md`](../users/README.md) for the complete account/home matrix and [`nixos-hosts/`](../nixos-hosts/README.md) or [`darwin-hosts/`](../darwin-hosts/README.md) for host selection.
