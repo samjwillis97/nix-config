@@ -1,0 +1,2446 @@
+// Import local fonts and Field & Atlas tokens first so Vite bundles every asset.
+import "../../design-system/foundations/typography.css";
+import "./tokens.css";
+import "./style.css";
+import { Effect } from "effect";
+import { BrowserHost } from "effect/ui/html";
+import { App, Message, type Event, type State } from "./App.ts";
+import { createAgent, type Agent } from "./agent.ts";
+import { exampleTrip } from "./example.ts";
+import { savePlaceActions } from "./savePlace.ts";
+import { describeChanges } from "./changes.ts";
+import { buildRouteBranchActions } from "./routeBranchApply.ts";
+import { openStore, type Store } from "./store.ts";
+import { registerWaybookWebMcp } from "./webmcp.ts";
+import type { WaybookToolMutation } from "./toolRegistry.ts";
+import { fetchLiveFxRates, parseDecimalInput } from "./fx.ts";
+import { previewDetour, previewRouteBranch } from "./detour.ts";
+import type { RouteBranchInput, RouteBranchStop } from "./detour.ts";
+import { activeOptionOf, dayDate } from "./model.ts";
+import {
+  createSyncManager,
+  defaultRelayUrlFromLocation,
+  normalizeRelayUrl,
+  type SyncEngineEvent,
+} from "./syncEngine.ts";
+import { parseShareLink } from "./syncCrypto.ts";
+import type {
+  Day,
+  Entry,
+  FxRate,
+  Mode as TransportMode,
+  Trip,
+  Batch,
+  Action,
+} from "./types.ts";
+import type { UndoGraph } from "./undoTree.ts";
+
+declare global {
+  interface Window {
+    waybook: Agent;
+  }
+}
+
+const SAVED_NOTICE_MS = 4500;
+const SAVED_TIMESTAMP = "Saved just now";
+const TRIP_HASH_PREFIX = "#/trip/";
+const BRIDGE_ORIGIN = "http://127.0.0.1:4181";
+const BRIDGE_HEALTH_URL = `${BRIDGE_ORIGIN}/api/health`;
+const BRIDGE_EVENTS_URL = `${BRIDGE_ORIGIN}/api/events`;
+const BRIDGE_TRIPS_URL = `${BRIDGE_ORIGIN}/api/trips`;
+const BRIDGE_PREF_KEY = "waybook-bridge";
+const BRIDGE_PREF_ON = "on";
+const BRIDGE_PREF_OFF = "off";
+const BRIDGE_PROBE_TIMEOUT_MS = 1500;
+const BRIDGE_SYNC_DEBOUNCE_MS = 60;
+const HTTP_JSON_CONTENT_TYPE = "application/json";
+const FX_CODE_PATTERN = /^[A-Z]{3}$/;
+const FX_SOURCE_LIVE = "live";
+const FX_SOURCE_MANUAL = "manual";
+const FX_SOURCE_NONE = "none";
+const FX_RATE_PRECISION = 8;
+const DIALOG_COMMANDS = "commands";
+const DIALOG_MAYBE = "maybe";
+const COMMAND_PALETTE_KEY = "k";
+const DEFAULT_DAY_TITLE_PREFIX = "Day ";
+const DEFAULT_BUCKET_TITLE = "Ideas";
+const DEFAULT_GROUP_TITLE = "Compare options";
+const BUCKET_DAY_KIND = "bucket";
+const DAY_NUMBER_OFFSET = 1;
+const GROUP_ENTRY_KIND: Entry["kind"] = "group";
+const FLIGHT_ENTRY_KIND: Entry["kind"] = "leg";
+const FLIGHT_ENTRY_MODE: TransportMode = "flight";
+const STAY_ENTRY_KIND: Entry["kind"] = "stay";
+const NOTE_ENTRY_KIND: Entry["kind"] = "note";
+const BRANCH_NAME_PREFIX = "Alt: ";
+const BRANCH_NAME_FALLBACK = "Alt route";
+const BRANCH_NAME_ARROW = " → ";
+const BRANCH_NAME_MAX_STOPS = 3;
+const BRANCH_NAME_OVERFLOW_PREFIX = " +";
+const BRANCH_NAME_SUFFIX_START = 2;
+const EMPTY_DAY_ID = "";
+const COMMA_DECIMAL_DIGIT_PATTERN = /,\s*\d/;
+const BRIDGE_HISTORY_PATH_PREFIX = "/api/trips/";
+const BRIDGE_HISTORY_PATH_SUFFIX = "/history";
+const AGENT_AUTHOR = "agent";
+const AGENT_LABEL_FALLBACK = "agent";
+const AGENT_EDIT_NOTICE_PREFIX = "Agent (";
+const AGENT_EDIT_NOTICE_MIDDLE = "): “";
+const AGENT_EDIT_NOTICE_SUFFIX = "”";
+const UNDO_LAST_AGENT_NOTICE = "Undid last agent edit — still kept in History";
+const AGENT_NOTICE_MS = 7000;
+const BOOKED_SWAP_NOTICE_PREFIX = "Switched away from booked ";
+const BOOKED_SWAP_NOTICE_SUFFIX = " — Undo to restore";
+const MAP_PIN_MENU_SELECTOR = ".pin-menu";
+const SHARE_NOTICE_JOINING = "Joining encrypted shared trip…";
+const SYNC_LOCK_NAME = "waybook-sync";
+const REMOTE_SYNC_NOTICE = "Synced change from peer";
+const REMOTE_AGENT_SYNC_PREFIX = "Agent (";
+const REMOTE_AGENT_SYNC_SUFFIX = ") updated this trip";
+const SYNC_JOIN_OFFLINE_ERROR =
+  "Can't join the encrypted shared trip while offline. Reconnect and open the invite link again.";
+const SYNC_JOIN_NO_RELAY_ERROR =
+  "No sync relay URL is available. Open this invite link from the hosted Waybook site or set one in Trip settings.";
+const SYNC_JOIN_MISSING_TRIP_ERROR =
+  "The shared trip could not be saved locally. Try opening the invite link again.";
+const SYNC_RELAY_REQUIRED_ERROR =
+  "Enter a sync relay URL such as wss://waybook.williscloud.org before enabling live sync.";
+const SYNC_STATUS_POLL_MS = 750;
+const EMPTY_TRIP_ID = "";
+const SYNC_SETTINGS_FOCUS_SELECTOR = "[data-wb-sync-settings]";
+const SYNC_SETTINGS_FOCUSABLE_SELECTOR =
+  "input:not([disabled]), button:not([disabled])";
+const BERLIN_DETOUR = {
+  name: "Berlin",
+  lat: 52.52,
+  lon: 13.405,
+  nights: 2,
+} as const;
+const AMSTERDAM_DETOUR = {
+  name: "Amsterdam",
+  lat: 52.3676,
+  lon: 4.9041,
+  nights: 1,
+} as const;
+const container = document.querySelector<HTMLElement>("#app")!;
+const file = document.querySelector<HTMLInputElement>("#backup")!;
+
+type Mode = State["mode"];
+type FxRow = State["fxRows"][number];
+type BridgeTripPayload = { ok?: boolean; trips?: unknown };
+type BridgeWritePayload = { ok?: boolean };
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function formatRateInput(rate: number): string {
+  return String(Number(rate.toPrecision(FX_RATE_PRECISION)));
+}
+
+// Accepts comma-decimal user input while leaving partial keystrokes untouched.
+function normalizeDecimalText(raw: string): string {
+  if (!COMMA_DECIMAL_DIGIT_PATTERN.test(raw)) {
+    return raw;
+  }
+  if (parseDecimalInput(raw) === null) {
+    return raw;
+  }
+  return raw.replace(",", ".");
+}
+
+// Returns a calm notice when a commit switches away from a booked option.
+function bookedOptionSwapNotice(
+  trip: Trip,
+  actions: readonly Action[],
+): string {
+  for (const action of actions) {
+    if (
+      action.op !== "entry.edit" ||
+      action.fields.activeOptionId === undefined
+    ) {
+      continue;
+    }
+    const nextActiveId = action.fields.activeOptionId;
+    const previousActiveId = activeOptionOf(trip, action.id);
+    if (previousActiveId === undefined || previousActiveId === nextActiveId) {
+      continue;
+    }
+    const previous = trip.entries.find(
+      (entry) => entry.id === previousActiveId,
+    );
+    if (previous?.booked !== true) {
+      continue;
+    }
+    return `${BOOKED_SWAP_NOTICE_PREFIX}${previous.title.trim()}${BOOKED_SWAP_NOTICE_SUFFIX}`;
+  }
+  return "";
+}
+
+function collectUsedForeignCurrencies(
+  trip: Trip,
+  baseCurrency: string,
+): Set<string> {
+  const used = new Set<string>();
+  for (const entry of trip.entries) {
+    if (entry.costCurrency && entry.costCurrency !== baseCurrency) {
+      used.add(entry.costCurrency);
+    }
+  }
+  return used;
+}
+
+// Build the editable FX rows from saved rates, foreign entry costs and draft edits.
+function buildFxRows(
+  trip: Trip,
+  baseCurrencyInput: string,
+  previous: State["fxRows"] = [],
+): State["fxRows"] {
+  const base = baseCurrencyInput.trim().toUpperCase();
+  const used = collectUsedForeignCurrencies(trip, base);
+  const previousByCode = new Map(previous.map((row) => [row.code, row]));
+  const codes: string[] = [];
+  const addCode = (rawCode: string) => {
+    const code = rawCode.trim().toUpperCase();
+    if (code === "" || code === base || codes.includes(code)) {
+      return;
+    }
+    codes.push(code);
+  };
+  for (const code of Object.keys(trip.fxRates ?? {})) {
+    addCode(code);
+  }
+  for (const code of used) {
+    addCode(code);
+  }
+  for (const row of previous) {
+    addCode(row.code);
+  }
+  const rows: FxRow[] = [];
+  for (const code of codes) {
+    const prior = previousByCode.get(code);
+    if (prior) {
+      rows.push({ ...prior, used: used.has(code) });
+      continue;
+    }
+    const saved = trip.fxRates?.[code];
+    if (saved) {
+      rows.push({
+        code,
+        value: formatRateInput(saved.rate),
+        source: saved.source,
+        updatedAt: saved.updatedAt,
+        used: used.has(code),
+      });
+      continue;
+    }
+    rows.push({
+      code,
+      value: "",
+      source: FX_SOURCE_NONE,
+      updatedAt: "",
+      used: used.has(code),
+    });
+  }
+  return rows;
+}
+
+interface TripLocation {
+  id: string;
+  mode: Mode;
+  scopeId: string;
+}
+
+function tripHash(id: string, mode: Mode, scopeId: string): string {
+  if (id === "") {
+    return "";
+  }
+  const params = new URLSearchParams();
+  if (mode !== "plan") {
+    params.set("mode", mode);
+  }
+  if (scopeId !== "") {
+    params.set("scope", scopeId);
+  }
+  const query = params.toString();
+  return `${TRIP_HASH_PREFIX}${encodeURIComponent(id)}${query === "" ? "" : `?${query}`}`;
+}
+
+function readTripLocation(): TripLocation {
+  const empty: TripLocation = { id: "", mode: "plan", scopeId: "" };
+  if (!location.hash.startsWith(TRIP_HASH_PREFIX)) {
+    return empty;
+  }
+  const rest = location.hash.slice(TRIP_HASH_PREFIX.length);
+  const separator = rest.indexOf("?");
+  const rawId = separator >= 0 ? rest.slice(0, separator) : rest;
+  let id: string;
+  try {
+    id = decodeURIComponent(rawId);
+  } catch {
+    return empty;
+  }
+  if (id === "") {
+    return empty;
+  }
+  const params = new URLSearchParams(
+    separator >= 0 ? rest.slice(separator + 1) : "",
+  );
+  return {
+    id,
+    mode: params.get("mode") === "travel" ? "travel" : "plan",
+    scopeId: params.get("scope") ?? "",
+  };
+}
+
+function writeTripHash(hash: string) {
+  if (location.hash === hash) {
+    return;
+  }
+  history.replaceState(
+    null,
+    "",
+    hash === "" ? `${location.pathname}${location.search}` : hash,
+  );
+}
+
+// Request durable storage when the browser supports it and report the result honestly.
+async function requestStoragePersistence(): Promise<boolean | null> {
+  try {
+    const request = navigator.storage?.persist?.();
+    if (request) {
+      return await request;
+    }
+    return (await navigator.storage?.persisted?.()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const initialLocation = readTripLocation();
+
+const closed = {
+  dialog: "",
+  draftTrip: null,
+  entry: null,
+  error: "",
+  previewItems: [] as State["previewItems"],
+  fxRows: [] as State["fxRows"],
+  fxBusy: false,
+};
+
+const initial: State = {
+  ...closed,
+  dismiss: 0,
+  saved: "",
+  savedAgentEdit: false,
+  focus: null,
+  street: navigator.onLine && localStorage.getItem("waybook-map") !== "atlas",
+  mapOpen: false,
+  mode: initialLocation.mode,
+  scopeId: initialLocation.scopeId,
+  gapFilter: "all",
+  trips: [],
+  id: initialLocation.id,
+  selectedId: "",
+  busy: false,
+  canUndo: false,
+  flights: false,
+  title: "",
+  window: "",
+  currency: "",
+  startDate: "",
+  json: "",
+  dark: matchMedia("(prefers-color-scheme: dark)").matches,
+  storagePersisted: null,
+  lastSavedAt: "",
+  bridgeConnected: false,
+  bridgeBusy: false,
+  bridgeError: "",
+  webmcpStatus: { supported: false, surface: "none", registeredCount: 0 },
+  historyGraph: null,
+  detourSlots: [],
+  activeDetourIndex: 0,
+  detourCandidate: null,
+  routeBranchPreview: null,
+  syncEnabled: false,
+  syncState: "local",
+  syncPeerCount: 0,
+  syncPendingCount: 0,
+  syncError: "",
+  syncRelayUrl: "",
+  syncShareLink: "",
+};
+
+function run(store: Store) {
+  container.replaceChildren();
+  // Every state change rewrites the hash, so read an invite link before the first.
+  const initialShareLink = parseShareLink(window.location.hash);
+  const api = createAgent(store);
+  window.waybook = api;
+  let state = initial;
+  let render = (_state: State) => {};
+  let readVersion = 0;
+  let savedTimer: number | undefined;
+  let dialogReturnFocus: HTMLElement | null = null;
+  let lastFocusedElement: HTMLElement | null = null;
+  const acknowledgedAgentHeads = new Map<string, string>();
+  let pendingAgentCheckTripId: string | null = null;
+  let pendingShareJoinTripId: string | null = null;
+  let syncStatusTimer: number | undefined;
+
+  const current = () => state.trips.find((t) => t.id === state.id);
+
+  document.addEventListener("focusin", (event) => {
+    if (event.target instanceof HTMLElement && event.target !== document.body) {
+      lastFocusedElement = event.target;
+    }
+  });
+
+  // Remembers the control that opened a dialog so focus returns there on close.
+  function captureDialogFocus() {
+    if (dialogReturnFocus !== null && dialogReturnFocus.isConnected) {
+      return;
+    }
+    const active = document.activeElement;
+    const candidate =
+      active instanceof HTMLElement && active !== document.body
+        ? active
+        : lastFocusedElement;
+    if (candidate === null || !candidate.isConnected) {
+      return;
+    }
+    dialogReturnFocus = candidate;
+  }
+
+  function restoreDialogFocus() {
+    const target = dialogReturnFocus;
+    dialogReturnFocus = null;
+    if (target === null || !target.isConnected) {
+      return;
+    }
+    target.focus({ preventScroll: true });
+  }
+
+  // Native pin-menu popovers live on document.body and must close with pane switches.
+  function closeMapPopups() {
+    for (const menu of document.querySelectorAll<HTMLElement>(
+      MAP_PIN_MENU_SELECTOR,
+    )) {
+      if (menu.matches(":popover-open")) {
+        menu.hidePopover();
+      }
+    }
+  }
+
+  function set(patch: Partial<State>) {
+    state = { ...state, ...patch };
+    const trip = current();
+    state = {
+      ...state,
+      canUndo: !!trip && api.canUndo(trip.id, trip.revision),
+    };
+    writeTripHash(tripHash(state.id, state.mode, state.scopeId));
+    document.documentElement.dataset.finish = state.dark ? "dark" : "light";
+    document.title = `${trip?.title || "Trips"} · Waybook`;
+    render(state);
+  }
+
+  function clearSavedNotice() {
+    window.clearTimeout(savedTimer);
+    savedTimer = undefined;
+    set({ saved: "", savedAgentEdit: false });
+  }
+
+  function notify(message: string) {
+    window.clearTimeout(savedTimer);
+    set({ saved: message, savedAgentEdit: false });
+    savedTimer = window.setTimeout(clearSavedNotice, SAVED_NOTICE_MS);
+  }
+
+  // Announces an external agent edit with a one-click Undo for the latest agent node.
+  function notifyAgentEdit(agentLabel: string, label: string) {
+    const agent =
+      agentLabel.trim() === "" ? AGENT_LABEL_FALLBACK : agentLabel.trim();
+    const editLabel = label.trim();
+    window.clearTimeout(savedTimer);
+    set({
+      saved: `${AGENT_EDIT_NOTICE_PREFIX}${agent}${AGENT_EDIT_NOTICE_MIDDLE}${editLabel}${AGENT_EDIT_NOTICE_SUFFIX}`,
+      savedAgentEdit: true,
+    });
+    savedTimer = window.setTimeout(clearSavedNotice, AGENT_NOTICE_MS);
+  }
+
+  function markSaved() {
+    set({ lastSavedAt: SAVED_TIMESTAMP });
+  }
+
+  function fail(reason: unknown) {
+    set({ error: reason instanceof Error ? reason.message : String(reason) });
+  }
+
+  // Validates the bridge's history payload before accepting it as an undo graph.
+  function isUndoGraph(value: unknown): value is UndoGraph {
+    if (typeof value !== "object" || value === null) {
+      return false;
+    }
+    const record = value as Record<string, unknown>;
+    return (
+      typeof record.tripId === "string" &&
+      typeof record.headId === "string" &&
+      typeof record.mainBranch === "string" &&
+      typeof record.branches === "object" &&
+      record.branches !== null &&
+      typeof record.nodes === "object" &&
+      record.nodes !== null
+    );
+  }
+
+  // Reads the bridge's file-backed history graph so external MCP edits stay in sync.
+  async function fetchBridgeHistory(tripId: string): Promise<UndoGraph | null> {
+    const raw = await bridgeRequest<unknown>(
+      `${BRIDGE_HISTORY_PATH_PREFIX}${encodeURIComponent(tripId)}${BRIDGE_HISTORY_PATH_SUFFIX}`,
+    );
+    if (typeof raw !== "object" || raw === null) {
+      return null;
+    }
+    const record = raw as Record<string, unknown>;
+    if (record.ok !== true) {
+      return null;
+    }
+    return isUndoGraph(record.graph) ? record.graph : null;
+  }
+
+  type HistorySyncMode = "silent" | "announce-agent";
+
+  // Reads the snapshot revision recorded at the graph head for merge ordering.
+  function graphHeadRevision(graph: UndoGraph): number {
+    const head = graph.nodes[graph.headId];
+    if (head === undefined) {
+      return -1;
+    }
+    return head.snapshot.revision;
+  }
+
+  // Loads the trip's append-only history graph without blocking the plan view.
+  async function syncHistoryGraph(
+    trip: Trip | null = current() ?? null,
+    mode: HistorySyncMode = "silent",
+  ) {
+    if (!trip) {
+      if (state.historyGraph !== null) {
+        set({ historyGraph: null });
+      }
+      return;
+    }
+    try {
+      const localGraph = await api.getHistoryGraph(trip.id);
+      const bridgeGraph = state.bridgeConnected
+        ? await fetchBridgeHistory(trip.id)
+        : null;
+      const graph =
+        bridgeGraph !== null &&
+        graphHeadRevision(bridgeGraph) >= graphHeadRevision(localGraph)
+          ? bridgeGraph
+          : localGraph;
+      if (current()?.id !== trip.id) {
+        return;
+      }
+      set({ historyGraph: graph });
+      const head = graph.nodes[graph.headId];
+      if (mode !== "announce-agent") {
+        if (pendingAgentCheckTripId !== trip.id) {
+          acknowledgedAgentHeads.set(trip.id, graph.headId);
+        }
+        return;
+      }
+      const previousHeadId = acknowledgedAgentHeads.get(trip.id);
+      acknowledgedAgentHeads.set(trip.id, graph.headId);
+      if (head?.author === AGENT_AUTHOR && graph.headId !== previousHeadId) {
+        notifyAgentEdit(head.authorLabel ?? AGENT_LABEL_FALLBACK, head.label);
+      }
+    } catch (error) {
+      fail(error);
+    } finally {
+      if (mode === "announce-agent" && pendingAgentCheckTripId === trip.id) {
+        pendingAgentCheckTripId = null;
+      }
+    }
+  }
+
+  // Restores the snapshot before the latest agent edit while keeping every node in History.
+  async function undoLastAgentEdit() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    await api.undoLastAgent(trip.id, trip.revision);
+    set({
+      selectedId: "",
+      focus: null,
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+    });
+    await refresh();
+    await syncHistoryGraph();
+    notify(UNDO_LAST_AGENT_NOTICE);
+  }
+
+  function runAction(task: () => Promise<void>) {
+    set({ busy: true, error: "" });
+    void task()
+      .catch(fail)
+      .finally(() => set({ busy: false }));
+  }
+
+  // Recomputes ghost detour slots from the stored trip without mutating it.
+  function chooseDetourCandidate(candidate: State["detourCandidate"]) {
+    const trip = current();
+    if (!trip || candidate === null) {
+      set({
+        detourCandidate: null,
+        detourSlots: [],
+        activeDetourIndex: 0,
+        routeBranchPreview: null,
+      });
+      return;
+    }
+    const slots = previewDetour(trip, candidate);
+    set({
+      detourCandidate: candidate,
+      detourSlots: slots,
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+    });
+  }
+
+  // Computes a route branch preview without mutating the trip or its history.
+  function previewRouteBranchInput(event: RouteBranchInput) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const preview = previewRouteBranch(trip, {
+      mode: event.mode,
+      stops: event.stops,
+      fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
+      rejoinDayId:
+        event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
+    });
+    set({
+      routeBranchPreview: preview,
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+    });
+  }
+
+  // Discard stale reads if a store notification races a completed write.
+  async function refresh() {
+    const version = ++readVersion;
+    const trips = await api.list();
+    if (version !== readVersion) {
+      return;
+    }
+    const nextTrip = trips.find((t) => t.id === state.id);
+    const pendingShareJoin = pendingShareJoinTripId === state.id;
+    const removed =
+      state.id !== "" && nextTrip === undefined && !pendingShareJoin;
+    const revisionChanged = current()?.revision !== nextTrip?.revision;
+    const scopeValid =
+      state.scopeId === "" ||
+      state.scopeId === "inbox" ||
+      Boolean(
+        nextTrip &&
+        (nextTrip.days.some((d) => d.id === state.scopeId) ||
+          nextTrip.entries.some((e) => e.id === state.scopeId)),
+      );
+    set(
+      removed
+        ? {
+            ...closed,
+            trips,
+            id: "",
+            selectedId: "",
+            scopeId: "",
+            gapFilter: "all",
+            saved: "",
+            savedAgentEdit: false,
+            lastSavedAt: "",
+            historyGraph: null,
+            detourSlots: [],
+            activeDetourIndex: 0,
+            detourCandidate: null,
+            routeBranchPreview: null,
+          }
+        : {
+            trips,
+            scopeId: scopeValid ? state.scopeId : "",
+            saved: revisionChanged ? "" : state.saved,
+            savedAgentEdit: revisionChanged ? false : state.savedAgentEdit,
+            lastSavedAt: revisionChanged ? "" : state.lastSavedAt,
+          },
+    );
+    if (!removed && nextTrip) {
+      void syncHistoryGraph(nextTrip);
+    }
+    updateSyncStateFromManager();
+  }
+
+  // Builds the State patch that reflects the current trip's live sync configuration and status.
+  function syncStatePatchForTrip(tripId: string): Partial<State> {
+    if (tripId === EMPTY_TRIP_ID) {
+      return {
+        syncEnabled: false,
+        syncState: "local",
+        syncPeerCount: 0,
+        syncPendingCount: 0,
+        syncError: "",
+        syncShareLink: "",
+      };
+    }
+    const config = syncManager.getConfig(tripId);
+    if (config === null) {
+      return {
+        syncEnabled: false,
+        syncState: "local",
+        syncPeerCount: 0,
+        syncPendingCount: 0,
+        syncError: "",
+        syncShareLink: "",
+      };
+    }
+    const status = syncManager.getStatus(tripId);
+    const shareLink =
+      syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    return {
+      syncEnabled: true,
+      syncState: status?.state ?? "connecting",
+      syncPeerCount: status?.peerCount ?? 0,
+      syncPendingCount: status?.pendingCount ?? 0,
+      syncError: status?.error ?? "",
+      syncShareLink: shareLink,
+    };
+  }
+
+  // Pushes the manager's current status into State only when something changed.
+  function updateSyncStateFromManager(): void {
+    const trip = current();
+    const patch = syncStatePatchForTrip(trip?.id ?? EMPTY_TRIP_ID);
+    const changed =
+      (patch.syncEnabled ?? false) !== state.syncEnabled ||
+      (patch.syncState ?? "local") !== state.syncState ||
+      (patch.syncPeerCount ?? 0) !== state.syncPeerCount ||
+      (patch.syncPendingCount ?? 0) !== state.syncPendingCount ||
+      (patch.syncError ?? "") !== state.syncError ||
+      (patch.syncShareLink ?? "") !== state.syncShareLink;
+    if (changed) {
+      set(patch);
+    }
+  }
+
+  // Refreshes the active trip and its history graph after remote or status changes.
+  async function refreshAfterSyncChange(): Promise<void> {
+    await refresh();
+    const trip = current();
+    if (trip) {
+      await syncHistoryGraph(trip);
+    }
+    updateSyncStateFromManager();
+  }
+
+  // Shows a gentle notice and refreshes after the engine applies a remote batch.
+  async function handleRemoteApplied(
+    event: Extract<SyncEngineEvent, { type: "remote-applied" }>,
+  ): Promise<void> {
+    if (pendingShareJoinTripId !== null) {
+      return;
+    }
+    await refreshAfterSyncChange();
+    if (event.tripId !== state.id) {
+      return;
+    }
+    if (event.author === AGENT_AUTHOR) {
+      const rawLabel = event.authorLabel ?? "";
+      const agent =
+        rawLabel.trim() === "" ? AGENT_LABEL_FALLBACK : rawLabel.trim();
+      notify(`${REMOTE_AGENT_SYNC_PREFIX}${agent}${REMOTE_AGENT_SYNC_SUFFIX}`);
+      return;
+    }
+    notify(REMOTE_SYNC_NOTICE);
+  }
+
+  // Reacts to status, error, and remote-edit events from the sync engine.
+  function handleSyncEngineEvent(event: SyncEngineEvent): void {
+    if (event.type === "status") {
+      updateSyncStateFromManager();
+      return;
+    }
+    if (event.type === "error") {
+      if (event.tripId === state.id || state.id === EMPTY_TRIP_ID) {
+        set({ syncState: "error", syncError: event.message });
+      }
+      return;
+    }
+    void handleRemoteApplied(event).catch(fail);
+  }
+
+  // Handles a WebMCP mutation: refresh the UI and announce it. The sync engine
+  // publishes the edit from the store.
+  async function handleWebMcpMutation(
+    event: WaybookToolMutation,
+  ): Promise<void> {
+    await refresh();
+    if (event.tripId === undefined || event.tripId === state.id) {
+      notifyAgentEdit(event.authorLabel, event.label ?? event.toolName);
+    }
+  }
+
+  const syncManager = createSyncManager({
+    store,
+    agent: api,
+    storage: window.localStorage,
+    onEvent: handleSyncEngineEvent,
+  });
+
+  // Makes this tab the only one that syncs. Tabs share the trip store and the
+  // sync records, so the tab in use takes over and the previous tab goes quiet.
+  // Browsers without Web Locks sync from every tab.
+  let isSyncLeader = false;
+  async function leadSync(): Promise<void> {
+    if (isSyncLeader) {
+      return;
+    }
+
+    isSyncLeader = true;
+    if (navigator.locks !== undefined) {
+      await new Promise<void>((resolve, reject) => {
+        navigator.locks
+          .request(SYNC_LOCK_NAME, { steal: true }, () => {
+            resolve();
+            return new Promise<void>(() => undefined);
+          })
+          .catch((error: unknown) => {
+            // Another tab stole the lock.
+            isSyncLeader = false;
+            syncManager.suspend();
+            reject(error);
+          });
+      });
+    }
+
+    await syncManager.resumeAll();
+    updateSyncStateFromManager();
+  }
+
+  // Rewrites the URL bar from a secret share fragment to the plain trip route.
+  function replaceShareHash(tripId: string): void {
+    const nextHash = tripHash(tripId, "plan", "");
+    if (window.location.hash === nextHash) {
+      return;
+    }
+    history.replaceState(null, "", nextHash);
+  }
+
+  // Joins a shared trip from a #share/<tripId>/<key> link and opens it locally.
+  async function joinSharedTripFromHash(link: {
+    tripId: string;
+    key: string;
+  }): Promise<void> {
+    replaceShareHash(link.tripId);
+    pendingShareJoinTripId = link.tripId;
+    set({
+      ...closed,
+      id: link.tripId,
+      mode: "plan",
+      scopeId: "",
+      selectedId: "",
+      focus: null,
+      mapOpen: false,
+      saved: "",
+      savedAgentEdit: false,
+    });
+    try {
+      if (navigator.onLine === false) {
+        throw new Error(SYNC_JOIN_OFFLINE_ERROR);
+      }
+      const savedConfig = syncManager.getConfig(link.tripId);
+      const savedRelay = savedConfig?.relayUrl ?? "";
+      const relayUrl =
+        savedRelay !== ""
+          ? savedRelay
+          : defaultRelayUrlFromLocation(window.location);
+      if (relayUrl === "") {
+        throw new Error(SYNC_JOIN_NO_RELAY_ERROR);
+      }
+      await leadSync();
+      await syncManager.joinSharedTrip({
+        tripId: link.tripId,
+        shareKey: link.key,
+        relayUrl,
+      });
+      pendingShareJoinTripId = null;
+      await refresh();
+      if (!state.trips.some((trip) => trip.id === link.tripId)) {
+        throw new Error(SYNC_JOIN_MISSING_TRIP_ERROR);
+      }
+      open(link.tripId);
+      notify(SHARE_NOTICE_JOINING);
+      updateSyncStateFromManager();
+    } catch (error) {
+      pendingShareJoinTripId = null;
+      await refresh().catch(() => undefined);
+      fail(error);
+    }
+  }
+
+  // Scrolls and focuses the Share & Live Sync section after Trip settings opens.
+  function focusSyncSettingsSection(): void {
+    const focusTarget = () => {
+      const section = container.querySelector<HTMLElement>(
+        SYNC_SETTINGS_FOCUS_SELECTOR,
+      );
+      if (section === null) {
+        return;
+      }
+      section.scrollIntoView?.({ block: "nearest" });
+      const target = section.querySelector<HTMLElement>(
+        SYNC_SETTINGS_FOCUSABLE_SELECTOR,
+      );
+      target?.focus({ preventScroll: true });
+    };
+    focusTarget();
+    window.requestAnimationFrame(() => {
+      focusTarget();
+      window.requestAnimationFrame(focusTarget);
+    });
+  }
+
+  function openSettingsDialog(focusSync: boolean): void {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    const savedRelay = syncManager.getConfig(trip.id)?.relayUrl ?? "";
+    const syncPatch = syncStatePatchForTrip(trip.id);
+    set({
+      ...closed,
+      dialog: "settings",
+      draftTrip: trip,
+      title: trip.title,
+      window: trip.window ?? "",
+      currency: trip.currency,
+      startDate: trip.startDate ?? "",
+      fxRows: buildFxRows(trip, trip.currency),
+      syncRelayUrl:
+        savedRelay !== ""
+          ? savedRelay
+          : defaultRelayUrlFromLocation(window.location),
+      ...syncPatch,
+    });
+    if (focusSync) {
+      focusSyncSettingsSection();
+    }
+  }
+
+  async function enableSyncForCurrentTrip(): Promise<void> {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const relayUrl = normalizeRelayUrl(state.syncRelayUrl);
+    if (relayUrl === "") {
+      throw new Error(SYNC_RELAY_REQUIRED_ERROR);
+    }
+    await leadSync();
+    const config = await syncManager.enableTripSync(trip, relayUrl);
+    set({
+      ...syncStatePatchForTrip(trip.id),
+      syncRelayUrl: config.relayUrl,
+      syncError: "",
+    });
+  }
+
+  async function disableSyncForCurrentTrip(): Promise<void> {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    syncManager.disableTripSync(trip.id);
+    set({
+      ...syncStatePatchForTrip(trip.id),
+      error: "",
+    });
+  }
+
+  let bridgeEventSource: EventSource | null = null;
+  let bridgeSyncing = false;
+  let bridgeSyncPending = false;
+  let bridgeSyncTimer: number | undefined;
+
+  // Probe the optional localhost bridge without logging when it is not running.
+  async function bridgeHealthy(): Promise<boolean> {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(
+      () => controller.abort(),
+      BRIDGE_PROBE_TIMEOUT_MS,
+    );
+    try {
+      const response = await fetch(BRIDGE_HEALTH_URL, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        return false;
+      }
+      const payload: unknown = await response.json();
+      if (typeof payload !== "object" || payload === null) {
+        return false;
+      }
+      return (payload as { ok?: unknown }).ok === true;
+    } catch {
+      return false;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
+  async function bridgeRequest<T>(
+    path: string,
+    init?: RequestInit,
+  ): Promise<T | null> {
+    try {
+      const response = await fetch(`${BRIDGE_ORIGIN}${path}`, init);
+      if (!response.ok) {
+        return null;
+      }
+      return (await response.json()) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  async function pushBridgeTrip(
+    trip: Trip,
+    expectedRevision: number | null,
+  ): Promise<boolean> {
+    const headers = { "Content-Type": HTTP_JSON_CONTENT_TYPE };
+    if (expectedRevision === null) {
+      const result = await bridgeRequest<BridgeWritePayload>("/api/trips", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ trip }),
+      });
+      return result !== null;
+    }
+    const result = await bridgeRequest<BridgeWritePayload>(
+      `/api/trips/${encodeURIComponent(trip.id)}`,
+      {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ trip, expectedRevision }),
+      },
+    );
+    return result !== null;
+  }
+
+  // Reconcile IndexedDB and bridge files by revision, pushing local edits and
+  // pulling agent edits without ever overwriting a newer revision.
+  async function reconcileBridge(): Promise<void> {
+    if (!state.bridgeConnected) {
+      return;
+    }
+    if (bridgeSyncing) {
+      bridgeSyncPending = true;
+      return;
+    }
+    bridgeSyncing = true;
+    let localChanged = false;
+    try {
+      const payload = await bridgeRequest<BridgeTripPayload>("/api/trips");
+      if (!payload || !Array.isArray(payload.trips)) {
+        return;
+      }
+      const remoteTrips = payload.trips as Trip[];
+      let localTrips: Trip[];
+      try {
+        localTrips = await store.list();
+      } catch {
+        return;
+      }
+      const localById = new Map(localTrips.map((trip) => [trip.id, trip]));
+      const remoteById = new Map(remoteTrips.map((trip) => [trip.id, trip]));
+      for (const remote of remoteTrips) {
+        const local = localById.get(remote.id);
+        if (!local) {
+          try {
+            await store.put(remote, null);
+            localChanged = true;
+          } catch {
+            /* race with another local write */
+          }
+          continue;
+        }
+        if (remote.revision > local.revision) {
+          try {
+            await store.put(remote, local.revision);
+            localChanged = true;
+          } catch {
+            /* race with another local write */
+          }
+          continue;
+        }
+        if (local.revision > remote.revision) {
+          await pushBridgeTrip(local, remote.revision);
+        }
+      }
+      for (const local of localTrips) {
+        if (remoteById.has(local.id)) {
+          continue;
+        }
+        await pushBridgeTrip(local, null);
+      }
+    } catch {
+      /* bridge failures stay silent while offline */
+    } finally {
+      bridgeSyncing = false;
+      if (localChanged) {
+        await refresh().catch(() => undefined);
+      }
+      if (bridgeSyncPending) {
+        bridgeSyncPending = false;
+        scheduleBridgeSync();
+      }
+    }
+  }
+
+  function scheduleBridgeSync(): void {
+    if (!state.bridgeConnected) {
+      return;
+    }
+    window.clearTimeout(bridgeSyncTimer);
+    bridgeSyncTimer = window.setTimeout(() => {
+      bridgeSyncTimer = undefined;
+      void reconcileBridge();
+    }, BRIDGE_SYNC_DEBOUNCE_MS);
+  }
+
+  function closeBridgeEvents(): void {
+    if (bridgeEventSource !== null) {
+      bridgeEventSource.close();
+      bridgeEventSource = null;
+    }
+    window.clearTimeout(bridgeSyncTimer);
+    bridgeSyncTimer = undefined;
+  }
+
+  function openBridgeEvents(): void {
+    closeBridgeEvents();
+    const source = new EventSource(BRIDGE_EVENTS_URL);
+    bridgeEventSource = source;
+    source.addEventListener("trip-changed", () => {
+      if (bridgeEventSource !== source) {
+        return;
+      }
+      scheduleBridgeSync();
+      const trip = current();
+      if (trip) {
+        pendingAgentCheckTripId = trip.id;
+        void syncHistoryGraph(trip, "announce-agent");
+      }
+    });
+    source.onerror = () => {
+      if (bridgeEventSource !== source) {
+        return;
+      }
+      closeBridgeEvents();
+      set({ bridgeConnected: false });
+    };
+  }
+
+  async function connectBridge(): Promise<void> {
+    set({ bridgeBusy: true, bridgeError: "" });
+    const healthy = await bridgeHealthy();
+    if (!healthy) {
+      set({
+        bridgeBusy: false,
+        bridgeConnected: false,
+        bridgeError: "No bridge on 127.0.0.1:4181 — run npm run bridge",
+      });
+      return;
+    }
+    try {
+      localStorage.setItem(BRIDGE_PREF_KEY, BRIDGE_PREF_ON);
+    } catch {
+      /* storage preference is optional */
+    }
+    openBridgeEvents();
+    set({ bridgeConnected: true, bridgeBusy: false, bridgeError: "" });
+    await reconcileBridge();
+  }
+
+  function disconnectBridge(): void {
+    try {
+      localStorage.setItem(BRIDGE_PREF_KEY, BRIDGE_PREF_OFF);
+    } catch {
+      /* storage preference is optional */
+    }
+    closeBridgeEvents();
+    set({ bridgeConnected: false, bridgeBusy: false, bridgeError: "" });
+  }
+
+  async function bootBridge(): Promise<void> {
+    let preference: string | null = null;
+    try {
+      preference = localStorage.getItem(BRIDGE_PREF_KEY);
+    } catch {
+      preference = null;
+    }
+    if (preference === BRIDGE_PREF_OFF) {
+      return;
+    }
+    const healthy = await bridgeHealthy();
+    if (!healthy) {
+      return;
+    }
+    openBridgeEvents();
+    set({ bridgeConnected: true, bridgeError: "" });
+    await reconcileBridge();
+  }
+
+  async function copyToClipboard(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("Copied to clipboard");
+      return;
+    } catch {
+      /* try the legacy fallback below */
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      const copied = document.execCommand("copy");
+      area.remove();
+      if (copied) {
+        notify("Copied to clipboard");
+      }
+    } catch {
+      /* clipboard access is optional */
+    }
+  }
+
+  async function refreshFxRates(): Promise<void> {
+    const base = state.currency.trim().toUpperCase();
+    if (!FX_CODE_PATTERN.test(base)) {
+      fail(
+        new Error(
+          "Enter a three-letter base currency (e.g. AUD) before refreshing FX rates.",
+        ),
+      );
+      return;
+    }
+    if (state.fxRows.length === 0) {
+      return;
+    }
+    set({ fxBusy: true, error: "" });
+    try {
+      const codes = state.fxRows.map((row) => row.code);
+      const live = await fetchLiveFxRates(base, codes);
+      const updatedCount = Object.keys(live).length;
+      if (updatedCount === 0) {
+        throw new Error(
+          "No live FX rates returned for the selected currencies.",
+        );
+      }
+      const rows = state.fxRows.map((row) => {
+        const fx = live[row.code];
+        if (fx === undefined) {
+          return row;
+        }
+        return {
+          ...row,
+          value: formatRateInput(fx.rate),
+          source: fx.source,
+          updatedAt: fx.updatedAt,
+        };
+      });
+      set({ fxRows: rows, fxBusy: false });
+    } catch (error) {
+      set({ fxBusy: false });
+      fail(error);
+    }
+  }
+
+  function open(id: string) {
+    set({
+      ...closed,
+      id,
+      selectedId: "",
+      scopeId: "",
+      gapFilter: "all",
+      mode: "plan",
+      flights: false,
+      focus: null,
+      mapOpen: false,
+      saved: "",
+      savedAgentEdit: false,
+      lastSavedAt: "",
+      historyGraph: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      detourCandidate: null,
+      routeBranchPreview: null,
+    });
+    window.scrollTo(0, 0);
+    void syncHistoryGraph(state.trips.find((t) => t.id === id) ?? null);
+    updateSyncStateFromManager();
+  }
+
+  async function add(trip: Trip) {
+    await refresh();
+    open(trip.id);
+    markSaved();
+  }
+
+  // Always bind a drawer or modal save to its opening revision.
+  async function perform(event: Event, trip: Trip | undefined) {
+    if (event._tag === "Create") {
+      return add(await api.create());
+    }
+    if (event._tag === "Example") {
+      const example = exampleTrip();
+      await store.put(example, null);
+      return add(example);
+    }
+    if (!trip) {
+      return;
+    }
+    const draft = state.draftTrip ?? trip;
+    let successNotice = "";
+    const batch = (): Batch => {
+      const value = JSON.parse(state.json);
+      if (value.tripId !== trip.id || value.revision !== draft.revision) {
+        throw Error(
+          "The proposal must target this trip and its opening revision.",
+        );
+      }
+      return value;
+    };
+
+    switch (event._tag) {
+      case "QuickSave": {
+        const destination =
+          trip.days.find((day) => day.id === event.dayId)?.title ?? "Inbox";
+        const actions = savePlaceActions(trip, event);
+        const result = await api.apply({
+          tripId: trip.id,
+          revision: trip.revision,
+          actions,
+        });
+        await refresh();
+        if (
+          current()?.id === trip.id &&
+          current()?.revision === result.revision
+        ) {
+          set({ focus: null, lastSavedAt: SAVED_TIMESTAMP });
+          notify(`Saved ${event.name} to ${destination}`);
+        }
+        return;
+      }
+      case "Duplicate":
+        return add(await api.duplicate(trip.id));
+      case "ConfirmRemove":
+        await api.remove(draft.id, draft.revision);
+        open("");
+        break;
+      case "Undo":
+        await api.undo(trip.id, trip.revision);
+        break;
+      case "UndoLastAgent":
+        await undoLastAgentEdit();
+        return;
+      case "Export": {
+        const filename = `${trip.title}.json`;
+        const blob = new Blob([await api.exportTrip(trip.id)], {
+          type: "application/json",
+        });
+        const link = document.createElement("a");
+        link.download = filename;
+        link.href = URL.createObjectURL(blob);
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        notify(`Exported ${filename}`);
+        return;
+      }
+      case "Preview": {
+        const proposed = await api.preview(batch());
+        set({ previewItems: describeChanges(draft, proposed) });
+        return;
+      }
+      case "Apply": {
+        const proposal = batch();
+        await api.apply(proposal);
+        break;
+      }
+      case "SaveSettings": {
+        const currency = state.currency.trim().toUpperCase();
+        if (!FX_CODE_PATTERN.test(currency)) {
+          throw Error("Base currency must be a three-letter code, e.g. AUD.");
+        }
+        if (
+          currency !== draft.currency &&
+          draft.entries.some((e) => e.costMinor && !e.costCurrency)
+        ) {
+          throw Error(
+            "Clear existing costs without a currency before changing the base currency. Waybook does not convert fares.",
+          );
+        }
+        const today = todayIsoDate();
+        const fxRates: Record<string, FxRate> = {};
+        for (const row of state.fxRows) {
+          const code = row.code.trim().toUpperCase();
+          if (!FX_CODE_PATTERN.test(code) || code === currency) {
+            continue;
+          }
+          const raw = row.value.trim();
+          if (raw === "") {
+            continue;
+          }
+          const rate = Number(normalizeDecimalText(raw));
+          if (!Number.isFinite(rate) || rate <= 0) {
+            throw Error(
+              `FX rate for ${code} must be a positive number (1 ${code} = ? ${currency}).`,
+            );
+          }
+          fxRates[code] = {
+            rate,
+            source: row.source === FX_SOURCE_LIVE ? "live" : "manual",
+            updatedAt: row.updatedAt !== "" ? row.updatedAt : today,
+          };
+        }
+        const actions: Action[] = [
+          {
+            op: "trip.edit",
+            fields: {
+              title: state.title.trim(),
+              window: state.window.trim(),
+              currency,
+              startDate: state.startDate,
+              fxRates: Object.keys(fxRates).length > 0 ? fxRates : undefined,
+            },
+          },
+        ];
+        await api.apply({
+          tripId: draft.id,
+          revision: draft.revision,
+          actions,
+        });
+        break;
+      }
+      case "Commit":
+      case "Save": {
+        const target = event._tag === "Save" ? draft : trip;
+        const actions = [...event.actions];
+        // A dropped pin is only persisted when its new entry is saved.
+        const placeId = state.entry?.placeId;
+        if (
+          placeId &&
+          !trip.places.some((p) => p.id === placeId) &&
+          event._tag === "Save"
+        ) {
+          const pinned = draft.places.find((p) => p.id === placeId);
+          const edited = actions.find(
+            (a) => a.op === "place.edit" && a.id === placeId,
+          );
+          if (
+            pinned &&
+            actions.some(
+              (a) =>
+                a.op === "entry.add" &&
+                (a.entry.placeId === placeId || a.entry.toPlaceId === placeId),
+            )
+          ) {
+            actions.unshift({ op: "place.add", place: pinned });
+          } else if (edited) {
+            actions.splice(actions.indexOf(edited), 1);
+          }
+        }
+        await api.apply({
+          tripId: target.id,
+          revision: target.revision,
+          actions,
+        });
+        if (event._tag === "Commit") {
+          successNotice = bookedOptionSwapNotice(trip, actions);
+        }
+        if (event._tag === "Save") {
+          set({ selectedId: state.entry?.id ?? "", focus: null });
+        }
+        break;
+      }
+    }
+    set(closed);
+    restoreDialogFocus();
+    await refresh();
+    if (event._tag !== "ConfirmRemove") {
+      markSaved();
+    }
+    if (successNotice !== "") {
+      notify(successNotice);
+    }
+  }
+
+  async function checkpointTrip(label: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const trimmed = label.trim();
+    if (trimmed === "") {
+      throw new Error("Checkpoint label is required.");
+    }
+    const graph = await api.checkpoint(trip.id, trimmed);
+    if (current()?.id === trip.id) {
+      set({ historyGraph: graph });
+      notify(`Saved checkpoint “${trimmed}”`);
+    }
+  }
+
+  async function forkTripBranch(name: string, fromNodeIdRaw: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      throw new Error("Branch name is required.");
+    }
+    const fromNodeId =
+      fromNodeIdRaw.trim() === "" ? undefined : fromNodeIdRaw.trim();
+    const graph = await api.forkBranch(trip.id, trimmed, fromNodeId);
+    if (current()?.id === trip.id) {
+      set({ historyGraph: graph });
+      notify(`Forked branch “${trimmed}”`);
+    }
+  }
+
+  async function checkoutTripNode(nodeId: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const graph = state.historyGraph ?? (await api.getHistoryGraph(trip.id));
+    const target = graph.nodes[nodeId];
+    const label = target?.label ?? "earlier version";
+    await api.checkout(trip.id, trip.revision, nodeId);
+    set({
+      selectedId: "",
+      focus: null,
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+    });
+    await refresh();
+    await syncHistoryGraph();
+    notify(`Restored “${label}” — previous branch kept`);
+  }
+
+  // Forks a branch named after the detour city and inserts a day + stay right
+  // after the chosen slot's anchor day; the original branch stays untouched.
+  async function applyDetourAsBranch(params: {
+    name: string;
+    lat: number;
+    lon: number;
+    nights: number;
+    afterDayId: string;
+  }) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const candidate = {
+      name: params.name,
+      lat: params.lat,
+      lon: params.lon,
+      nights: params.nights,
+    };
+    const freshSlots = previewDetour(trip, candidate);
+    const slot =
+      freshSlots.find((item) => item.insertAfterDayId === params.afterDayId) ??
+      state.detourSlots.find(
+        (item) => item.insertAfterDayId === params.afterDayId,
+      ) ??
+      freshSlots[0];
+    if (slot === undefined) {
+      throw new Error("This trip has no insertion slot for a detour yet.");
+    }
+    const graph = state.historyGraph ?? (await api.getHistoryGraph(trip.id));
+    const cityName = slot.candidateName.trim();
+    const baseName = `With ${cityName}`;
+    let branchName = baseName;
+    let suffix = 2;
+    while (Object.hasOwn(graph.branches, branchName)) {
+      branchName = `${baseName} ${suffix}`;
+      suffix += 1;
+    }
+    await api.forkBranch(trip.id, branchName);
+    const existingPlace = trip.places.find(
+      (place) =>
+        (typeof place.lat === "number" &&
+          typeof place.lon === "number" &&
+          Math.abs(place.lat - slot.candidateLat) < 0.01 &&
+          Math.abs(place.lon - slot.candidateLon) < 0.01) ||
+        place.name.trim().toLowerCase() === cityName.toLowerCase(),
+    );
+    const place = existingPlace ?? {
+      id: crypto.randomUUID(),
+      name: cityName,
+      lat: slot.candidateLat,
+      lon: slot.candidateLon,
+    };
+    const newDayId = crypto.randomUUID();
+    const afterIndex = trip.days.findIndex(
+      (day) => day.id === slot.insertAfterDayId,
+    );
+    const nextDay = afterIndex >= 0 ? trip.days[afterIndex + 1] : undefined;
+    const actions: Action[] = [];
+    if (existingPlace === undefined) {
+      actions.push({ op: "place.add", place });
+    }
+    actions.push({
+      op: "day.add",
+      day: {
+        id: newDayId,
+        title: `${cityName} detour`,
+      },
+      ...(nextDay ? { beforeId: nextDay.id } : {}),
+    });
+    actions.push({
+      op: "entry.add",
+      entry: {
+        id: crypto.randomUUID(),
+        kind: "stay",
+        title: `Stay in ${cityName}`,
+        dayId: newDayId,
+        placeId: place.id,
+      },
+    });
+    await api.apply({
+      tripId: trip.id,
+      revision: trip.revision,
+      actions,
+    });
+    set({
+      ...closed,
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+    });
+    await refresh();
+    await syncHistoryGraph();
+    notify(
+      `Forked “${branchName}” with ${cityName} — original branch kept intact`,
+    );
+  }
+
+  // Builds a concise branch label from the ordered stop names.
+  function routeBranchNameForStops(stops: readonly RouteBranchStop[]): string {
+    const names = stops
+      .map((stop) => stop.name.trim())
+      .filter((name) => name !== "");
+    if (names.length === 0) {
+      return BRANCH_NAME_FALLBACK;
+    }
+    const visible = names.slice(0, BRANCH_NAME_MAX_STOPS);
+    if (names.length <= BRANCH_NAME_MAX_STOPS) {
+      return `${BRANCH_NAME_PREFIX}${visible.join(BRANCH_NAME_ARROW)}`;
+    }
+    const overflow = names.length - visible.length;
+    return `${BRANCH_NAME_PREFIX}${visible.join(BRANCH_NAME_ARROW)}${BRANCH_NAME_OVERFLOW_PREFIX}${overflow}`;
+  }
+
+  // Forks a fresh branch once and atomically swaps removed city days for the branch stops.
+  async function applyRouteBranch(event: RouteBranchInput) {
+    const trip = current();
+    const preview = state.routeBranchPreview;
+    if (!trip || preview === null) {
+      return;
+    }
+    const graph = state.historyGraph ?? (await api.getHistoryGraph(trip.id));
+    const baseName = routeBranchNameForStops(event.stops);
+    let branchName = baseName;
+    let suffix = BRANCH_NAME_SUFFIX_START;
+    while (Object.hasOwn(graph.branches, branchName)) {
+      branchName = `${baseName} ${suffix}`;
+      suffix += 1;
+    }
+    const actions = buildRouteBranchActions(trip, preview, {
+      mode: event.mode,
+      stops: event.stops,
+      fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
+      rejoinDayId:
+        event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
+    });
+    await api.forkBranch(trip.id, branchName);
+    await api.apply({
+      tripId: trip.id,
+      revision: trip.revision,
+      actions,
+    });
+    set({
+      ...closed,
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+    });
+    await refresh();
+    await syncHistoryGraph();
+    notify(`Forked "${branchName}" — original branch kept intact`);
+  }
+
+  // Resolves the day commands act on: focused or selected scheduled day, else first scheduled day.
+  function commandTargetDayId(trip: Trip): string | undefined {
+    const scopedEntry = trip.entries.find(
+      (entry) => entry.id === state.scopeId,
+    );
+    const focusedDayId = scopedEntry?.dayId ?? state.scopeId;
+    const focusedDay = trip.days.find(
+      (day) => day.id === focusedDayId && day.kind !== BUCKET_DAY_KIND,
+    );
+    if (focusedDay !== undefined) {
+      return focusedDay.id;
+    }
+    const selectedEntry = trip.entries.find(
+      (entry) => entry.id === state.selectedId,
+    );
+    const selectedDay = trip.days.find(
+      (day) => day.id === selectedEntry?.dayId && day.kind !== BUCKET_DAY_KIND,
+    );
+    if (selectedDay !== undefined) {
+      return selectedDay.id;
+    }
+    return trip.days.find((day) => day.kind !== BUCKET_DAY_KIND)?.id;
+  }
+
+  function appendCommandDay(kind: "day" | "bucket") {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const day: Day =
+      kind === "bucket"
+        ? {
+            id: crypto.randomUUID(),
+            title: DEFAULT_BUCKET_TITLE,
+            kind: "bucket",
+          }
+        : {
+            id: crypto.randomUUID(),
+            title: `${DEFAULT_DAY_TITLE_PREFIX}${
+              trip.days.filter((item) => item.kind !== BUCKET_DAY_KIND).length +
+              DAY_NUMBER_OFFSET
+            }`,
+          };
+    receive(Message.Commit({ actions: [{ op: "day.add", day }] }));
+  }
+
+  function addCompareGroup() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const entry: Entry = {
+      id: crypto.randomUUID(),
+      kind: GROUP_ENTRY_KIND,
+      title: DEFAULT_GROUP_TITLE,
+    };
+    const dayId = commandTargetDayId(trip);
+    if (dayId !== undefined) {
+      entry.dayId = dayId;
+    }
+    receive(Message.Commit({ actions: [{ op: "entry.add", entry }] }));
+  }
+
+  function openNewEntryDraft(kind: Entry["kind"], mode?: TransportMode) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const dayId = commandTargetDayId(trip);
+    const entry: Entry = {
+      id: crypto.randomUUID(),
+      kind,
+      title: "",
+    };
+    if (dayId !== undefined) {
+      entry.dayId = dayId;
+    }
+    if (mode !== undefined) {
+      entry.mode = mode;
+    }
+    captureDialogFocus();
+    set({ ...closed, dialog: "editor", entry, draftTrip: trip });
+  }
+
+  function openHistoryPanel() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    set({ ...closed, dialog: "history" });
+    void syncHistoryGraph(trip);
+  }
+
+  // Opens the lightweight maybe panel and hydrates the history graph when missing.
+  function openMaybePanel() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    set({ ...closed, dialog: DIALOG_MAYBE });
+    if (state.historyGraph === null) {
+      void syncHistoryGraph(trip);
+    }
+  }
+
+  function openDetourPreview(candidate: {
+    name: string;
+    lat: number;
+    lon: number;
+    nights: number;
+  }) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    openMaybePanel();
+    chooseDetourCandidate({ ...candidate });
+  }
+
+  function runDetourCommand(candidate: {
+    name: string;
+    lat: number;
+    lon: number;
+    nights: number;
+  }) {
+    if (current()) {
+      openDetourPreview(candidate);
+      return;
+    }
+    set({ busy: true, error: "" });
+    void perform(Message.Example(), undefined)
+      .then(() => openDetourPreview(candidate))
+      .catch(fail)
+      .finally(() => set({ busy: false }));
+  }
+
+  // Runs one registry command for both the palette and slash-command callers.
+  function runCommand(id: string) {
+    const fromPalette = state.dialog === DIALOG_COMMANDS;
+    if (fromPalette) {
+      set({ dialog: "" });
+    }
+    executeCommand(id);
+    if (fromPalette && state.dialog === "") {
+      restoreDialogFocus();
+    }
+  }
+
+  function executeCommand(id: string) {
+    switch (id) {
+      case "add-day":
+        appendCommandDay("day");
+        return;
+      case "add-bucket":
+        appendCommandDay("bucket");
+        return;
+      case "add-compare":
+        addCompareGroup();
+        return;
+      case "add-flight":
+        openNewEntryDraft(FLIGHT_ENTRY_KIND, FLIGHT_ENTRY_MODE);
+        return;
+      case "add-stay":
+        openNewEntryDraft(STAY_ENTRY_KIND);
+        return;
+      case "add-note":
+        openNewEntryDraft(NOTE_ENTRY_KIND);
+        return;
+      case "focus-show-all":
+        receive(Message.Scope({ id: "" }));
+        return;
+      case "mode-plan":
+        receive(Message.SetMode({ mode: "plan" }));
+        return;
+      case "mode-travel":
+        receive(Message.SetMode({ mode: "travel" }));
+        return;
+      case "open-history":
+      case "save-checkpoint":
+        openHistoryPanel();
+        return;
+      case "open-maybe":
+        openMaybePanel();
+        return;
+      case "try-berlin":
+        runDetourCommand(BERLIN_DETOUR);
+        return;
+      case "try-amsterdam":
+        runDetourCommand(AMSTERDAM_DETOUR);
+        return;
+      case "open-settings":
+        receive(Message.Settings());
+        return;
+      case "open-agent":
+        receive(Message.Agent());
+        return;
+      case "export-json":
+        receive(Message.Export());
+        return;
+      case "toggle-theme":
+        receive(Message.Theme());
+        return;
+      case "toggle-map-mode":
+        receive(Message.MapMode());
+        return;
+      case "toggle-flights":
+        receive(Message.Flights());
+        return;
+      default:
+        return;
+    }
+  }
+
+  function toggleCommandPalette() {
+    if (state.dialog === DIALOG_COMMANDS) {
+      set({ dialog: "" });
+      restoreDialogFocus();
+      return;
+    }
+    if (state.busy) {
+      return;
+    }
+    captureDialogFocus();
+    set({
+      ...closed,
+      dialog: DIALOG_COMMANDS,
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+    });
+  }
+
+  function handleGlobalKeydown(event: KeyboardEvent) {
+    if (event.altKey || event.isComposing) {
+      return;
+    }
+    if (
+      !(event.metaKey || event.ctrlKey) ||
+      event.key.toLowerCase() !== COMMAND_PALETTE_KEY
+    ) {
+      return;
+    }
+    event.preventDefault();
+    toggleCommandPalette();
+  }
+
+  function receive(event: Event) {
+    const trip = current();
+    if (event._tag === "Select") {
+      set({
+        dismiss: state.dismiss + 1,
+        saved: "",
+        focus: null,
+        selectedId: event.id,
+        flights:
+          state.flights ||
+          trip?.entries.find((e) => e.id === event.id)?.mode === "flight",
+      });
+      return;
+    }
+    if (state.busy) {
+      return;
+    }
+    switch (event._tag) {
+      case "Clear":
+        if (state.focus) {
+          set({ focus: null });
+        }
+        return;
+      case "Focus":
+        set({ focus: event, selectedId: "" });
+        return;
+      case "SetMode":
+        closeMapPopups();
+        set({ mode: event.mode, focus: null, dismiss: state.dismiss + 1 });
+        return;
+      case "SetGapFilter":
+        set({ gapFilter: event.filter });
+        return;
+      case "Scope":
+        set({ scopeId: event.id });
+        return;
+      case "MapMode":
+        localStorage.setItem("waybook-map", state.street ? "atlas" : "street");
+        set({
+          street: !state.street,
+          focus: null,
+          error: "",
+          dismiss: state.dismiss + 1,
+        });
+        return;
+      case "SwitchPane": {
+        if (!state.mapOpen) {
+          set({ mapOpen: true });
+          return;
+        }
+        closeMapPopups();
+        set({
+          mapOpen: false,
+          selectedId: "",
+          focus: null,
+          dismiss: state.dismiss + 1,
+        });
+        return;
+      }
+      case "Offline":
+        set({
+          street: false,
+          dismiss: state.dismiss + 1,
+          focus: null,
+          error: "Street tiles unavailable. Using the local atlas.",
+        });
+        return;
+      case "Theme":
+        set({ dark: !state.dark });
+        return;
+      case "Flights":
+        set({ flights: !state.flights });
+        return;
+      case "Library":
+        open("");
+        return;
+      case "Maybe":
+        openMaybePanel();
+        return;
+      case "UndoLastAgent":
+        runAction(() => undoLastAgentEdit());
+        return;
+      case "History":
+        openHistoryPanel();
+        return;
+      case "Commands":
+        toggleCommandPalette();
+        return;
+      case "CloseCommands":
+        if (state.dialog === DIALOG_COMMANDS) {
+          set({ dialog: "" });
+          restoreDialogFocus();
+        }
+        return;
+      case "RunCommand":
+        runCommand(event.id);
+        return;
+      case "DetourCandidate":
+        chooseDetourCandidate({
+          name: event.name,
+          lat: event.lat,
+          lon: event.lon,
+          nights: event.nights,
+        });
+        return;
+      case "PreviewRouteBranch":
+        previewRouteBranchInput({
+          mode: event.mode,
+          stops: event.stops,
+          fromDayId: event.fromDayId,
+          rejoinDayId: event.rejoinDayId,
+        });
+        return;
+      case "ApplyRouteBranch":
+        runAction(() =>
+          applyRouteBranch({
+            mode: event.mode,
+            stops: event.stops,
+            fromDayId: event.fromDayId,
+            rejoinDayId: event.rejoinDayId,
+          }),
+        );
+        return;
+      case "DetourSlot":
+        if (
+          Number.isInteger(event.index) &&
+          event.index >= 0 &&
+          event.index < state.detourSlots.length
+        ) {
+          set({ activeDetourIndex: event.index });
+        }
+        return;
+      case "ClearDetour":
+        chooseDetourCandidate(null);
+        return;
+      case "Checkpoint":
+        runAction(() => checkpointTrip(event.label));
+        return;
+      case "Fork":
+        runAction(() => forkTripBranch(event.name, event.fromNodeId));
+        return;
+      case "Checkout":
+        runAction(() => checkoutTripNode(event.nodeId));
+        return;
+      case "SwitchBranch":
+        runAction(() => checkoutTripNode(event.nodeId));
+        return;
+      case "ApplyDetourAsBranch":
+        runAction(() =>
+          applyDetourAsBranch({
+            name: event.name,
+            lat: event.lat,
+            lon: event.lon,
+            nights: event.nights,
+            afterDayId: event.afterDayId,
+          }),
+        );
+        return;
+      case "Open":
+        open(event.id);
+        return;
+      case "Close":
+        if (state.dialog === DIALOG_MAYBE) {
+          set({
+            ...closed,
+            detourCandidate: null,
+            detourSlots: [],
+            activeDetourIndex: 0,
+            routeBranchPreview: null,
+          });
+          restoreDialogFocus();
+          return;
+        }
+        set(closed);
+        restoreDialogFocus();
+        return;
+      case "ToggleBridge":
+        if (state.bridgeConnected) {
+          disconnectBridge();
+        } else {
+          void connectBridge();
+        }
+        return;
+      case "Copy":
+        void copyToClipboard(event.text);
+        return;
+      case "RefreshFx":
+        void refreshFxRates();
+        return;
+      case "FxRate": {
+        const normalizedValue = normalizeDecimalText(event.value);
+        const hasValue = normalizedValue.trim() !== "";
+        const today = todayIsoDate();
+        set({
+          fxRows: state.fxRows.map((row) =>
+            row.code === event.code
+              ? {
+                  ...row,
+                  value: normalizedValue,
+                  source: hasValue ? FX_SOURCE_MANUAL : FX_SOURCE_NONE,
+                  updatedAt: hasValue ? today : "",
+                }
+              : row,
+          ),
+          error: "",
+        });
+        return;
+      }
+      case "FxAdd": {
+        const code = event.code.trim().toUpperCase();
+        if (
+          !FX_CODE_PATTERN.test(code) ||
+          code === state.currency.trim().toUpperCase() ||
+          state.fxRows.some((row) => row.code === code)
+        ) {
+          return;
+        }
+        set({
+          fxRows: [
+            ...state.fxRows,
+            {
+              code,
+              value: "",
+              source: FX_SOURCE_NONE,
+              updatedAt: "",
+              used: false,
+            },
+          ],
+          error: "",
+        });
+        return;
+      }
+      case "Draft": {
+        if (event.key === "currency" && state.draftTrip) {
+          set({
+            currency: event.value,
+            fxRows: buildFxRows(state.draftTrip, event.value, state.fxRows),
+            previewItems: [],
+            error: "",
+          });
+          return;
+        }
+        set({ [event.key]: event.value, previewItems: [], error: "" });
+        return;
+      }
+      case "Import":
+        file.click();
+        return;
+      case "Remove":
+        set({ dialog: "delete" });
+        return;
+      case "Settings":
+        if (trip) {
+          openSettingsDialog(false);
+        }
+        return;
+      case "SyncSettings":
+        if (trip) {
+          openSettingsDialog(true);
+        }
+        return;
+      case "SyncRelayUrl":
+        set({ syncRelayUrl: event.url, error: "" });
+        return;
+      case "EnableSync":
+        runAction(() => enableSyncForCurrentTrip());
+        return;
+      case "DisableSync":
+        runAction(() => disableSyncForCurrentTrip());
+        return;
+      case "Agent":
+        if (trip) {
+          captureDialogFocus();
+          const sample: Batch = {
+            tripId: trip.id,
+            revision: trip.revision,
+            actions: [
+              {
+                op: "entry.add",
+                entry: {
+                  id: crypto.randomUUID(),
+                  title: "Check local transport options",
+                  kind: "note",
+                },
+              },
+            ],
+          };
+          set({
+            ...closed,
+            dialog: "agent",
+            draftTrip: trip,
+            json: JSON.stringify(sample, null, 2),
+          });
+        }
+        return;
+      case "Edit":
+        if (trip) {
+          captureDialogFocus();
+          set({
+            ...closed,
+            dialog: "editor",
+            entry: event.entry,
+            draftTrip: trip,
+          });
+        }
+        return;
+      case "Add":
+      case "Locate":
+        if (trip) {
+          captureDialogFocus();
+          const existing = trip.places.find(
+            (p) =>
+              p.lat === event.lat &&
+              p.lon === event.lon &&
+              (event._tag === "Locate" || p.name === event.name),
+          );
+          const place = existing ?? {
+            id: crypto.randomUUID(),
+            name: event._tag === "Add" ? event.name : "Map pin",
+            address: event._tag === "Add" ? event.address : undefined,
+            lat: event.lat,
+            lon: event.lon,
+          };
+          const targetDayId = trip.days.some((d) => d.id === state.scopeId)
+            ? state.scopeId
+            : undefined;
+          set({
+            ...closed,
+            focus: null,
+            dialog: "editor",
+            draftTrip: existing
+              ? trip
+              : { ...trip, places: [...trip.places, place] },
+            entry: {
+              id: crypto.randomUUID(),
+              kind: "visit",
+              title: event._tag === "Add" ? place.name : "",
+              placeId: place.id,
+              ...(targetDayId ? { dayId: targetDayId } : {}),
+            },
+          });
+        }
+        return;
+    }
+    set({ busy: true, error: "" });
+    void perform(event, trip)
+      .catch(fail)
+      .finally(() => set({ busy: false }));
+  }
+
+  function applyLocationHash() {
+    const shareLink = parseShareLink(window.location.hash);
+    if (shareLink !== null) {
+      void joinSharedTripFromHash(shareLink);
+      return;
+    }
+    const next = readTripLocation();
+    if (next.id === "" || !state.trips.some((t) => t.id === next.id)) {
+      if (state.id !== "") {
+        open("");
+      }
+      return;
+    }
+    if (state.id !== next.id) {
+      open(next.id);
+    }
+    const trip = current();
+    const scopeValid =
+      next.scopeId === "" ||
+      next.scopeId === "inbox" ||
+      Boolean(
+        trip &&
+        (trip.days.some((d) => d.id === next.scopeId) ||
+          trip.entries.some((e) => e.id === next.scopeId)),
+      );
+    set({
+      mode: next.mode,
+      scopeId: scopeValid ? next.scopeId : "",
+    });
+  }
+
+  file.onchange = async () => {
+    const [backup] = file.files ?? [];
+    file.value = "";
+    if (!backup) {
+      return;
+    }
+    set({ busy: true });
+    try {
+      const imported = await api.importTrip(await backup.text());
+      await add(imported);
+      notify(`Imported "${imported.title}" as a separate copy`);
+    } catch (error) {
+      fail(error);
+    } finally {
+      set({ busy: false });
+    }
+  };
+
+  // Register browser-native WebMCP tools for in-tab agents; edits refresh the UI and offer Undo.
+  const webmcp = registerWaybookWebMcp({
+    store,
+    onMutation: (event: WaybookToolMutation) => {
+      void handleWebMcpMutation(event).catch(fail);
+    },
+  });
+  set({ webmcpStatus: webmcp.status });
+  window.addEventListener("beforeunload", () => {
+    webmcp.unregister();
+    syncManager.suspend();
+    if (syncStatusTimer !== undefined) {
+      window.clearInterval(syncStatusTimer);
+      syncStatusTimer = undefined;
+    }
+  });
+
+  Effect.runFork(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const root = yield* BrowserHost.mountEffect(App, state, container, {
+          onEmit: receive,
+        });
+        render = root.setProps;
+        window.addEventListener("hashchange", applyLocationHash);
+        window.addEventListener("keydown", handleGlobalKeydown);
+        window.addEventListener("online", updateSyncStateFromManager);
+        window.addEventListener("offline", updateSyncStateFromManager);
+        syncStatusTimer = window.setInterval(
+          updateSyncStateFromManager,
+          SYNC_STATUS_POLL_MS,
+        );
+        void requestStoragePersistence().then((storagePersisted) => {
+          set({ storagePersisted });
+        });
+        store.subscribe(() => {
+          void refresh().catch(fail);
+          if (state.bridgeConnected) {
+            scheduleBridgeSync();
+          }
+        });
+        if (initialShareLink !== null) {
+          void joinSharedTripFromHash(initialShareLink);
+        } else {
+          void refresh().catch(fail);
+        }
+        void bootBridge();
+        window.addEventListener("focus", () => {
+          void leadSync().catch(() => undefined);
+        });
+        void leadSync().catch(() => undefined);
+        yield* Effect.never;
+      }),
+    ),
+  );
+
+  if ("serviceWorker" in navigator && import.meta.env.PROD) {
+    const hadController = navigator.serviceWorker.controller !== null;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController) {
+        return;
+      }
+      const dialogOpen =
+        document.querySelector("dialog[open], .drawer-shell") !== null;
+      // Reload silently only on the idle library; keep an open trip intact.
+      if (state.id === "" && !dialogOpen) {
+        location.reload();
+        return;
+      }
+      notify("Update ready — reload when you finish this trip.");
+    });
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .catch(() => {
+        container.insertAdjacentText(
+          "beforebegin",
+          "Offline launch unavailable. Keep this tab open while travelling.",
+        );
+      });
+  }
+}
+
+openStore()
+  .then(run)
+  .catch((error) => {
+    container.textContent = `Could not open local trips: ${error}`;
+  });

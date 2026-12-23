@@ -32,7 +32,7 @@ on:
       - main
     # cloudflareHosts is derived from nixos-hosts/** and nixos-modules/**
     # (my.ingress.routes, my.cloudflared.enable), and the configuration hashes
-    # the built run planner and Neovim web demo assets, so every one of these
+    # the built run planner, Waybook and Neovim web demo assets, so every one of these
     # inputs changes the plan. An unrelated or workflow-only pull request
     # simply does not plan. The demo ships the repository's git history, so
     # every plan shows its script as an in-place update.
@@ -41,6 +41,7 @@ on:
       - packages/design-system/**
       - packages/neovim/**
       - packages/run-planner/**
+      - packages/travel-planner/**
       - nixos-hosts/**
       - nixos-modules/**
       - flake.nix
@@ -112,6 +113,8 @@ jobs:
       # first and keep a garbage-collected path from failing the plan halfway.
       - name: Build the run planner site
         run: nix build --no-link -L .#run-planner
+      - name: Build the Waybook site and relay Worker
+        run: nix build --no-link -L .#travel-planner .#travel-planner.relayWorker
       # The demo site embeds the aarch64 rootfs closure, which on
       # this arm runner builds or substitutes without waiting for any other
       # workflow.

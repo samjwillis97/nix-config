@@ -27,8 +27,8 @@ on:
     branches:
       - main
     # Same derivation as tofu-plan.yml: host and module ingress routes feed
-    # cloudflareHosts, and the configuration hashes the built run planner
-    # and Neovim web demo assets. A merge that misses all of these changes
+    # cloudflareHosts, and the configuration hashes the built run planner,
+    # Waybook and Neovim web demo assets. A merge that misses all of these changes
     # nothing infrastructure related, so it does not apply. The demo ships
     # main's history as of the apply; a merge that skips the apply shows up in
     # the demo with the next one.
@@ -37,6 +37,7 @@ on:
       - packages/design-system/**
       - packages/neovim/**
       - packages/run-planner/**
+      - packages/travel-planner/**
       - nixos-hosts/**
       - nixos-modules/**
       - flake.nix
@@ -108,6 +109,8 @@ jobs:
       # before OpenTofu runs.
       - name: Build the run planner site
         run: nix build --no-link -L .#run-planner
+      - name: Build the Waybook site and relay Worker
+        run: nix build --no-link -L .#travel-planner .#travel-planner.relayWorker
       - name: Build the Neovim web demo site
         run: nix build --impure --no-link -L .#nvim-web-demo-site
       # A separate init step keeps backend and provider failures out of the

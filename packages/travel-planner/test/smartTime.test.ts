@@ -1,0 +1,237 @@
+// Tests smart date, time and duration parsing against a fixed reference date.
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  formatDurationCompact,
+  parseInlineCost,
+  parseSmartInput,
+} from "../src/smartTime.ts";
+
+const REF_DATE = new Date("2026-12-22T10:00:00");
+
+// Duration span detection strips prose durations without chrono creating a bogus datetime.
+test("parseSmartInput strips a duration span and leaves no bogus datetime token", () => {
+  const input = "Walk around @Eiffel Tower for 2 hours";
+  const result = parseSmartInput(input, REF_DATE);
+
+  assert.equal(result.cleanTitle, "Walk around @Eiffel Tower");
+  assert.equal(result.durationMin, 120);
+  assert.equal(result.date, undefined);
+  assert.equal(result.time, undefined);
+  assert.equal(result.endTime, undefined);
+  assert.equal(result.tokens.length, 1);
+  const token = result.tokens[0];
+  assert.equal(token.kind, "duration");
+  assert.equal(token.durationMin, 120);
+  assert.equal(token.label, "~2h");
+  assert.equal(token.raw, "for 2 hours");
+  assert.equal(input.slice(token.start, token.end), "for 2 hours");
+  assert.equal(token.confidence, "certain");
+  assert.equal(token.dismissed, false);
+});
+
+// A time token and a duration token combine into an end time on the summary.
+test("parseSmartInput combines time and duration into endTime", () => {
+  const input = "Dinner at 7:30pm for 90m";
+  const result = parseSmartInput(input, REF_DATE);
+
+  assert.equal(result.cleanTitle, "Dinner");
+  assert.equal(result.time, "19:30");
+  assert.equal(result.durationMin, 90);
+  assert.equal(result.endTime, "21:00");
+  assert.equal(result.date, undefined);
+  assert.deepEqual(
+    result.tokens.map((token) => {
+      return token.kind;
+    }),
+    ["time", "duration"],
+  );
+  assert.equal(result.tokens[0].raw, "at 7:30pm");
+  assert.equal(result.tokens[0].label, "19:30");
+  assert.equal(result.tokens[1].raw, "for 90m");
+  assert.equal(result.tokens[1].label, "~1h 30m");
+});
+
+// Tomorrow with an explicit clock time resolves to a single datetime token.
+test("parseSmartInput resolves tomorrow datetime with a relative label", () => {
+  const input = "Train tomorrow 9:15am";
+  const result = parseSmartInput(input, REF_DATE);
+
+  assert.equal(result.cleanTitle, "Train");
+  assert.equal(result.date, "2026-12-23");
+  assert.equal(result.time, "09:15");
+  assert.equal(result.endTime, undefined);
+  assert.equal(result.tokens.length, 1);
+  assert.equal(result.tokens[0].kind, "datetime");
+  assert.equal(result.tokens[0].label, "Tomorrow 09:15");
+  assert.equal(result.tokens[0].confidence, "certain");
+});
+
+// An explicit time range keeps both start and end clock times while stripping the phrase.
+test("parseSmartInput parses an explicit time range", () => {
+  const input = "Louvre Friday 2pm - 4pm";
+  const result = parseSmartInput(input, REF_DATE);
+
+  assert.equal(result.cleanTitle, "Louvre");
+  assert.equal(result.date, "2026-12-25");
+  assert.equal(result.time, "14:00");
+  assert.equal(result.endTime, "16:00");
+  assert.equal(result.tokens.length, 1);
+  assert.equal(result.tokens[0].kind, "datetime");
+  assert.equal(result.tokens[0].date, "2026-12-25");
+  assert.equal(result.tokens[0].time, "14:00");
+  assert.equal(result.tokens[0].endTime, "16:00");
+});
+
+// Every supported duration spelling yields integer minutes and cleans the title.
+test("parseSmartInput parses supported duration formats", () => {
+  const cases: ReadonlyArray<{
+    input: string;
+    title: string;
+    minutes: number;
+  }> = [
+    { input: "Coffee ~1h 30m", title: "Coffee", minutes: 90 },
+    { input: "Run 1.5h", title: "Run", minutes: 90 },
+    { input: "Break 45 min", title: "Break", minutes: 45 },
+    { input: "Meeting 2 hrs", title: "Meeting", minutes: 120 },
+    { input: "Wait 30 mins", title: "Wait", minutes: 30 },
+    { input: "Stretch 1h30m", title: "Stretch", minutes: 90 },
+    { input: "Call for 90m", title: "Call", minutes: 90 },
+    { input: "Read half an hour", title: "Read", minutes: 30 },
+    { input: "Walk for 2 hours", title: "Walk", minutes: 120 },
+  ];
+
+  for (const testCase of cases) {
+    const result = parseSmartInput(testCase.input, REF_DATE);
+    assert.equal(result.cleanTitle, testCase.title, testCase.input);
+    assert.equal(result.durationMin, testCase.minutes, testCase.input);
+    assert.equal(result.tokens.length, 1, testCase.input);
+    assert.equal(result.tokens[0].kind, "duration", testCase.input);
+  }
+});
+
+// Duration formatting renders minutes, whole hours and mixed hour-minute values.
+test("formatDurationCompact formats minutes and hours compactly", () => {
+  assert.equal(formatDurationCompact(45), "45m");
+  assert.equal(formatDurationCompact(60), "1h");
+  assert.equal(formatDurationCompact(90), "1h 30m");
+  assert.equal(formatDurationCompact(120), "2h");
+});
+
+// Bare numbers without duration units survive untouched with no tokens.
+test("parseSmartInput ignores bare numbers in ordinary titles", () => {
+  for (const input of ["Table for 2", "Room 101", "Day 1", "Route 66"]) {
+    const result = parseSmartInput(input, REF_DATE);
+    assert.equal(result.cleanTitle, input, input);
+    assert.equal(result.tokens.length, 0, input);
+    assert.equal(result.activeTokens.length, 0, input);
+    assert.equal(result.date, undefined, input);
+    assert.equal(result.time, undefined, input);
+    assert.equal(result.endTime, undefined, input);
+    assert.equal(result.durationMin, undefined, input);
+  }
+});
+
+// Grouped digits and zero-decimal currencies parse into minor units without touching bare numbers.
+test("parseInlineCost parses foreign currency amounts with currency-specific decimals", () => {
+  assert.deepEqual(parseInlineCost("Ramen ¥2,000"), {
+    costMinor: 2000,
+    costCurrency: "JPY",
+    start: 6,
+    end: 12,
+    raw: "¥2,000",
+  });
+  assert.deepEqual(parseInlineCost("Lunch €1,250.50"), {
+    costMinor: 125050,
+    costCurrency: "EUR",
+    start: 6,
+    end: 15,
+    raw: "€1,250.50",
+  });
+  assert.equal(parseInlineCost("Tea £18.50")?.costMinor, 1850);
+  assert.equal(parseInlineCost("Tea £18.50")?.costCurrency, "GBP");
+  assert.equal(parseInlineCost("Taxi $45")?.costMinor, 4500);
+  assert.equal(parseInlineCost("Taxi $45")?.costCurrency, "USD");
+  assert.equal(parseInlineCost("Train AUD 120")?.costMinor, 12000);
+  assert.equal(parseInlineCost("Train AUD 120")?.costCurrency, "AUD");
+  assert.equal(parseInlineCost("Hotel HUF 12,000")?.costMinor, 12_000);
+  assert.equal(parseInlineCost("Hotel HUF 12,000")?.costCurrency, "HUF");
+  assert.equal(parseInlineCost("Ferry TRY 1,400")?.costMinor, 140_000);
+  assert.equal(parseInlineCost("Ferry TRY 1,400")?.costCurrency, "TRY");
+  assert.equal(parseInlineCost("Table for 2"), null);
+  assert.equal(parseInlineCost("Room 101"), null);
+});
+
+// Dismissing a token keeps its raw text and removes its parsed field; editing re-enables it.
+test("parseSmartInput honors dismissed token keys and re-enables edited spans", () => {
+  const input = "Dinner at 7:30pm for 90m";
+  const first = parseSmartInput(input, REF_DATE);
+  const timeToken = first.tokens.find((token) => {
+    return token.kind === "time";
+  });
+  assert.notEqual(timeToken, undefined);
+  const dismissedKeys = new Set<string>([timeToken!.key]);
+
+  const dismissed = parseSmartInput(input, REF_DATE, dismissedKeys);
+  assert.equal(dismissed.tokens.length, 2);
+  assert.equal(dismissed.activeTokens.length, 1);
+  assert.equal(dismissed.tokens[0].dismissed, true);
+  assert.equal(dismissed.cleanTitle, "Dinner at 7:30pm");
+  assert.equal(dismissed.time, undefined);
+  assert.equal(dismissed.endTime, undefined);
+  assert.equal(dismissed.durationMin, 90);
+
+  const edited = parseSmartInput(
+    "Dinner at 8:30pm for 90m",
+    REF_DATE,
+    dismissedKeys,
+  );
+  assert.equal(edited.time, "20:30");
+  assert.equal(edited.endTime, "22:00");
+  assert.equal(edited.cleanTitle, "Dinner");
+  assert.equal(edited.tokens[0].dismissed, false);
+});
+
+// Vague weekday wording is flagged ambiguous rather than silently certain.
+test("parseSmartInput marks next Friday as ambiguous", () => {
+  const result = parseSmartInput("next Friday", REF_DATE);
+  assert.equal(result.tokens.length, 1);
+  assert.equal(result.tokens[0].kind, "date");
+  assert.equal(result.tokens[0].confidence, "ambiguous");
+  assert.equal(result.tokens[0].date, "2027-01-01");
+  assert.equal(result.tokens[0].raw, "next Friday");
+});
+
+// Midnight wrapping keeps the computed end time on the next clock day.
+test("parseSmartInput wraps computed endTime across midnight", () => {
+  const result = parseSmartInput("Party at 11:30pm for 90m", REF_DATE);
+  assert.equal(result.cleanTitle, "Party");
+  assert.equal(result.time, "23:30");
+  assert.equal(result.durationMin, 90);
+  assert.equal(result.endTime, "01:00");
+});
+
+// Token keys encode kind, span and raw slice so edits change identity deterministically.
+test("parseSmartInput builds stable keys and exact spans", () => {
+  const input = "Dinner at 7:30pm for 90m";
+  const result = parseSmartInput(input, REF_DATE);
+
+  for (const token of result.tokens) {
+    assert.equal(token.id, token.key);
+    assert.equal(
+      token.key,
+      `${token.kind}:${token.start}:${token.end}:${token.raw}`,
+    );
+    assert.equal(input.slice(token.start, token.end), token.raw);
+  }
+  assert.ok(result.tokens[0].start < result.tokens[1].start);
+});
+
+// Leading on/at prepositions are absorbed so the cleaned title has no dangling words.
+test("parseSmartInput strips leading prepositions with date phrases", () => {
+  const result = parseSmartInput("Museum on Friday", REF_DATE);
+  assert.equal(result.cleanTitle, "Museum");
+  assert.equal(result.date, "2026-12-25");
+  assert.equal(result.tokens.length, 1);
+  assert.equal(result.tokens[0].raw, "on Friday");
+});

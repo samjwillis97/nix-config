@@ -1,0 +1,403 @@
+// Tests for the versioned backup codec exported from src/store.ts. A backup is
+// an envelope carrying a schema version and one trip with explicit nulls for
+// optional fields; decoding must validate through the model contract.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { decode, encode } from "../src/store.ts";
+import { validateTrip } from "../src/model.ts";
+import type { Trip } from "../src/types.ts";
+
+const DAY_ID = "11111111-1111-4111-8111-111111111111";
+const NOTE_ID = "22222222-2222-4222-8222-222222222222";
+const VISIT_ID = "33333333-3333-4333-8333-333333333333";
+const PLACE_ID = "44444444-4444-4444-8444-444444444444";
+const OTHER_PLACE_ID = "55555555-5555-4555-8555-555555555555";
+const TRIP_ID = "66666666-6666-4666-8666-666666666666";
+
+// Build a trip that exercises every optional field and nested relation.
+function fullTrip(): Trip {
+  return {
+    id: TRIP_ID,
+    revision: 7,
+    title: "Kyoto ☔ if it rains",
+    currency: "JPY",
+    startDate: "2027-04-01",
+    source: "https://example.test/notes",
+    days: [
+      {
+        id: DAY_ID,
+        title: "Tuesday",
+        date: "2027-04-02",
+        note: "Museum first",
+      },
+    ],
+    entries: [
+      {
+        id: NOTE_ID,
+        kind: "note",
+        title: "Kyoto if it rains",
+        dayId: DAY_ID,
+      },
+      {
+        id: VISIT_ID,
+        kind: "visit",
+        title: "禾目美術館",
+        note: "Reservation under Sam",
+        dayId: DAY_ID,
+        parentId: NOTE_ID,
+        placeId: PLACE_ID,
+        toPlaceId: OTHER_PLACE_ID,
+        mode: "train",
+        date: "2027-04-02",
+        time: "09:30",
+        zone: "Asia/Tokyo",
+        endDate: "2027-04-02",
+        endTime: "11:00",
+        endZone: "Asia/Tokyo",
+        number: "No. 12",
+        booked: true,
+        done: false,
+        costMinor: 1234,
+        source: "https://example.test/visit",
+      },
+    ],
+    places: [
+      {
+        id: PLACE_ID,
+        name: "Museum",
+        address: "1 Chome, Kyoto",
+        lat: 35.0116,
+        lon: 135.7681,
+      },
+      { id: OTHER_PLACE_ID, name: "Cafe" },
+    ],
+  };
+}
+
+// A saved backup keeps its version separate from the trip revision and
+// round-trips through validation.
+test("backup round-trips a complete trip with every optional field", () => {
+  const trip = fullTrip();
+  const json = encode(trip);
+  const raw = JSON.parse(json) as {
+    version: number;
+    trip: Record<string, unknown>;
+  };
+
+  assert.equal(raw.version, 1);
+  assert.equal(raw.trip.revision, 7);
+  const decoded = decode(json);
+
+  assert.deepEqual(decoded, validateTrip(trip));
+  assert.equal(decoded.title, "Kyoto ☔ if it rains");
+  assert.equal(decoded.entries[1].note, "Reservation under Sam");
+  assert.equal(decoded.entries[1].time, "09:30");
+  assert.equal(decoded.entries[1].costMinor, 1234);
+  assert.equal(decoded.places[0].lat, 35.0116);
+});
+
+// Newer optional fields are explicit nulls on the wire and round-trip when set.
+test("backup preserves newer optional fields and nulls them when absent", () => {
+  const trip: Trip = {
+    id: TRIP_ID,
+    revision: 2,
+    title: "Kyoto in spring",
+    currency: "JPY",
+    window: "Late March · ~5 days",
+    days: [
+      {
+        id: DAY_ID,
+        title: "Rainy day ideas",
+        kind: "bucket",
+        flex: "1–2 days",
+      },
+    ],
+    entries: [
+      {
+        id: NOTE_ID,
+        kind: "group",
+        title: "Hotel options",
+        dayId: DAY_ID,
+        activeOptionId: VISIT_ID,
+        durationMin: 90,
+        softTime: "afternoon",
+      },
+      {
+        id: VISIT_ID,
+        kind: "stay",
+        title: "Machiya townhouse",
+        dayId: DAY_ID,
+      },
+    ],
+    places: [],
+  };
+  const raw = JSON.parse(encode(trip)) as {
+    trip: {
+      window: unknown;
+      days: Array<Record<string, unknown>>;
+      entries: Array<Record<string, unknown>>;
+    };
+  };
+
+  assert.equal(raw.trip.window, "Late March · ~5 days");
+  assert.equal(raw.trip.days[0].kind, "bucket");
+  assert.equal(raw.trip.days[0].flex, "1–2 days");
+  assert.equal(raw.trip.entries[0].activeOptionId, VISIT_ID);
+  assert.equal(raw.trip.entries[0].durationMin, 90);
+  assert.equal(raw.trip.entries[0].softTime, "afternoon");
+  assert.deepEqual(decode(encode(trip)), validateTrip(trip));
+
+  const plain: Trip = {
+    id: TRIP_ID,
+    revision: 1,
+    title: "Plain",
+    currency: "EUR",
+    days: [{ id: DAY_ID, title: "Day" }],
+    entries: [{ id: NOTE_ID, kind: "note", title: "Idea", dayId: DAY_ID }],
+    places: [],
+  };
+  const plainRaw = JSON.parse(encode(plain)) as {
+    trip: {
+      window: unknown;
+      days: Array<Record<string, unknown>>;
+      entries: Array<Record<string, unknown>>;
+    };
+  };
+  assert.equal(plainRaw.trip.window, null);
+  assert.equal(plainRaw.trip.days[0].kind, null);
+  assert.equal(plainRaw.trip.days[0].flex, null);
+  assert.equal(plainRaw.trip.entries[0].activeOptionId, null);
+  assert.equal(plainRaw.trip.entries[0].durationMin, null);
+  assert.equal(plainRaw.trip.entries[0].softTime, null);
+});
+
+// Optional fields are explicit nulls on the wire and become undefined inside
+// the model again after decoding.
+test("backup writes nulls for optional fields and decodes notebook entries", () => {
+  const trip: Trip = {
+    id: TRIP_ID,
+    revision: 1,
+    title: "Untitled",
+    currency: "EUR",
+    days: [],
+    entries: [{ id: NOTE_ID, kind: "note", title: "Rainy day idea" }],
+    places: [],
+  };
+  const raw = JSON.parse(encode(trip)) as {
+    version: number;
+    trip: {
+      startDate: unknown;
+      source: unknown;
+      fxRates: unknown;
+      entries: Record<string, unknown>[];
+    };
+  };
+
+  assert.equal(raw.version, 1);
+  assert.equal(raw.trip.startDate, null);
+  assert.equal(raw.trip.source, null);
+  assert.equal(raw.trip.fxRates, null);
+  const wireEntry = raw.trip.entries[0];
+  for (const key of [
+    "note",
+    "dayId",
+    "parentId",
+    "placeId",
+    "toPlaceId",
+    "mode",
+    "date",
+    "time",
+    "zone",
+    "endDate",
+    "endTime",
+    "endZone",
+    "number",
+    "booked",
+    "done",
+    "isIdea",
+    "costMinor",
+    "source",
+    "costCurrency",
+    "fxRateFixed",
+  ]) {
+    assert.equal(wireEntry[key], null, `${key} should be null on the wire`);
+  }
+
+  const decoded = decode(encode(trip));
+  assert.deepEqual(decoded, validateTrip(trip));
+  assert.equal(decoded.entries[0].dayId, undefined);
+  assert.equal(decoded.entries[0].parentId, undefined);
+  assert.equal(decoded.startDate, undefined);
+});
+
+// Decoding rejects unreadable JSON, other envelope shapes, missing versions
+// and versions the codec does not know.
+test("backup rejects malformed, unversioned and future envelopes", () => {
+  const trip = fullTrip();
+
+  assert.throws(() => decode("{not json"), /JSON|parse/i);
+  assert.throws(() => decode("null"));
+  assert.throws(() => decode("[]"));
+  assert.throws(() => decode(JSON.stringify({ trip })));
+  assert.throws(() => decode(JSON.stringify({ version: 2, trip })));
+  assert.throws(() => decode(JSON.stringify({ version: "1", trip })));
+  assert.throws(() => decode(JSON.stringify({ version: 1 })));
+  assert.throws(() => decode(JSON.stringify({ version: 1, trip: null })));
+});
+
+// FX rates, per-entry currency conversion and cycle legs are newer optional
+// fields; encoding writes them verbatim and decoding restores them losslessly.
+test("backup round-trips FX rates, cost currency, fixed rates and cycle legs", () => {
+  const trip: Trip = {
+    id: TRIP_ID,
+    revision: 3,
+    title: "Cycling around Lake Biwa",
+    currency: "USD",
+    startDate: "2027-05-01",
+    fxRates: {
+      JPY: {
+        rate: 0.0067,
+        source: "live",
+        updatedAt: "2027-04-30T18:00:00.000Z",
+      },
+      EUR: {
+        rate: 1.09,
+        source: "manual",
+        updatedAt: "2027-04-29T09:15:00.000Z",
+      },
+    },
+    days: [{ id: DAY_ID, title: "Ride day", date: "2027-05-02" }],
+    entries: [
+      {
+        id: NOTE_ID,
+        kind: "note",
+        title: "Luggage plan",
+        dayId: DAY_ID,
+      },
+      {
+        id: VISIT_ID,
+        kind: "leg",
+        title: "Ride to Hikone",
+        dayId: DAY_ID,
+        parentId: NOTE_ID,
+        mode: "cycle",
+        costMinor: 1800,
+        costCurrency: "JPY",
+        fxRateFixed: 0.0067,
+      },
+    ],
+    places: [],
+  };
+
+  const raw = JSON.parse(encode(trip)) as {
+    version: number;
+    trip: {
+      fxRates: unknown;
+      entries: Array<Record<string, unknown>>;
+    };
+  };
+  assert.equal(raw.version, 1);
+  assert.deepEqual(raw.trip.fxRates, trip.fxRates);
+  assert.equal(raw.trip.entries[1].mode, "cycle");
+  assert.equal(raw.trip.entries[1].costCurrency, "JPY");
+  assert.equal(raw.trip.entries[1].fxRateFixed, 0.0067);
+
+  const decoded = decode(encode(trip));
+  assert.deepEqual(decoded, validateTrip(trip));
+  assert.deepEqual(decoded.fxRates, trip.fxRates);
+  assert.equal(decoded.entries[1].mode, "cycle");
+  assert.equal(decoded.entries[1].costCurrency, "JPY");
+  assert.equal(decoded.entries[1].fxRateFixed, 0.0067);
+});
+
+// Existing v1 backups never wrote FX fields, so decoding them must still work
+// and expose the new optional properties as undefined.
+test("backup decodes legacy v1 JSON that omits FX fields", () => {
+  const legacy = {
+    version: 1,
+    trip: {
+      id: TRIP_ID,
+      revision: 1,
+      title: "Legacy backup",
+      currency: "EUR",
+      days: [],
+      entries: [{ id: NOTE_ID, kind: "note", title: "Old note" }],
+      places: [],
+    },
+  };
+
+  const decoded = decode(JSON.stringify(legacy));
+  assert.equal(decoded.fxRates, undefined);
+  assert.equal(decoded.entries[0].costCurrency, undefined);
+  assert.equal(decoded.entries[0].fxRateFixed, undefined);
+});
+
+// Encoding and decoding both rely on validateTrip instead of accepting an
+// incomplete trip.
+test("backup rejects trips that fail model validation", () => {
+  const malformed = {
+    id: TRIP_ID,
+    revision: 1,
+    title: "Broken",
+    currency: "EUR",
+  };
+
+  assert.throws(() =>
+    encode({
+      ...malformed,
+      days: "not a list",
+      entries: [],
+      places: [],
+    } as unknown as Trip),
+  );
+  assert.throws(() => decode(JSON.stringify({ version: 1, trip: malformed })));
+});
+
+// isIdea is written as a nullable boolean and older backups that omit it decode
+// to undefined while true values round-trip.
+test("backup round-trips isIdea and treats omitted values as planned", () => {
+  const trip: Trip = {
+    id: TRIP_ID,
+    revision: 2,
+    title: "Idea status",
+    currency: "EUR",
+    days: [{ id: DAY_ID, title: "Day" }],
+    entries: [
+      {
+        id: NOTE_ID,
+        kind: "visit",
+        title: "Maybe",
+        dayId: DAY_ID,
+        isIdea: true,
+      },
+      { id: VISIT_ID, kind: "visit", title: "Planned", dayId: DAY_ID },
+    ],
+    places: [],
+  };
+  const raw = JSON.parse(encode(trip)) as {
+    trip: { entries: Array<Record<string, unknown>> };
+  };
+  assert.equal(raw.trip.entries[0].isIdea, true);
+  assert.equal(raw.trip.entries[1].isIdea, null);
+  assert.deepEqual(decode(encode(trip)), validateTrip(trip));
+
+  const legacy = {
+    version: 1,
+    trip: {
+      id: TRIP_ID,
+      revision: 1,
+      title: "Legacy without idea status",
+      currency: "EUR",
+      days: [{ id: DAY_ID, title: "Day" }],
+      entries: [
+        { id: NOTE_ID, kind: "visit", title: "Old visit", dayId: DAY_ID },
+      ],
+      places: [],
+    },
+  };
+  const decoded = decode(JSON.stringify(legacy));
+  assert.equal(decoded.entries[0].isIdea, undefined);
+  assert.equal(Object.hasOwn(decoded.entries[0], "isIdea"), false);
+});

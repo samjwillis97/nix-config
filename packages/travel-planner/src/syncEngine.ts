@@ -1,0 +1,874 @@
+// Multi-device encrypted trip sync over the blind mailbox client.
+//
+// The relay's sequence numbers are the single order of edits. Each device keeps
+// the confirmed trip (every op the relay has ordered so far) plus its own
+// pending ops, and shows confirmed + pending. When another device's op arrives,
+// the device applies the op to the confirmed trip and replays its pending ops
+// on top, so all devices converge without the relay reading anything.
+//
+// Local edits are found by diffing the store against the last synced view. That
+// covers every writer: the outline, undo, restore, WebMCP and the bridge.
+
+import type { Agent } from "./agent.ts";
+import { validateTrip } from "./model.ts";
+import type { Store } from "./store.ts";
+import {
+  createBlindSyncClient,
+  type BlindSyncClient,
+  type SyncStatus,
+  type WebSocketLike,
+} from "./syncClient.ts";
+import { buildShareLink, generateShareKey } from "./syncCrypto.ts";
+import {
+  applyPatch,
+  diffTrips,
+  isEmptyPatch,
+  type TripPatch,
+} from "./tripPatch.ts";
+import type { Trip } from "./types.ts";
+
+export const COMPACT_EVERY_OPS = 40;
+export const SYNC_RECORD_PREFIX = "waybook-sync:";
+// Wait for the undo graph write that follows each store write, because the
+// graph names the author of the edit.
+export const LOCAL_CHANGE_SETTLE_MS = 100;
+
+const MAX_SEEN_OP_IDS = 500;
+const MAX_WRITE_ATTEMPTS = 5;
+const OP_KIND = "op" as const;
+const SNAPSHOT_KIND = "snapshot" as const;
+const MISSING_SNAPSHOT_ERROR =
+  "Shared trip was not found on the relay. Open it on the device that shared it, then try again.";
+const RELAY_URL_REQUIRED_ERROR = "Relay URL is required";
+const INVALID_SHARE_LINK_ERROR = "Invalid share link";
+const MALFORMED_PAYLOAD_ERROR = "Received a malformed sync payload";
+const MISMATCHED_TRIP_ERROR = "Sync payload belongs to a different trip";
+const WRITE_CONTENTION_ERROR = "Trip changed too quickly to sync; retrying";
+const REJECTED_EDIT_ERROR =
+  "An edit conflicted with another device and was skipped";
+const SYNC_STOPPED_ERROR = "Sync stopped before the shared trip arrived";
+const RESTORE_LABEL = "Restored version";
+const REMOTE_EDIT_LABEL = "Synced edit";
+const JOINED_LABEL = "Joined shared trip";
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
+
+export type SyncAuthor = "user" | "agent";
+
+interface OpAttribution {
+  author: SyncAuthor;
+  authorLabel?: string;
+  label?: string;
+}
+
+// One ordered edit. The first op of a room carries the whole trip.
+type SyncOp = OpAttribution & { opId: string } & (
+    | { trip: Trip; patch?: undefined }
+    | { patch: TripPatch; trip?: undefined }
+  );
+
+type SyncPayload =
+  | { kind: typeof OP_KIND; tripId: string; op: SyncOp }
+  | {
+      kind: typeof SNAPSHOT_KIND;
+      tripId: string;
+      trip: Trip;
+      seenOpIds: string[];
+    };
+
+interface PendingOp {
+  localId: string;
+  ciphertext: string;
+  op: SyncOp;
+}
+
+// Confirmed trip, cursor and pending ops live in one record so that a crash can
+// never save one without the others.
+export interface PersistedSyncConfig {
+  tripId: string;
+  shareKey: string;
+  relayUrl: string;
+  clientId: string;
+  confirmed: Trip | null;
+  confirmedSeq: number;
+  compactedSeq: number;
+  pending: PendingOp[];
+  seenOpIds: string[];
+}
+
+export interface KeyValueStorage {
+  readonly length: number;
+  key(index: number): string | null;
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export type SyncEngineEvent =
+  | { type: "status"; tripId: string; status: SyncStatus }
+  | ({ type: "remote-applied"; tripId: string } & OpAttribution)
+  | { type: "error"; tripId: string; message: string };
+
+export interface SyncManagerOptions {
+  store: Store;
+  // Shared with the app so both see the same undo history.
+  agent: Agent;
+  storage: KeyValueStorage;
+  createSocket?: (url: string) => WebSocketLike;
+  onEvent?: (event: SyncEngineEvent) => void;
+}
+
+export interface JoinSharedTripInput {
+  tripId: string;
+  shareKey: string;
+  relayUrl: string;
+}
+
+export interface SyncManager {
+  enableTripSync(trip: Trip, relayUrl: string): Promise<PersistedSyncConfig>;
+  joinSharedTrip(input: JoinSharedTripInput): Promise<void>;
+  disableTripSync(tripId: string): void;
+  // Connects every trip shared from this browser, reloading saved state.
+  resumeAll(): Promise<void>;
+  // Disconnects without forgetting shared trips; resumeAll reconnects.
+  suspend(): void;
+  getStatus(tripId: string): SyncStatus | null;
+  getConfig(tripId: string): PersistedSyncConfig | null;
+  getShareLink(tripId: string, origin: string): string | null;
+}
+
+interface JoinWaiter {
+  resolve(): void;
+  reject(error: Error): void;
+}
+
+interface TripRuntime {
+  config: PersistedSyncConfig;
+  client: BlindSyncClient;
+  // Runs local captures and remote ops one at a time.
+  queue: Promise<void>;
+  isActive: boolean;
+  joinWaiter: JoinWaiter | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function errorMessageFrom(value: unknown): string {
+  return value instanceof Error ? value.message : String(value);
+}
+
+function syncConfigKey(tripId: string): string {
+  return `${SYNC_RECORD_PREFIX}${tripId}`;
+}
+
+// Loads one trip's sync record, returning null when absent or unreadable.
+export function loadSyncConfig(
+  storage: KeyValueStorage,
+  tripId: string,
+): PersistedSyncConfig | null {
+  const raw = storage.getItem(syncConfigKey(tripId));
+  if (raw === null) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !isRecord(parsed) ||
+      parsed.tripId !== tripId ||
+      !isNonEmptyString(parsed.shareKey) ||
+      !isNonEmptyString(parsed.clientId) ||
+      !isNonEmptyString(parsed.relayUrl) ||
+      !Number.isSafeInteger(parsed.confirmedSeq) ||
+      !Array.isArray(parsed.pending) ||
+      !Array.isArray(parsed.seenOpIds)
+    ) {
+      return null;
+    }
+
+    const config = parsed as unknown as PersistedSyncConfig;
+    return {
+      ...config,
+      confirmed:
+        config.confirmed === null ? null : validateTrip(config.confirmed),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSyncConfig(
+  storage: KeyValueStorage,
+  config: PersistedSyncConfig,
+): void {
+  storage.setItem(syncConfigKey(config.tripId), JSON.stringify(config));
+}
+
+export function removeSyncConfig(
+  storage: KeyValueStorage,
+  tripId: string,
+): void {
+  storage.removeItem(syncConfigKey(tripId));
+}
+
+// Lists every trip that has a sync record in this browser.
+export function listSyncedTripIds(storage: KeyValueStorage): string[] {
+  const tripIds: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key?.startsWith(SYNC_RECORD_PREFIX)) {
+      tripIds.push(key.slice(SYNC_RECORD_PREFIX.length));
+    }
+  }
+
+  return tripIds;
+}
+
+// Normalizes a relay URL to a websocket scheme and strips trailing slashes.
+export function normalizeRelayUrl(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^http(s?):\/\//i, "ws$1://")
+    .replace(/\/+$/, "");
+}
+
+// Uses the page's own host as the relay, except on local or plain HTTP origins
+// where no relay is deployed.
+export function defaultRelayUrlFromLocation(loc: {
+  protocol: string;
+  host: string;
+  hostname: string;
+}): string {
+  const hostname = loc.hostname.toLowerCase();
+  const isLocal =
+    LOCAL_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost");
+  if (loc.protocol !== "https:" || hostname === "" || isLocal) {
+    return "";
+  }
+
+  return `wss://${loc.host}`;
+}
+
+// Applies one op. An op that produces an invalid trip is skipped, and because
+// the check is deterministic every device skips the same op.
+function applyOp(trip: Trip | null, op: SyncOp): Trip | null {
+  if (op.trip !== undefined) {
+    return trip ?? op.trip;
+  }
+
+  if (trip === null) {
+    return null;
+  }
+
+  try {
+    return applyPatch(trip, op.patch);
+  } catch {
+    return trip;
+  }
+}
+
+// Computes the trip this device should show: confirmed plus pending ops.
+function viewOf(config: PersistedSyncConfig): Trip | null {
+  let view = config.confirmed;
+  for (const { op } of config.pending) {
+    view = applyOp(view, op);
+  }
+
+  return view;
+}
+
+// Parses one decrypted payload, returning null when malformed.
+function parsePayload(plaintext: string): SyncPayload | null {
+  try {
+    const parsed: unknown = JSON.parse(plaintext);
+    if (!isRecord(parsed) || !isNonEmptyString(parsed.tripId)) {
+      return null;
+    }
+
+    if (parsed.kind === SNAPSHOT_KIND && Array.isArray(parsed.seenOpIds)) {
+      validateTrip(parsed.trip);
+      return parsed as unknown as SyncPayload;
+    }
+
+    const op = parsed.op;
+    if (
+      parsed.kind !== OP_KIND ||
+      !isRecord(op) ||
+      !isNonEmptyString(op.opId)
+    ) {
+      return null;
+    }
+
+    if (op.author !== "user" && op.author !== "agent") {
+      return null;
+    }
+
+    if (op.trip !== undefined) {
+      validateTrip(op.trip);
+    } else if (!isRecord(op.patch)) {
+      return null;
+    }
+
+    return parsed as unknown as SyncPayload;
+  } catch {
+    return null;
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createSyncManager(options: SyncManagerOptions): SyncManager {
+  const { store, agent, storage } = options;
+  const runtimes = new Map<string, TripRuntime>();
+  let captureTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function emitError(tripId: string, message: string): void {
+    options.onEvent?.({ type: "error", tripId, message });
+  }
+
+  // Persists a runtime unless another tab has taken over its record.
+  function save(runtime: TripRuntime): void {
+    if (runtime.isActive) {
+      saveSyncConfig(storage, runtime.config);
+    }
+  }
+
+  // Runs a task after all earlier work for the trip and reports its failure.
+  function enqueue(
+    runtime: TripRuntime,
+    task: () => Promise<unknown>,
+  ): Promise<void> {
+    runtime.queue = runtime.queue
+      .then(async () => {
+        if (runtime.isActive) {
+          await task();
+        }
+      })
+      .catch((error: unknown) => {
+        emitError(runtime.config.tripId, errorMessageFrom(error));
+      });
+    return runtime.queue;
+  }
+
+  // Reads the stored trip, separating "deleted" from a storage failure.
+  async function readStored(tripId: string): Promise<Trip | null> {
+    const trips = await store.list();
+    return trips.find((trip) => trip.id === tripId) ?? null;
+  }
+
+  async function readHistoryHead(tripId: string) {
+    const graph = await agent.getHistoryGraph(tripId);
+    return graph.nodes[graph.headId];
+  }
+
+  // Names the author of the latest local edit from the undo graph.
+  async function readAttribution(trip: Trip): Promise<OpAttribution> {
+    let head = await readHistoryHead(trip.id);
+
+    // The graph write follows the store write, so give it time to land.
+    if (head?.snapshot.revision !== trip.revision) {
+      await delay(LOCAL_CHANGE_SETTLE_MS);
+      head = await readHistoryHead(trip.id);
+    }
+
+    // Restoring an old version moves the head without adding a node, so the
+    // author of that old node did not make this change.
+    if (head === undefined || head.snapshot.revision !== trip.revision) {
+      return { author: "user", label: RESTORE_LABEL };
+    }
+
+    return {
+      author: head.author === "agent" ? "agent" : "user",
+      ...(head.authorLabel === undefined
+        ? {}
+        : { authorLabel: head.authorLabel }),
+      label: head.label,
+    };
+  }
+
+  // Encrypts one op, records it as pending and sends it when connected.
+  async function pushOp(runtime: TripRuntime, op: SyncOp): Promise<void> {
+    const { config, client } = runtime;
+    const payload: SyncPayload = { kind: OP_KIND, tripId: config.tripId, op };
+    const localId = await client.push(JSON.stringify(payload));
+    const queued = client
+      .getOutbox()
+      .find((candidate) => candidate.localId === localId);
+    config.pending.push({
+      localId,
+      ciphertext: queued?.ciphertext ?? "",
+      op,
+    });
+    save(runtime);
+  }
+
+  // Publishes whatever changed in the store since the last synced view, and
+  // returns the stored trip that the capture covered.
+  async function captureLocal(runtime: TripRuntime): Promise<Trip | null> {
+    const { config } = runtime;
+    const stored = await readStored(config.tripId);
+    const view = viewOf(config);
+    if (view === null) {
+      return stored;
+    }
+
+    // Deleting a trip locally only stops this device from syncing the trip.
+    if (stored === null) {
+      disableTripSync(config.tripId);
+      return null;
+    }
+
+    await publishDiff(runtime, view, stored);
+    return stored;
+  }
+
+  // Publishes the difference between two trips as one op.
+  async function publishDiff(
+    runtime: TripRuntime,
+    before: Trip,
+    after: Trip,
+  ): Promise<void> {
+    const patch = diffTrips(before, after);
+    if (isEmptyPatch(patch)) {
+      return;
+    }
+
+    await pushOp(runtime, {
+      opId: crypto.randomUUID(),
+      ...(await readAttribution(after)),
+      patch,
+    });
+  }
+
+  // Writes the current view over `captured`, the stored trip whose edits are
+  // already published. The revision check rejects the write when an edit landed
+  // after the capture; that edit is published and the write retried.
+  async function writeView(
+    runtime: TripRuntime,
+    captured: Trip | null,
+    attribution: OpAttribution,
+  ): Promise<boolean> {
+    const { config } = runtime;
+    let base = captured;
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+      const view = viewOf(config);
+      if (view === null) {
+        return false;
+      }
+
+      if (base !== null && isEmptyPatch(diffTrips(base, view))) {
+        return false;
+      }
+
+      try {
+        await agent.adopt(view, base?.revision ?? null, attribution);
+        return true;
+      } catch (error) {
+        const latest = await readStored(config.tripId);
+
+        // Only a concurrent write is worth retrying.
+        if (latest === null || latest.revision === base?.revision) {
+          throw error;
+        }
+
+        if (base !== null) {
+          await publishDiff(runtime, base, latest);
+        }
+
+        base = latest;
+      }
+    }
+
+    throw new Error(WRITE_CONTENTION_ERROR);
+  }
+
+  function rememberOp(config: PersistedSyncConfig, opId: string): void {
+    config.seenOpIds = [...config.seenOpIds, opId].slice(-MAX_SEEN_OP_IDS);
+  }
+
+  // Applies one op at its relay position. Own ops arrive here once the relay
+  // has ordered them, through an ack or through catch-up.
+  async function confirmOp(
+    runtime: TripRuntime,
+    op: SyncOp,
+    seq: number,
+  ): Promise<void> {
+    const { config } = runtime;
+    if (seq <= config.confirmedSeq) {
+      return;
+    }
+
+    const isOwn = config.pending.some((item) => item.op.opId === op.opId);
+    const isResend = config.seenOpIds.includes(op.opId);
+
+    // Publish local edits before the view changes underneath them.
+    const captured = await captureLocal(runtime);
+    if (!runtime.isActive) {
+      return;
+    }
+
+    if (!isResend) {
+      const before = config.confirmed;
+      config.confirmed = applyOp(before, op);
+      rememberOp(config, op.opId);
+      if (op.patch !== undefined && config.confirmed === before) {
+        emitError(config.tripId, REJECTED_EDIT_ERROR);
+      }
+    }
+
+    config.pending = config.pending.filter((item) => item.op.opId !== op.opId);
+    config.confirmedSeq = seq;
+
+    // Write the store before the cursor. A crash between the two repeats the
+    // op, whereas the reverse order would publish a revert of the op.
+    const attribution: OpAttribution = {
+      author: op.author,
+      ...(op.authorLabel === undefined ? {} : { authorLabel: op.authorLabel }),
+      label:
+        op.label ?? (op.trip === undefined ? REMOTE_EDIT_LABEL : JOINED_LABEL),
+    };
+    const didChange = await writeView(runtime, captured, attribution);
+    save(runtime);
+    settleJoin(runtime);
+    if (didChange && !isOwn) {
+      options.onEvent?.({
+        type: "remote-applied",
+        tripId: config.tripId,
+        ...attribution,
+      });
+    }
+
+    // Only the sender compacts, so devices do not race to upload snapshots.
+    if (isOwn && seq - config.compactedSeq >= COMPACT_EVERY_OPS) {
+      await compact(runtime);
+    }
+  }
+
+  // Uploads the confirmed trip so the relay can drop the ops it contains.
+  async function compact(runtime: TripRuntime): Promise<void> {
+    const { config, client } = runtime;
+    if (config.confirmed === null) {
+      return;
+    }
+
+    const payload: SyncPayload = {
+      kind: SNAPSHOT_KIND,
+      tripId: config.tripId,
+      trip: config.confirmed,
+      seenOpIds: config.seenOpIds,
+    };
+    const didSend = await client.compact(
+      config.confirmedSeq,
+      JSON.stringify(payload),
+    );
+    if (didSend) {
+      config.compactedSeq = config.confirmedSeq;
+      save(runtime);
+    }
+  }
+
+  // Adopts a compacted trip when this device missed the ops it replaced.
+  async function confirmSnapshot(
+    runtime: TripRuntime,
+    payload: Extract<SyncPayload, { kind: typeof SNAPSHOT_KIND }>,
+    seq: number,
+  ): Promise<void> {
+    const { config } = runtime;
+    if (seq <= config.confirmedSeq) {
+      return;
+    }
+
+    const captured = await captureLocal(runtime);
+    if (!runtime.isActive) {
+      return;
+    }
+
+    const included = new Set(payload.seenOpIds);
+    config.confirmed = validateTrip(payload.trip);
+    config.confirmedSeq = seq;
+    config.compactedSeq = seq;
+    config.seenOpIds = payload.seenOpIds;
+    config.pending = config.pending.filter(
+      (item) => !included.has(item.op.opId),
+    );
+
+    const attribution: OpAttribution = {
+      author: "user",
+      label: REMOTE_EDIT_LABEL,
+    };
+    const didChange = await writeView(runtime, captured, attribution);
+    save(runtime);
+    settleJoin(runtime);
+    if (didChange) {
+      options.onEvent?.({
+        type: "remote-applied",
+        tripId: config.tripId,
+        ...attribution,
+      });
+    }
+  }
+
+  // Resolves a pending join once the shared trip is stored.
+  function settleJoin(runtime: TripRuntime): void {
+    if (runtime.config.confirmed === null) {
+      return;
+    }
+
+    runtime.joinWaiter?.resolve();
+    runtime.joinWaiter = null;
+  }
+
+  // Routes one decrypted payload to its handler.
+  async function receive(
+    runtime: TripRuntime,
+    plaintext: string,
+    seq: number,
+  ): Promise<void> {
+    const { tripId } = runtime.config;
+    const payload = parsePayload(plaintext);
+    if (payload === null) {
+      emitError(tripId, MALFORMED_PAYLOAD_ERROR);
+      return;
+    }
+
+    if (payload.tripId !== tripId) {
+      emitError(tripId, MISMATCHED_TRIP_ERROR);
+      return;
+    }
+
+    if (payload.kind === SNAPSHOT_KIND) {
+      await confirmSnapshot(runtime, payload, seq);
+      return;
+    }
+
+    await confirmOp(runtime, payload.op, seq);
+  }
+
+  // Fails a join when the relay has answered but holds no trip for the key.
+  function handleStatus(runtime: TripRuntime, status: SyncStatus): void {
+    if (!runtime.isActive) {
+      return;
+    }
+
+    options.onEvent?.({
+      type: "status",
+      tripId: runtime.config.tripId,
+      status,
+    });
+    if (status.state !== "synced" || runtime.joinWaiter === null) {
+      return;
+    }
+
+    void enqueue(runtime, async () => {
+      runtime.joinWaiter?.reject(new Error(MISSING_SNAPSHOT_ERROR));
+      runtime.joinWaiter = null;
+    });
+  }
+
+  // Creates and registers the live state for one shared trip.
+  function start(config: PersistedSyncConfig): TripRuntime {
+    const client = createBlindSyncClient({
+      relayUrl: config.relayUrl,
+      shareKey: config.shareKey,
+      clientId: config.clientId,
+      lastSeq: config.confirmedSeq,
+      outbox: config.pending.map(({ localId, ciphertext }) => ({
+        localId,
+        ciphertext,
+      })),
+      createSocket: options.createSocket,
+      onPlaintext: (plaintext, { seq }) => {
+        void enqueue(runtime, () => receive(runtime, plaintext, seq));
+      },
+      onSnapshot: (plaintext, seq) => {
+        void enqueue(runtime, () => receive(runtime, plaintext, seq));
+      },
+      onAck: (localId, seq) => {
+        void enqueue(runtime, async () => {
+          const acked = config.pending.find((item) => item.localId === localId);
+          if (acked !== undefined) {
+            await confirmOp(runtime, acked.op, seq);
+          }
+        });
+      },
+      onStatus: (status) => {
+        handleStatus(runtime, status);
+      },
+    });
+    const runtime: TripRuntime = {
+      config,
+      client,
+      queue: Promise.resolve(),
+      isActive: true,
+      joinWaiter: null,
+    };
+    runtimes.set(config.tripId, runtime);
+    return runtime;
+  }
+
+  function stop(runtime: TripRuntime): void {
+    runtime.isActive = false;
+    runtimes.delete(runtime.config.tripId);
+    runtime.client.disconnect();
+    runtime.joinWaiter?.reject(new Error(SYNC_STOPPED_ERROR));
+    runtime.joinWaiter = null;
+  }
+
+  function disableTripSync(tripId: string): void {
+    const runtime = runtimes.get(tripId);
+    if (runtime !== undefined) {
+      stop(runtime);
+    }
+
+    removeSyncConfig(storage, tripId);
+  }
+
+  function createConfig(input: JoinSharedTripInput): PersistedSyncConfig {
+    const relayUrl = normalizeRelayUrl(input.relayUrl);
+    if (relayUrl === "") {
+      throw new Error(RELAY_URL_REQUIRED_ERROR);
+    }
+
+    return {
+      tripId: input.tripId,
+      shareKey: input.shareKey,
+      relayUrl,
+      clientId: `client-${crypto.randomUUID()}`,
+      confirmed: null,
+      confirmedSeq: 0,
+      compactedSeq: 0,
+      pending: [],
+      seenOpIds: [],
+    };
+  }
+
+  // Capture edits from any tab or tool shortly after they reach the store.
+  store.subscribe(() => {
+    if (captureTimer !== null || runtimes.size === 0) {
+      return;
+    }
+
+    captureTimer = setTimeout(() => {
+      captureTimer = null;
+      for (const runtime of runtimes.values()) {
+        void enqueue(runtime, () => captureLocal(runtime));
+      }
+    }, LOCAL_CHANGE_SETTLE_MS);
+  });
+
+  return {
+    async enableTripSync(trip, relayUrl) {
+      const config = createConfig({
+        tripId: trip.id,
+        shareKey: generateShareKey(),
+        relayUrl,
+      });
+      disableTripSync(trip.id);
+      const runtime = start(config);
+
+      // Queue the whole trip first; it uploads once the relay is reachable.
+      await enqueue(runtime, () =>
+        pushOp(runtime, {
+          opId: crypto.randomUUID(),
+          author: "user",
+          trip: validateTrip(trip),
+        }),
+      );
+      await runtime.client.connect();
+      return structuredClone(config);
+    },
+
+    async joinSharedTrip(input) {
+      if (
+        !isNonEmptyString(input.tripId) ||
+        !isNonEmptyString(input.shareKey)
+      ) {
+        throw new Error(INVALID_SHARE_LINK_ERROR);
+      }
+
+      // Reopening a link that is already joined must keep unsent edits.
+      const saved = loadSyncConfig(storage, input.tripId);
+      if (saved?.shareKey === input.shareKey && viewOf(saved) !== null) {
+        if (!runtimes.has(input.tripId)) {
+          await start(saved).client.connect();
+        }
+
+        return;
+      }
+
+      const config = createConfig(input);
+      disableTripSync(input.tripId);
+      const runtime = start(config);
+      const joined = new Promise<void>((resolve, reject) => {
+        runtime.joinWaiter = { resolve, reject };
+      });
+      save(runtime);
+      await runtime.client.connect();
+      try {
+        await joined;
+      } catch (error) {
+        // A suspended join stays saved so the tab taking over can finish it.
+        if (runtime.isActive) {
+          disableTripSync(input.tripId);
+        }
+
+        throw error;
+      }
+    },
+
+    disableTripSync,
+
+    async resumeAll() {
+      for (const tripId of listSyncedTripIds(storage)) {
+        const config = loadSyncConfig(storage, tripId);
+        if (runtimes.has(tripId) || config === null) {
+          continue;
+        }
+
+        // Pick up edits made while sync was not running before connecting.
+        const runtime = start(config);
+        await enqueue(runtime, () => captureLocal(runtime));
+        if (runtime.isActive) {
+          await runtime.client.connect();
+        }
+      }
+    },
+
+    suspend() {
+      if (captureTimer !== null) {
+        clearTimeout(captureTimer);
+        captureTimer = null;
+      }
+
+      for (const runtime of [...runtimes.values()]) {
+        stop(runtime);
+      }
+    },
+
+    getStatus(tripId) {
+      return runtimes.get(tripId)?.client.getStatus() ?? null;
+    },
+
+    getConfig(tripId) {
+      const live = runtimes.get(tripId)?.config;
+      return live === undefined
+        ? loadSyncConfig(storage, tripId)
+        : structuredClone(live);
+    },
+
+    getShareLink(tripId, origin) {
+      const config =
+        runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
+      return config === null
+        ? null
+        : buildShareLink(origin, tripId, config.shareKey);
+    },
+  };
+}

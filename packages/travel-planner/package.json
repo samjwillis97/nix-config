@@ -1,0 +1,22 @@
+{
+  "name": "waybook",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc && vite build --base ./ && node offline.mjs",
+    "test": "node --test test/*.test.ts",
+    "mcp": "node server/mcp.ts",
+    "bridge": "node server/bridge.ts"
+  },
+  "dependencies": {
+    "chrono-node": "^2.10.3",
+    "effect": "4.2.1",
+    "maplibre-gl": "^5.24.2",
+    "parse-duration": "^2.2.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.2"
+  }
+}

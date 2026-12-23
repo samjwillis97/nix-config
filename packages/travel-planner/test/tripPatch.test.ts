@@ -1,0 +1,103 @@
+// Tests for field-level trip patches: a diff must reproduce its target, and
+// patches from concurrent edits must merge into a valid trip.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { applyPatch, diffTrips, isEmptyPatch } from "../src/tripPatch.ts";
+import type { Entry, Trip } from "../src/types.ts";
+
+const RANDOM_ROUNDS = 300;
+const POOL_SIZE = 9;
+const LCG_MULTIPLIER = 1_103_515_245;
+const LCG_INCREMENT = 12_345;
+const LCG_MODULUS = 2 ** 31;
+
+// Builds a trip whose notebook holds the given entries in order.
+function tripWith(entries: Entry[], days: Trip["days"] = []): Trip {
+  return {
+    id: "trip",
+    revision: 1,
+    title: "Trip",
+    currency: "AUD",
+    days,
+    entries,
+    places: [],
+  };
+}
+
+function note(id: string, fields: Partial<Entry> = {}): Entry {
+  return { id, kind: "note", title: id, ...fields };
+}
+
+// Creates a seeded random source so a failing round can be repeated.
+function createRandom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * LCG_MULTIPLIER + LCG_INCREMENT) % LCG_MODULUS;
+    return state / LCG_MODULUS;
+  };
+}
+
+// Round-trips random adds, removals, edits and reorders through diff and apply.
+test("a patch reproduces any target order and content", () => {
+  const random = createRandom(7);
+  const pick = (): Entry[] =>
+    Array.from({ length: POOL_SIZE }, (_, index) => `e${index}`)
+      .filter(() => random() > 0.3)
+      .map((id) => ({ id, rank: random() }))
+      .sort((left, right) => left.rank - right.rank)
+      .map(({ id }) => note(id, random() > 0.5 ? { note: `${random()}` } : {}));
+
+  for (let round = 0; round < RANDOM_ROUNDS; round += 1) {
+    const before = tripWith(pick());
+    const after = tripWith(pick());
+    const patch = JSON.parse(JSON.stringify(diffTrips(before, after)));
+    assert.deepEqual(applyPatch(before, patch), after);
+  }
+});
+
+// Compares trips that differ only in revision, which each device counts itself.
+test("a revision change alone is an empty patch", () => {
+  const trip = tripWith([note("a")]);
+  assert.equal(isEmptyPatch(diffTrips(trip, { ...trip, revision: 9 })), true);
+});
+
+// Applies two edits of one line, made from the same base, one after the other.
+test("concurrent edits to different fields both survive", () => {
+  const base = tripWith([note("a")]);
+  const timed = tripWith([note("a", { time: "10:00" })]);
+  const renamed = tripWith([note("a", { title: "Coffee" })]);
+  const merged = applyPatch(
+    applyPatch(base, diffTrips(base, timed)),
+    diffTrips(base, renamed),
+  );
+  assert.deepEqual(merged.entries, [
+    note("a", { title: "Coffee", time: "10:00" }),
+  ]);
+});
+
+// Deletes a day on one device while the other adds a line to the same day.
+test("a line added to a concurrently deleted day moves to the notebook", () => {
+  const days = [{ id: "day", title: "Day 1" }];
+  const base = tripWith([], days);
+  const added = tripWith([note("a", { dayId: "day" })], days);
+  const deleted = tripWith([]);
+  const merged = applyPatch(
+    applyPatch(base, diffTrips(base, deleted)),
+    diffTrips(base, added),
+  );
+  assert.deepEqual(merged.entries, [note("a")]);
+});
+
+// Nests two lines under each other from the same base, which forms a cycle.
+test("concurrent nesting that forms a cycle is broken", () => {
+  const base = tripWith([note("a"), note("b")]);
+  const left = tripWith([note("a", { parentId: "b" }), note("b")]);
+  const right = tripWith([note("a"), note("b", { parentId: "a" })]);
+  const merged = applyPatch(
+    applyPatch(base, diffTrips(base, left)),
+    diffTrips(base, right),
+  );
+  assert.equal(merged.entries.length, 2);
+});

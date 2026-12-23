@@ -91,7 +91,9 @@ in
   }) rootRoutes;
   terraform.required_providers.cloudflare = {
     source = "cloudflare/cloudflare";
-    version = "~> 5.23";
+    # 5.30 stops re-sending applied Durable Object migrations, which made every
+    # Waybook deploy after the first fail with error 10079.
+    version = "~> 5.30";
   };
 
   # CI and operators share this remote state. The credentials come from the

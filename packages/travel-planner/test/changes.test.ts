@@ -1,0 +1,190 @@
+// Tests plain-language summaries for reviewing proposed agent edits.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createTrip, propose } from "../src/model.ts";
+import { describeChanges, summarizeChanges } from "../src/changes.ts";
+import type { Action, Trip } from "../src/types.ts";
+
+// Applies actions through propose to get the validated after-trip.
+function change(trip: Trip, actions: Action[]): Trip {
+  return propose(trip, { tripId: trip.id, revision: trip.revision, actions });
+}
+
+test("summarizeChanges names added visits by their destination day", () => {
+  const trip = createTrip("Weekend");
+  const after = change(trip, [
+    { op: "day.add", day: { id: "day-1", title: "Saturday" } },
+    {
+      op: "entry.add",
+      entry: { id: "e1", kind: "visit", title: "Market", dayId: "day-1" },
+    },
+    {
+      op: "entry.add",
+      entry: { id: "e2", kind: "note", title: "Pack raincoat" },
+    },
+  ]);
+  assert.deepEqual(summarizeChanges(trip, after), [
+    "Add day “Saturday”",
+    "Add visit “Market” to Saturday",
+    "Add note “Pack raincoat” to Loose thoughts",
+  ]);
+});
+
+test("summarizeChanges describes moves, edits, removals and no-ops", () => {
+  const trip = change(createTrip("Weekend"), [
+    { op: "day.add", day: { id: "day-1", title: "Saturday" } },
+    { op: "entry.add", entry: { id: "e1", kind: "visit", title: "Market" } },
+    { op: "place.add", place: { id: "p1", name: "Old town", lat: 1, lon: 2 } },
+  ]);
+  const after = change(trip, [
+    { op: "entry.move", id: "e1", dayId: "day-1" },
+    {
+      op: "entry.edit",
+      id: "e1",
+      fields: { title: "Night market", time: "19:00" },
+    },
+    { op: "place.delete", id: "p1" },
+  ]);
+  const lines = summarizeChanges(trip, after);
+  assert.ok(
+    lines.some((line) =>
+      line.includes("Move visit “Market”: Loose thoughts → Saturday"),
+    ),
+  );
+  assert.ok(lines.some((line) => line.includes("Update visit “Night market”")));
+  assert.ok(lines.some((line) => line.includes("Remove place “Old town”")));
+  assert.deepEqual(summarizeChanges(trip, trip), ["No changes"]);
+});
+
+// Builds a weekend trip in euros with one day and one timed, priced visit.
+function pricedTrip(): Trip {
+  return change(createTrip("Weekend"), [
+    { op: "trip.edit", fields: { currency: "EUR" } },
+    { op: "day.add", day: { id: "day-1", title: "Saturday" } },
+    {
+      op: "entry.add",
+      entry: {
+        id: "e1",
+        kind: "visit",
+        title: "Market",
+        dayId: "day-1",
+        time: "10:00",
+        costMinor: 2000,
+      },
+    },
+  ]);
+}
+
+test("describeChanges shows explicit old and new values for edited fields", () => {
+  const before = pricedTrip();
+  const after = change(before, [
+    {
+      op: "entry.edit",
+      id: "e1",
+      fields: { title: "Night market", time: "14:00", costMinor: 3500 },
+    },
+  ]);
+  const items = describeChanges(before, after);
+  const edit = items.find((item) => item.id === "entry-edit-e1");
+
+  assert.ok(edit, "expected an edit item for the visit");
+  assert.equal(edit.kind, "edit");
+  assert.match(edit.summary, /title: "Market" → "Night market"/);
+  assert.match(edit.summary, /time: 10:00 → 14:00/);
+  assert.match(edit.summary, /cost: €20 → €35/);
+  assert.match(edit.detail ?? "", /cost: €20 → €35/);
+});
+
+test("describeChanges detects same-day reparenting", () => {
+  const before = change(pricedTrip(), [
+    {
+      op: "entry.add",
+      entry: { id: "p1", kind: "visit", title: "Parent", dayId: "day-1" },
+    },
+    {
+      op: "entry.add",
+      entry: { id: "c1", kind: "note", title: "Child", dayId: "day-1" },
+    },
+  ]);
+  const after = change(before, [
+    { op: "entry.move", id: "c1", dayId: "day-1", parentId: "p1" },
+  ]);
+  const items = describeChanges(before, after);
+  const move = items.find((item) => item.id === "entry-move-c1");
+
+  assert.ok(move, "expected a move item for the reparented note");
+  assert.equal(move.kind, "move");
+  assert.match(move.summary, /Move note “Child”/);
+  assert.match(move.summary, /parent/);
+  assert.match(move.summary, /→ “Parent”/);
+});
+
+test("describeChanges detects sibling reordering within the same day", () => {
+  const before = change(pricedTrip(), [
+    {
+      op: "entry.add",
+      entry: { id: "a", kind: "note", title: "Alpha", dayId: "day-1" },
+    },
+    {
+      op: "entry.add",
+      entry: { id: "b", kind: "note", title: "Beta", dayId: "day-1" },
+    },
+    {
+      op: "entry.add",
+      entry: { id: "c", kind: "note", title: "Gamma", dayId: "day-1" },
+    },
+  ]);
+  const after = change(before, [
+    { op: "entry.move", id: "c", dayId: "day-1", beforeId: "a" },
+  ]);
+  const items = describeChanges(before, after);
+  const reorder = items.filter((item) => item.id === "entry-move-c");
+
+  assert.equal(reorder.length, 1);
+  assert.equal(reorder[0].kind, "move");
+  assert.match(reorder[0].summary, /Reorder note “Gamma”/);
+});
+
+test("describeChanges assigns unique IDs across add, edit, move and delete actions", () => {
+  const before = pricedTrip();
+  const after = change(before, [
+    { op: "place.add", place: { id: "p1", name: "Old town" } },
+    { op: "entry.edit", id: "e1", fields: { title: "New market" } },
+    { op: "entry.add", entry: { id: "e2", kind: "note", title: "Later" } },
+    { op: "entry.move", id: "e2", dayId: "day-1" },
+    { op: "entry.delete", id: "e1" },
+  ]);
+  const items = describeChanges(before, after);
+  const ids = items.map((item) => item.id);
+
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(items.some((item) => item.kind === "add"));
+  assert.ok(items.some((item) => item.kind === "delete"));
+  assert.deepEqual(describeChanges(before, before), []);
+});
+
+// isIdea changes are labeled as status transitions between idea and planned.
+test("describeChanges labels isIdea changes as status transitions", () => {
+  const before = change(createTrip("Weekend"), [
+    { op: "day.add", day: { id: "day-1", title: "Saturday" } },
+    {
+      op: "entry.add",
+      entry: { id: "e1", kind: "visit", title: "Maybe market", dayId: "day-1" },
+    },
+  ]);
+  const asIdea = change(before, [
+    { op: "entry.edit", id: "e1", fields: { isIdea: true } },
+  ]);
+  const ideaItems = describeChanges(before, asIdea);
+  const ideaEdit = ideaItems.find((item) => item.id === "entry-edit-e1");
+  assert.ok(ideaEdit);
+  assert.match(ideaEdit.summary, /status: planned → idea/);
+
+  const asPlanned = change(asIdea, [
+    { op: "entry.edit", id: "e1", fields: { isIdea: null } as never },
+  ]);
+  const plannedItems = describeChanges(asIdea, asPlanned);
+  const plannedEdit = plannedItems.find((item) => item.id === "entry-edit-e1");
+  assert.ok(plannedEdit);
+  assert.match(plannedEdit.summary, /status: idea → planned/);
+});

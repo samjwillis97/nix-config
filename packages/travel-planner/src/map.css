@@ -1,0 +1,728 @@
+/* Waybook 2.0 — Field & Atlas local journey map styling (light + obsidian dark). */
+.journey-map {
+  --journey-ocean: var(--wb-bg);
+  --journey-land: var(--wb-paper);
+  --journey-coast: var(--wb-line-strong);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--journey-ocean);
+  color: var(--wb-ink);
+  font-family: var(--wb-font-sans);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.journey-map__surface {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+}
+
+.journey-map--dragging .journey-map__surface {
+  cursor: grabbing;
+}
+
+.journey-map__surface:focus-visible {
+  outline: 2px solid var(--wb-place);
+  outline-offset: -2px;
+}
+
+.journey-map__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.journey-map__land-group {
+  pointer-events: none;
+}
+
+.journey-map__land {
+  fill: var(--journey-land);
+  stroke: var(--journey-coast);
+  stroke-width: 0.85px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill-rule: evenodd;
+  vector-effect: non-scaling-stroke;
+}
+
+.journey-map__world-image {
+  pointer-events: none;
+}
+
+[data-finish="dark"] .journey-map__world-image {
+  filter: invert(1) hue-rotate(180deg) brightness(1.42);
+}
+
+/* Layered cartographic legs styled by mode, ghost state, and scope visibility. */
+.journey-map__route-group {
+  pointer-events: none;
+}
+
+.journey-map__leg-casing {
+  fill: none;
+  stroke: var(--wb-paper);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.78;
+}
+
+.journey-map__leg {
+  fill: none;
+  stroke: var(--leg-color, var(--wb-place));
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke-opacity var(--wb-transition-base);
+}
+
+/* Invisible wider hit stroke makes offline atlas legs clickable to reveal them in the plan. */
+.journey-map__leg-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.journey-map__leg.is-ghost {
+  stroke: var(--wb-muted);
+}
+
+.journey-map__leader {
+  stroke: var(--wb-place);
+  stroke-width: 1.2;
+  opacity: 0.55;
+}
+
+.journey-map__anchor {
+  fill: var(--wb-place);
+  opacity: 0.82;
+}
+
+.journey-map__pins {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.journey-map__pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wb-r-pill);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 1;
+  touch-action: manipulation;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    opacity var(--wb-transition-base),
+    left 140ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    top 140ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.journey-map--dragging .journey-map__pin {
+  transition: opacity var(--wb-transition-base);
+}
+
+.journey-map__pin:hover:not(:disabled),
+.journey-map__pin:active:not(:disabled) {
+  background: transparent;
+  color: inherit;
+}
+
+.journey-map__pin:focus {
+  outline: none;
+}
+
+.journey-map__pin--idea {
+  z-index: 3;
+  translate: var(--idea-nudge-x, 0px) var(--idea-nudge-y, 0px);
+}
+
+.journey-map__pin--idea.is-out-of-scope {
+  z-index: 2;
+}
+
+.journey-map__pin.is-active {
+  z-index: 4;
+}
+
+.journey-map__pin:hover,
+.journey-map__pin:focus-visible {
+  z-index: 6;
+}
+
+.journey-map__pin-disc {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 2.5px solid var(--wb-paper);
+  border-radius: var(--wb-r-pill);
+  background: var(--pin-color, var(--wb-place));
+  color: var(--wb-paper);
+  font: 700 13px/1 var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--wb-shadow-sm);
+  transition:
+    background-color var(--wb-transition-fast),
+    border-color var(--wb-transition-fast),
+    box-shadow var(--wb-transition-fast),
+    transform var(--wb-transition-fast);
+  pointer-events: none;
+}
+
+.journey-map__pin-disc--stay {
+  background: var(--wb-stay);
+  color: var(--wb-paper);
+}
+
+.journey-map__pin-disc--idea {
+  width: 26px;
+  height: 26px;
+  border: 2.5px dashed var(--pin-color, var(--wb-place));
+  background: color-mix(
+    in srgb,
+    var(--pin-color, var(--wb-place)) 14%,
+    var(--wb-paper)
+  );
+  color: var(--wb-ink);
+  font-size: 15px;
+  box-shadow:
+    0 0 0 2px var(--wb-paper),
+    var(--wb-shadow-sm);
+}
+
+.journey-map__pin-emoji {
+  display: block;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.journey-map__pin-disc--option-inactive {
+  border: 2px dashed var(--wb-place);
+  background: var(--wb-paper);
+  color: var(--wb-place);
+  box-shadow: none;
+}
+
+.journey-map__pin-ghost-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-place);
+}
+
+.journey-map__pin:hover .journey-map__pin-disc {
+  transform: scale(1.08);
+  box-shadow: var(--wb-shadow-md);
+}
+
+.journey-map__pin:active .journey-map__pin-disc {
+  transform: scale(0.98);
+  box-shadow: none;
+}
+
+.journey-map__pin.is-active .journey-map__pin-disc,
+.journey-map__pin.is-active:hover .journey-map__pin-disc,
+.journey-map__pin.is-active:active .journey-map__pin-disc {
+  background: var(--wb-active);
+  color: var(--wb-paper);
+  border-color: var(--wb-paper);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--wb-active) 24%, transparent),
+    var(--wb-shadow-md);
+  transform: scale(1.1);
+}
+
+.journey-map__pin.is-active .journey-map__pin-disc--idea,
+.journey-map__pin.is-active:hover .journey-map__pin-disc--idea {
+  background: color-mix(in srgb, var(--wb-active) 14%, var(--wb-paper));
+  border-color: var(--wb-active);
+  color: var(--wb-ink);
+  box-shadow:
+    0 0 0 2px var(--wb-paper),
+    0 0 0 5px color-mix(in srgb, var(--wb-active) 24%, transparent),
+    var(--wb-shadow-md);
+}
+
+.journey-map__pin.is-active .journey-map__pin-disc--option-inactive,
+.journey-map__pin.is-active:hover .journey-map__pin-disc--option-inactive {
+  background: var(--wb-paper);
+  border-color: var(--wb-active);
+}
+
+.journey-map__pin.is-active .journey-map__pin-ghost-dot {
+  background: var(--wb-active);
+}
+
+.journey-map__pin.is-active .journey-map__pin-disc::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border: 1.5px solid var(--wb-active);
+  border-radius: var(--wb-r-pill);
+  opacity: 0.5;
+  animation: journey-pulse 2s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes journey-pulse {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
+.journey-map__pin:focus-visible .journey-map__pin-disc {
+  outline: 2px solid var(--wb-place);
+  outline-offset: 3px;
+}
+
+.journey-map__pin-label {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 1px);
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  color: var(--wb-ink);
+  font: 600 12.5px/1.25 var(--wb-font-sans);
+  letter-spacing: normal;
+  text-shadow:
+    0 0 3px var(--wb-paper),
+    0 0 5px var(--wb-paper),
+    0 0 8px var(--wb-paper);
+  pointer-events: none;
+}
+
+.journey-map__pin.is-active .journey-map__pin-label {
+  font-weight: 700;
+}
+
+/* Idea labels become crisp, subtle paper pills so loose ideas read at a glance. */
+.journey-map__pin--idea .journey-map__pin-label {
+  max-width: 148px;
+  padding: 2px 6px;
+  overflow: hidden;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-pill);
+  background: color-mix(in srgb, var(--wb-paper) 92%, transparent);
+  backdrop-filter: blur(4px);
+  box-shadow: var(--wb-shadow-sm);
+  color: var(--wb-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  text-shadow: none;
+  white-space: nowrap;
+}
+
+.journey-map__pin--idea .journey-map__pin-label:empty {
+  display: none;
+}
+
+/* Hide unselected idea pills on the zoomed-out world view to keep it calm. */
+.journey-map--zoomed-out
+  .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
+  .journey-map__pin-label {
+  display: none;
+}
+
+.journey-map__pin.crowded:not(.is-active, :focus-visible, :hover)
+  .journey-map__pin-label {
+  display: none;
+}
+
+.journey-map__pin[data-label="below"] .journey-map__pin-label {
+  bottom: auto;
+  top: calc(100% + 1px);
+}
+
+.journey-map__pin[data-align="left"] .journey-map__pin-label {
+  left: 4px;
+  transform: none;
+}
+
+.journey-map__pin[data-align="right"] .journey-map__pin-label {
+  right: 4px;
+  left: auto;
+  transform: none;
+}
+
+/* Minimal elevated controls. */
+.journey-map__controls {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--wb-elevated);
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  box-shadow: var(--wb-shadow-sm);
+}
+
+.journey-map__control {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wb-ink-2);
+  font: 500 19px/1 var(--wb-font-sans);
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  transition:
+    background-color var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.journey-map__control--focus {
+  color: var(--wb-place);
+}
+
+.journey-map__control + .journey-map__control {
+  border-top: 1px solid var(--wb-line);
+}
+
+.journey-map__control:hover:not(:disabled),
+.journey-map__control:active:not(:disabled) {
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+}
+
+.journey-map__control--focus:hover:not(:disabled) {
+  background: var(--wb-place-soft);
+  color: var(--wb-place);
+}
+
+.journey-map__control:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--wb-active);
+  z-index: 1;
+}
+
+.journey-map__control:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.journey-map__hint {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 88px);
+  margin: 0;
+  padding: 5px 10px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--wb-paper) 92%, transparent);
+  backdrop-filter: blur(4px);
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-sm);
+  box-shadow: var(--wb-shadow-sm);
+  color: var(--wb-muted);
+  font: 500 11px/1.3 var(--wb-font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.journey-map__hint-count {
+  color: var(--wb-ink-2);
+  font-weight: 700;
+}
+
+.journey-map__hint-sep {
+  opacity: 0.5;
+}
+
+.journey-map__hint-action {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Compact collapsible legend sits bottom-left above the hint pill. */
+.journey-map__legend {
+  position: absolute;
+  left: 14px;
+  bottom: 48px;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.journey-map__legend-toggle {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-elevated);
+  color: var(--wb-ink-2);
+  box-shadow: var(--wb-shadow-sm);
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  transition:
+    background-color var(--wb-transition-fast),
+    border-color var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.journey-map__legend-toggle:hover {
+  border-color: var(--wb-line-strong);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+}
+
+.journey-map__legend-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--wb-focus-ring);
+}
+
+.journey-map__legend-card {
+  box-sizing: border-box;
+  width: 208px;
+  padding: 10px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-elevated);
+  color: var(--wb-ink-2);
+  box-shadow: var(--wb-shadow-md);
+  font: 400 11px/1.3 var(--wb-font-sans);
+}
+
+.journey-legend__title {
+  margin-bottom: 7px;
+  color: var(--wb-muted);
+  font: 700 10px/1.3 var(--wb-font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.journey-legend__section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+
+.journey-legend__heading {
+  color: var(--wb-ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.journey-legend__swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.journey-legend__day-dot {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--wb-paper);
+  border-radius: var(--wb-r-pill);
+  color: var(--wb-paper);
+  box-shadow: var(--wb-shadow-sm);
+  font: 700 8.5px/1 var(--wb-font-mono);
+}
+
+.journey-legend__idea-dot {
+  display: block;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 2px dashed var(--wb-place);
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-paper);
+}
+
+.journey-legend__stay-dot {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-stay);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.journey-legend__lines {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.journey-legend__line-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--wb-ink-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.journey-legend__line {
+  flex: none;
+  overflow: visible;
+}
+
+.journey-map__empty {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.journey-map__empty-body {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  max-width: 260px;
+  padding: 18px 22px;
+  text-align: center;
+  background: color-mix(in srgb, var(--wb-paper) 92%, transparent);
+  backdrop-filter: blur(4px);
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-lg);
+  box-shadow: var(--wb-shadow-md);
+}
+
+.journey-map__empty-icon {
+  margin-bottom: 4px;
+  color: var(--wb-place);
+}
+
+.journey-map__empty-title {
+  margin: 0;
+  color: var(--wb-ink);
+  font: 600 16px/1.3 var(--wb-font-display);
+  letter-spacing: -0.015em;
+}
+
+.journey-map__empty-note {
+  margin: 0;
+  color: var(--wb-muted);
+  font: 400 13px/1.4 var(--wb-font-sans);
+}
+
+@media (max-width: 520px) {
+  .journey-map__controls {
+    top: 10px;
+    right: 10px;
+  }
+
+  .journey-map__hint {
+    left: 10px;
+    bottom: 10px;
+    gap: 5px;
+    max-width: calc(100% - 20px);
+    padding: 5px 8px;
+    font-size: 10px;
+  }
+
+  .journey-map__legend {
+    left: 10px;
+    bottom: 44px;
+  }
+
+  .journey-map__pin-label {
+    max-width: 132px;
+    font-size: 12px;
+  }
+
+  .journey-map__empty-body {
+    max-width: 220px;
+    padding: 14px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .journey-map__pin,
+  .journey-map__pin-disc,
+  .journey-map__control,
+  .journey-map__legend-toggle,
+  .journey-map__leg {
+    transition: none;
+  }
+
+  .journey-map__pin.is-active .journey-map__pin-disc::after {
+    display: none;
+    animation: none;
+  }
+
+  .journey-map__pin:hover .journey-map__pin-disc,
+  .journey-map__pin:active .journey-map__pin-disc {
+    transform: none;
+  }
+}

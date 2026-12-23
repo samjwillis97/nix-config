@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 440" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="glow" cx=".74" cy=".5" r=".62">
+      <stop stop-color="#6ea3ff" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#6ea3ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#11151d"/>
+      <stop offset=".62" stop-color="#131822"/>
+      <stop offset="1" stop-color="#151b26"/>
+    </linearGradient>
+    <pattern id="graticule" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#2a3240" stroke-width=".5" opacity=".38"/>
+    </pattern>
+    <filter id="pinShadow" x="-60%" y="-60%" width="220%" height="220%">
+      <feDropShadow dx="0" dy="3" stdDeviation="2.4" flood-color="#05070b" flood-opacity=".6"/>
+    </filter>
+
+    <!-- Land clip for topographic contours -->
+    <clipPath id="landClip">
+      <path d="M303 22 335 16 354 35 347 61 369 78 346 104 323 100 311 125 284 128 267 103 285 78 270 57 286 43Z"/>
+      <path d="M77 82 99 76 112 91 100 109 125 119 118 137 94 131 79 114 66 98Z"/>
+      <path d="M90 160 129 146 172 151 202 139 236 144 256 159 249 184 261 203 243 228 224 251 199 247 186 265 161 253 142 273 116 267 100 245 83 225 68 199 75 176Z"/>
+      <path d="M65 291 108 278 147 286 169 308 163 342 141 364 112 355 85 365 58 341 52 315Z"/>
+      <path d="M222 156 268 146 309 152 332 168 320 198 293 218 274 242 280 276 306 297 320 326 303 349 288 326 268 301 247 286 235 260 214 249 196 224 206 193 204 174Z"/>
+      <path d="M300 121 352 108 397 111 442 107 480 127 511 120 552 136 570 162 551 184 514 190 490 211 464 204 443 226 424 245 399 229 377 235 351 216 330 204 316 183 298 159Z"/>
+      <path d="M385 239 424 228 465 235 489 255 521 255 552 242 584 257 600 288 583 315 558 338 554 369 575 388 560 398 529 382 510 354 485 336 463 312 446 291 418 282 398 263Z"/>
+      <path d="M538 308 583 286 627 292 669 304 720 313V379L676 392 635 386 595 397 557 381 541 355Z"/>
+      <path d="M515 90 560 76 606 83 641 109 630 137 590 143 559 128 529 124Z"/>
+    </clipPath>
+
+    <style>
+      .coast { fill: #1c222e; stroke: #323b4a; stroke-width: 1.05; }
+      .contour { fill: none; stroke: #394355; stroke-width: .55; opacity: .5; }
+      .inland { fill: none; stroke: #58657a; stroke-width: .65; stroke-dasharray: 2 4; opacity: .38; }
+      .park { fill: #1b2c2b; stroke: #2f4f49; stroke-width: .75; opacity: .82; }
+      .river { fill: none; stroke: #4d7ea8; stroke-width: 1.25; opacity: .42; stroke-linecap: round; }
+      .label {
+        fill: #9aa6ba;
+        font: 600 8px Archivo, "IBM Plex Sans", sans-serif;
+        letter-spacing: 1.4px;
+        opacity: .62;
+      }
+      .route { fill: none; stroke: #6ea3ff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 9 7; opacity: .95; }
+      .pin { fill: #6ea3ff; stroke: #0f131b; stroke-width: 1.7; }
+      .pinText { fill: #0f131b; font: 700 8.5px Inconsolata, ui-monospace, monospace; text-anchor: middle; dominant-baseline: central; }
+      .pinStart { fill: #ff6f4e; stroke: #161b25; stroke-width: 1.9; }
+      .pinStartText { fill: #11151d; font: 800 9.5px Inconsolata, ui-monospace, monospace; text-anchor: middle; dominant-baseline: central; }
+      .city { fill: #dfe6f2; font: 600 8.5px "IBM Plex Sans", sans-serif; letter-spacing: .25px; opacity: .9; }
+    </style>
+  </defs>
+
+  <!-- Obsidian slate sea -->
+  <rect width="720" height="440" fill="url(#sea)"/>
+  <rect width="720" height="440" fill="url(#graticule)"/>
+  <rect width="720" height="440" fill="url(#glow)"/>
+
+  <!-- Stylised European landmasses -->
+  <g class="coast">
+    <path d="M303 22 335 16 354 35 347 61 369 78 346 104 323 100 311 125 284 128 267 103 285 78 270 57 286 43Z"/>
+    <path d="M77 82 99 76 112 91 100 109 125 119 118 137 94 131 79 114 66 98Z"/>
+    <path d="M90 160 129 146 172 151 202 139 236 144 256 159 249 184 261 203 243 228 224 251 199 247 186 265 161 253 142 273 116 267 100 245 83 225 68 199 75 176Z"/>
+    <path d="M65 291 108 278 147 286 169 308 163 342 141 364 112 355 85 365 58 341 52 315Z"/>
+    <path d="M222 156 268 146 309 152 332 168 320 198 293 218 274 242 280 276 306 297 320 326 303 349 288 326 268 301 247 286 235 260 214 249 196 224 206 193 204 174Z"/>
+    <path d="M300 121 352 108 397 111 442 107 480 127 511 120 552 136 570 162 551 184 514 190 490 211 464 204 443 226 424 245 399 229 377 235 351 216 330 204 316 183 298 159Z"/>
+    <path d="M385 239 424 228 465 235 489 255 521 255 552 242 584 257 600 288 583 315 558 338 554 369 575 388 560 398 529 382 510 354 485 336 463 312 446 291 418 282 398 263Z"/>
+    <path d="M538 308 583 286 627 292 669 304 720 313V379L676 392 635 386 595 397 557 381 541 355Z"/>
+    <path d="M515 90 560 76 606 83 641 109 630 137 590 143 559 128 529 124Z"/>
+  </g>
+
+  <!-- Calm topographic contours across land -->
+  <g clip-path="url(#landClip)" class="contour">
+    <path d="M40 130c40-32 86-42 128-20s62 78 108 92 84-12 132 4 72 56 124 54 84-28 138-6 86 52 162 44"/>
+    <path d="M28 166c42-32 88-42 132-20s64 76 112 90 86-12 136 4 74 54 128 52 86-28 142-6 88 50 162 42"/>
+    <path d="M18 204c44-32 92-42 138-20s66 74 116 88 88-12 140 4 76 52 132 50 88-28 146-6 90 48 164 40"/>
+    <path d="M12 244c44-32 94-42 142-20s68 72 120 86 90-12 144 4 78 50 136 48 90-28 150-6 92 46 166 38"/>
+    <path d="M16 286c44-30 94-40 142-18s68 70 122 84 92-12 148 4 80 48 140 46 92-26 152-4 94 44 166 36"/>
+    <path d="M26 330c42-28 90-36 136-14s68 66 122 80 94-12 152 4 84 46 146 44 94-24 156-2 94 42 164 34"/>
+  </g>
+
+  <!-- Inner borders and terrain accents -->
+  <path class="inland" d="M202 173 236 199 214 228M257 183 285 171 309 183M351 153 395 168 427 159M398 205 449 192 475 215M490 220 529 229 548 242M398 291 433 301 463 329M530 323 563 310 586 329M560 365 606 357 648 375"/>
+  <path class="inland" d="M305 121 293 163 320 198M352 108 367 160 330 204M429 107 425 165 390 186M480 127 496 167 514 190M551 184 526 213 490 211M398 263 434 255 443 226M446 291 490 288 514 274"/>
+  <path class="park" d="M145 214c16-10 35-5 41 8 5 12-5 27-21 27-17 1-33-24-20-35Z"/>
+  <path class="park" d="M350 167c18-8 42 4 39 19-3 13-24 29-40 18-12-9-10-31 1-37Z"/>
+  <path class="park" d="M427 252c15-7 31 3 31 14 0 13-13 23-27 18-15-6-17-26-4-32Z"/>
+  <path class="park" d="M266 116c10-9 28-3 31 8 3 10-7 21-19 20-14-1-23-18-12-28Z"/>
+  <path class="river" d="M91 202c43-9 75 12 113 4 33-7 54 7 80 4M346 203c33 10 64-9 99-2 34 6 56 4 82-6M491 283c24 19 51 17 73 29 22 12 33 30 32 59"/>
+
+  <!-- Region labels -->
+  <g class="label">
+    <text x="96" y="196">FRANCE</text>
+    <text x="234" y="174">GERMANY</text>
+    <text x="273" y="290">ITALY</text>
+    <text x="381" y="170">AUSTRIA</text>
+    <text x="454" y="174">HUNGARY</text>
+    <text x="451" y="302">BALKANS</text>
+    <text x="607" y="359">TÜRKİYE</text>
+    <text x="331" y="78">BALTIC</text>
+    <text x="588" y="111">EAST</text>
+  </g>
+
+  <!-- Decorative compass mark -->
+  <g transform="translate(654 62)" opacity=".62">
+    <circle r="17" fill="none" stroke="#9aa6ba" stroke-width=".8" opacity=".4"/>
+    <path d="M0-12 3-2 12 0 3 2 0 12-3 2-12 0-3-2Z" fill="#9aa6ba"/>
+  </g>
+
+  <!-- Ultramarine route -->
+  <path class="route" d="M126 209C164 201 185 210 224 205C264 200 297 185 336 186C365 187 383 217 420 185C452 157 480 210 507 238C524 257 537 268 559 281C584 296 606 314 628 329C644 341 654 363 671 378"/>
+
+  <!-- City labels -->
+  <g class="city">
+    <text x="126" y="236" text-anchor="middle">Paris</text>
+    <text x="224" y="192" text-anchor="middle">Strasbourg</text>
+    <text x="330" y="171" text-anchor="middle">Munich</text>
+    <text x="381" y="226" text-anchor="middle">Salzburg</text>
+    <text x="432" y="171" text-anchor="middle">Vienna</text>
+    <text x="493" y="203" text-anchor="middle">Budapest</text>
+    <text x="523" y="284" text-anchor="middle">Novi Sad</text>
+    <text x="572" y="266" text-anchor="middle">Belgrade</text>
+    <text x="594" y="341" text-anchor="middle">Sofia</text>
+    <text x="660" y="402" text-anchor="middle">Istanbul</text>
+  </g>
+
+  <!-- Route pins -->
+  <g filter="url(#pinShadow)">
+    <g transform="translate(126 209)"><circle r="15" fill="#ff6f4e" opacity=".22"/><circle r="12.5" class="pinStart"/><text class="pinStartText">1</text></g>
+    <g transform="translate(224 205)"><circle r="10" class="pin"/><text class="pinText">2</text></g>
+    <g transform="translate(286 191)"><circle r="10" class="pin"/><text class="pinText">3</text></g>
+    <g transform="translate(336 186)"><circle r="10" class="pin"/><text class="pinText">4</text></g>
+    <g transform="translate(383 202)"><circle r="10" class="pin"/><text class="pinText">5</text></g>
+    <g transform="translate(420 185)"><circle r="10" class="pin"/><text class="pinText">6</text></g>
+    <g transform="translate(507 238)"><circle r="10" class="pin"/><text class="pinText">7</text></g>
+    <g transform="translate(535 268)"><circle r="10" class="pin"/><text class="pinText">8</text></g>
+    <g transform="translate(574 295)"><circle r="10" class="pin"/><text class="pinText">9</text></g>
+    <g transform="translate(606 318)"><circle r="10" class="pin"/><text class="pinText">10</text></g>
+    <g transform="translate(632 335)"><circle r="10" class="pin"/><text class="pinText">11</text></g>
+    <g transform="translate(671 378)"><circle r="10" class="pin"/><text class="pinText">12</text></g>
+  </g>
+
+  <!-- Scale / coordinates -->
+  <g transform="translate(34 366)" opacity=".58">
+    <path d="M0 0V6M36 0V6M72 0V6M0 3.5H72" stroke="#9aa6ba" stroke-width=".85" fill="none"/>
+    <text x="0" y="19" class="label" style="font-size:7px;letter-spacing:.8px">500 KM</text>
+  </g>
+  <text x="688" y="386" text-anchor="end" class="label" style="font-size:7px;letter-spacing:1.2px">WAYBOOK ATLAS · LOCAL</text>
+</svg>

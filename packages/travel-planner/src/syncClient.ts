@@ -1,0 +1,573 @@
+// Blind mailbox WebSocket client: encrypts locally, keeps a durable outbox, and never sends the share key.
+
+import {
+  decryptEnvelope,
+  deriveRoomId,
+  encryptEnvelope,
+} from "./syncCrypto.ts";
+import {
+  MAX_CIPHERTEXT_CHARS,
+  RELAY_WS_PATH_PREFIX,
+  SYNC_PROTOCOL_VERSION,
+  parseServerFrame,
+  type ClientFrame,
+  type RelayMessageItem,
+  type ServerFrame,
+} from "./syncProtocol.ts";
+
+const ERROR_FRAME_COMPACT_REJECTED = "COMPACT_REJECTED";
+const TOO_LARGE_ERROR = "This change is too large to sync";
+const SOCKET_OPEN_STATE = 1;
+const SOCKET_CONNECTING_STATE = 0;
+const RECONNECT_INITIAL_DELAY_MS = 1_000;
+const RECONNECT_BACKOFF_FACTOR = 2;
+const RECONNECT_MAX_DELAY_MS = 30_000;
+const EMPTY_ERROR = "";
+const EMPTY_TIMESTAMP = "";
+
+export type SyncConnectionState =
+  | "local"
+  | "connecting"
+  | "synced"
+  | "offline"
+  | "error";
+
+export interface SyncStatus {
+  state: SyncConnectionState;
+  peerCount: number;
+  pendingCount: number;
+  lastSeq: number;
+  lastSyncedAt: string;
+  error: string;
+}
+
+export interface OutboxItem {
+  localId: string;
+  ciphertext: string;
+}
+
+export interface WebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(): void;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: ((event: unknown) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+}
+
+export interface BlindSyncClientOptions {
+  relayUrl: string;
+  shareKey: string;
+  clientId: string;
+  lastSeq?: number;
+  outbox?: OutboxItem[];
+  createSocket?: (url: string) => WebSocketLike;
+  onPlaintext: (
+    plaintext: string,
+    meta: { seq: number; clientId: string; createdAt: number },
+  ) => void;
+  onSnapshot?: (plaintext: string, seq: number) => void;
+  // Reports the relay position given to one of this client's own pushes.
+  onAck?: (localId: string, seq: number) => void;
+  onStatus?: (status: SyncStatus) => void;
+  onOutboxChange?: (items: OutboxItem[]) => void;
+}
+
+export interface BlindSyncClient {
+  connect(): Promise<void>;
+  disconnect(): void;
+  push(plaintext: string): Promise<string>;
+  compact(snapshotSeq: number, plaintext: string): Promise<boolean>;
+  getStatus(): SyncStatus;
+  getOutbox(): OutboxItem[];
+}
+
+// Creates the browser WebSocket behind the injectable interface so tests can supply a fake duplex.
+function defaultCreateSocket(url: string): WebSocketLike {
+  if (typeof WebSocket === "undefined") {
+    throw new Error("WebSocket is not available in this environment");
+  }
+
+  return new WebSocket(url) as unknown as WebSocketLike;
+}
+
+// Builds the relay URL. Only the derived room identifier appears in the path.
+function buildSocketUrl(relayUrl: string, roomId: string): string {
+  return new URL(`${RELAY_WS_PATH_PREFIX}${roomId}`, relayUrl).toString();
+}
+
+// Extracts a readable message from unknown thrown values and browser error events.
+function errorMessageFrom(value: unknown): string {
+  if (value instanceof Error) {
+    return value.message;
+  }
+
+  if (typeof value === "object" && value !== null && "message" in value) {
+    const message = (value as { message?: unknown }).message;
+    if (typeof message === "string" && message.length > 0) {
+      return message;
+    }
+  }
+
+  return "Connection failed";
+}
+
+// Converts an incoming WebSocket payload into text for the protocol parser.
+async function readSocketText(data: unknown): Promise<string | null> {
+  if (typeof data === "string") {
+    return data;
+  }
+
+  if (data instanceof ArrayBuffer) {
+    return new TextDecoder().decode(new Uint8Array(data));
+  }
+
+  if (ArrayBuffer.isView(data)) {
+    return new TextDecoder().decode(
+      new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+    );
+  }
+
+  if (typeof Blob !== "undefined" && data instanceof Blob) {
+    return data.text();
+  }
+
+  return null;
+}
+
+// Generates a URL-safe local message identifier that stays within the protocol's 128-character limit.
+function createLocalId(): string {
+  const uuid = crypto.randomUUID();
+  return `local-${uuid}`;
+}
+
+// Constructs the stateful client while keeping all keys out of the socket URL and wire frames.
+export function createBlindSyncClient(
+  options: BlindSyncClientOptions,
+): BlindSyncClient {
+  const outbox: OutboxItem[] = [...(options.outbox ?? [])];
+  const roomIdPromise = deriveRoomId(options.shareKey);
+  let socket: WebSocketLike | null = null;
+  let manuallyDisconnected = false;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempt = 0;
+  let processingChain: Promise<void> = Promise.resolve();
+  let status: SyncStatus = {
+    state: "local",
+    peerCount: 0,
+    pendingCount: outbox.length,
+    lastSeq: options.lastSeq ?? 0,
+    lastSyncedAt: EMPTY_TIMESTAMP,
+    error: EMPTY_ERROR,
+  };
+
+  // Emits a cloned snapshot of the status so callers cannot mutate internal state.
+  function updateStatus(patch: Partial<SyncStatus> = {}): void {
+    status = {
+      ...status,
+      ...patch,
+      pendingCount: outbox.length,
+    };
+    options.onStatus?.({ ...status });
+  }
+
+  // Emits a cloned outbox list so callers cannot mutate the pending queue.
+  function emitOutbox(): void {
+    options.onOutboxChange?.(outbox.map((item) => ({ ...item })));
+  }
+
+  // Sends a validated client frame when the socket is open, returning whether it was written.
+  function sendFrame(target: WebSocketLike, frame: ClientFrame): boolean {
+    if (target.readyState !== SOCKET_OPEN_STATE) {
+      return false;
+    }
+
+    target.send(JSON.stringify(frame));
+    return true;
+  }
+
+  // Sends one outbox item as a blinded push frame; the relay never sees plaintext.
+  function sendOutboxItem(target: WebSocketLike, item: OutboxItem): boolean {
+    return sendFrame(target, {
+      type: "push",
+      clientId: options.clientId,
+      localId: item.localId,
+      ciphertext: item.ciphertext,
+    });
+  }
+
+  // Flushes every unacked outbox item in order once the relay reports sync readiness.
+  function flushOutbox(target: WebSocketLike): void {
+    for (const item of [...outbox]) {
+      const sent = sendOutboxItem(target, item);
+      if (!sent) {
+        return;
+      }
+    }
+  }
+
+  // Decrypts a relay item locally and forwards plaintext to the app callback exactly once.
+  async function handleRelayItem(
+    roomId: string,
+    item: RelayMessageItem,
+  ): Promise<void> {
+    if (item.seq <= status.lastSeq) {
+      return;
+    }
+
+    // Catch-up can return an own push whose ack was lost. Drop the push from the
+    // outbox so the flush after catch-up does not send the push twice.
+    const sentIndex = outbox.findIndex(
+      (queued) => queued.ciphertext === item.ciphertext,
+    );
+    if (sentIndex >= 0) {
+      outbox.splice(sentIndex, 1);
+      emitOutbox();
+    }
+
+    let plaintext: string;
+    try {
+      plaintext = await decryptEnvelope(
+        options.shareKey,
+        item.ciphertext,
+        roomId,
+      );
+    } catch (error) {
+      updateStatus({ error: errorMessageFrom(error) });
+      return;
+    }
+
+    status = {
+      ...status,
+      lastSeq: item.seq,
+      lastSyncedAt: new Date().toISOString(),
+      error: EMPTY_ERROR,
+    };
+    options.onPlaintext(plaintext, {
+      seq: item.seq,
+      clientId: item.clientId,
+      createdAt: item.createdAt,
+    });
+    updateStatus();
+  }
+
+  // Applies a sync frame: optional snapshot, catch-up items, peer count, then outbox flush.
+  async function handleSyncFrame(
+    target: WebSocketLike,
+    roomId: string,
+    frame: Extract<ServerFrame, { type: "sync" }>,
+  ): Promise<void> {
+    if (frame.snapshot !== undefined && frame.snapshot.seq > status.lastSeq) {
+      try {
+        const plaintext = await decryptEnvelope(
+          options.shareKey,
+          frame.snapshot.ciphertext,
+          roomId,
+        );
+        status = {
+          ...status,
+          lastSeq: frame.snapshot.seq,
+          lastSyncedAt: new Date().toISOString(),
+          error: EMPTY_ERROR,
+        };
+        options.onSnapshot?.(plaintext, frame.snapshot.seq);
+      } catch (error) {
+        updateStatus({ error: errorMessageFrom(error) });
+      }
+    }
+
+    for (const item of frame.items) {
+      await handleRelayItem(roomId, item);
+    }
+
+    const nextSeq = Math.max(status.lastSeq, frame.latestSeq);
+    status = {
+      ...status,
+      state: "synced",
+      peerCount: frame.peerCount,
+      lastSeq: nextSeq,
+      lastSyncedAt: new Date().toISOString(),
+      error: EMPTY_ERROR,
+    };
+    updateStatus();
+    flushOutbox(target);
+  }
+
+  // Removes an acknowledged item from the durable outbox and advances the cursor.
+  function handleAckFrame(localId: string, seq: number): void {
+    const index = outbox.findIndex((item) => item.localId === localId);
+    if (index >= 0) {
+      outbox.splice(index, 1);
+      emitOutbox();
+    }
+
+    status = {
+      ...status,
+      lastSeq: Math.max(status.lastSeq, seq),
+      lastSyncedAt: new Date().toISOString(),
+      error: EMPTY_ERROR,
+    };
+    options.onAck?.(localId, seq);
+    updateStatus();
+  }
+
+  // Dispatches one parsed server frame; only the active socket may mutate state.
+  async function handleServerFrame(
+    target: WebSocketLike,
+    roomId: string,
+    frame: ServerFrame,
+  ): Promise<void> {
+    if (socket !== target) {
+      return;
+    }
+
+    switch (frame.type) {
+      case "sync":
+        await handleSyncFrame(target, roomId, frame);
+        return;
+      case "event":
+        await handleRelayItem(roomId, frame.item);
+        return;
+      case "ack":
+        handleAckFrame(frame.localId, frame.seq);
+        return;
+      case "compacted":
+        updateStatus({
+          lastSeq: Math.max(status.lastSeq, frame.snapshotSeq),
+          lastSyncedAt: new Date().toISOString(),
+          error: EMPTY_ERROR,
+        });
+        return;
+      case "peers":
+        updateStatus({ peerCount: frame.count });
+        return;
+      case "error":
+        // Another device compacted first, so the room already has a snapshot.
+        if (frame.code === ERROR_FRAME_COMPACT_REJECTED) {
+          return;
+        }
+
+        updateStatus({
+          state: "error",
+          error: `${frame.code}: ${frame.message}`,
+        });
+        return;
+      case "pong":
+        return;
+    }
+  }
+
+  // Serializes incoming frame handling so async decryption preserves relay ordering.
+  function enqueueIncoming(
+    target: WebSocketLike,
+    roomId: string,
+    raw: string,
+  ): void {
+    processingChain = processingChain
+      .then(async () => {
+        const frame = parseServerFrame(raw);
+        if (frame === null) {
+          return;
+        }
+
+        await handleServerFrame(target, roomId, frame);
+      })
+      .catch((error: unknown) => {
+        updateStatus({ error: errorMessageFrom(error) });
+      });
+  }
+
+  // Schedules an exponential-backoff reconnect only while the user has not disconnected.
+  function scheduleReconnect(): void {
+    if (manuallyDisconnected || reconnectTimer !== null) {
+      return;
+    }
+
+    const delay = Math.min(
+      RECONNECT_INITIAL_DELAY_MS * RECONNECT_BACKOFF_FACTOR ** reconnectAttempt,
+      RECONNECT_MAX_DELAY_MS,
+    );
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (manuallyDisconnected) {
+        return;
+      }
+
+      void openSocket().catch((error: unknown) => {
+        updateStatus({ state: "error", error: errorMessageFrom(error) });
+        scheduleReconnect();
+      });
+    }, delay);
+  }
+
+  // Wires socket lifecycle callbacks for a freshly created connection.
+  function attachSocketHandlers(target: WebSocketLike, roomId: string): void {
+    target.onopen = () => {
+      if (socket !== target || manuallyDisconnected) {
+        return;
+      }
+
+      reconnectAttempt = 0;
+      sendFrame(target, {
+        type: "hello",
+        protocol: SYNC_PROTOCOL_VERSION,
+        clientId: options.clientId,
+        lastSeq: status.lastSeq,
+      });
+    };
+
+    target.onmessage = (event) => {
+      if (socket !== target) {
+        return;
+      }
+
+      void readSocketText(event.data).then((raw) => {
+        if (raw === null || socket !== target) {
+          return;
+        }
+
+        enqueueIncoming(target, roomId, raw);
+      });
+    };
+
+    target.onerror = (event) => {
+      if (socket !== target || manuallyDisconnected) {
+        return;
+      }
+
+      updateStatus({ state: "error", error: errorMessageFrom(event) });
+    };
+
+    target.onclose = () => {
+      if (socket !== target) {
+        return;
+      }
+
+      socket = null;
+      if (manuallyDisconnected) {
+        return;
+      }
+
+      updateStatus({ state: "offline" });
+      scheduleReconnect();
+    };
+  }
+
+  // Establishes one socket attempt after the derived room identifier is ready.
+  async function openSocket(): Promise<void> {
+    if (manuallyDisconnected) {
+      return;
+    }
+
+    const activeSocket = socket;
+    if (
+      activeSocket !== null &&
+      (activeSocket.readyState === SOCKET_CONNECTING_STATE ||
+        activeSocket.readyState === SOCKET_OPEN_STATE)
+    ) {
+      return;
+    }
+
+    const roomId = await roomIdPromise;
+    if (manuallyDisconnected) {
+      return;
+    }
+
+    const url = buildSocketUrl(options.relayUrl, roomId);
+    updateStatus({ state: "connecting", error: EMPTY_ERROR });
+
+    let nextSocket: WebSocketLike;
+    try {
+      const factory = options.createSocket ?? defaultCreateSocket;
+      nextSocket = factory(url);
+    } catch (error) {
+      updateStatus({ state: "error", error: errorMessageFrom(error) });
+      scheduleReconnect();
+      return;
+    }
+
+    socket = nextSocket;
+    attachSocketHandlers(nextSocket, roomId);
+  }
+
+  return {
+    async connect(): Promise<void> {
+      manuallyDisconnected = false;
+      await openSocket();
+    },
+
+    disconnect(): void {
+      manuallyDisconnected = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+
+      const activeSocket = socket;
+      socket = null;
+      if (activeSocket !== null) {
+        activeSocket.onopen = null;
+        activeSocket.onmessage = null;
+        activeSocket.onclose = null;
+        activeSocket.onerror = null;
+        activeSocket.close();
+      }
+
+      updateStatus({ state: "local", peerCount: 0, error: EMPTY_ERROR });
+    },
+
+    async push(plaintext: string): Promise<string> {
+      const roomId = await roomIdPromise;
+      const ciphertext = await encryptEnvelope(
+        options.shareKey,
+        plaintext,
+        roomId,
+      );
+      if (ciphertext.length > MAX_CIPHERTEXT_CHARS) {
+        throw new Error(TOO_LARGE_ERROR);
+      }
+
+      const item: OutboxItem = { localId: createLocalId(), ciphertext };
+      outbox.push(item);
+      emitOutbox();
+      updateStatus();
+
+      const activeSocket = socket;
+      if (activeSocket !== null && status.state === "synced") {
+        sendOutboxItem(activeSocket, item);
+      }
+
+      return item.localId;
+    },
+
+    async compact(snapshotSeq: number, plaintext: string): Promise<boolean> {
+      const roomId = await roomIdPromise;
+      const ciphertext = await encryptEnvelope(
+        options.shareKey,
+        plaintext,
+        roomId,
+      );
+      const activeSocket = socket;
+      if (activeSocket === null || status.state !== "synced") {
+        return false;
+      }
+
+      return sendFrame(activeSocket, {
+        type: "compact",
+        clientId: options.clientId,
+        snapshotSeq,
+        ciphertext,
+      });
+    },
+
+    getStatus(): SyncStatus {
+      return { ...status };
+    },
+
+    getOutbox(): OutboxItem[] {
+      return outbox.map((item) => ({ ...item }));
+    },
+  };
+}
