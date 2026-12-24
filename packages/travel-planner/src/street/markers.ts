@@ -1,4 +1,10 @@
-import { entryEmoji } from "../mapsLinks.ts";
+import {
+  entryIconPrimitives,
+  kindIconPrimitives,
+  modeIconPrimitives,
+  type IconPrimitive,
+} from "../outline/icons.ts";
+import type { Kind, Mode } from "../types.ts";
 import {
   MARKER_GHOST_Z,
   MARKER_IDEA_Z,
@@ -6,7 +12,6 @@ import {
   MARKER_STAY_Z,
   MARKER_STOP_Z,
   POPUP_ICON_PATHS,
-  STAY_ICON_PATHS,
   SVG_NAMESPACE,
   type PopupIcon,
   type ProjectedPinGroup,
@@ -37,11 +42,81 @@ function createSvgIcon(
   return svg;
 }
 
+function createPrimitiveSvg(
+  doc: Document,
+  primitives: readonly IconPrimitive[],
+  size: number,
+  strokeWidth: string = "1.5",
+  className?: string,
+): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NAMESPACE, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", strokeWidth);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  if (className !== undefined && className !== "") {
+    svg.setAttribute("class", className);
+  }
+  for (const item of primitives) {
+    const node = doc.createElementNS(SVG_NAMESPACE, item.tag);
+    for (const [key, value] of Object.entries(item.attrs)) {
+      node.setAttribute(key, value);
+    }
+    svg.appendChild(node);
+  }
+  return svg;
+}
+
 export function createPopupIcon(doc: Document, icon: PopupIcon): SVGSVGElement {
   return createSvgIcon(doc, POPUP_ICON_PATHS[icon], 14, "1.5");
 }
 
-export function fillPinDisc(doc: Document, disc: HTMLElement, group: ProjectedPinGroup): void {
+export function createKindIcon(
+  doc: Document,
+  kind: Kind,
+  size: number = 13,
+  className?: string,
+): SVGSVGElement {
+  return createPrimitiveSvg(doc, kindIconPrimitives(kind), size, "1.5", className);
+}
+
+export function createModeIcon(
+  doc: Document,
+  mode: Mode,
+  size: number = 13,
+  className?: string,
+): SVGSVGElement {
+  return createPrimitiveSvg(doc, modeIconPrimitives(mode), size, "1.5", className);
+}
+
+export function createEntryIcon(
+  doc: Document,
+  kind: Kind,
+  mode?: Mode,
+  size: number = 14,
+  className?: string,
+): SVGSVGElement {
+  return createPrimitiveSvg(
+    doc,
+    entryIconPrimitives({ kind, ...(mode !== undefined ? { mode } : {}) }),
+    size,
+    "1.5",
+    className,
+  );
+}
+
+export function fillPinDisc(
+  doc: Document,
+  disc: HTMLElement,
+  group: ProjectedPinGroup,
+  mode?: Mode,
+): void {
   const pin = group.primaryPin;
   disc.textContent = "";
   disc.className = `street-pin street-pin--${group.role}`;
@@ -55,14 +130,11 @@ export function fillPinDisc(doc: Document, disc: HTMLElement, group: ProjectedPi
     return;
   }
   if (group.role === "stay") {
-    disc.appendChild(createSvgIcon(doc, STAY_ICON_PATHS, 14, "1.7"));
+    disc.appendChild(createKindIcon(doc, "stay", 14, "street-pin__icon street-pin__icon--stay"));
     return;
   }
   if (group.role === "idea") {
-    const emoji = doc.createElement("span");
-    emoji.className = "street-pin__emoji";
-    emoji.textContent = pin.emoji ?? entryEmoji(pin.kind ?? "note");
-    disc.appendChild(emoji);
+    disc.appendChild(createEntryIcon(doc, pin.kind ?? "note", mode, 14, "street-pin__icon"));
     return;
   }
   if (group.role === "option-inactive") {

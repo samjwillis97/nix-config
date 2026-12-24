@@ -3,6 +3,7 @@
 
 import { createAgent } from "./agent.ts";
 import type { Agent, MutationMeta } from "./agent.ts";
+import { resolveFlightEndpoint } from "./airports.ts";
 import { describeChanges, summarizeChanges } from "./changes.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import type { DayDisplayLabel } from "./dayLabels.ts";
@@ -11,8 +12,10 @@ import type { BranchMode, DetourCandidate, RouteBranchInput, RouteBranchStop } f
 import { convertMinor, formatMoney } from "./fx.ts";
 import { checkDraftClashes, timelineGaps } from "./gaps.ts";
 import type { GapKind, TimelineGap } from "./gaps.ts";
+import { distanceKm } from "./mapsLinks.ts";
 import {
   createTrip,
+  dayDate,
   daySummary,
   formatCost,
   propose,
@@ -30,7 +33,7 @@ import type { PhotonBias, PhotonFetch } from "./photon.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
 import { createUndoGraph, listUndoTimeline } from "./undoTree.ts";
 import type { UndoGraph, UndoNode } from "./undoTree.ts";
-import type { Action, Batch, Entry, Kind, Trip } from "./types.ts";
+import type { Action, Batch, Entry, Kind, Place, Trip } from "./types.ts";
 import type { Store } from "./store.ts";
 
 const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
@@ -45,6 +48,12 @@ const DEFAULT_PLACES_LIMIT = 100;
 const MAX_PLACES_LIMIT = 500;
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SEARCH_LIMIT = 20;
+const PLACE_DEDUPE_DISTANCE_KM = 0.15;
+const MAX_STAY_OPTIONS = 8;
+const MAX_FLIGHT_OPTIONS = 8;
+const MAX_SUGGESTED_PLACES = 12;
+const SUGGESTED_PLACE_KIND_VALUES = ["visit", "meal", "note"] as const;
+const SUGGESTED_PLACE_KIND_SET: ReadonlySet<string> = new Set<string>(SUGGESTED_PLACE_KIND_VALUES);
 const DIACRITIC_PATTERN = /[\u0300-\u036f]/g;
 const ENTRY_KIND_VALUES: readonly Kind[] = ["note", "visit", "stay", "leg", "meal", "group"];
 const ENTRY_KIND_SET: ReadonlySet<string> = new Set<string>(ENTRY_KIND_VALUES);
@@ -274,6 +283,214 @@ function optionalPositiveInteger(
 
 function normalizeFold(value: string): string {
   return value.normalize("NFKD").replace(DIACRITIC_PATTERN, "").toLowerCase().trim();
+}
+
+function hasCoordinates(value: {
+  lat?: number;
+  lon?: number;
+}): value is { lat: number; lon: number } {
+  return (
+    typeof value.lat === "number" &&
+    Number.isFinite(value.lat) &&
+    typeof value.lon === "number" &&
+    Number.isFinite(value.lon)
+  );
+}
+
+function findMatchingPlace(
+  places: readonly Place[],
+  candidate: { name: string; lat?: number; lon?: number },
+): Place | undefined {
+  const foldedName = normalizeFold(candidate.name);
+  const candidateHasCoords = hasCoordinates(candidate);
+  for (const place of places) {
+    if (foldedName !== "" && normalizeFold(place.name) === foldedName) {
+      return place;
+    }
+    if (
+      candidateHasCoords &&
+      hasCoordinates(place) &&
+      distanceKm(place, candidate) <= PLACE_DEDUPE_DISTANCE_KM
+    ) {
+      return place;
+    }
+  }
+  return undefined;
+}
+
+function resolvePlaceForAction(
+  placesPool: Place[],
+  actions: Action[],
+  candidate: { name: string; address?: string; lat?: number; lon?: number },
+  alternateNames: readonly string[] = [],
+): { placeId: string; reused: boolean } {
+  let matched = findMatchingPlace(placesPool, candidate);
+  if (matched === undefined) {
+    for (const altName of alternateNames) {
+      matched = findMatchingPlace(placesPool, {
+        name: altName,
+        ...(candidate.lat === undefined ? {} : { lat: candidate.lat }),
+        ...(candidate.lon === undefined ? {} : { lon: candidate.lon }),
+      });
+      if (matched !== undefined) {
+        break;
+      }
+    }
+  }
+  if (matched !== undefined) {
+    return { placeId: matched.id, reused: true };
+  }
+  const place: Place = {
+    id: globalThis.crypto.randomUUID(),
+    name: candidate.name.trim(),
+  };
+  if (candidate.address !== undefined && candidate.address.trim() !== "") {
+    place.address = candidate.address.trim();
+  }
+  if (candidate.lat !== undefined) {
+    place.lat = candidate.lat;
+  }
+  if (candidate.lon !== undefined) {
+    place.lon = candidate.lon;
+  }
+  placesPool.push(place);
+  actions.push({ op: "place.add", place });
+  return { placeId: place.id, reused: false };
+}
+
+function assertExistingGroupOnDay(trip: Trip, groupId: string, dayId: string): void {
+  const existing = trip.entries.find((entry) => entry.id === groupId);
+  if (existing === undefined) {
+    throw new Error(`Unknown group "${groupId}" in trip "${trip.id}"`);
+  }
+  if (existing.kind !== "group") {
+    throw new Error(`Entry "${groupId}" is not a choice group (kind is "${existing.kind}")`);
+  }
+  if ((existing.dayId ?? undefined) !== dayId) {
+    throw new Error(`Group "${groupId}" belongs to a different day than "${dayId}"`);
+  }
+}
+
+function optionalInteger(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    throw new Error(`Argument "${key}" must be an integer`);
+  }
+  return value;
+}
+
+function requireArray(
+  record: Record<string, unknown>,
+  key: string,
+  minItems: number,
+  maxItems: number,
+): unknown[] {
+  const value = record[key];
+  if (!Array.isArray(value)) {
+    throw new Error(`Argument "${key}" must be an array`);
+  }
+  if (value.length < minItems || value.length > maxItems) {
+    throw new Error(`Argument "${key}" must contain between ${minItems} and ${maxItems} items`);
+  }
+  return value;
+}
+
+function formatAirportPlaceName(name: string, code?: string): string {
+  const trimmedName = name.trim();
+  const trimmedCode = code?.trim().toUpperCase();
+  if (!trimmedCode) {
+    return trimmedName;
+  }
+  const foldedName = normalizeFold(trimmedName);
+  const foldedCode = normalizeFold(trimmedCode);
+  if (foldedName === foldedCode || foldedName.includes(`(${foldedCode})`)) {
+    return trimmedName;
+  }
+  return `${trimmedName} (${trimmedCode})`;
+}
+
+function formatStopsLabel(stops: number | undefined): string | undefined {
+  if (stops === undefined) {
+    return undefined;
+  }
+  if (stops === 0) {
+    return "Direct";
+  }
+  if (stops === 1) {
+    return "1 stop";
+  }
+  return `${stops} stops`;
+}
+
+function buildFlightTitle(option: {
+  airline?: string;
+  flightNumber?: string;
+  fromName: string;
+  fromCode?: string;
+  toName: string;
+  toCode?: string;
+  stops?: number;
+}): string {
+  const fromLabel = option.fromCode?.trim().toUpperCase() || option.fromName.trim();
+  const toLabel = option.toCode?.trim().toUpperCase() || option.toName.trim();
+  const route = `${fromLabel} → ${toLabel}`;
+  const airline = option.airline?.trim();
+  const flightNumber = option.flightNumber?.trim();
+  if (airline && flightNumber) {
+    return `${airline} ${flightNumber} · ${route}`;
+  }
+  if (flightNumber) {
+    return `${flightNumber} · ${route}`;
+  }
+  if (airline) {
+    return `${airline} · ${route}`;
+  }
+  const stopsLabel = formatStopsLabel(option.stops);
+  if (stopsLabel !== undefined) {
+    return `${stopsLabel} · ${route}`;
+  }
+  return route;
+}
+
+function enrichGapContext(
+  trip: Trip,
+  gap: TimelineGap,
+): TimelineGap & {
+  context?: Record<string, unknown>;
+} {
+  if (gap.kind === "missing-stay" && gap.dayId !== undefined) {
+    const day = trip.days.find((candidate) => candidate.id === gap.dayId);
+    const date = dayDate(trip, gap.dayId);
+    const context: Record<string, unknown> = {
+      dayId: gap.dayId,
+      dayTitle: day?.title ?? "",
+    };
+    if (date !== "") {
+      context.date = date;
+    }
+    return { ...gap, context };
+  }
+  if (gap.kind === "missing-leg") {
+    const context: Record<string, unknown> = {};
+    if (gap.dayId !== undefined) {
+      context.dayId = gap.dayId;
+      const date = dayDate(trip, gap.dayId);
+      if (date !== "") {
+        context.date = date;
+      }
+    }
+    if (gap.fromLabel !== undefined) {
+      context.fromPlace = gap.fromLabel;
+    }
+    if (gap.toLabel !== undefined) {
+      context.toPlace = gap.toLabel;
+    }
+    return { ...gap, context };
+  }
+  return gap;
 }
 
 function placesReferencedBy(trip: Trip, entries: readonly Entry[]) {
@@ -1219,6 +1436,197 @@ const TOOLS: WaybookToolDefinition[] = [
     destructiveHint: false,
   },
   {
+    name: "waybook_propose_stay_options",
+    description:
+      "Propose 1-8 hotel/stay options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Auto-reuses matching existing places.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        dayId: { type: "string", description: "Target day ID for the stay." },
+        title: {
+          type: "string",
+          description: "Optional suggestion/group title (defaults to Stay options · <dayTitle>).",
+        },
+        rationale: { type: "string" },
+        checkIn: {
+          type: "string",
+          description: "YYYY-MM-DD check-in date (defaults to the day's date if dated).",
+        },
+        checkOut: { type: "string", description: "YYYY-MM-DD check-out date." },
+        existingGroupId: {
+          type: "string",
+          description: "Optional existing Choice Group entry ID on dayId to append options into.",
+        },
+        options: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_STAY_OPTIONS,
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              lat: { type: "number" },
+              lon: { type: "number" },
+              address: { type: "string" },
+              costMinor: { type: "integer" },
+              costCurrency: { type: "string" },
+              bookingUrl: { type: "string" },
+              note: { type: "string" },
+              recommended: { type: "boolean" },
+              booked: { type: "boolean" },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description: "Include the full updated trip document in the response (default: false).",
+        },
+      },
+      required: ["tripId", "revision", "dayId", "options"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    consequentialHint: false,
+    destructiveHint: false,
+  },
+  {
+    name: "waybook_propose_flight_options",
+    description:
+      "Propose 1-8 flight options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Auto-reuses matching airport places.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        dayId: { type: "string", description: "Target day ID for the flight." },
+        title: {
+          type: "string",
+          description: "Optional suggestion/group title (defaults to Flight options · <dayTitle>).",
+        },
+        rationale: { type: "string" },
+        existingGroupId: {
+          type: "string",
+          description: "Optional existing Choice Group entry ID on dayId to append options into.",
+        },
+        options: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_FLIGHT_OPTIONS,
+          items: {
+            type: "object",
+            properties: {
+              airline: { type: "string" },
+              flightNumber: { type: "string" },
+              fromName: { type: "string" },
+              fromCode: { type: "string" },
+              fromLat: { type: "number" },
+              fromLon: { type: "number" },
+              toName: { type: "string" },
+              toCode: { type: "string" },
+              toLat: { type: "number" },
+              toLon: { type: "number" },
+              date: { type: "string", description: "YYYY-MM-DD" },
+              departTime: { type: "string", description: "HH:mm" },
+              departZone: { type: "string" },
+              arriveDate: { type: "string", description: "YYYY-MM-DD" },
+              arriveTime: { type: "string", description: "HH:mm" },
+              arriveZone: { type: "string" },
+              durationMin: { type: "integer" },
+              stops: { type: "integer" },
+              costMinor: { type: "integer" },
+              costCurrency: { type: "string" },
+              bookingUrl: { type: "string" },
+              note: { type: "string" },
+              recommended: { type: "boolean" },
+              booked: { type: "boolean" },
+            },
+            required: ["fromName", "toName"],
+            additionalProperties: false,
+          },
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description: "Include the full updated trip document in the response (default: false).",
+        },
+      },
+      required: ["tripId", "revision", "dayId", "options"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    consequentialHint: false,
+    destructiveHint: false,
+  },
+  {
+    name: "waybook_propose_places",
+    description:
+      "Propose 1-12 restaurants, sights or notes as a reviewable inline suggestion card with automatic place deduplication.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        dayId: {
+          type: "string",
+          description: "Optional target day ID. Omit to propose into Loose thoughts.",
+        },
+        title: { type: "string" },
+        rationale: { type: "string" },
+        asIdeas: {
+          type: "boolean",
+          description: "Default true when dayId is omitted or an item has no time.",
+        },
+        places: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_SUGGESTED_PLACES,
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              lat: { type: "number" },
+              lon: { type: "number" },
+              address: { type: "string" },
+              kind: { type: "string", enum: SUGGESTED_PLACE_KIND_VALUES },
+              time: { type: "string", description: "HH:mm" },
+              durationMin: { type: "integer" },
+              costMinor: { type: "integer" },
+              costCurrency: { type: "string" },
+              bookingUrl: { type: "string" },
+              note: { type: "string" },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description: "Include the full updated trip document in the response (default: false).",
+        },
+      },
+      required: ["tripId", "revision", "places"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    consequentialHint: false,
+    destructiveHint: false,
+  },
+  {
     name: "waybook_list_proposals",
     description:
       "List active inline suggestion cards on a trip along with computed change summaries against the current revision.",
@@ -1806,11 +2214,13 @@ async function handleSearchPlaces(api: WaybookToolApi, args: unknown): Promise<u
   const includeRemote = optionalBoolean(record, "includeRemote") ?? true;
   const limit = optionalPositiveInteger(record, "limit", DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT);
 
+  let tripPlaces: Place[] = [];
   let localResults: ReturnType<typeof searchLocalPlaces> = [];
   if (tripId !== undefined) {
     const agent = createAgent(api.store);
     const trip = await agent.read(tripId);
-    localResults = searchLocalPlaces(trip.places, query);
+    tripPlaces = trip.places;
+    localResults = searchLocalPlaces(tripPlaces, query);
   }
 
   let remoteResults: ReturnType<typeof searchLocalPlaces> = [];
@@ -1827,10 +2237,23 @@ async function handleSearchPlaces(api: WaybookToolApi, args: unknown): Promise<u
   }
 
   const merged = mergeSearchResults(localResults, remoteResults).slice(0, limit);
+  const annotated = merged.map((result) => {
+    if (tripPlaces.length === 0) {
+      return result;
+    }
+    const existing =
+      result.origin === "local" && result.id.startsWith("place:")
+        ? tripPlaces.find((place) => place.id === result.id.slice("place:".length))
+        : findMatchingPlace(tripPlaces, result);
+    if (existing === undefined) {
+      return result;
+    }
+    return { ...result, existingPlaceId: existing.id };
+  });
   return {
     query,
-    count: merged.length,
-    results: merged,
+    count: annotated.length,
+    results: annotated,
     attributionUrl: photonAttributionUrl(),
   };
 }
@@ -2164,6 +2587,552 @@ async function handleProposeBatch(api: WaybookToolApi, args: unknown): Promise<u
   return result;
 }
 
+async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const dayId = requireString(record, "dayId");
+  const titleArg = optionalString(record, "title");
+  const rationale = optionalString(record, "rationale");
+  const checkInArg = optionalString(record, "checkIn");
+  const checkOut = optionalString(record, "checkOut");
+  const existingGroupId = optionalString(record, "existingGroupId");
+  const rawOptions = requireArray(record, "options", 1, MAX_STAY_OPTIONS);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  assertCurrentRevision(before, revision);
+  const day = before.days.find((candidate) => candidate.id === dayId);
+  if (day === undefined) {
+    throw new Error(`Unknown day "${dayId}" in trip "${tripId}"`);
+  }
+  if (existingGroupId !== undefined) {
+    assertExistingGroupOnDay(before, existingGroupId, dayId);
+  }
+
+  const resolvedTitle = titleArg?.trim() || `Stay options · ${day.title}`;
+  const defaultCheckIn = dayDate(before, dayId);
+  const checkIn = checkInArg ?? (defaultCheckIn !== "" ? defaultCheckIn : undefined);
+
+  const parsedOptions = rawOptions.map((item, index) => {
+    const opt = asRecord(item, `Argument "options[${index}]"`);
+    return {
+      name: requireString(opt, "name"),
+      lat: optionalNumber(opt, "lat"),
+      lon: optionalNumber(opt, "lon"),
+      address: optionalString(opt, "address"),
+      costMinor: optionalInteger(opt, "costMinor"),
+      costCurrency: optionalString(opt, "costCurrency"),
+      bookingUrl: optionalString(opt, "bookingUrl"),
+      note: optionalString(opt, "note"),
+      recommended: optionalBoolean(opt, "recommended") === true,
+      booked: optionalBoolean(opt, "booked") ?? false,
+    };
+  });
+
+  const placesPool = before.places.map((place) => ({ ...place }));
+  const actions: Action[] = [];
+  let reusedPlaces = 0;
+
+  const useNewGroup = existingGroupId === undefined && parsedOptions.length >= 2;
+  const parentId = existingGroupId ?? (useNewGroup ? globalThis.crypto.randomUUID() : undefined);
+  const optionIds = parsedOptions.map(() => globalThis.crypto.randomUUID());
+
+  if (useNewGroup && parentId !== undefined) {
+    const recIndex = parsedOptions.findIndex((option) => option.recommended);
+    const activeOptionId = optionIds[recIndex >= 0 ? recIndex : 0];
+    actions.push({
+      op: "entry.add",
+      entry: {
+        id: parentId,
+        kind: "group",
+        title: resolvedTitle,
+        dayId,
+        activeOptionId,
+      },
+    });
+  }
+
+  for (let index = 0; index < parsedOptions.length; index += 1) {
+    const option = parsedOptions[index];
+    const resolved = resolvePlaceForAction(placesPool, actions, {
+      name: option.name,
+      ...(option.address === undefined ? {} : { address: option.address }),
+      ...(option.lat === undefined ? {} : { lat: option.lat }),
+      ...(option.lon === undefined ? {} : { lon: option.lon }),
+    });
+    if (resolved.reused) {
+      reusedPlaces += 1;
+    }
+
+    const entry: Entry = {
+      id: optionIds[index],
+      kind: "stay",
+      title: option.name.trim(),
+      dayId,
+      placeId: resolved.placeId,
+      booked: option.booked,
+    };
+    if (parentId !== undefined) {
+      entry.parentId = parentId;
+    }
+    if (checkIn !== undefined) {
+      entry.date = checkIn;
+    }
+    if (checkOut !== undefined) {
+      entry.endDate = checkOut;
+    }
+    if (option.bookingUrl !== undefined) {
+      entry.source = option.bookingUrl;
+    }
+    if (option.costMinor !== undefined) {
+      entry.costMinor = option.costMinor;
+    }
+    if (option.costCurrency !== undefined) {
+      entry.costCurrency = option.costCurrency;
+    }
+    if (option.note !== undefined) {
+      entry.note = option.note;
+    }
+    actions.push({ op: "entry.add", entry });
+  }
+
+  const {
+    trip: applied,
+    proposal,
+    previewChanges,
+  } = await agent.proposeSuggestion(
+    tripId,
+    revision,
+    {
+      title: resolvedTitle,
+      authorLabel: agentName,
+      targetDayId: dayId,
+      actions,
+      ...(rationale === undefined ? {} : { rationale }),
+    },
+    mutationMeta(agentName),
+  );
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_propose_stay_options",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+    label: resolvedTitle,
+  });
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    revision: applied.revision,
+    proposalId: proposal.id,
+    title: proposal.title,
+    optionCount: parsedOptions.length,
+    reusedPlaces,
+    previewSummary: previewChanges.map((item) => item.summary),
+    author: attribution.author,
+    authorLabel: attribution.authorLabel,
+  };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
+async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const dayId = requireString(record, "dayId");
+  const titleArg = optionalString(record, "title");
+  const rationale = optionalString(record, "rationale");
+  const existingGroupId = optionalString(record, "existingGroupId");
+  const rawOptions = requireArray(record, "options", 1, MAX_FLIGHT_OPTIONS);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  assertCurrentRevision(before, revision);
+  const day = before.days.find((candidate) => candidate.id === dayId);
+  if (day === undefined) {
+    throw new Error(`Unknown day "${dayId}" in trip "${tripId}"`);
+  }
+  if (existingGroupId !== undefined) {
+    assertExistingGroupOnDay(before, existingGroupId, dayId);
+  }
+
+  const resolvedTitle = titleArg?.trim() || `Flight options · ${day.title}`;
+  const parsedOptions = rawOptions.map((item, index) => {
+    const opt = asRecord(item, `Argument "options[${index}]"`);
+    const stops = optionalInteger(opt, "stops");
+    if (stops !== undefined && stops < 0) {
+      throw new Error(`Argument "options[${index}].stops" must be a non-negative integer`);
+    }
+    return {
+      airline: optionalString(opt, "airline"),
+      flightNumber: optionalString(opt, "flightNumber"),
+      fromName: requireString(opt, "fromName"),
+      fromCode: optionalString(opt, "fromCode"),
+      fromLat: optionalNumber(opt, "fromLat"),
+      fromLon: optionalNumber(opt, "fromLon"),
+      toName: requireString(opt, "toName"),
+      toCode: optionalString(opt, "toCode"),
+      toLat: optionalNumber(opt, "toLat"),
+      toLon: optionalNumber(opt, "toLon"),
+      date: optionalString(opt, "date"),
+      departTime: optionalString(opt, "departTime"),
+      departZone: optionalString(opt, "departZone"),
+      arriveDate: optionalString(opt, "arriveDate"),
+      arriveTime: optionalString(opt, "arriveTime"),
+      arriveZone: optionalString(opt, "arriveZone"),
+      durationMin: optionalInteger(opt, "durationMin"),
+      stops,
+      costMinor: optionalInteger(opt, "costMinor"),
+      costCurrency: optionalString(opt, "costCurrency"),
+      bookingUrl: optionalString(opt, "bookingUrl"),
+      note: optionalString(opt, "note"),
+      recommended: optionalBoolean(opt, "recommended") === true,
+      booked: optionalBoolean(opt, "booked") ?? false,
+    };
+  });
+
+  const placesPool = before.places.map((place) => ({ ...place }));
+  const actions: Action[] = [];
+  let reusedPlaces = 0;
+
+  const useNewGroup = existingGroupId === undefined && parsedOptions.length >= 2;
+  const parentId = existingGroupId ?? (useNewGroup ? globalThis.crypto.randomUUID() : undefined);
+  const optionIds = parsedOptions.map(() => globalThis.crypto.randomUUID());
+
+  if (useNewGroup && parentId !== undefined) {
+    const recIndex = parsedOptions.findIndex((option) => option.recommended);
+    const activeOptionId = optionIds[recIndex >= 0 ? recIndex : 0];
+    actions.push({
+      op: "entry.add",
+      entry: {
+        id: parentId,
+        kind: "group",
+        title: resolvedTitle,
+        dayId,
+        activeOptionId,
+      },
+    });
+  }
+
+  for (let index = 0; index < parsedOptions.length; index += 1) {
+    const option = parsedOptions[index];
+    const fromEndpoint = resolveFlightEndpoint({
+      name: option.fromName,
+      ...(option.fromCode === undefined ? {} : { code: option.fromCode }),
+      ...(option.fromLat === undefined ? {} : { lat: option.fromLat }),
+      ...(option.fromLon === undefined ? {} : { lon: option.fromLon }),
+      ...(option.departZone === undefined ? {} : { zone: option.departZone }),
+    });
+    const toEndpoint = resolveFlightEndpoint({
+      name: option.toName,
+      ...(option.toCode === undefined ? {} : { code: option.toCode }),
+      ...(option.toLat === undefined ? {} : { lat: option.toLat }),
+      ...(option.toLon === undefined ? {} : { lon: option.toLon }),
+      ...(option.arriveZone === undefined ? {} : { zone: option.arriveZone }),
+    });
+
+    const fromPlaceName = formatAirportPlaceName(fromEndpoint.name, fromEndpoint.code);
+    const fromAlternates = fromEndpoint.code ? [fromEndpoint.name, fromEndpoint.code] : [];
+    const fromResolved = resolvePlaceForAction(
+      placesPool,
+      actions,
+      {
+        name: fromPlaceName,
+        ...(fromEndpoint.lat === undefined ? {} : { lat: fromEndpoint.lat }),
+        ...(fromEndpoint.lon === undefined ? {} : { lon: fromEndpoint.lon }),
+      },
+      fromAlternates,
+    );
+    if (fromResolved.reused) {
+      reusedPlaces += 1;
+    }
+
+    const toPlaceName = formatAirportPlaceName(toEndpoint.name, toEndpoint.code);
+    const toAlternates = toEndpoint.code ? [toEndpoint.name, toEndpoint.code] : [];
+    const toResolved = resolvePlaceForAction(
+      placesPool,
+      actions,
+      {
+        name: toPlaceName,
+        ...(toEndpoint.lat === undefined ? {} : { lat: toEndpoint.lat }),
+        ...(toEndpoint.lon === undefined ? {} : { lon: toEndpoint.lon }),
+      },
+      toAlternates,
+    );
+    if (toResolved.reused) {
+      reusedPlaces += 1;
+    }
+
+    const stopsLabel = formatStopsLabel(option.stops);
+    const trimmedNote = option.note?.trim();
+    const combinedNote =
+      stopsLabel !== undefined && trimmedNote
+        ? `${stopsLabel} · ${trimmedNote}`
+        : (stopsLabel ?? (trimmedNote || undefined));
+
+    const entry: Entry = {
+      id: optionIds[index],
+      kind: "leg",
+      mode: "flight",
+      title: buildFlightTitle({
+        ...option,
+        fromName: fromEndpoint.name,
+        toName: toEndpoint.name,
+      }),
+      dayId,
+      placeId: fromResolved.placeId,
+      toPlaceId: toResolved.placeId,
+      booked: option.booked,
+    };
+    if (parentId !== undefined) {
+      entry.parentId = parentId;
+    }
+    if (option.flightNumber !== undefined) {
+      entry.number = option.flightNumber;
+    }
+    if (option.date !== undefined) {
+      entry.date = option.date;
+    }
+    if (option.departTime !== undefined) {
+      entry.time = option.departTime;
+    }
+    if (fromEndpoint.zone !== undefined) {
+      entry.zone = fromEndpoint.zone;
+    }
+    if (option.arriveDate !== undefined) {
+      entry.endDate = option.arriveDate;
+    }
+    if (option.arriveTime !== undefined) {
+      entry.endTime = option.arriveTime;
+    }
+    if (toEndpoint.zone !== undefined) {
+      entry.endZone = toEndpoint.zone;
+    }
+    if (option.durationMin !== undefined) {
+      entry.durationMin = option.durationMin;
+    }
+    if (option.costMinor !== undefined) {
+      entry.costMinor = option.costMinor;
+    }
+    if (option.costCurrency !== undefined) {
+      entry.costCurrency = option.costCurrency;
+    }
+    if (option.bookingUrl !== undefined) {
+      entry.source = option.bookingUrl;
+    }
+    if (combinedNote !== undefined) {
+      entry.note = combinedNote;
+    }
+    actions.push({ op: "entry.add", entry });
+  }
+
+  const {
+    trip: applied,
+    proposal,
+    previewChanges,
+  } = await agent.proposeSuggestion(
+    tripId,
+    revision,
+    {
+      title: resolvedTitle,
+      authorLabel: agentName,
+      targetDayId: dayId,
+      actions,
+      ...(rationale === undefined ? {} : { rationale }),
+    },
+    mutationMeta(agentName),
+  );
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_propose_flight_options",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+    label: resolvedTitle,
+  });
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    revision: applied.revision,
+    proposalId: proposal.id,
+    title: proposal.title,
+    optionCount: parsedOptions.length,
+    reusedPlaces,
+    previewSummary: previewChanges.map((item) => item.summary),
+    author: attribution.author,
+    authorLabel: attribution.authorLabel,
+  };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
+async function handleProposePlaces(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const dayId = optionalString(record, "dayId");
+  const titleArg = optionalString(record, "title");
+  const rationale = optionalString(record, "rationale");
+  const asIdeasArg = optionalBoolean(record, "asIdeas");
+  const rawPlaces = requireArray(record, "places", 1, MAX_SUGGESTED_PLACES);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  assertCurrentRevision(before, revision);
+
+  let dayTitle: string | undefined;
+  if (dayId !== undefined) {
+    const day = before.days.find((candidate) => candidate.id === dayId);
+    if (day === undefined) {
+      throw new Error(`Unknown day "${dayId}" in trip "${tripId}"`);
+    }
+    dayTitle = day.title;
+  }
+  const resolvedTitle =
+    titleArg?.trim() ||
+    (dayTitle !== undefined ? `Suggested places · ${dayTitle}` : "Suggested places");
+
+  const parsedPlaces = rawPlaces.map((item, index) => {
+    const placeItem = asRecord(item, `Argument "places[${index}]"`);
+    const rawKind = optionalString(placeItem, "kind") ?? "visit";
+    if (!SUGGESTED_PLACE_KIND_SET.has(rawKind)) {
+      throw new Error(
+        `Argument "places[${index}].kind" must be one of ${SUGGESTED_PLACE_KIND_VALUES.join(", ")}`,
+      );
+    }
+    return {
+      name: requireString(placeItem, "name"),
+      lat: optionalNumber(placeItem, "lat"),
+      lon: optionalNumber(placeItem, "lon"),
+      address: optionalString(placeItem, "address"),
+      kind: rawKind as "visit" | "meal" | "note",
+      time: optionalString(placeItem, "time"),
+      durationMin: optionalInteger(placeItem, "durationMin"),
+      costMinor: optionalInteger(placeItem, "costMinor"),
+      costCurrency: optionalString(placeItem, "costCurrency"),
+      bookingUrl: optionalString(placeItem, "bookingUrl"),
+      note: optionalString(placeItem, "note"),
+    };
+  });
+
+  const placesPool = before.places.map((place) => ({ ...place }));
+  const actions: Action[] = [];
+  let addedPlaces = 0;
+  let reusedPlaces = 0;
+
+  for (const item of parsedPlaces) {
+    const resolved = resolvePlaceForAction(placesPool, actions, {
+      name: item.name,
+      ...(item.address === undefined ? {} : { address: item.address }),
+      ...(item.lat === undefined ? {} : { lat: item.lat }),
+      ...(item.lon === undefined ? {} : { lon: item.lon }),
+    });
+    if (resolved.reused) {
+      reusedPlaces += 1;
+    } else {
+      addedPlaces += 1;
+    }
+
+    const isIdea = asIdeasArg ?? (dayId === undefined || item.time === undefined);
+    const entry: Entry = {
+      id: globalThis.crypto.randomUUID(),
+      kind: item.kind,
+      title: item.name.trim(),
+      placeId: resolved.placeId,
+    };
+    if (dayId !== undefined) {
+      entry.dayId = dayId;
+    }
+    if (isIdea) {
+      entry.isIdea = true;
+    }
+    if (item.time !== undefined) {
+      entry.time = item.time;
+    }
+    if (item.durationMin !== undefined) {
+      entry.durationMin = item.durationMin;
+    }
+    if (item.costMinor !== undefined) {
+      entry.costMinor = item.costMinor;
+    }
+    if (item.costCurrency !== undefined) {
+      entry.costCurrency = item.costCurrency;
+    }
+    if (item.bookingUrl !== undefined) {
+      entry.source = item.bookingUrl;
+    }
+    if (item.note !== undefined) {
+      entry.note = item.note;
+    }
+    actions.push({ op: "entry.add", entry });
+  }
+
+  const {
+    trip: applied,
+    proposal,
+    previewChanges,
+  } = await agent.proposeSuggestion(
+    tripId,
+    revision,
+    {
+      title: resolvedTitle,
+      authorLabel: agentName,
+      actions,
+      ...(dayId === undefined ? {} : { targetDayId: dayId }),
+      ...(rationale === undefined ? {} : { rationale }),
+    },
+    mutationMeta(agentName),
+  );
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_propose_places",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+    label: resolvedTitle,
+  });
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    revision: applied.revision,
+    proposalId: proposal.id,
+    title: proposal.title,
+    addedPlaces,
+    reusedPlaces,
+    previewSummary: previewChanges.map((item) => item.summary),
+    author: attribution.author,
+    authorLabel: attribution.authorLabel,
+  };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
 async function handleListProposals(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
@@ -2313,7 +3282,9 @@ async function handleGetGaps(api: WaybookToolApi, args: unknown): Promise<unknow
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
   const allGaps = timelineGaps(trip);
-  const items = allGaps.filter((gap) => gapMatchesFilter(gap, filter));
+  const items = allGaps
+    .filter((gap) => gapMatchesFilter(gap, filter))
+    .map((gap) => enrichGapContext(trip, gap));
   return {
     tripId,
     filter,
@@ -2616,6 +3587,9 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_preview_batch: handlePreviewBatch,
   waybook_apply_batch: handleApplyBatch,
   waybook_propose_batch: handleProposeBatch,
+  waybook_propose_stay_options: handleProposeStayOptions,
+  waybook_propose_flight_options: handleProposeFlightOptions,
+  waybook_propose_places: handleProposePlaces,
   waybook_list_proposals: handleListProposals,
   waybook_dismiss_proposal: handleDismissProposal,
   waybook_undo: handleUndo,

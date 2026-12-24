@@ -38,13 +38,21 @@ Dashed lines show visit order; **Directions** opens Google Maps.
 
 The online [MapLibre GL JS](https://maplibre.org/) street map loads vector tiles
 from [OpenFreeMap](https://openfreemap.org/) (`liberty` light style and `dark`
-dark style, © OpenStreetMap contributors). Typing searches saved places locally.
+dark style, © OpenStreetMap contributors). On full-trip overview, nearby stops
+collapse into clickable city cluster pills (e.g. `Paris · 1–3`, `Istanbul · 41–48`)
+that zoom smoothly into street-level numbered markers. As you scroll through
+days on desktop, the map camera gently follows the day you are reading (pausing
+when you pan/zoom, with a **Follow scroll** pill to resume), and hovering an
+outline row highlights its matching pin or city cluster. In **Trip settings →
+Offline street map** (also reachable via **Offline map** in the map controls),
+you can download city street tiles for offline use; the service worker preserves
+downloaded `waybook-tiles:*` caches across updates and serves them offline with
+no auto-caching of unrequested tiles. Typing searches saved places locally.
 Submit a query to search [Photon](https://photon.komoot.io/), then preview a
 result and save an idea to **Loose thoughts** or add a visit directly to a
 chosen day. Only the search terms are sent to Photon. Choose **Offline atlas**
 to remember a local [Natural Earth](https://www.naturalearthdata.com/) overview
-instead. The atlas also works when offline; street vector tiles aren't
-precached.
+instead.
 
 **Open example** loads an editable copy of [Intrepid AMSU](https://www.intrepidtravel.com/au/serbia/express-orient-paris-istanbul-174326)
 with 15 tour days and two additional flight days. The flights are placeholders;
@@ -142,6 +150,36 @@ claude mcp add waybook -- node packages/travel-planner/server/mcp.ts
 `npm run mcp` inside `packages/travel-planner` starts the same stdio server
 directly (with Node 24 on PATH). The **Agent** dialog also shows local setup
 commands with copy buttons.
+
+### Agentic hotel, flight, and place hunting
+
+Agents can propose reviewable options directly into an itinerary as inline
+`TripProposal` cards (with ghost map pins and one-click **Accept**, **Try on
+branch**, and **Dismiss** actions) instead of mutating the plan directly:
+
+1. **Inspect gaps first**: call `waybook_get_gaps` — `missing-stay` items
+   include `context: { dayId, dayTitle, date? }` and `missing-leg` items include
+   `context: { dayId?, fromPlace?, toPlace?, date? }` so you immediately have
+   the cities and dates needed to search.
+2. **Search coordinates without double-pinning**: call `waybook_search_places`
+   with `tripId` — matches against saved places (by normalized name or within
+   150 m) are annotated with `existingPlaceId`.
+3. **Propose options (non-destructive)**:
+   - `waybook_propose_stay_options` — propose 1–8 hotel/stay options for a
+     `dayId` (defaults `checkIn` to the day's date if dated, wraps 2+ options in
+     a Choice Group with `activeOptionId` on the `recommended` option, or
+     appends into `existingGroupId`). Auto-reuses matching `trip.places`.
+   - `waybook_propose_flight_options` — propose 1–8 flight options for a `dayId`
+     with airport place reuse, crisp titles (e.g. `QF1 · SYD → LHR`), stop
+     counts in notes, and Choice Group wrapping for 2+ options (or appending to
+     `existingGroupId`).
+   - `waybook_propose_places` — propose 1–12 visits, meals, or notes for a
+     `dayId` or into **Loose thoughts** (omit `dayId`), defaulting `isIdea` to
+     `true` when unscheduled or untimed, with automatic place deduplication.
+
+All three tools declare `readOnlyHint: false`, `destructiveHint: false`, and
+`consequentialHint: false`, validate atomically against the trip revision, and
+return compact summaries (`includeTrip: true` opts into the full trip).
 
 ## Live sync bridge
 

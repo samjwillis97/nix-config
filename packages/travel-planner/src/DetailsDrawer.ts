@@ -7,6 +7,12 @@ import { costInput, formatCost, isValidTimeZone, parseCostMinor } from "./model.
 import { mergeSearchResults, searchLocalPlaces, searchPhoton } from "./photon.ts";
 import { normalizeSoftTime, parseMapUrl } from "./recognize.ts";
 import { COMMON_TIMEZONES, computeLegTiming } from "./timezones.ts";
+import {
+  buildFlightSearchLinks,
+  buildHotelSearchLinks,
+  deriveFlightSearchContext,
+  deriveStaySearchContext,
+} from "./travelLinks.ts";
 import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
 import {
@@ -1654,6 +1660,39 @@ export const DetailsDrawer = Html.component({
     const currencies = currencyChoices(trip, costCurrency);
     const costPreview = costIsForeign ? "" : previewCost(trip, model.cost, costCurrency);
     const nightlyHint = isStay ? stayNightlyHint(trip, model) : "";
+    const staySearchLinks = isStay
+      ? (() => {
+          const baseCtx = deriveStaySearchContext(trip, model.dayId);
+          return buildHotelSearchLinks({
+            ...baseCtx,
+            ...(trimOpt(model.date) !== undefined ? { checkIn: trimOpt(model.date) } : {}),
+            ...(trimOpt(model.endDate) !== undefined ? { checkOut: trimOpt(model.endDate) } : {}),
+          });
+        })()
+      : [];
+    const legSearchLinks = isLeg
+      ? (() => {
+          const draftPlaceId =
+            model.place.selection !== NO_PLACE && model.place.selection !== NEW_PLACE
+              ? model.place.selection
+              : entry.placeId;
+          const draftToPlaceId =
+            model.destination.selection !== NO_PLACE && model.destination.selection !== NEW_PLACE
+              ? model.destination.selection
+              : entry.toPlaceId;
+          const draftEntry: Entry = {
+            ...entry,
+            title: model.title.trim() !== "" ? model.title : entry.title,
+            ...(trimOpt(model.date) !== undefined ? { date: trimOpt(model.date) } : {}),
+            ...(draftPlaceId !== undefined ? { placeId: draftPlaceId } : {}),
+            ...(draftToPlaceId !== undefined ? { toPlaceId: draftToPlaceId } : {}),
+          };
+          const ctx = deriveFlightSearchContext(trip, model.dayId, draftEntry);
+          return model.mode === "flight" || (ctx.from !== "" && ctx.to !== "")
+            ? buildFlightSearchLinks(ctx)
+            : [];
+        })()
+      : [];
     const parsedDuration = parseDuration(model.durationMin);
     const durationWarning =
       parsedDuration.value !== undefined && parsedDuration.value >= DURATION_SANITY_MIN
@@ -1825,23 +1864,37 @@ export const DetailsDrawer = Html.component({
                 .children("Clear"),
             ),
         h.div.class("wb-drawer__geo-bar").children(
-          h.input
-            .class("wb-drawer__input")
-            .attrs({
-              id: fid(`${slot}-query`),
-              type: "search",
-              placeholder: "Search places or paste Maps URL…",
-              autocomplete: "off",
-              "aria-label": `Search ${label.toLowerCase()}`,
-            })
-            .value(d.query)
-            .ref(PropertyInputRef.at(slot))
-            .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
-            .on("keydown", ({ key, ctrl, meta, composing }) =>
-              !composing && key === "Enter" && !ctrl && !meta
-                ? DrawerMessage.RequestedPhoton({ slot })
-                : undefined,
-            ),
+          h.div.class("wb-drawer__geo-input-wrap").children(
+            h.input
+              .class("wb-drawer__input wb-drawer__geo-input")
+              .attrs({
+                id: fid(`${slot}-query`),
+                type: "search",
+                placeholder: "Search places or paste Maps URL…",
+                autocomplete: "off",
+                "aria-label": `Search ${label.toLowerCase()}`,
+              })
+              .value(d.query)
+              .ref(PropertyInputRef.at(slot))
+              .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
+              .on("keydown", ({ key, ctrl, meta, composing }) =>
+                !composing && key === "Enter" && !ctrl && !meta
+                  ? DrawerMessage.RequestedPhoton({ slot })
+                  : undefined,
+              ),
+            h.button
+              .attr("type", "button")
+              .class("wb-drawer__geo-clear", d.query === "" && "wb-drawer__geo-clear--hidden")
+              .attrs({
+                "aria-label": d.query === "" ? undefined : `Clear ${label.toLowerCase()} search`,
+                "aria-hidden": d.query === "" ? "true" : undefined,
+                title: d.query === "" ? undefined : "Clear search",
+                tabindex: d.query === "" ? "-1" : undefined,
+              })
+              .disabled(d.query === "")
+              .on("click", DrawerMessage.UpdatedPlaceQuery({ slot, query: "" }))
+              .children(svgIcon("M4 4l8 8M12 4l-8 8")),
+          ),
           h.button
             .attr("type", "button")
             .class("wb-drawer__photon-btn")
@@ -2416,15 +2469,28 @@ export const DetailsDrawer = Html.component({
                       .class("wb-drawer__section")
                       .children(
                         h.p.class("wb-drawer__section-label").children("Transport"),
+                        modeField,
                         showNumber
-                          ? h.div.class("wb-drawer__row").children(
-                              modeField,
-                              textInput("number", "Service / Flight #", {
-                                placeholder: "e.g. JL 123",
-                                mono: true,
-                              }),
+                          ? textInput("number", "Service / Flight #", {
+                              placeholder: "e.g. JL 123",
+                              mono: true,
+                            })
+                          : null,
+                        legSearchLinks.length > 0
+                          ? h.div.class("wb-drawer__search-row").children(
+                              h.span.class("wb-drawer__search-label").children("Search flights:"),
+                              legSearchLinks.map((link) =>
+                                h.a
+                                  .key(`drawer-leg-search:${link.id}`)
+                                  .class("wb-drawer__search-link")
+                                  .attr("href", link.url)
+                                  .attr("target", "_blank")
+                                  .attr("rel", "noopener noreferrer")
+                                  .attr("title", link.hint)
+                                  .children(link.label, " ↗"),
+                              ),
                             )
-                          : modeField,
+                          : null,
                       ),
                   hasSchedule &&
                     (showDate ||
@@ -2471,6 +2537,21 @@ export const DetailsDrawer = Html.component({
                               }),
                           ),
                         timingSummary,
+                        isStay && staySearchLinks.length > 0
+                          ? h.div.class("wb-drawer__search-row").children(
+                              h.span.class("wb-drawer__search-label").children("Search stays:"),
+                              staySearchLinks.map((link) =>
+                                h.a
+                                  .key(`drawer-stay-search:${link.id}`)
+                                  .class("wb-drawer__search-link")
+                                  .attr("href", link.url)
+                                  .attr("target", "_blank")
+                                  .attr("rel", "noopener noreferrer")
+                                  .attr("title", link.hint)
+                                  .children(link.label, " ↗"),
+                              ),
+                            )
+                          : null,
                         (showZone || showDuration) &&
                           h.div.class("wb-drawer__row wb-drawer__row--auto").children(
                             showZone &&

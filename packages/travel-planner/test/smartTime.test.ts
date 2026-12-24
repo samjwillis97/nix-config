@@ -1,7 +1,12 @@
 // Tests smart date, time and duration parsing against a fixed reference date.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatDurationCompact, parseInlineCost, parseSmartInput } from "../src/smartTime.ts";
+import {
+  formatDurationCompact,
+  parseInlineCost,
+  parseSmartInput,
+  stripInlineCost,
+} from "../src/smartTime.ts";
 
 const REF_DATE = new Date("2026-12-22T10:00:00");
 
@@ -259,4 +264,20 @@ test("parseSmartInput strips leading prepositions with date phrases", () => {
   assert.equal(result.date, "2026-12-25");
   assert.equal(result.tokens.length, 1);
   assert.equal(result.tokens[0].raw, "on Friday");
+});
+
+// Stripping an inline cost token removes redundant currency text without mangling titles.
+test("stripInlineCost cleanly removes parsed currency spans and preserves surrounding words", () => {
+  const cases: ReadonlyArray<[string, string]> = [
+    ["Lunch at Nishiki $25", "Lunch at Nishiki"],
+    ["Dinner - €12.50", "Dinner"],
+    ["Ramen ¥2,000 at 7pm", "Ramen at 7pm"],
+    ["Coffee, £4.50", "Coffee"],
+    ["$25", ""],
+  ];
+  for (const [input, expected] of cases) {
+    const cost = parseInlineCost(input);
+    assert.notEqual(cost, null, input);
+    assert.equal(stripInlineCost(input, cost!), expected, input);
+  }
 });

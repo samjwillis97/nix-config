@@ -299,3 +299,47 @@ test("buildLiveHighlightRuns and buildLivingLineDisplay hide dismissed smart tok
   assert.equal(display.hasInlineTime, false);
   assert.equal(display.hasInlineDuration, true);
 });
+
+// Live capture backdrop highlights inline currency costs alongside time, @place, and duration tokens.
+test("buildLiveHighlightRuns emits cost runs for inline currency tokens without affecting display runs", () => {
+  const text = "2pm lunch @Louvre 45m €25";
+  const runs = buildLiveHighlightRuns(text, PLACES, REF_DATE);
+  assert.deepEqual(
+    runs.map((run) => run.kind),
+    ["smart", "text", "mention", "text", "smart", "text", "cost"],
+  );
+  const costRun = runs[runs.length - 1];
+  assert.equal(costRun.kind, "cost");
+  if (costRun.kind === "cost") {
+    assert.equal(costRun.text, "€25");
+    assert.equal(costRun.cost.costMinor, 2500);
+    assert.equal(costRun.cost.costCurrency, "EUR");
+  }
+
+  for (const sample of ["coffee $12", "ramen ¥1800"]) {
+    const sampleRuns = buildLiveHighlightRuns(sample, PLACES, REF_DATE);
+    assert.equal(
+      sampleRuns.some((run) => run.kind === "cost"),
+      true,
+    );
+  }
+
+  // Mentions win if a place name contains a currency amount.
+  const placesWithCurrency = [...PLACES, { id: "p-five", name: "Cafe $5" }];
+  const overlapRuns = buildLiveHighlightRuns("Stop at @Cafe $5", placesWithCurrency, REF_DATE);
+  assert.deepEqual(
+    overlapRuns.map((run) => run.kind),
+    ["text", "mention"],
+  );
+
+  // Committed display runs fold cost spans back into text so row cost rendering stays unchanged.
+  const display = buildLivingLineDisplay(entryWith(text, { placeId: LOUVRE.id }), PLACES, REF_DATE);
+  assert.equal(
+    display.runs.some((run) => run.kind === "cost"),
+    false,
+  );
+  assert.equal(
+    display.runs.some((run) => run.kind === "text" && run.text.includes("€25")),
+    true,
+  );
+});

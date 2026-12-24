@@ -18,9 +18,9 @@
   -webkit-user-select: none;
 }
 
-/* Lift the offline atlas stacking context while its legend card is open so it always sits above map controls and search. */
+/* Lift the offline atlas stacking context while its legend card is open above map controls (10), strictly below map search (20). */
 .journey-map:has(.journey-map__legend-card) {
-  z-index: 40;
+  z-index: 15;
 }
 
 .journey-map__surface {
@@ -218,19 +218,22 @@
 .journey-map__pin-disc--idea {
   width: 26px;
   height: 26px;
-  border: 2.5px dashed var(--pin-color, var(--wb-place));
+  border: 2px dashed var(--pin-color, var(--wb-place));
   background: color-mix(in srgb, var(--pin-color, var(--wb-place)) 14%, var(--wb-paper));
-  color: var(--wb-ink);
-  font-size: 15px;
+  color: color-mix(in srgb, var(--pin-color, var(--wb-place)) 68%, var(--wb-ink));
   box-shadow:
     0 0 0 2px var(--wb-paper),
     var(--wb-shadow-sm);
 }
 
-.journey-map__pin-emoji {
+[data-finish="dark"] .journey-map__pin-disc--idea {
+  background: color-mix(in srgb, var(--pin-color, var(--wb-place)) 22%, var(--wb-paper));
+  color: var(--wb-ink);
+}
+
+.journey-map__pin-icon {
   display: block;
-  font-size: 15px;
-  line-height: 1;
+  flex: none;
 }
 
 .journey-map__pin-disc--option-inactive {
@@ -274,7 +277,7 @@
 .journey-map__pin.is-active:hover .journey-map__pin-disc--idea {
   background: color-mix(in srgb, var(--wb-active) 14%, var(--wb-paper));
   border-color: var(--wb-active);
-  color: var(--wb-ink);
+  color: var(--wb-active);
   box-shadow:
     0 0 0 2px var(--wb-paper),
     0 0 0 5px color-mix(in srgb, var(--wb-active) 24%, transparent),
@@ -392,7 +395,7 @@
 
 .journey-map--zoomed-out
   .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
-  .journey-map__pin-emoji {
+  .journey-map__pin-icon {
   display: none;
 }
 
@@ -671,10 +674,15 @@
 .journey-legend__line-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   color: var(--wb-ink-2);
   font-size: 10.5px;
   white-space: nowrap;
+}
+
+.journey-legend__mode-icon {
+  flex: none;
+  color: var(--wb-muted);
 }
 
 .journey-legend__line {
@@ -726,6 +734,10 @@
 }
 
 @media (max-width: 800px) {
+  .journey-map:has(.journey-map__legend-card) {
+    z-index: 40;
+  }
+
   .journey-map__legend {
     left: 10px;
     top: 70px;

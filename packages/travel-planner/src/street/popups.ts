@@ -7,13 +7,12 @@ import {
   formatDistance,
   formatDurationMin,
   googleLegUrl,
-  modeEmoji,
   modeLabel,
 } from "../mapsLinks.ts";
 import type { Trip } from "../types.ts";
 import { validCoordinates } from "./camera.ts";
 import { describeProjectedPin, legEndpoints, legLabel } from "./geometry.ts";
-import { createPopupIcon } from "./markers.ts";
+import { createEntryIcon, createKindIcon, createModeIcon, createPopupIcon } from "./markers.ts";
 import {
   LEG_ACTION_APPLE,
   LEG_ACTION_GOOGLE,
@@ -50,7 +49,9 @@ export function buildLegPopupContent(
   header.className = "street-popup__head";
   const kicker = doc.createElement("span");
   kicker.className = "street-popup__kicker";
-  kicker.textContent = `${modeEmoji(leg.mode)} ${modeLabel(leg.mode)}`;
+  const kickerText = doc.createElement("span");
+  kickerText.textContent = modeLabel(leg.mode);
+  kicker.append(createModeIcon(doc, leg.mode, 13, "street-popup__kicker-icon"), kickerText);
   const closeButton = doc.createElement("button");
   closeButton.type = "button";
   closeButton.className = "street-popup__close";
@@ -129,7 +130,20 @@ export function buildPlacePopupContent(
   header.className = "street-popup__head";
   const kicker = doc.createElement("span");
   kicker.className = "street-popup__kicker";
-  kicker.textContent = details.kicker;
+  const entryId = selectedId !== "" && pin.visitIds.includes(selectedId) ? selectedId : pin.entryId;
+  const entry = trip.entries.find((item) => item.id === entryId);
+  if (pin.role === "stay") {
+    kicker.appendChild(createKindIcon(doc, "stay", 13, "street-popup__kicker-icon"));
+  } else if (pin.role === "idea") {
+    kicker.appendChild(
+      createEntryIcon(doc, pin.kind ?? "note", entry?.mode, 13, "street-popup__kicker-icon"),
+    );
+  } else if (pin.role === "option-inactive") {
+    kicker.appendChild(createKindIcon(doc, "group", 13, "street-popup__kicker-icon"));
+  }
+  const kickerText = doc.createElement("span");
+  kickerText.textContent = details.kicker;
+  kicker.appendChild(kickerText);
   const closeButton = doc.createElement("button");
   closeButton.type = "button";
   closeButton.className = "street-popup__close";

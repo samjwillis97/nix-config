@@ -4,6 +4,12 @@ import { tokenizeMentions } from "../mentions.ts";
 import { normalizeSoftTime, parseMapUrl } from "../recognize.ts";
 import type { SmartToken } from "../smartTime.ts";
 import { computeLegTiming } from "../timezones.ts";
+import {
+  buildFlightSearchLinks,
+  buildHotelSearchLinks,
+  deriveFlightSearchContext,
+  deriveStaySearchContext,
+} from "../travelLinks.ts";
 import type { Entry, Id } from "../types.ts";
 import {
   childrenOf,
@@ -19,12 +25,21 @@ import {
   inlineSmartLoadedLabel,
   isBucketDay,
   legTimingLabel,
+  matchingInlineCostForEntry,
+  stayDatesPillLabel,
   suggestionChipLabel,
   suggestionChipValue,
+  transitModeLabel,
 } from "./helpers.ts";
 import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
-import { renderAlertIcon, renderEntryIcon, renderLockIcon, renderSplitIcon } from "./icons.ts";
+import {
+  renderAlertIcon,
+  renderEntryIcon,
+  renderExternalLinkIcon,
+  renderLockIcon,
+  renderSplitIcon,
+} from "./icons.ts";
 import {
   ACTIONS_ID_PREFIX,
   ACTION_CANCEL_LABEL,
@@ -45,7 +60,6 @@ import {
   DROP_POSITION_ON,
   DROP_ZONE_GROUP,
   DROP_ZONE_ROW,
-  EFFECT_ALLOWED_MOVE,
   ENTRY_SOURCE_PREFIX,
   EntryRowRef,
   EntryTitleInputRef,
@@ -84,7 +98,14 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     dayChoiceOptions,
     dropPositionAt,
   } = state;
-  const { renderAtMenu, renderCaptureRow, renderTimePopover, renderCostPopover } = capture;
+  const {
+    renderAtMenu,
+    renderCaptureRow,
+    renderTimePopover,
+    renderCostPopover,
+    renderStayPopover,
+    renderTransitPopover,
+  } = capture;
 
   const renderChevronIcon = () =>
     h.svg
@@ -115,17 +136,23 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
       .on("click", LivingOutlineMessage.ClickedSelectEntry({ id: entryId }))
       .children(`@${name}`);
 
-  // Calm inline smart time/duration/date token: keeps the written line intact and opens time editing.
-  const renderInlineSmartToken = (entryId: Id, token: SmartToken, text: string) => {
+  // Calm inline smart time/duration/date token: keeps the written line intact and opens time/transit editing.
+  const renderInlineSmartToken = (entry: Entry, token: SmartToken, text: string) => {
+    const isLeg = entry.kind === "leg";
     const loadedTitle = `${INLINE_TIME_LOADED_PREFIX}${inlineSmartLoadedLabel(token)}${INLINE_TIME_LOADED_SUFFIX}`;
     return h.button
       .attr("type", "button")
       .class("wb-out__inline-time")
-      .attr("data-popover-toggle", `time:${entryId}`)
+      .attr("data-popover-toggle", `${isLeg ? "transit" : "time"}:${entry.id}`)
       .attr("title", loadedTitle)
       .attr("aria-label", loadedTitle)
       .on("mousedown", () => undefined, { preventDefault: "always" })
-      .on("click", LivingOutlineMessage.OpenedTimePopover({ entryId }))
+      .on(
+        "click",
+        isLeg
+          ? LivingOutlineMessage.OpenedTransitPopover({ entryId: entry.id })
+          : LivingOutlineMessage.OpenedTimePopover({ entryId: entry.id }),
+      )
       .children(text);
   };
 
@@ -218,11 +245,24 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     const siblingIndex = siblings.findIndex((item) => item.id === entry.id);
     const canMoveUp = siblingIndex > 0;
     const canMoveDown = siblingIndex >= 0 && siblingIndex < siblings.length - 1;
+    const isStay = entry.kind === "stay";
+    const isLeg = entry.kind === "leg";
+    const inlineCost = matchingInlineCostForEntry(trip, entry);
+    const stayDatesText = isStay ? stayDatesPillLabel(entry) : "";
+    const stayHasDates =
+      isStay && ((entry.date?.trim() ?? "") !== "" || (entry.endDate?.trim() ?? "") !== "");
+    const legModeText = isLeg
+      ? entry.number !== undefined && entry.number.trim() !== ""
+        ? `${transitModeLabel(entry.mode)}${FACT_SEPARATOR}${entry.number.trim()}`
+        : transitModeLabel(entry.mode)
+      : "";
     const hasFacts =
+      isStay ||
+      isLeg ||
       timeLabel !== "" ||
       legTimingText !== "" ||
       softTimeLabel !== "" ||
-      entry.costMinor !== undefined ||
+      (entry.costMinor !== undefined && inlineCost === null) ||
       (options?.delta !== undefined && options.delta !== null) ||
       entry.booked === true ||
       entryClashes.length > 0;
@@ -232,8 +272,8 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
       .class("wb-out__grip")
       .attr("aria-hidden", "true")
       .attr("title", "Drag to reorder or move")
-      .draggable({ [DRAG_TYPE]: entry.id }, { effectAllowed: EFFECT_ALLOWED_MOVE })
-      .on("dragend", LivingOutlineMessage.DragEnded())
+      .attr("data-drag-entry-id", entry.id)
+      .attr("data-drag-label", entry.title)
       .children("⋮⋮");
 
     const bulletControl =
@@ -432,6 +472,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
       .class("wb-out__title-input")
       .ref(EntryTitleInputRef.at(entry.id))
       .attr("aria-label", "Entry title")
+      .attr("autocomplete", "off")
       .attr("spellcheck", "false")
       .value(editingTitle)
       .on("input", ({ value, selectionStart }) =>
@@ -485,6 +526,9 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
               if (run.kind === "smart") {
                 return h.mark.key(`els:${idx}`).class("wb-out__live-smart").children(run.text);
               }
+              if (run.kind === "cost") {
+                return h.mark.key(`elc:${idx}`).class("wb-out__live-cost").children(run.text);
+              }
               return h.span.key(`elt:${idx}`).children(run.text);
             }),
           ),
@@ -499,24 +543,69 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
           .on("click", ({ x, y }) => startedEditAtPointer(entry.id, x, y))
           .children(
             h.span.class("wb-out__title-text").children(
-              lineDisplay.runs.map((run, idx) => {
+              lineDisplay.runs.flatMap((run, idx) => {
                 if (run.kind === "mention") {
                   const name = run.label.startsWith("@") ? run.label.slice(1) : run.label;
-                  return renderInlineMention(name, entry.id).key(`m:${idx}`);
+                  return [renderInlineMention(name, entry.id).key(`m:${idx}`)];
                 }
                 if (run.kind === "smart") {
-                  return renderInlineSmartToken(entry.id, run.token, run.text).key(`s:${idx}`);
+                  return [renderInlineSmartToken(entry, run.token, run.text).key(`s:${idx}`)];
                 }
-                return h.button
-                  .key(`t:${idx}`)
-                  .attr("type", "button")
-                  .class("wb-out__title-btn")
-                  .attr("title", "Click to rename")
-                  .on("mousedown", () => undefined, {
-                    preventDefault: "always",
-                  })
-                  .on("click", ({ x, y }) => startedEditAtPointer(entry.id, x, y))
-                  .children(run.text);
+                if (inlineCost !== null && run.text.includes(inlineCost.raw)) {
+                  const pos = run.text.indexOf(inlineCost.raw);
+                  const before = run.text.slice(0, pos);
+                  const after = run.text.slice(pos + inlineCost.raw.length);
+                  const costLabel = entryCostPillLabel(trip, entry);
+                  return [
+                    before !== ""
+                      ? h.button
+                          .key(`t:${idx}:b`)
+                          .attr("type", "button")
+                          .class("wb-out__title-btn")
+                          .attr("title", "Click to rename")
+                          .on("mousedown", () => undefined, {
+                            preventDefault: "always",
+                          })
+                          .on("click", ({ x, y }) => startedEditAtPointer(entry.id, x, y))
+                          .children(before)
+                      : null,
+                    h.button
+                      .key(`c:${idx}`)
+                      .attr("type", "button")
+                      .class("wb-out__inline-cost")
+                      .attr("data-popover-toggle", `cost:${entry.id}`)
+                      .attr("title", `Cost ${costLabel} — click to edit`)
+                      .on("mousedown", () => undefined, {
+                        preventDefault: "always",
+                      })
+                      .on("click", LivingOutlineMessage.OpenedCostPopover({ entryId: entry.id }))
+                      .children(inlineCost.raw),
+                    after !== ""
+                      ? h.button
+                          .key(`t:${idx}:a`)
+                          .attr("type", "button")
+                          .class("wb-out__title-btn")
+                          .attr("title", "Click to rename")
+                          .on("mousedown", () => undefined, {
+                            preventDefault: "always",
+                          })
+                          .on("click", ({ x, y }) => startedEditAtPointer(entry.id, x, y))
+                          .children(after)
+                      : null,
+                  ];
+                }
+                return [
+                  h.button
+                    .key(`t:${idx}`)
+                    .attr("type", "button")
+                    .class("wb-out__title-btn")
+                    .attr("title", "Click to rename")
+                    .on("mousedown", () => undefined, {
+                      preventDefault: "always",
+                    })
+                    .on("click", ({ x, y }) => startedEditAtPointer(entry.id, x, y))
+                    .children(run.text),
+                ];
               }),
               lineDisplay.syntheticPlace !== null
                 ? renderInlineMention(lineDisplay.syntheticPlace.name, entry.id, true)
@@ -526,6 +615,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
 
     const row: OutlineNode = h.div
       .key(`row:${entry.id}`)
+      .attr("data-drop-row", entry.id)
       .class(
         "wb-out__row",
         isSelected && "is-selected",
@@ -553,6 +643,14 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
           });
         },
         { preventDefault: true },
+      )
+      .on("pointerenter", ({ pointerType }) =>
+        pointerType === "touch"
+          ? undefined
+          : LivingOutlineMessage.HoveredEntry({ entryId: entry.id }),
+      )
+      .on("pointerleave", ({ pointerType }) =>
+        pointerType === "touch" ? undefined : LivingOutlineMessage.HoveredEntry({ entryId: "" }),
       )
       .on("dragenter", () =>
         LivingOutlineMessage.DraggedOverDropTarget({
@@ -656,47 +754,82 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
             : null,
           hasFacts
             ? h.div.class("wb-out__facts").children(
+                isStay
+                  ? h.button
+                      .attr("type", "button")
+                      .class(
+                        "wb-out__fact",
+                        "wb-out__fact--stay",
+                        !stayHasDates && "is-placeholder",
+                      )
+                      .attr("data-popover-toggle", `stay:${entry.id}`)
+                      .attr("title", "Edit stay check-in / check-out dates")
+                      .on("mousedown", () => undefined, {
+                        preventDefault: "always",
+                      })
+                      .on("click", LivingOutlineMessage.OpenedStayPopover({ entryId: entry.id }))
+                      .children(stayDatesText)
+                  : null,
+                isLeg
+                  ? h.button
+                      .attr("type", "button")
+                      .class("wb-out__fact", "wb-out__fact--mode")
+                      .attr("data-popover-toggle", `transit:${entry.id}`)
+                      .attr("title", "Edit transport mode, times, and number")
+                      .on("mousedown", () => undefined, {
+                        preventDefault: "always",
+                      })
+                      .on("click", LivingOutlineMessage.OpenedTransitPopover({ entryId: entry.id }))
+                      .children(renderEntryIcon(h, entry, "12", "wb-out__icon--mode"), legModeText)
+                  : null,
                 timeLabel !== ""
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__fact", "wb-out__fact--time")
-                      .attr("data-popover-toggle", `time:${entry.id}`)
+                      .attr("data-popover-toggle", `${isLeg ? "transit" : "time"}:${entry.id}`)
                       .on("mousedown", () => undefined, {
                         preventDefault: "always",
                       })
                       .on(
                         "click",
-                        LivingOutlineMessage.OpenedTimePopover({
-                          entryId: entry.id,
-                        }),
+                        isLeg
+                          ? LivingOutlineMessage.OpenedTransitPopover({ entryId: entry.id })
+                          : LivingOutlineMessage.OpenedTimePopover({ entryId: entry.id }),
                       )
                       .children(timeLabel)
                   : softTimeLabel !== ""
                     ? h.button
                         .attr("type", "button")
                         .class("wb-out__fact", "wb-out__fact--time")
-                        .attr("data-popover-toggle", `time:${entry.id}`)
+                        .attr("data-popover-toggle", `${isLeg ? "transit" : "time"}:${entry.id}`)
                         .on("mousedown", () => undefined, {
                           preventDefault: "always",
                         })
                         .on(
                           "click",
-                          LivingOutlineMessage.OpenedTimePopover({
-                            entryId: entry.id,
-                          }),
+                          isLeg
+                            ? LivingOutlineMessage.OpenedTransitPopover({ entryId: entry.id })
+                            : LivingOutlineMessage.OpenedTimePopover({ entryId: entry.id }),
                         )
                         .children(softTimeLabel)
                     : null,
                 legTimingText !== ""
-                  ? h.span
+                  ? h.button
+                      .attr("type", "button")
                       .class(
                         "wb-out__fact",
                         "wb-out__fact--timing",
                         legTiming?.invalidOrder === true && "is-warn",
                       )
+                      .attr("data-popover-toggle", `transit:${entry.id}`)
+                      .attr("title", "Edit transit times")
+                      .on("mousedown", () => undefined, {
+                        preventDefault: "always",
+                      })
+                      .on("click", LivingOutlineMessage.OpenedTransitPopover({ entryId: entry.id }))
                       .children(legTimingText)
                   : null,
-                entry.costMinor !== undefined
+                entry.costMinor !== undefined && inlineCost === null
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__fact", "wb-out__fact--cost")
@@ -790,6 +923,8 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
             : null,
           renderTimePopover(entry.id),
           renderCostPopover(entry.id),
+          renderStayPopover(entry.id),
+          renderTransitPopover(entry.id),
         ),
         h.div.class("wb-out__row-rail").children(moreActionsButton),
       );
@@ -806,12 +941,14 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     if (children.length === 0) {
       return h.div
         .key(`tree:${entry.id}`)
+        .attr("data-entry-tree-id", entry.id)
         .class("wb-out__tree")
         .ref(EntryRowRef.at(entry.id))
         .children(row, siblingCapture);
     }
     return h.div
       .key(`tree:${entry.id}`)
+      .attr("data-entry-tree-id", entry.id)
       .class("wb-out__tree")
       .ref(EntryRowRef.at(entry.id))
       .children(
@@ -830,6 +967,19 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     const descendants = descendantEntriesOf(trip, group.id);
     const activeId = activeOptionOf(trip, group.id);
     const activeEntry = allOptions.find((opt) => opt.id === activeId);
+    const hasStayOption = allOptions.some((opt) => opt.kind === "stay");
+    const hasFlightOption = allOptions.some((opt) => opt.kind === "leg" && opt.mode === "flight");
+    const groupSearchMode = hasStayOption
+      ? ("stay-options" as const)
+      : hasFlightOption
+        ? ("flight-options" as const)
+        : null;
+    const groupSearchLinks =
+      groupSearchMode === "stay-options"
+        ? buildHotelSearchLinks(deriveStaySearchContext(trip, group.dayId ?? ""))
+        : groupSearchMode === "flight-options"
+          ? buildFlightSearchLinks(deriveFlightSearchContext(trip, group.dayId ?? "", activeEntry))
+          : [];
     const optionZone = `${OPTION_ZONE_PREFIX}${group.id}`;
     const showOptionCapture =
       !gapFilterActive &&
@@ -846,12 +996,14 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
       .class("wb-out__grip")
       .attr("aria-hidden", "true")
       .attr("title", "Drag to reorder or move")
-      .draggable({ [DRAG_TYPE]: group.id }, { effectAllowed: EFFECT_ALLOWED_MOVE })
-      .on("dragend", LivingOutlineMessage.DragEnded())
+      .attr("data-drag-entry-id", group.id)
+      .attr("data-drag-label", group.title)
       .children("⋮⋮");
 
     return h.div
       .key(`group:${group.id}`)
+      .attr("data-entry-tree-id", group.id)
+      .attr("data-drop-group", group.id)
       .ref(EntryRowRef.at(group.id))
       .class("wb-out__group", isSelected && "is-selected", groupDropActive && "is-drop-target")
       .attr("role", "radiogroup")
@@ -1009,6 +1161,32 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   .children("×"),
           ),
         ),
+        groupSearchMode !== null
+          ? h.div.class("wb-out__group-search", "wb-out__search-row").children(
+              groupSearchLinks.map((link) =>
+                h.a
+                  .key(`grpsearch:${group.id}:${link.id}`)
+                  .class("wb-out__search-link")
+                  .attr("href", link.url)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .attr("title", link.hint)
+                  .children(link.label, renderExternalLinkIcon(h, "10")),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-out__search-btn")
+                .on(
+                  "click",
+                  LivingOutlineMessage.ClickedOpenQuickImport({
+                    ...(group.dayId !== undefined ? { dayId: group.dayId } : {}),
+                    mode: groupSearchMode,
+                    groupId: group.id,
+                  }),
+                )
+                .children("Paste option…"),
+            )
+          : null,
         h.div.class("wb-out__options").children(
           options.map((opt) =>
             renderEntryRow(opt, {

@@ -7,6 +7,7 @@ export type CommandId =
   | "add-flight"
   | "add-stay"
   | "add-note"
+  | "paste-import"
   | "focus-show-all"
   | "mode-plan"
   | "mode-travel"
@@ -93,6 +94,28 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     emoji: "📝",
     keywords: ["note", "memo", "journal", "text", "write", "remember"],
     slash: true,
+    requiresTrip: true,
+  },
+  {
+    id: "paste-import",
+    title: "Paste / import text…",
+    subtitle: "Turn itineraries, bookings, or map links into a suggestion card",
+    group: "Add",
+    emoji: "📋",
+    keywords: [
+      "paste",
+      "import",
+      "quick import",
+      "magic",
+      "itinerary",
+      "booking",
+      "flight",
+      "hotel",
+      "maps",
+      "links",
+      "url",
+      "text",
+    ],
     requiresTrip: true,
   },
   {

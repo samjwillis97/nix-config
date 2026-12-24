@@ -40,6 +40,8 @@ import {
   buildPendingCommitActions,
   buildReorderEntryActions,
   buildScheduledEntryActions,
+  buildStayEditAction,
+  buildTransitEditAction,
   entryEditActionFromValues,
   entryWithPendingEdit,
   isEntryInScope,
@@ -321,7 +323,10 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     let popover = model.popover;
     if (
       (popover._tag === "Day" && !validDayIds.has(popover.data.dayId)) ||
-      ((popover._tag === "Time" || popover._tag === "Cost") &&
+      ((popover._tag === "Time" ||
+        popover._tag === "Cost" ||
+        popover._tag === "Stay" ||
+        popover._tag === "Transit") &&
         !validEntryIds.has(popover.data.entryId))
     ) {
       popover = InlinePopoverSchema.None();
@@ -1176,9 +1181,27 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
             ? step.emit(LivingOutlineEvents.Commit({ actions: outcome.actions }))
             : step;
           return outcome.focusEntryId
-            ? emitted.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
+            ? outcome.focusCursor !== undefined
+              ? emitted
+                  .run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
+                  .run(
+                    HtmlCommand.select(EntryTitleInputRef.at(outcome.focusEntryId), silent, {
+                      start: outcome.focusCursor,
+                    }),
+                  )
+              : emitted.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
             : outcome.focusCaptureZone
-              ? emitted.run(HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent))
+              ? outcome.focusCursor !== undefined
+                ? emitted
+                    .run(HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent))
+                    .run(
+                      HtmlCommand.select(CaptureInputRef.at(outcome.focusCaptureZone), silent, {
+                        start: outcome.focusCursor,
+                      }),
+                    )
+                : emitted.run(
+                    HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent),
+                  )
               : emitted;
         }
       }
@@ -1725,6 +1748,164 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     );
   },
 
+  OpenedStayPopover: ($, { entryId }) => {
+    const pendingActions = buildPendingCommitActions($.props.trip, $.model);
+    if ($.model.popover._tag === "Stay" && $.model.popover.data.entryId === entryId) {
+      let step = $.set({
+        ...modelAfterPendingFlush($.model),
+        popover: InlinePopoverSchema.None(),
+      });
+      if (pendingActions.length > 0) {
+        step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
+      }
+      return step;
+    }
+    const entry = findEntry($.props.trip, entryId);
+    if (!entry) {
+      return $.model;
+    }
+    let step = $.set({
+      ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
+      popover: InlinePopoverSchema.Stay({
+        data: {
+          entryId,
+          date: entry.date ?? "",
+          endDate: entry.endDate ?? "",
+          booked: entry.booked === true,
+          error: "",
+        },
+      }),
+    });
+    if (pendingActions.length > 0) {
+      step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
+    }
+    return step.run(HtmlCommand.focus(PopoverInputRef.at(`stay:${entryId}`), silent));
+  },
+
+  UpdatedStayPopover: ($, { field, value }) => {
+    if ($.model.popover._tag !== "Stay") {
+      return $.model;
+    }
+    const data = $.model.popover.data;
+    const nextData =
+      field === "booked"
+        ? { ...data, booked: value === "true", error: "" }
+        : { ...data, [field]: value, error: "" };
+    return $.set({
+      ...$.model,
+      popover: InlinePopoverSchema.Stay({ data: nextData }),
+    });
+  },
+
+  SubmittedStayPopover: ($) => {
+    if ($.model.popover._tag !== "Stay") {
+      return $.model;
+    }
+    const data = $.model.popover.data;
+    const result = buildStayEditAction($.props.trip, data);
+    if (result.error !== undefined) {
+      return $.set({
+        ...$.model,
+        popover: InlinePopoverSchema.Stay({
+          data: { ...data, error: result.error },
+        }),
+      });
+    }
+    if (result.action === null) {
+      return $.set({ ...$.model, popover: InlinePopoverSchema.None() });
+    }
+    const pendingActions = buildPendingCommitActions($.props.trip, $.model);
+    return $.set({
+      ...modelAfterPendingFlush($.model),
+      popover: InlinePopoverSchema.None(),
+    }).emit(
+      LivingOutlineEvents.Commit({
+        actions: [result.action, ...pendingActions],
+      }),
+    );
+  },
+
+  OpenedTransitPopover: ($, { entryId }) => {
+    const pendingActions = buildPendingCommitActions($.props.trip, $.model);
+    if ($.model.popover._tag === "Transit" && $.model.popover.data.entryId === entryId) {
+      let step = $.set({
+        ...modelAfterPendingFlush($.model),
+        popover: InlinePopoverSchema.None(),
+      });
+      if (pendingActions.length > 0) {
+        step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
+      }
+      return step;
+    }
+    const entry = findEntry($.props.trip, entryId);
+    if (!entry) {
+      return $.model;
+    }
+    let step = $.set({
+      ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
+      popover: InlinePopoverSchema.Transit({
+        data: {
+          entryId,
+          mode: entry.mode ?? "train",
+          time: entry.time ?? "",
+          endTime: entry.endTime ?? "",
+          number: entry.number ?? "",
+          booked: entry.booked === true,
+          error: "",
+        },
+      }),
+    });
+    if (pendingActions.length > 0) {
+      step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
+    }
+    return step.run(HtmlCommand.focus(PopoverInputRef.at(`transit:${entryId}`), silent));
+  },
+
+  UpdatedTransitPopover: ($, { field, value }) => {
+    if ($.model.popover._tag !== "Transit") {
+      return $.model;
+    }
+    const data = $.model.popover.data;
+    const nextData =
+      field === "booked"
+        ? { ...data, booked: value === "true", error: "" }
+        : { ...data, [field]: value, error: "" };
+    return $.set({
+      ...$.model,
+      popover: InlinePopoverSchema.Transit({ data: nextData }),
+    });
+  },
+
+  SubmittedTransitPopover: ($) => {
+    if ($.model.popover._tag !== "Transit") {
+      return $.model;
+    }
+    const data = $.model.popover.data;
+    const result = buildTransitEditAction($.props.trip, data);
+    if (result.error !== undefined) {
+      return $.set({
+        ...$.model,
+        popover: InlinePopoverSchema.Transit({
+          data: { ...data, error: result.error },
+        }),
+      });
+    }
+    if (result.action === null) {
+      return $.set({ ...$.model, popover: InlinePopoverSchema.None() });
+    }
+    const pendingActions = buildPendingCommitActions($.props.trip, $.model);
+    return $.set({
+      ...modelAfterPendingFlush($.model),
+      popover: InlinePopoverSchema.None(),
+    }).emit(
+      LivingOutlineEvents.Commit({
+        actions: [result.action, ...pendingActions],
+      }),
+    );
+  },
+
   ClosedPopover: ($) => {
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
     let step = $.set({
@@ -1848,9 +2029,27 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
           const emitted =
             actions.length > 0 ? step.emit(LivingOutlineEvents.Commit({ actions })) : step;
           return outcome.focusEntryId
-            ? emitted.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
+            ? outcome.focusCursor !== undefined
+              ? emitted
+                  .run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
+                  .run(
+                    HtmlCommand.select(EntryTitleInputRef.at(outcome.focusEntryId), silent, {
+                      start: outcome.focusCursor,
+                    }),
+                  )
+              : emitted.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
             : outcome.focusCaptureZone
-              ? emitted.run(HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent))
+              ? outcome.focusCursor !== undefined
+                ? emitted
+                    .run(HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent))
+                    .run(
+                      HtmlCommand.select(CaptureInputRef.at(outcome.focusCaptureZone), silent, {
+                        start: outcome.focusCursor,
+                      }),
+                    )
+                : emitted.run(
+                    HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent),
+                  )
               : emitted;
         }
       }
@@ -2133,9 +2332,23 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const actions = outcome.actions ? [...outcome.actions, ...pendingActions] : pendingActions;
     const emitted = actions.length > 0 ? step.emit(LivingOutlineEvents.Commit({ actions })) : step;
     return outcome.focusEntryId
-      ? emitted.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
+      ? outcome.focusCursor !== undefined
+        ? emitted.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent)).run(
+            HtmlCommand.select(EntryTitleInputRef.at(outcome.focusEntryId), silent, {
+              start: outcome.focusCursor,
+            }),
+          )
+        : emitted.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent))
       : outcome.focusCaptureZone
-        ? emitted.run(HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent))
+        ? outcome.focusCursor !== undefined
+          ? emitted
+              .run(HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent))
+              .run(
+                HtmlCommand.select(CaptureInputRef.at(outcome.focusCaptureZone), silent, {
+                  start: outcome.focusCursor,
+                }),
+              )
+          : emitted.run(HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone), silent))
         : emitted;
   },
 
@@ -2200,4 +2413,13 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
 
   ClickedDismissProposal: ($, { proposalId }) =>
     $.set($.model).emit(LivingOutlineEvents.DismissProposal({ proposalId })),
+
+  ClickedOpenQuickImport: ($, payload) =>
+    $.set($.model).emit(LivingOutlineEvents.OpenQuickImport(payload)),
+
+  ActiveScrollDayChanged: ($, { dayId }) =>
+    $.set($.model).emit(LivingOutlineEvents.ActiveScrollDay({ dayId })),
+
+  HoveredEntry: ($, { entryId }) =>
+    $.set($.model).emit(LivingOutlineEvents.HoverEntry({ entryId })),
 });

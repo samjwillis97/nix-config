@@ -60,6 +60,13 @@ export interface PlaywrightPage {
   getByText(text: string | RegExp, options?: { exact?: boolean }): PlaywrightLocator;
   keyboard: { press(key: string): Promise<void> };
   bringToFront(): Promise<void>;
+  route(
+    url: string | RegExp,
+    handler: (route: {
+      fulfill(response: { status?: number; contentType?: string; body?: string }): Promise<void>;
+      abort(): Promise<void>;
+    }) => Promise<void> | void,
+  ): Promise<void>;
   on(event: "console", handler: (msg: PlaywrightConsoleMessage) => void): void;
   on(event: "pageerror", handler: (err: Error) => void): void;
   close(): Promise<void>;

@@ -1,4 +1,5 @@
 import type { Entry, Place } from "./types.ts";
+import { detectAtQuery, type AtQuery } from "./recognize.ts";
 
 export type MentionRun =
   | { kind: "text"; text: string }
@@ -133,8 +134,7 @@ export function displayRunsForEntry(entry: Entry, places: ReadonlyArray<Place>):
   return { runs, syntheticPlace: place ?? null };
 }
 
-// Keeps the entry's place link in sync with the mentions still present in the
-// edited text, preferring the previous link while it survives.
+// Reconciliation keeps the previous place while it remains, otherwise picks the first mention.
 export function reconcilePlaceIdFromText(
   text: string,
   places: ReadonlyArray<Place>,
@@ -152,4 +152,81 @@ export function reconcilePlaceIdFromText(
     return previousPlaceId;
   }
   return mentionIds[0];
+}
+
+const TRAILING_PUNCTUATION_PATTERN = /^[,.;:!?)\]]/;
+
+// Inserts `@PlaceName` at the active `@` token range with exact single-space separation:
+// never double spaces (`lunch  @Nishiki`) and never smashed text (`lunch@Nishiki`).
+export function insertMentionText(
+  text: string,
+  range: { start: number; end: number },
+  placeName: string,
+): { text: string; cursor: number } {
+  const trimmedName = placeName.trim();
+  const safeStart = Math.max(0, Math.min(range.start, text.length));
+  const safeEnd = Math.max(safeStart, Math.min(range.end, text.length));
+  const before = text.slice(0, safeStart).replace(/\s+$/, "");
+  const afterRaw = text.slice(safeEnd).replace(/^\s+/, "");
+  const mention = `@${trimmedName}`;
+  const prefix = before === "" ? "" : `${before} `;
+  const needsTrailingSpace = afterRaw === "" || !TRAILING_PUNCTUATION_PATTERN.test(afterRaw);
+  const after = needsTrailingSpace ? ` ${afterRaw}` : afterRaw;
+  const nextText = `${prefix}${mention}${after}`;
+  const cursor = prefix.length + mention.length + (needsTrailingSpace ? 1 : 0);
+  return { text: nextText, cursor };
+}
+
+export interface ActiveAtMentionOptions {
+  pickedName?: string;
+  resolvedNames?: ReadonlyArray<string>;
+}
+
+// Returns the active @ autocomplete query at `cursor`, or null once `@<PlaceName>`
+// matches the already-picked place (or an existing resolved place followed by whitespace
+// that cannot extend to a longer known place name).
+export function activeAtMention(
+  text: string,
+  cursor: number,
+  options?: ActiveAtMentionOptions,
+): AtQuery | null {
+  const detected = detectAtQuery(text, cursor);
+  if (detected === null) {
+    return null;
+  }
+  const rawQuery = text.slice(detected.start + MENTION_MARKER.length, detected.end);
+  const rawLower = rawQuery.toLowerCase();
+
+  const matchesResolvedPrefix = (name: string): boolean => {
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      return false;
+    }
+    const lower = trimmed.toLowerCase();
+    return (
+      rawLower.startsWith(lower) &&
+      rawQuery.length > lower.length &&
+      /\s/.test(rawQuery[lower.length])
+    );
+  };
+
+  if (options?.pickedName !== undefined && matchesResolvedPrefix(options.pickedName)) {
+    return null;
+  }
+
+  const resolvedNames = options?.resolvedNames;
+  if (resolvedNames !== undefined && resolvedNames.length > 0) {
+    const matchedExisting = resolvedNames.some((name) => matchesResolvedPrefix(name));
+    if (matchedExisting) {
+      const couldExtend = resolvedNames.some((name) => {
+        const lower = name.trim().toLowerCase();
+        return lower.length > rawLower.length && lower.startsWith(rawLower);
+      });
+      if (!couldExtend) {
+        return null;
+      }
+    }
+  }
+
+  return detected;
 }

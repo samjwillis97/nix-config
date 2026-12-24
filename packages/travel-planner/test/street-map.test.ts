@@ -3,9 +3,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Entry, Place, Trip } from "../src/types.ts";
 import { distanceKm, estimateLegMinutes, formatDurationMin } from "../src/mapsLinks.ts";
-import { markerZOffset } from "../src/street/markers.ts";
-import { extractProposalGhostPins } from "../src/street/geometry.ts";
-import type { MapStop } from "../src/geo.ts";
+import { fillPinDisc, markerZOffset } from "../src/street/markers.ts";
+import { buildLegPopupContent, buildPlacePopupContent } from "../src/street/popups.ts";
+import { extractProposalGhostPins, legVisualFeatures } from "../src/street/geometry.ts";
+import type { MapStop, ProjectedLeg } from "../src/geo.ts";
 import { buildMapData, buildMapProjection, normalizeLon, shouldFitMapCamera } from "../src/geo.ts";
 import {
   GHOST_OPACITY,
@@ -604,4 +605,246 @@ test("extractProposalGhostPins extracts geotagged place.add ops and filters by a
     entry1Pins.map((pin) => pin.placeId),
     ["pl1", "pl3"],
   );
+});
+
+interface FakeNode {
+  tagName: string;
+  className: string;
+  type: string;
+  href: string;
+  target: string;
+  rel: string;
+  textContent: string;
+  attrs: Record<string, string>;
+  styles: Record<string, string>;
+  children: FakeNode[];
+  style: {
+    setProperty(k: string, v: string): void;
+    removeProperty(k: string): void;
+  };
+  setAttribute(k: string, v: string): void;
+  appendChild(child: FakeNode): FakeNode;
+  append(...nodes: FakeNode[]): void;
+  addEventListener(): void;
+}
+
+function makeFakeDoc(): Document {
+  const makeNode = (tagName: string): FakeNode => {
+    const node: FakeNode = {
+      tagName,
+      className: "",
+      type: "",
+      href: "",
+      target: "",
+      rel: "",
+      textContent: "",
+      attrs: {},
+      styles: {},
+      children: [],
+      style: {
+        setProperty(k: string, v: string) {
+          node.styles[k] = v;
+        },
+        removeProperty(k: string) {
+          delete node.styles[k];
+        },
+      },
+      setAttribute(k: string, v: string) {
+        node.attrs[k] = v;
+        if (k === "class") {
+          node.className = v;
+        }
+      },
+      appendChild(child: FakeNode) {
+        node.children.push(child);
+        return child;
+      },
+      append(...nodes: FakeNode[]) {
+        node.children.push(...nodes);
+      },
+      addEventListener() {},
+    };
+    return node;
+  };
+  return {
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+  } as unknown as Document;
+}
+
+function collectText(node: FakeNode): string {
+  return node.textContent + node.children.map(collectText).join("");
+}
+
+function findFirst(node: FakeNode, predicate: (n: FakeNode) => boolean): FakeNode | undefined {
+  if (predicate(node)) {
+    return node;
+  }
+  for (const child of node.children) {
+    const found = findFirst(child, predicate);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+test("fillPinDisc renders monochrome 1.5px SVG icons with zero emoji for stay and idea pins", () => {
+  const doc = makeFakeDoc();
+  const trip = makeTrip({
+    days: [{ id: "d1", title: "Day 1" }],
+    places: [
+      { id: "p-hotel", name: "Hotel", lat: 48.86, lon: 2.35 },
+      { id: "p-food", name: "Bistro", lat: 48.861, lon: 2.351 },
+      { id: "p-train", name: "Gare de Lyon", lat: 48.844, lon: 2.374 },
+      { id: "p-flight", name: "CDG", lat: 49.009, lon: 2.548 },
+      { id: "p-note", name: "Park", lat: 48.862, lon: 2.352 },
+    ],
+    entries: [
+      { id: "s1", kind: "stay", title: "Hotel", dayId: "d1", placeId: "p-hotel" },
+      { id: "i1", kind: "meal", title: "Bistro", placeId: "p-food" },
+      { id: "i2", kind: "leg", mode: "train", title: "TGV", placeId: "p-train" },
+      { id: "i3", kind: "leg", mode: "flight", title: "AF168", placeId: "p-flight" },
+      { id: "i4", kind: "note", title: "Park", placeId: "p-note" },
+    ],
+  });
+  const projection = buildMapProjection(trip);
+  const groups = groupProjectedPins(projection.pins, "");
+  const emojiRe = /\p{Extended_Pictographic}/u;
+
+  for (const role of ["stay", "idea"] as const) {
+    const matches = groups.filter((g) => g.role === role);
+    assert.ok(matches.length > 0, `expected ${role} pins`);
+    for (const group of matches) {
+      const entry = trip.entries.find((e) => e.id === group.primaryPin.entryId);
+      const disc = doc.createElement("span") as unknown as FakeNode;
+      fillPinDisc(doc, disc as unknown as HTMLElement, group, entry?.mode);
+      const svg = findFirst(disc, (n) => n.tagName === "svg");
+      assert.ok(svg !== undefined, `expected inline svg on ${role} pin ${group.primaryPin.title}`);
+      assert.equal(svg.attrs["stroke"], "currentColor");
+      assert.equal(svg.attrs["stroke-width"], "1.5");
+      assert.equal(svg.attrs["fill"], "none");
+      assert.ok(svg.children.length > 0, `expected svg primitives on ${group.primaryPin.title}`);
+      const text = collectText(disc);
+      assert.equal(
+        emojiRe.test(text),
+        false,
+        `expected no emoji text on ${role} pin ${group.primaryPin.title}, got "${text}"`,
+      );
+    }
+  }
+});
+
+test("street popups render monochrome 1.5px SVG kickers with zero emoji characters", () => {
+  const doc = makeFakeDoc();
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  const modes = ["walk", "cycle", "drive", "train", "flight", "ferry", "bus", "other"] as const;
+  for (const mode of modes) {
+    const leg: ProjectedLeg = {
+      id: `leg-${mode}`,
+      fromX: 0,
+      fromY: 0,
+      toX: 1,
+      toY: 1,
+      fromLat: 48.8566,
+      fromLon: 2.3522,
+      toLat: 48.8606,
+      toLon: 2.3376,
+      fromLabel: "Start",
+      toLabel: "End",
+      mode,
+      color: "#2563eb",
+      ghost: false,
+      inScope: true,
+    };
+    const root = buildLegPopupContent(
+      doc,
+      leg,
+      () => {},
+      () => {},
+    ) as unknown as FakeNode;
+    const kicker = findFirst(root, (n) => n.className === "street-popup__kicker");
+    assert.ok(kicker !== undefined);
+    const svg = findFirst(kicker, (n) => n.tagName === "svg");
+    assert.ok(svg !== undefined, `expected svg icon in leg popup kicker for ${mode}`);
+    assert.equal(svg.attrs["stroke"], "currentColor");
+    assert.equal(svg.attrs["stroke-width"], "1.5");
+    assert.equal(emojiRe.test(collectText(kicker)), false);
+  }
+
+  const trip = makeTrip({
+    days: [{ id: "d1", title: "Day 1" }],
+    places: [
+      { id: "p-stay", name: "Grand Hotel", lat: 48.86, lon: 2.35 },
+      { id: "p-idea", name: "Ramen Bar", lat: 48.861, lon: 2.351 },
+    ],
+    entries: [
+      { id: "e-stay", kind: "stay", title: "Grand Hotel", dayId: "d1", placeId: "p-stay" },
+      { id: "e-idea", kind: "meal", title: "Ramen Bar", placeId: "p-idea" },
+    ],
+  });
+  const projection = buildMapProjection(trip);
+  for (const role of ["stay", "idea"] as const) {
+    const pin = projection.pins.find((p) => p.role === role)!;
+    const root = buildPlacePopupContent(
+      doc,
+      trip,
+      pin,
+      undefined,
+      pin.entryId,
+      () => {},
+      () => {},
+    ) as unknown as FakeNode;
+    const kicker = findFirst(root, (n) => n.className === "street-popup__kicker");
+    assert.ok(kicker !== undefined);
+    const svg = findFirst(kicker, (n) => n.tagName === "svg");
+    assert.ok(svg !== undefined, `expected svg icon in place popup kicker for ${role}`);
+    assert.equal(svg.attrs["stroke"], "currentColor");
+    assert.equal(svg.attrs["stroke-width"], "1.5");
+    assert.equal(emojiRe.test(collectText(kicker)), false);
+  }
+});
+
+test("legVisualFeatures softly dims legs from non-active days when scrollDayId is set", () => {
+  const legs: ProjectedLeg[] = [
+    {
+      id: "leg-d1",
+      fromX: 0,
+      fromY: 0,
+      toX: 1,
+      toY: 1,
+      fromLat: 48.86,
+      fromLon: 2.35,
+      toLat: 48.87,
+      toLon: 2.36,
+      mode: "walk",
+      dayId: "d1",
+      ghost: false,
+      inScope: true,
+    },
+    {
+      id: "leg-d2",
+      fromX: 2,
+      fromY: 2,
+      toX: 3,
+      toY: 3,
+      fromLat: 48.58,
+      fromLon: 7.75,
+      toLat: 48.59,
+      toLon: 7.76,
+      mode: "walk",
+      dayId: "d2",
+      ghost: false,
+      inScope: true,
+    },
+  ];
+  const full = legVisualFeatures(legs, "", "", "light", "");
+  assert.equal(full.legs.features[0]?.properties.opacity, 0.92);
+  assert.equal(full.legs.features[1]?.properties.opacity, 0.92);
+
+  const scrolled = legVisualFeatures(legs, "", "", "light", "d1");
+  assert.equal(scrolled.legs.features[0]?.properties.opacity, 0.92);
+  assert.equal(scrolled.legs.features[0]?.properties.showCasing, 1);
+  assert.ok((scrolled.legs.features[1]?.properties.opacity ?? 1) < 0.4);
+  assert.equal(scrolled.legs.features[1]?.properties.showCasing, 0);
 });

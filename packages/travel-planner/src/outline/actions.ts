@@ -8,7 +8,7 @@ import {
 import { initialEditableLineText, reconcileLivingLineEdit } from "../livingLine.ts";
 import { reconcilePlaceIdFromText } from "../mentions.ts";
 import { inferCaptureKind, type ParsedMapUrl, type Suggestion } from "../recognize.ts";
-import { parseInlineCost } from "../smartTime.ts";
+import { parseInlineCost, stripInlineCost } from "../smartTime.ts";
 import type { Action, Day, Entry, Id, Kind, Place, Trip } from "../types.ts";
 import {
   allocateId,
@@ -36,6 +36,8 @@ import {
   MISSING_FX_RATE_SUFFIX,
   NOTE_KIND,
   NO_DAY_VALUE,
+  TIME_PATTERN,
+  TRANSIT_MODE_OPTIONS,
   VISIT_KIND,
   type CaptureDraft,
   type DropPosition,
@@ -58,8 +60,8 @@ export function buildCaptureActions(
   const trimmed = draft.text.trim();
   const fallbackTitle =
     draft.pendingPlace?.name ?? findPlace(trip, draft.placeId || undefined)?.name ?? "";
-  const title = trimmed !== "" ? trimmed : fallbackTitle;
-  if (title === "") {
+  const rawTitle = trimmed !== "" ? trimmed : fallbackTitle;
+  if (rawTitle === "") {
     return null;
   }
 
@@ -68,18 +70,33 @@ export function buildCaptureActions(
   const smartDurationMin =
     draft.durationMin === null && smart.durationMin !== undefined ? smart.durationMin : undefined;
 
-  const inlineCost = parseInlineCost(title);
+  const inlineCost = parseInlineCost(rawTitle);
   let captureCostMinor: number | undefined;
   let captureCostCurrency: string | undefined;
+  let title = rawTitle;
   if (draft.costMinor !== null) {
     captureCostMinor = draft.costMinor;
     captureCostCurrency =
       draft.costCurrency !== undefined && draft.costCurrency !== ""
         ? draft.costCurrency
         : trip.currency;
+    if (
+      inlineCost !== null &&
+      inlineCost.costMinor === captureCostMinor &&
+      inlineCost.costCurrency === captureCostCurrency
+    ) {
+      const stripped = stripInlineCost(rawTitle, inlineCost);
+      if (stripped !== "") {
+        title = stripped;
+      }
+    }
   } else if (inlineCost !== null) {
     captureCostMinor = inlineCost.costMinor;
     captureCostCurrency = inlineCost.costCurrency;
+    const stripped = stripInlineCost(rawTitle, inlineCost);
+    if (stripped !== "") {
+      title = stripped;
+    }
   }
 
   const forbidden = usedIds(trip);
@@ -855,7 +872,25 @@ export function reconcileEntryTitleFields(
     referenceDate,
     inlinePlaceShown: initialEditableLineText(entry, trip.places) !== entry.title,
   });
-  return { fields: result.fields, changed: result.changed };
+  const fields = { ...result.fields };
+  const inlineCost = parseInlineCost(trimmed);
+  if (
+    inlineCost !== null &&
+    (fields.costMinor === inlineCost.costMinor || entry.costMinor === inlineCost.costMinor) &&
+    (fields.costCurrency === inlineCost.costCurrency ||
+      entry.costCurrency === inlineCost.costCurrency)
+  ) {
+    const stripped = stripInlineCost(trimmed, inlineCost);
+    if (stripped !== "") {
+      if (stripped !== entry.title) {
+        fields.title = stripped;
+      } else {
+        delete fields.title;
+      }
+    }
+  }
+  const changed = Object.keys(fields).length > 0;
+  return { fields, changed };
 }
 
 export function entryEditActionFromValues(
@@ -1027,6 +1062,63 @@ export function dayMarginalia(trip: Trip, day: Day): { text: string; warnings: s
     parts.push(formatCost(trip, totalMinor));
   }
   return { text: parts.join(" · "), warnings: summary.warnings };
+}
+
+export function buildStayEditAction(
+  trip: Trip,
+  input: { entryId: string; date: string; endDate: string; booked: boolean },
+): { action: Action | null; error?: string } {
+  const date = input.date.trim();
+  const endDate = input.endDate.trim();
+  if (date !== "" && endDate !== "" && endDate < date) {
+    return { action: null, error: "Check-out must be on or after check-in." };
+  }
+  const entry = findEntry(trip, input.entryId);
+  if (!entry) {
+    return { action: null };
+  }
+  const fields: Partial<Omit<Entry, "id" | "dayId" | "parentId">> = {
+    date: date === "" ? undefined : date,
+    endDate: endDate === "" ? undefined : endDate,
+    booked: input.booked ? true : false,
+  };
+  return { action: { op: "entry.edit", id: entry.id, fields } };
+}
+
+export function buildTransitEditAction(
+  trip: Trip,
+  input: {
+    entryId: string;
+    mode: string;
+    time: string;
+    endTime: string;
+    number: string;
+    booked: boolean;
+  },
+): { action: Action | null; error?: string } {
+  const time = input.time.trim();
+  const endTime = input.endTime.trim();
+  if (
+    (time !== "" && !TIME_PATTERN.test(time)) ||
+    (endTime !== "" && !TIME_PATTERN.test(endTime))
+  ) {
+    return { action: null, error: "Use HH:mm format (e.g. 14:30)." };
+  }
+  const entry = findEntry(trip, input.entryId);
+  if (!entry) {
+    return { action: null };
+  }
+  const validModes: ReadonlySet<string> = new Set([...TRANSIT_MODE_OPTIONS, "other"]);
+  const mode = validModes.has(input.mode) ? (input.mode as Entry["mode"]) : entry.mode;
+  const number = input.number.trim();
+  const fields: Partial<Omit<Entry, "id" | "dayId" | "parentId">> = {
+    mode,
+    time: time === "" ? undefined : time,
+    endTime: endTime === "" ? undefined : endTime,
+    number: number === "" ? undefined : number,
+    booked: input.booked ? true : false,
+  };
+  return { action: { op: "entry.edit", id: entry.id, fields } };
 }
 
 export function mapUrlChipLabel(parsed: ParsedMapUrl): string {

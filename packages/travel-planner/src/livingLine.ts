@@ -2,7 +2,7 @@ import type { Entry, Place } from "./types.ts";
 import { reconcilePlaceIdFromText, tokenizeMentions } from "./mentions.ts";
 import type { MentionRun } from "./mentions.ts";
 import { parseInlineCost, parseSmartInput } from "./smartTime.ts";
-import type { SmartParseResult, SmartToken } from "./smartTime.ts";
+import type { InlineCost, SmartParseResult, SmartToken } from "./smartTime.ts";
 
 export type LivingLineRun =
   | { kind: "text"; text: string }
@@ -16,6 +16,13 @@ export type LivingLineRun =
   | {
       kind: "smart";
       token: SmartToken;
+      start: number;
+      end: number;
+      text: string;
+    }
+  | {
+      kind: "cost";
+      cost: InlineCost;
       start: number;
       end: number;
       text: string;
@@ -256,6 +263,27 @@ export function buildLiveHighlightRuns(
       },
     });
   }
+  const inlineCost = parseInlineCost(text);
+  if (
+    inlineCost !== null &&
+    inlineCost.start >= 0 &&
+    inlineCost.end <= text.length &&
+    inlineCost.start < inlineCost.end &&
+    !overlapsRanges(inlineCost.start, inlineCost.end, mentions) &&
+    !overlapsRanges(inlineCost.start, inlineCost.end, smartTokens)
+  ) {
+    positioned.push({
+      start: inlineCost.start,
+      end: inlineCost.end,
+      run: {
+        kind: "cost",
+        cost: inlineCost,
+        start: inlineCost.start,
+        end: inlineCost.end,
+        text: text.slice(inlineCost.start, inlineCost.end),
+      },
+    });
+  }
   positioned.sort((left, right) => {
     if (left.start !== right.start) {
       return left.start - right.start;
@@ -307,15 +335,28 @@ export function buildLivingLineDisplay(
   const title = entry.title;
   const mentions = mentionSpans(title, places);
   const rawRuns = buildLiveHighlightRuns(title, places, refDate);
-  const runs =
-    options?.matchEntryFields === true
-      ? rawRuns.map((run): LivingLineRun => {
-          if (run.kind === "smart" && !tokenMatchesEntryFields(run.token, entry)) {
-            return { kind: "text", text: run.text };
-          }
-          return run;
-        })
-      : rawRuns;
+  // Fold live cost runs back to plain text so committed rows keep their own cost pill/inline-cost handling.
+  const displayRuns: LivingLineRun[] = [];
+  for (const run of rawRuns) {
+    const normalized: LivingLineRun =
+      run.kind === "cost"
+        ? { kind: "text", text: run.text }
+        : run.kind === "smart" &&
+            options?.matchEntryFields === true &&
+            !tokenMatchesEntryFields(run.token, entry)
+          ? { kind: "text", text: run.text }
+          : run;
+    const prev = displayRuns[displayRuns.length - 1];
+    if (normalized.kind === "text" && prev?.kind === "text") {
+      displayRuns[displayRuns.length - 1] = {
+        kind: "text",
+        text: prev.text + normalized.text,
+      };
+    } else {
+      displayRuns.push(normalized);
+    }
+  }
+  const runs = displayRuns;
 
   let hasInlineTime = false;
   let hasInlineDuration = false;

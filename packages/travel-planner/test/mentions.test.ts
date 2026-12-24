@@ -3,7 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Entry, Place } from "../src/types.ts";
 import {
+  activeAtMention,
   displayRunsForEntry,
+  insertMentionText,
   reconcilePlaceIdFromText,
   tokenizeMentions,
 } from "../src/mentions.ts";
@@ -145,5 +147,91 @@ test("reconcilePlaceIdFromText tracks edits, additions and deletions", () => {
   assert.equal(
     reconcilePlaceIdFromText("Walk nowhere, email a@b.com", PLACES, "p-paris"),
     undefined,
+  );
+});
+
+// Mention insertion always yields exact single-space separation before and after.
+test("insertMentionText normalizes leading and trailing spaces around @Place", () => {
+  assert.deepEqual(insertMentionText("lunch @Nish", { start: 6, end: 11 }, "Nishiki Market"), {
+    text: "lunch @Nishiki Market ",
+    cursor: 22,
+  });
+  assert.deepEqual(insertMentionText("lunch  @Nish", { start: 7, end: 12 }, "Nishiki Market"), {
+    text: "lunch @Nishiki Market ",
+    cursor: 22,
+  });
+  assert.deepEqual(insertMentionText("lunch@Nish", { start: 5, end: 10 }, "Nishiki Market"), {
+    text: "lunch @Nishiki Market ",
+    cursor: 22,
+  });
+  assert.deepEqual(insertMentionText("@Nish", { start: 0, end: 5 }, "Nishiki Market"), {
+    text: "@Nishiki Market ",
+    cursor: 16,
+  });
+  assert.deepEqual(
+    insertMentionText("lunch @Nish  at 1pm", { start: 6, end: 11 }, "Nishiki Market"),
+    {
+      text: "lunch @Nishiki Market at 1pm",
+      cursor: 22,
+    },
+  );
+  assert.deepEqual(
+    insertMentionText("lunch @Nish, for 1h", { start: 6, end: 11 }, "Nishiki Market"),
+    {
+      text: "lunch @Nishiki Market, for 1h",
+      cursor: 21,
+    },
+  );
+});
+
+// Once a place mention is picked or resolved and followed by whitespace, trailing tokens must not reopen @ autocomplete.
+test("activeAtMention suppresses resolved @ mentions followed by trailing text while reopening new @ tokens", () => {
+  const pickedText = "2pm lunch @Louvre Museum ";
+  assert.equal(
+    activeAtMention(pickedText, pickedText.length, { pickedName: "Louvre Museum" }),
+    null,
+  );
+
+  const withTrailing = "2pm lunch @Louvre Museum 45m €25";
+  assert.equal(
+    activeAtMention(withTrailing, withTrailing.length, { pickedName: "Louvre Museum" }),
+    null,
+  );
+
+  // Also suppresses for already-known resolved places followed by non-extending tokens.
+  assert.equal(
+    activeAtMention(withTrailing, withTrailing.length, {
+      resolvedNames: ["Louvre Museum", "Paris"],
+    }),
+    null,
+  );
+
+  // Keeps menu open while typing a longer known place name when not yet picked.
+  assert.deepEqual(
+    activeAtMention("See @Paris ", 11, { resolvedNames: ["Paris", "Paris Opera"] }),
+    { start: 4, end: 11, query: "Paris" },
+  );
+  // Picking Paris explicitly keeps the menu closed even when Paris Opera exists.
+  assert.equal(
+    activeAtMention("See @Paris ", 11, {
+      pickedName: "Paris",
+      resolvedNames: ["Paris", "Paris Opera"],
+    }),
+    null,
+  );
+  // Trailing non-matching text closes even when a longer name shares the shorter prefix.
+  assert.equal(
+    activeAtMention("See @Paris 45m", 14, { resolvedNames: ["Paris", "Paris Opera"] }),
+    null,
+  );
+
+  // Typing a new @ mention later in the same line still opens the autocomplete menu.
+  const secondMention = "2pm lunch @Louvre Museum 45m €25 @Eif";
+  assert.deepEqual(
+    activeAtMention(secondMention, secondMention.length, {
+      pickedName: "Louvre Museum",
+      resolvedNames: ["Louvre Museum", "Eiffel Tower"],
+    }),
+    { start: 33, end: 37, query: "Eif" },
   );
 });

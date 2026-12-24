@@ -1,6 +1,12 @@
 import { summarizeChanges } from "../changes.ts";
 import { dayDate, propose } from "../model.ts";
 import { isTransitDay } from "../dayLabels.ts";
+import {
+  buildFlightSearchLinks,
+  buildHotelSearchLinks,
+  deriveFlightSearchContext,
+  deriveStaySearchContext,
+} from "../travelLinks.ts";
 import type { Day, Id, Trip, TripProposal } from "../types.ts";
 import {
   allGapsForDay,
@@ -20,6 +26,7 @@ import {
   renderAlertIcon,
   renderCalendarIcon,
   renderClockIcon,
+  renderExternalLinkIcon,
   renderFocusIcon,
   renderIdeaIcon,
   renderInboxIcon,
@@ -44,6 +51,8 @@ import {
   DROP_ZONE_ROW,
   GAP_ACTION_LABELS,
   GAP_KIND_EMPTY_DAY,
+  GAP_KIND_MISSING_LEG,
+  GAP_KIND_MISSING_STAY,
   INBOX_ZONE,
   KEY_ENTER,
   KEY_ESCAPE,
@@ -224,6 +233,56 @@ export function createSectionRenderers(
     const gapsExpanded = model.expandedGapDayIds.includes(day.id);
     const gapSummaryText = gapSummary(dayGaps);
     const hasRealGap = dayGaps.some((gap) => !isUnbookedKind(gap.kind));
+    const hasBookedFlight = scheduledEntries.some(
+      (entry) => entry.kind === "leg" && entry.mode === "flight" && entry.booked === true,
+    );
+    const flightEntryOnDay = scheduledEntries.find(
+      (entry) => entry.kind === "leg" && entry.mode === "flight",
+    );
+    const renderSearchLinks = (
+      links: ReturnType<typeof buildHotelSearchLinks>,
+      pasteLabel: string,
+      mode: "stay-options" | "flight-options",
+    ) =>
+      h.div.class("wb-out__search-row").children(
+        links.map((link) =>
+          h.a
+            .key(`search:${day.id}:${link.id}`)
+            .class("wb-out__search-link")
+            .attr("href", link.url)
+            .attr("target", "_blank")
+            .attr("rel", "noopener noreferrer")
+            .attr("title", link.hint)
+            .children(link.label, renderExternalLinkIcon(h, "10")),
+        ),
+        h.button
+          .attr("type", "button")
+          .class("wb-out__search-btn")
+          .on(
+            "click",
+            LivingOutlineMessage.ClickedOpenQuickImport({
+              dayId: day.id,
+              mode,
+            }),
+          )
+          .children(pasteLabel),
+      );
+    const transitFlightLinks =
+      transitDay && !hasBookedFlight
+        ? buildFlightSearchLinks(deriveFlightSearchContext(trip, day.id, flightEntryOnDay))
+        : [];
+    const transitSearchNode =
+      transitDay &&
+      !hasBookedFlight &&
+      (!gapsExpanded || !dayGaps.some((g) => g.kind === GAP_KIND_MISSING_LEG))
+        ? h.div
+            .class("wb-out__transit-search")
+            .children(
+              transitFlightLinks.length > 0
+                ? renderSearchLinks(transitFlightLinks, "Paste flight…", "flight-options")
+                : renderSearchLinks([], "Paste flight…", "flight-options"),
+            )
+        : null;
     const gapsNode =
       dayGaps.length === 0
         ? null
@@ -257,8 +316,18 @@ export function createSectionRenderers(
               ),
             gapsExpanded
               ? h.ul.class("wb-out__gap-list").children(
-                  dayGaps.map((gap, idx) =>
-                    h.li
+                  dayGaps.map((gap, idx) => {
+                    const gapStayLinks =
+                      gap.kind === GAP_KIND_MISSING_STAY
+                        ? buildHotelSearchLinks(deriveStaySearchContext(trip, day.id))
+                        : [];
+                    const gapFlightLinks =
+                      gap.kind === GAP_KIND_MISSING_LEG
+                        ? buildFlightSearchLinks(deriveFlightSearchContext(trip, day.id))
+                        : [];
+                    const showGapSearchRow =
+                      gap.kind === GAP_KIND_MISSING_STAY || gap.kind === GAP_KIND_MISSING_LEG;
+                    return h.li
                       .key(`gap:${day.id}:${idx}`)
                       .class("wb-out__gap-item")
                       .children(
@@ -280,8 +349,21 @@ export function createSectionRenderers(
                               )
                               .children(GAP_ACTION_LABELS[gap.action])
                           : null,
-                      ),
-                  ),
+                        showGapSearchRow
+                          ? h.div
+                              .class("wb-out__gap-search")
+                              .children(
+                                gap.kind === GAP_KIND_MISSING_STAY
+                                  ? renderSearchLinks(gapStayLinks, "Paste stay…", "stay-options")
+                                  : renderSearchLinks(
+                                      gapFlightLinks,
+                                      "Paste flight…",
+                                      "flight-options",
+                                    ),
+                              )
+                          : null,
+                      );
+                  }),
                 )
               : null,
           );
@@ -307,6 +389,7 @@ export function createSectionRenderers(
         bucket ? "wb-out__section--bucket" : "wb-out__section--day",
         transitDay && "wb-out__section--transit",
       )
+      .attr("data-day-id", bucket ? undefined : day.id)
       .attr("aria-label", day.title)
       .children(
         h.header
@@ -337,6 +420,8 @@ export function createSectionRenderers(
                     .class("wb-out__section-title-input")
                     .ref(DayTitleInputRef.at(day.id))
                     .attr("aria-label", bucket ? "Bucket title" : "Day title")
+                    .attr("placeholder", bucket ? "Bucket title…" : "Day title…")
+                    .attr("autocomplete", "off")
                     .value(model.editingDay!.title)
                     .on("input", ({ value }) =>
                       LivingOutlineMessage.UpdatedEditDayTitle({
@@ -501,10 +586,12 @@ export function createSectionRenderers(
           ? h.p.class("wb-out__day-note").children(day.note)
           : null,
         gapsNode,
+        transitSearchNode,
         !collapsed
           ? h.div.class("wb-out__rows").children(
               h.div
                 .class("wb-out__schedule", scheduleDropActive && "is-drop-target")
+                .attr("data-drop-day", day.id)
                 .dropTarget({
                   accepts: [DRAG_TYPE],
                   dropEffect: DROP_EFFECT_MOVE,
@@ -549,6 +636,7 @@ export function createSectionRenderers(
                       !hasIdeas && ideasCollapsed && "wb-out__ideas--empty",
                       ideasDropActive && "is-drop-target",
                     )
+                    .attr("data-drop-day-ideas", day.id)
                     .dropTarget({
                       accepts: [DRAG_TYPE],
                       dropEffect: DROP_EFFECT_MOVE,
@@ -676,6 +764,7 @@ export function createSectionRenderers(
         !inboxIsExpanded && "is-collapsed",
         looseDropActive && "is-drop-target",
       )
+      .attr("data-drop-loose", LOOSE_DROP_TARGET_ID)
       .attr("aria-label", "Loose thoughts")
       .dropTarget({ accepts: [DRAG_TYPE], dropEffect: DROP_EFFECT_MOVE })
       .on("dragenter", () =>

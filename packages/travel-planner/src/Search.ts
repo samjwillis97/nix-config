@@ -831,16 +831,16 @@ const PlaceSearchDefinition = Html.component({
         loading ? h.span.class("wb-search__spinner").attr("aria-hidden", "true") : searchIcon,
       );
 
-    const clearButton =
-      query !== ""
-        ? h.button
-            .attr("type", "button")
-            .class("wb-search__clear")
-            .attr("aria-label", "Clear search")
-            .attr("title", "Clear search")
-            .on("click", PlaceSearchMessage.ClickedClear())
-            .children(clearIcon)
-        : null;
+    const clearButton = h.button
+      .attr("type", "button")
+      .class("wb-search__clear", query === "" && "wb-search__clear--hidden")
+      .attr("aria-label", query === "" ? undefined : "Clear search")
+      .attr("aria-hidden", query === "" ? "true" : undefined)
+      .attr("title", query === "" ? undefined : "Clear search")
+      .attr("tabindex", query === "" ? "-1" : undefined)
+      .disabled(query === "")
+      .on("click", PlaceSearchMessage.ClickedClear())
+      .children(clearIcon);
 
     const input = h.input
       .attr("type", "search")

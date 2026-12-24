@@ -32,6 +32,8 @@ import {
   LivingOutlineComponent,
   LivingOutlineMessage,
   NO_DAY_VALUE,
+  PointerDragController,
+  ScrollDayObserver,
   SyncJumpsScroll,
   emptyModel,
   type DropPosition,
@@ -427,10 +429,12 @@ export const LivingOutline = LivingOutlineComponent.make({
 
     return h.div
       .class("wb-out")
+      .onMount(PointerDragController())
       .children(
         topbar,
         h.div
           .class("wb-out__scroll")
+          .onMount(ScrollDayObserver({ scopeId: h.props.scopeId }))
           .children(
             h.div
               .class("wb-out__doc")

@@ -4,6 +4,12 @@ import { photonAttributionUrl } from "../photon.ts";
 import { parseMapUrl } from "../recognize.ts";
 import { parseInlineCost, type SmartToken } from "../smartTime.ts";
 import {
+  buildFlightSearchLinks,
+  buildHotelSearchLinks,
+  deriveFlightSearchContext,
+  deriveStaySearchContext,
+} from "../travelLinks.ts";
+import {
   atResultsFor,
   detectInlineSlashQuery,
   draftClashesFor,
@@ -12,13 +18,21 @@ import {
   entryKindLabel,
   filteredSuggestionsForDraft,
   filterSlashCommands,
+  findEntry,
   findPlace,
   formatDuration,
+  formatNightsLabel,
   smartForDraft,
+  stayNightsCount,
   suggestionChipLabel,
   suggestionChipValue,
 } from "./helpers.ts";
-import { renderCalendarIcon, renderKindIcon } from "./icons.ts";
+import {
+  renderCalendarIcon,
+  renderExternalLinkIcon,
+  renderKindIcon,
+  renderModeIcon,
+} from "./icons.ts";
 import { mapUrlChipLabel } from "./actions.ts";
 import {
   AFTER_ZONE_PREFIX,
@@ -38,6 +52,8 @@ import {
   SLASH_MENU_LABEL,
   SOFT_TIME_OPTIONS,
   SyncLiveBackdropScroll,
+  TRANSIT_MODE_LABELS,
+  TRANSIT_MODE_OPTIONS,
   type OutlineFormNode,
   type OutlineNode,
   type OutlineViewState,
@@ -276,6 +292,9 @@ export function createCaptureRenderers(state: OutlineViewState) {
               }
               if (run.kind === "smart") {
                 return h.mark.key(`ls:${idx}`).class("wb-out__live-smart").children(run.text);
+              }
+              if (run.kind === "cost") {
+                return h.mark.key(`lc:${idx}`).class("wb-out__live-cost").children(run.text);
               }
               return h.span.key(`lt:${idx}`).children(run.text);
             },
@@ -644,12 +663,216 @@ export function createCaptureRenderers(state: OutlineViewState) {
 
   // Inline old-school @Place mention tag; synthetic trailing tags get clean leading space.
 
+  const renderStayPopover = (entryId: string): OutlineFormNode | null => {
+    if (model.popover._tag !== "Stay" || model.popover.data.entryId !== entryId) {
+      return null;
+    }
+    const data = model.popover.data;
+    const nights = stayNightsCount(data.date, data.endDate);
+    const stayEntry = findEntry(trip, entryId);
+    const baseStayCtx = deriveStaySearchContext(trip, stayEntry?.dayId ?? "");
+    const stayLinks = buildHotelSearchLinks({
+      ...baseStayCtx,
+      ...(data.date !== "" ? { checkIn: data.date } : {}),
+      ...(data.endDate !== "" ? { checkOut: data.endDate } : {}),
+    });
+    return h.form
+      .class("wb-out__popover", "wb-out__popover--stay")
+      .attr("data-popover-for", `stay:${entryId}`)
+      .attr("aria-label", "Edit stay dates")
+      .onMount(ClosePopoverOnOutsideClick())
+      .on("submit", LivingOutlineMessage.SubmittedStayPopover())
+      .children(
+        h.label.class("wb-out__field").children(
+          h.span.class("wb-out__field-label").children("Check-in"),
+          h.input
+            .attr("type", "date")
+            .class("wb-out__field-input")
+            .ref(PopoverInputRef.at(`stay:${entryId}`))
+            .value(data.date)
+            .on("input", ({ value }) =>
+              LivingOutlineMessage.UpdatedStayPopover({ field: "date", value }),
+            ),
+        ),
+        h.label.class("wb-out__field").children(
+          h.span.class("wb-out__field-label").children("Check-out"),
+          h.input
+            .attr("type", "date")
+            .class("wb-out__field-input")
+            .value(data.endDate)
+            .on("input", ({ value }) =>
+              LivingOutlineMessage.UpdatedStayPopover({ field: "endDate", value }),
+            ),
+        ),
+        nights !== null && nights >= 1
+          ? h.span.class("wb-out__pop-meta").children(formatNightsLabel(nights))
+          : null,
+        h.button
+          .attr("type", "button")
+          .class("wb-out__pop-toggle", data.booked && "is-active")
+          .attr("aria-pressed", data.booked ? "true" : "false")
+          .on("click", () =>
+            LivingOutlineMessage.UpdatedStayPopover({
+              field: "booked",
+              value: data.booked ? "false" : "true",
+            }),
+          )
+          .children(data.booked ? "Booked" : "Mark booked"),
+        h.div
+          .class("wb-out__pop-actions")
+          .children(
+            h.button
+              .attr("type", "button")
+              .class("wb-out__ghost-btn")
+              .on("click", LivingOutlineMessage.ClosedPopover())
+              .children("Cancel"),
+            h.button.attr("type", "submit").class("wb-out__btn-primary").children("Save"),
+          ),
+        stayLinks.length > 0
+          ? h.div.class("wb-out__pop-search", "wb-out__search-row").children(
+              h.span.class("wb-out__search-label").children("Search stays:"),
+              stayLinks.map((link) =>
+                h.a
+                  .key(`popstay:${entryId}:${link.id}`)
+                  .class("wb-out__search-link")
+                  .attr("href", link.url)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .attr("title", link.hint)
+                  .children(link.label, renderExternalLinkIcon(h, "10")),
+              ),
+            )
+          : null,
+        data.error !== ""
+          ? h.p.class("wb-out__error").attr("role", "alert").children(data.error)
+          : null,
+      );
+  };
+
+  const renderTransitPopover = (entryId: string): OutlineFormNode | null => {
+    if (model.popover._tag !== "Transit" || model.popover.data.entryId !== entryId) {
+      return null;
+    }
+    const data = model.popover.data;
+    const transitEntry = findEntry(trip, entryId);
+    const flightCtx = deriveFlightSearchContext(trip, transitEntry?.dayId ?? "", transitEntry);
+    const flightLinks =
+      data.mode === "flight" || (flightCtx.from !== "" && flightCtx.to !== "")
+        ? buildFlightSearchLinks(flightCtx)
+        : [];
+    return h.form
+      .class("wb-out__popover", "wb-out__popover--transit")
+      .attr("data-popover-for", `transit:${entryId}`)
+      .attr("aria-label", "Edit transit details")
+      .onMount(ClosePopoverOnOutsideClick())
+      .on("submit", LivingOutlineMessage.SubmittedTransitPopover())
+      .children(
+        h.div
+          .class("wb-out__mode-picker")
+          .attr("role", "group")
+          .attr("aria-label", "Transport mode")
+          .children(
+            TRANSIT_MODE_OPTIONS.map((mode) => {
+              const isActive = data.mode === mode;
+              return h.button
+                .key(`mode:${mode}`)
+                .attr("type", "button")
+                .class("wb-out__mode-btn", isActive && "is-active")
+                .attr("aria-pressed", isActive ? "true" : "false")
+                .attr("title", TRANSIT_MODE_LABELS[mode])
+                .on("click", () =>
+                  LivingOutlineMessage.UpdatedTransitPopover({ field: "mode", value: mode }),
+                )
+                .children(
+                  renderModeIcon(h, mode, "13", "wb-out__icon--mode"),
+                  h.span.children(TRANSIT_MODE_LABELS[mode]),
+                );
+            }),
+          ),
+        h.div.class("wb-out__pop-row").children(
+          h.label.class("wb-out__field").children(
+            h.span.class("wb-out__field-label").children("Departure"),
+            h.input
+              .attr("type", "time")
+              .class("wb-out__field-input", "wb-out__field-input--time")
+              .ref(PopoverInputRef.at(`transit:${entryId}`))
+              .value(data.time)
+              .on("input", ({ value }) =>
+                LivingOutlineMessage.UpdatedTransitPopover({ field: "time", value }),
+              ),
+          ),
+          h.label.class("wb-out__field").children(
+            h.span.class("wb-out__field-label").children("Arrival"),
+            h.input
+              .attr("type", "time")
+              .class("wb-out__field-input", "wb-out__field-input--time")
+              .value(data.endTime)
+              .on("input", ({ value }) =>
+                LivingOutlineMessage.UpdatedTransitPopover({ field: "endTime", value }),
+              ),
+          ),
+          h.label.class("wb-out__field", "wb-out__field--grow").children(
+            h.span.class("wb-out__field-label").children("Flight / train #"),
+            h.input
+              .attr("type", "text")
+              .attr("placeholder", "TGV 9210 / LH 400")
+              .class("wb-out__field-input", "wb-out__field-input--number")
+              .value(data.number)
+              .on("input", ({ value }) =>
+                LivingOutlineMessage.UpdatedTransitPopover({ field: "number", value }),
+              ),
+          ),
+          h.button
+            .attr("type", "button")
+            .class("wb-out__pop-toggle", data.booked && "is-active")
+            .attr("aria-pressed", data.booked ? "true" : "false")
+            .on("click", () =>
+              LivingOutlineMessage.UpdatedTransitPopover({
+                field: "booked",
+                value: data.booked ? "false" : "true",
+              }),
+            )
+            .children(data.booked ? "Booked" : "Mark booked"),
+        ),
+        flightLinks.length > 0
+          ? h.div.class("wb-out__pop-search", "wb-out__search-row").children(
+              h.span.class("wb-out__search-label").children("Search flights:"),
+              flightLinks.map((link) =>
+                h.a
+                  .key(`popflight:${entryId}:${link.id}`)
+                  .class("wb-out__search-link")
+                  .attr("href", link.url)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .attr("title", link.hint)
+                  .children(link.label, renderExternalLinkIcon(h, "10")),
+              ),
+            )
+          : null,
+        h.div
+          .class("wb-out__pop-actions")
+          .children(
+            h.button
+              .attr("type", "button")
+              .class("wb-out__ghost-btn")
+              .on("click", LivingOutlineMessage.ClosedPopover())
+              .children("Cancel"),
+            h.button.attr("type", "submit").class("wb-out__btn-primary").children("Save"),
+          ),
+        data.error !== ""
+          ? h.p.class("wb-out__error").attr("role", "alert").children(data.error)
+          : null,
+      );
+  };
+
   return {
     renderAtMenu,
     renderSmartTokenChip,
     renderCaptureRow,
     renderTimePopover,
     renderCostPopover,
+    renderStayPopover,
+    renderTransitPopover,
     renderDayPopover,
   };
 }

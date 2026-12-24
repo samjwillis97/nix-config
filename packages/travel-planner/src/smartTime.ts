@@ -213,6 +213,15 @@ export function parseInlineCost(text: string): InlineCost | null {
   return null;
 }
 
+// Removes a parsed inline cost span from a title while tidying surrounding spaces/separators.
+// Returns an empty string when the entire title consisted of the cost token.
+export function stripInlineCost(text: string, cost: InlineCost): string {
+  const before = text.slice(0, cost.start);
+  const after = text.slice(cost.end);
+  const merged = `${before} ${after}`.replace(WHITESPACE_PATTERN, " ").trim();
+  return trimEdgeText(merged);
+}
+
 function normalizeDurationMinutes(body: string): number | null {
   if (HALF_HOUR_PATTERN.test(body)) {
     return HALF_HOUR_MIN;
