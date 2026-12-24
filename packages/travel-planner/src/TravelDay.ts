@@ -2,7 +2,8 @@ import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { dayDate, daySummary, formatCost, isActiveEntry, resolveEntryCost } from "./model.ts";
-import { isTransitDay } from "./dayLabels.ts";
+import { defaultDayId } from "./dayLabels.ts";
+export { defaultDayId };
 import { formatMoney } from "./fx.ts";
 import { computeLegTiming, type FlightDurationInfo } from "./timezones.ts";
 import { appleLegUrl, googleLegUrl } from "./mapsLinks.ts";
@@ -206,19 +207,6 @@ function freshId(trip: Trip): Id {
 
 function scheduledDaysOf(trip: Trip): Day[] {
   return trip.days.filter((day) => day.kind !== "bucket");
-}
-
-export function defaultDayId(trip: Trip, todayIso: string = localTodayIso()): string {
-  const days = scheduledDaysOf(trip);
-  if (days.length === 0) {
-    return NO_DAY_ID;
-  }
-  const matching = days.find((day) => dayDate(trip, day.id) === todayIso);
-  if (matching) {
-    return matching.id;
-  }
-  const firstRegular = days.find((day) => !isTransitDay(trip, day));
-  return firstRegular ? firstRegular.id : days[0].id;
 }
 
 function resolveActiveDayId(trip: Trip, currentDayId: string): string {

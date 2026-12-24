@@ -3344,10 +3344,28 @@
   /* Compact single-row mobile day header with overflow disclosure menu. */
   .wb-out__section-head {
     flex-wrap: nowrap;
-    align-items: center;
+    align-items: flex-start;
     gap: 0.25rem;
     min-height: 44px;
+    padding: 0.35rem 0 0.1rem;
+  }
+
+  .wb-out__section-head--inbox {
+    align-items: center;
     padding: 0.1rem 0;
+  }
+
+  .wb-out__section-head:not(.wb-out__section-head--inbox) > .wb-out__chevron {
+    margin-top: -0.62rem;
+  }
+
+  .wb-out__section-head:not(.wb-out__section-head--inbox) > .wb-out__icon--header {
+    margin-top: 0.32rem;
+  }
+
+  .wb-out__section-head:not(.wb-out__section-head--inbox) > .wb-out__day-index {
+    margin-top: 0.14rem;
+    line-height: 1.45;
   }
 
   .wb-out__section-head-main {
@@ -3374,6 +3392,7 @@
 
   .wb-out__day-menu {
     display: block;
+    margin-top: -0.62rem;
     margin-right: -0.35rem;
   }
 

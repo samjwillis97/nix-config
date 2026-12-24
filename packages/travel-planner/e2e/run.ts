@@ -614,10 +614,11 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
         impromptuBox.y + impromptuBox.height <= navBox.y + 1,
       `mobile Today: .td-impromptu must sit visibly above bottom nav (impromptu=${JSON.stringify(impromptuBox)}, nav=${JSON.stringify(navBox)})`,
     );
-    const fabBox = await page.getByRole("button", { name: "Quick capture" }).boundingBox();
-    assert.ok(
-      fabBox === null || fabBox.y + fabBox.height <= impromptuBox.y + 2,
-      `mobile Today: + FAB must not overlap .td-impromptu (fab=${JSON.stringify(fabBox)}, impromptu=${JSON.stringify(impromptuBox)})`,
+    const fabCountOnToday = await page.getByRole("button", { name: "Quick capture" }).count();
+    assert.equal(
+      fabCountOnToday,
+      0,
+      "mobile Today: + FAB should be hidden because .td-impromptu is pinned",
     );
     const taxiBtn = page.getByRole("button", { name: /Taxi/i }).first();
     await taxiBtn.waitFor({ state: "visible", timeout: 5_000 });

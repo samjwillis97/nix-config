@@ -15,9 +15,13 @@ import {
   FULL_TURN_DEGREES,
   GOOGLE_DIRECTIONS_URL,
   HALF_WORLD_DEGREES,
+  MAX_COMPACT_HORIZONTAL_FIT_PADDING_RATIO,
   MAX_HORIZONTAL_FIT_PADDING_RATIO,
   MAX_LATITUDE,
   MAX_VERTICAL_FIT_PADDING_RATIO,
+  MOBILE_COMPACT_FIT_BREAKPOINT,
+  MOBILE_COMPACT_FIT_PADDING_LEFT,
+  MOBILE_COMPACT_FIT_PADDING_RIGHT,
   MOBILE_FIT_BREAKPOINT,
   MOBILE_FIT_PADDING_BOTTOM,
   POPUP_HORIZONTAL_MARGIN,
@@ -67,18 +71,23 @@ export function fitPaddingForWidth(
     Number.isFinite(viewportHeight) && viewportHeight > 0
       ? viewportHeight
       : DEFAULT_FIT_VIEWPORT_HEIGHT;
+  const isCompactMobile = width <= MOBILE_COMPACT_FIT_BREAKPOINT;
+  const baseLeft = isCompactMobile ? MOBILE_COMPACT_FIT_PADDING_LEFT : FIT_PADDING_LEFT;
+  const baseRight = isCompactMobile ? MOBILE_COMPACT_FIT_PADDING_RIGHT : FIT_PADDING_RIGHT;
   const baseBottom =
     width <= MOBILE_FIT_BREAKPOINT ? MOBILE_FIT_PADDING_BOTTOM : FIT_PADDING_BOTTOM;
-  const baseHorizontalTotal = FIT_PADDING_LEFT + FIT_PADDING_RIGHT;
+  const baseHorizontalTotal = baseLeft + baseRight;
   const baseVerticalTotal = FIT_PADDING_TOP + baseBottom;
-  const maxHorizontalTotal = width * MAX_HORIZONTAL_FIT_PADDING_RATIO;
+  const maxHorizontalTotal =
+    width *
+    (isCompactMobile ? MAX_COMPACT_HORIZONTAL_FIT_PADDING_RATIO : MAX_HORIZONTAL_FIT_PADDING_RATIO);
   const maxVerticalTotal = height * MAX_VERTICAL_FIT_PADDING_RATIO;
   const horizontalScale = Math.min(1, maxHorizontalTotal / baseHorizontalTotal);
   const verticalScale = Math.min(1, maxVerticalTotal / baseVerticalTotal);
   const scalePx = (value: number, scale: number): number => Math.max(0, Math.floor(value * scale));
   return {
-    topLeft: [scalePx(FIT_PADDING_LEFT, horizontalScale), scalePx(FIT_PADDING_TOP, verticalScale)],
-    bottomRight: [scalePx(FIT_PADDING_RIGHT, horizontalScale), scalePx(baseBottom, verticalScale)],
+    topLeft: [scalePx(baseLeft, horizontalScale), scalePx(FIT_PADDING_TOP, verticalScale)],
+    bottomRight: [scalePx(baseRight, horizontalScale), scalePx(baseBottom, verticalScale)],
   };
 }
 

@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { defaultDayId } from "../dayLabels.ts";
 import { formatMoney } from "../fx.ts";
 import { parsePastedItinerary } from "../pasteImport.ts";
 import {
@@ -121,8 +122,7 @@ function resolveInitialDayId(trip: Trip, initialDayId?: string): string {
       return initialDayId;
     }
   }
-  const firstRealDay = trip.days.find((day) => day.kind !== "bucket");
-  return firstRealDay?.id ?? "";
+  return defaultDayId(trip);
 }
 
 function currencySymbolFor(currency: string): string {

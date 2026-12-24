@@ -1017,9 +1017,24 @@
   .td-action-btn--apple {
     display: none;
   }
+}
 
-  .td-impromptu__input {
-    font-size: 16px;
+/* Keep UP NEXT action buttons balanced without an orphaned Details link on compact phones. */
+@media (max-width: 420px) {
+  .td-upnext__actions {
+    gap: 6px;
+  }
+
+  .td-upnext__actions .td-done-btn,
+  .td-upnext__actions .td-dir-btn {
+    padding: 0 11px;
+    font-size: 12.5px;
+    gap: 5px;
+  }
+
+  .td-upnext__actions .td-details-btn {
+    padding: 0 8px;
+    font-size: 12.5px;
   }
 }
 
@@ -1101,6 +1116,13 @@
   color: var(--wb-muted);
 }
 
+/* Placed after the base .td-impromptu__input rule so iOS Safari never auto-zooms on focus. */
+@media (max-width: 800px) {
+  .td-impromptu__input {
+    font-size: 16px;
+  }
+}
+
 .td-impromptu__submit {
   flex: 0 0 auto;
   min-height: 44px;
@@ -1137,6 +1159,55 @@
 }
 
 /* Dark finish refinements */
+[data-finish="dark"] .td-taxi-overlay {
+  background: #111111;
+  color: #ffffff;
+}
+
+[data-finish="dark"] .td-taxi-overlay__head {
+  border-bottom-color: #333333;
+}
+
+[data-finish="dark"] .td-taxi-overlay__badge,
+[data-finish="dark"] .td-taxi-overlay__place,
+[data-finish="dark"] .td-taxi-overlay__address {
+  color: #ffffff;
+}
+
+[data-finish="dark"] .td-taxi-overlay__subtitle,
+[data-finish="dark"] .td-taxi-overlay__coords {
+  color: #c8c8c4;
+}
+
+[data-finish="dark"] .td-taxi-overlay__close,
+[data-finish="dark"] .td-taxi-overlay__btn--secondary {
+  border-color: #333333;
+  background: #111111;
+  color: #ffffff;
+}
+
+[data-finish="dark"] .td-taxi-overlay__btn--secondary.is-copied {
+  border-color: #4ade80;
+  background: #132a1e;
+  color: #4ade80;
+}
+
+[data-finish="dark"] .td-taxi-overlay__btn--secondary.is-failed {
+  border-color: #f87171;
+  background: #2f1414;
+  color: #f87171;
+}
+
+[data-finish="dark"] .td-taxi-overlay__foot {
+  border-top-color: #333333;
+}
+
+[data-finish="dark"] .td-taxi-overlay__btn--primary {
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #111111;
+}
+
 [data-finish="dark"] .td-upnext {
   background: color-mix(in srgb, var(--wb-active-soft) 68%, var(--wb-paper));
 }

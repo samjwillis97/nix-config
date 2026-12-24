@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { LivingOutline } from "./LivingOutline.ts";
-import { TravelDay } from "./TravelDay.ts";
+import { TravelDay, defaultDayId } from "./TravelDay.ts";
 import { DetailsDrawer } from "./DetailsDrawer.ts";
 import { HistoryPanel } from "./HistoryPanel.ts";
 import { MaybePanel } from "./MaybePanel.ts";
@@ -474,7 +474,7 @@ export const App = Html.component({
     const captureInitialDayId = trip
       ? trip.days.some((day) => day.id === s.scopeId)
         ? s.scopeId
-        : (trip.days.find((day) => day.kind !== "bucket")?.id ?? "")
+        : defaultDayId(trip)
       : "";
     const tripDurationLabel = trip ? tripDurationSummary(trip).label : "";
     const allGaps = trip ? timelineGaps(trip) : [];
@@ -1388,7 +1388,7 @@ export const App = Html.component({
             onCopyCliCommand: (command) => Message.Copy({ text: command }),
           }),
         trip &&
-          (s.mobileTab === "plan" || s.mobileTab === "today") &&
+          s.mobileTab === "plan" &&
           !drawerOpen &&
           s.mobileCaptureMode === null &&
           !s.mobileOverflowOpen &&

@@ -39,6 +39,7 @@ import {
 } from "./street/geometry.ts";
 import {
   CLUSTER_ANCHOR_MIN_OFFSET,
+  CLUSTER_COLLISION_GAP,
   CLUSTER_EXPAND_MAX_ZOOM,
   buildOverviewCityClusters,
   layoutOverviewClusterOffsets,
@@ -109,6 +110,7 @@ import {
   MAP_MAX_ZOOM,
   MAP_MIN_ZOOM,
   MARKER_HOVERED_Z,
+  MOBILE_COMPACT_FIT_BREAKPOINT,
   OPENFREEMAP_URL,
   OPENMAPTILES_URL,
   OSM_COPYRIGHT_URL,
@@ -741,12 +743,19 @@ const StreetMapMount = Mount.makeStream(
               return { id: cluster.id, x: projected.x, y: projected.y, width, height };
             })
             .filter((item): item is NonNullable<typeof item> => item !== null);
-          const layoutKey = `${zoomBucket}|${items.map((item) => `${item.id}:${item.width}x${item.height}`).join(",")}`;
+          const isCompactMobile = node.clientWidth <= MOBILE_COMPACT_FIT_BREAKPOINT;
+          const layoutKey = isCompactMobile
+            ? `${zoomBucket}|w${node.clientWidth}|${items.map((item) => `${item.id}:${Math.round(item.x / 8)}:${item.width}x${item.height}`).join(",")}`
+            : `${zoomBucket}|${items.map((item) => `${item.id}:${item.width}x${item.height}`).join(",")}`;
           if (!force && layoutKey === lastClusterLayoutKey) {
             return;
           }
           lastClusterLayoutKey = layoutKey;
-          const offsets = layoutOverviewClusterOffsets(items);
+          const offsets = layoutOverviewClusterOffsets(
+            items,
+            CLUSTER_COLLISION_GAP,
+            isCompactMobile ? { minX: 8, maxX: Math.max(8, node.clientWidth - 8) } : undefined,
+          );
           for (const { id, dx, dy } of offsets) {
             const record = clusterMarkers.get(id);
             if (record === undefined) {
