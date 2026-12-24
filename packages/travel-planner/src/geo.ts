@@ -12,7 +12,7 @@ import {
 export const WORLD_WIDTH = 1000;
 export const WORLD_HEIGHT = 500;
 export const MIN_PIN_DISTANCE = 44;
-export const MAX_ZOOM = 48;
+export const MAX_ZOOM = 2400;
 export const MAX_FIT_ZOOM = 16;
 export const IDEA_CLUSTER_KM = 4;
 export const NEARBY_IDEA_KM = 15;

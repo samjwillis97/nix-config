@@ -318,10 +318,10 @@
 .street-map .maplibregl-marker.street-cluster-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   box-sizing: border-box;
-  height: 26px;
-  padding: 0 10px 0 8px;
+  min-height: 22px;
+  padding: 3px 8px;
   border: 1px solid var(--wb-line-strong);
   border-radius: var(--wb-r-pill);
   background: color-mix(in srgb, var(--wb-paper) 94%, transparent);
@@ -329,7 +329,7 @@
   color: var(--wb-ink);
   box-shadow: var(--wb-shadow-sm);
   font-family: var(--wb-font-sans);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -339,6 +339,21 @@
     background-color var(--wb-transition-fast),
     box-shadow var(--wb-transition-fast),
     color var(--wb-transition-fast);
+}
+
+.street-map .maplibregl-marker.street-cluster-anchor {
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--street-pin-halo);
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-place);
+  box-shadow: var(--wb-shadow-sm);
+  pointer-events: none;
+}
+
+.street-map .maplibregl-marker.street-cluster-anchor[hidden] {
+  display: none;
 }
 
 .street-cluster-pill:hover,
@@ -357,8 +372,8 @@
 
 .street-cluster-pill__dot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: var(--wb-r-pill);
   background: var(--wb-place);
 }
@@ -371,7 +386,7 @@
 .street-cluster-pill__range {
   color: var(--wb-muted);
   font-family: var(--wb-font-mono);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;

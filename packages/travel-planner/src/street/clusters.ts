@@ -6,12 +6,222 @@ import { alignLonToReference, validCoordinates } from "./camera.ts";
 
 export const OVERVIEW_CLUSTER_MAX_ZOOM = 7.2;
 export const CLUSTER_EXPAND_MAX_ZOOM = 13.5;
+export const CLUSTER_COLLISION_GAP = 5;
+export const CLUSTER_ANCHOR_MIN_OFFSET = 8;
 const CITY_CLUSTER_RADIUS_KM = 35;
 const OVERVIEW_CLUSTER_MIN_PINS = 6;
 const FALLBACK_CLUSTER_COLOR = "#2563eb";
 const RANGE_DASH = "–";
 const RANGE_JOIN = ", ";
 const LABEL_SEP = " · ";
+const DEFAULT_SAFE_TOP = 76;
+const DEFAULT_SAFE_RIGHT = 64;
+const DEFAULT_SAFE_BOTTOM = 68;
+const DEFAULT_SAFE_LEFT = 16;
+
+// Prioritized screen-space offsets radiating from the exact city coordinate.
+const CLUSTER_OFFSET_CANDIDATES: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0, -28],
+  [0, 28],
+  [-28, -28],
+  [28, 28],
+  [28, -28],
+  [-28, 28],
+  [0, -56],
+  [0, 56],
+  [-48, -32],
+  [48, 32],
+  [48, -32],
+  [-48, 32],
+  [-64, 0],
+  [64, 0],
+  [0, -84],
+  [0, 84],
+  [-64, -56],
+  [64, 56],
+  [64, -56],
+  [-64, 56],
+  [-88, -28],
+  [88, 28],
+  [88, -28],
+  [-88, 28],
+  [-96, 0],
+  [96, 0],
+  [0, -112],
+  [0, 112],
+  [-96, -56],
+  [96, 56],
+  [96, -56],
+  [-96, 56],
+  [-120, -28],
+  [120, 28],
+  [120, -28],
+  [-120, 28],
+  [-120, -64],
+  [120, 64],
+  [120, -64],
+  [-120, 64],
+  [0, -140],
+  [0, 140],
+];
+
+export interface ClusterLayoutItem {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface ClusterLayoutViewport {
+  readonly width: number;
+  readonly height: number;
+  readonly padding?: {
+    readonly top?: number;
+    readonly right?: number;
+    readonly bottom?: number;
+    readonly left?: number;
+  };
+}
+
+export interface ClusterLayoutOffset {
+  readonly id: string;
+  readonly dx: number;
+  readonly dy: number;
+}
+
+interface PlacedRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+function rectOverlapArea(a: PlacedRect, b: PlacedRect, gap: number): number {
+  const overlapW = Math.min(a.right + gap, b.right) - Math.max(a.left - gap, b.left);
+  if (overlapW <= 0) {
+    return 0;
+  }
+  const overlapH = Math.min(a.bottom + gap, b.bottom) - Math.max(a.top - gap, b.top);
+  if (overlapH <= 0) {
+    return 0;
+  }
+  return overlapW * overlapH;
+}
+
+function clampCenterToViewport(
+  cx: number,
+  cy: number,
+  halfW: number,
+  halfH: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): readonly [number, number] {
+  const loX = minX + halfW;
+  const hiX = maxX - halfW;
+  const loY = minY + halfH;
+  const hiY = maxY - halfH;
+  const clampedX = loX <= hiX ? Math.min(hiX, Math.max(loX, cx)) : (minX + maxX) / 2;
+  const clampedY = loY <= hiY ? Math.min(hiY, Math.max(loY, cy)) : (minY + maxY) / 2;
+  return [clampedX, clampedY];
+}
+
+// Deterministic greedy screen-space offset layout keeping overview cluster pills legible and inside safe bounds.
+export function layoutOverviewClusterOffsets(
+  items: readonly ClusterLayoutItem[],
+  viewport: ClusterLayoutViewport,
+  gap: number = CLUSTER_COLLISION_GAP,
+): ClusterLayoutOffset[] {
+  if (items.length === 0) {
+    return [];
+  }
+  const padTop = viewport.padding?.top ?? DEFAULT_SAFE_TOP;
+  const padRight = viewport.padding?.right ?? DEFAULT_SAFE_RIGHT;
+  const padBottom = viewport.padding?.bottom ?? DEFAULT_SAFE_BOTTOM;
+  const padLeft = viewport.padding?.left ?? DEFAULT_SAFE_LEFT;
+  const hasViewport = viewport.width > 0 && viewport.height > 0;
+  const minX = hasViewport ? padLeft : Number.NEGATIVE_INFINITY;
+  const maxX = hasViewport
+    ? Math.max(padLeft, viewport.width - padRight)
+    : Number.POSITIVE_INFINITY;
+  const minY = hasViewport ? padTop : Number.NEGATIVE_INFINITY;
+  const maxY = hasViewport
+    ? Math.max(padTop, viewport.height - padBottom)
+    : Number.POSITIVE_INFINITY;
+
+  const placed: PlacedRect[] = [];
+  const results: ClusterLayoutOffset[] = [];
+
+  for (const item of items) {
+    const width = Math.max(0, item.width);
+    const height = Math.max(0, item.height);
+    const halfW = width / 2;
+    const halfH = height / 2;
+    let bestDx = 0;
+    let bestDy = 0;
+    let bestOverlap = Number.POSITIVE_INFINITY;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    let bestRect: PlacedRect = {
+      left: item.x - halfW,
+      top: item.y - halfH,
+      right: item.x + halfW,
+      bottom: item.y + halfH,
+    };
+
+    for (const [candDx, candDy] of CLUSTER_OFFSET_CANDIDATES) {
+      const [cx, cy] = hasViewport
+        ? clampCenterToViewport(
+            item.x + candDx,
+            item.y + candDy,
+            halfW,
+            halfH,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          )
+        : [item.x + candDx, item.y + candDy];
+      const dx = Math.round(cx - item.x);
+      const dy = Math.round(cy - item.y);
+      const rect: PlacedRect = {
+        left: item.x + dx - halfW,
+        top: item.y + dy - halfH,
+        right: item.x + dx + halfW,
+        bottom: item.y + dy + halfH,
+      };
+      let overlap = 0;
+      for (const other of placed) {
+        overlap += rectOverlapArea(rect, other, gap);
+      }
+      if (overlap === 0) {
+        bestDx = dx;
+        bestDy = dy;
+        bestOverlap = 0;
+        bestRect = rect;
+        break;
+      }
+      const distSq = dx * dx + dy * dy;
+      if (
+        overlap < bestOverlap - 1e-6 ||
+        (Math.abs(overlap - bestOverlap) <= 1e-6 && distSq < bestDistSq)
+      ) {
+        bestDx = dx;
+        bestDy = dy;
+        bestOverlap = overlap;
+        bestDistSq = distSq;
+        bestRect = rect;
+      }
+    }
+
+    placed.push(bestRect);
+    results.push({ id: item.id, dx: bestDx, dy: bestDy });
+  }
+
+  return results;
+}
 
 // Leading "Day N · ", "Transit · ", "Ideas · ", "Before · ", "After · " prefixes.
 const LABEL_PREFIX_PATTERN = /^(?:day\s+\d+|transit|ideas|before|after)\s*[·•:\-–—]\s*/i;

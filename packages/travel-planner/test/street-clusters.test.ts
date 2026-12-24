@@ -5,9 +5,11 @@ import { computeDayLabels } from "../src/dayLabels.ts";
 import { exampleTrip } from "../src/example.ts";
 import { buildMapProjection } from "../src/geo.ts";
 import {
+  CLUSTER_COLLISION_GAP,
   OVERVIEW_CLUSTER_MAX_ZOOM,
   buildOverviewCityClusters,
   formatStopRange,
+  layoutOverviewClusterOffsets,
   shouldShowOverviewClusters,
 } from "../src/street/clusters.ts";
 import type { Trip } from "../src/types.ts";
@@ -166,4 +168,88 @@ test("buildOverviewCityClusters separates cities >35 km apart and keeps antimeri
     maxLon - minLon < 1,
     `expected tight antimeridian cluster span, got ${maxLon - minLon}`,
   );
+});
+
+test("layoutOverviewClusterOffsets separates colliding corridor pills deterministically within safe bounds", () => {
+  assert.deepEqual(layoutOverviewClusterOffsets([], { width: 800, height: 600 }), []);
+
+  // Simulate dense Central Europe / Balkans corridor pills at 1440x900 desktop map pane (~720x840).
+  const items = [
+    { id: "strasbourg", x: 250, y: 260, width: 108, height: 22 },
+    { id: "munich", x: 295, y: 270, width: 92, height: 22 },
+    { id: "salzburg", x: 315, y: 275, width: 102, height: 22 },
+    { id: "vienna", x: 345, y: 268, width: 92, height: 22 },
+    { id: "novi-sad", x: 405, y: 315, width: 102, height: 22 },
+    { id: "belgrade", x: 418, y: 325, width: 104, height: 22 },
+    { id: "nis", x: 445, y: 355, width: 78, height: 22 },
+    { id: "sofia", x: 468, y: 372, width: 88, height: 22 },
+    { id: "plovdiv", x: 488, y: 382, width: 94, height: 22 },
+  ];
+  const viewport = { width: 720, height: 840 };
+  const offsets = layoutOverviewClusterOffsets(items, viewport);
+  assert.deepEqual(layoutOverviewClusterOffsets(items, viewport), offsets);
+  assert.equal(offsets.length, items.length);
+
+  // First pill keeps exact anchor position when inside safe bounds.
+  assert.equal(offsets[0]?.dx, 0);
+  assert.equal(offsets[0]?.dy, 0);
+
+  const rects = items.map((item, idx) => {
+    const off = offsets[idx]!;
+    return {
+      id: item.id,
+      left: item.x + off.dx - item.width / 2,
+      right: item.x + off.dx + item.width / 2,
+      top: item.y + off.dy - item.height / 2,
+      bottom: item.y + off.dy + item.height / 2,
+    };
+  });
+  for (let i = 0; i < rects.length; i += 1) {
+    const a = rects[i]!;
+    assert.ok(
+      a.left >= 16 - 0.5 && a.right <= viewport.width - 64 + 0.5,
+      `${a.id} x out of safe bounds`,
+    );
+    assert.ok(
+      a.top >= 76 - 0.5 && a.bottom <= viewport.height - 68 + 0.5,
+      `${a.id} y out of safe bounds`,
+    );
+    for (let j = i + 1; j < rects.length; j += 1) {
+      const b = rects[j]!;
+      const overlapW =
+        Math.min(a.right + CLUSTER_COLLISION_GAP, b.right) -
+        Math.max(a.left - CLUSTER_COLLISION_GAP, b.left);
+      const overlapH =
+        Math.min(a.bottom + CLUSTER_COLLISION_GAP, b.bottom) -
+        Math.max(a.top - CLUSTER_COLLISION_GAP, b.top);
+      assert.ok(
+        overlapW <= 0 || overlapH <= 0,
+        `${a.id} and ${b.id} overlap (${overlapW}x${overlapH})`,
+      );
+    }
+  }
+});
+
+test("layoutOverviewClusterOffsets clamps edge pills inside viewport safe margins", () => {
+  const viewport = {
+    width: 360,
+    height: 300,
+    padding: { top: 76, right: 64, bottom: 68, left: 16 },
+  };
+  const offsets = layoutOverviewClusterOffsets(
+    [
+      { id: "left-top", x: 10, y: 20, width: 80, height: 22 },
+      { id: "right-bottom", x: 355, y: 290, width: 90, height: 22 },
+    ],
+    viewport,
+  );
+  const aLeft = 10 + offsets[0]!.dx - 40;
+  const aTop = 20 + offsets[0]!.dy - 11;
+  assert.ok(aLeft >= 15.5, `left edge ${aLeft}`);
+  assert.ok(aTop >= 75.5, `top edge ${aTop}`);
+
+  const bRight = 355 + offsets[1]!.dx + 45;
+  const bBottom = 290 + offsets[1]!.dy + 11;
+  assert.ok(bRight <= 360 - 63.5, `right edge ${bRight}`);
+  assert.ok(bBottom <= 300 - 67.5, `bottom edge ${bBottom}`);
 });

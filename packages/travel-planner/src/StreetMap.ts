@@ -38,8 +38,10 @@ import {
   stayMarkerOffset,
 } from "./street/geometry.ts";
 import {
+  CLUSTER_ANCHOR_MIN_OFFSET,
   CLUSTER_EXPAND_MAX_ZOOM,
   buildOverviewCityClusters,
+  layoutOverviewClusterOffsets,
   shouldShowOverviewClusters,
   type CityCluster,
 } from "./street/clusters.ts";
@@ -249,6 +251,8 @@ const StreetMapMount = Mount.makeStream(
         interface ClusterMarkerRecord {
           readonly marker: Maplibre.Marker;
           readonly element: HTMLButtonElement;
+          readonly anchorMarker: Maplibre.Marker;
+          readonly anchorElement: HTMLSpanElement;
           readonly dot: HTMLSpanElement;
           readonly city: HTMLSpanElement;
           readonly range: HTMLSpanElement;
@@ -694,8 +698,57 @@ const StreetMapMount = Mount.makeStream(
         const clearClusterMarkers = (): void => {
           for (const record of clusterMarkers.values()) {
             record.marker.remove();
+            record.anchorMarker.remove();
           }
           clusterMarkers.clear();
+        };
+
+        const estimateClusterPillSize = (
+          cluster: CityCluster,
+        ): { width: number; height: number } => {
+          const textLen =
+            cluster.city.length + (cluster.stopRange !== "" ? cluster.stopRange.length + 1 : 0);
+          const stayExtra = cluster.stayCount > 0 ? 10 : 0;
+          return {
+            width: Math.max(48, Math.round(32 + textLen * 6.2 + stayExtra)),
+            height: 22,
+          };
+        };
+
+        const relayoutClusterOffsets = (): void => {
+          if (!clustersActive || clusterMarkers.size === 0 || !hasUsableSize()) {
+            return;
+          }
+          const referenceLon = map.getCenter().lng;
+          const items = clusters
+            .map((cluster) => {
+              const record = clusterMarkers.get(cluster.id);
+              if (record === undefined) {
+                return null;
+              }
+              const alignedLon = alignLonToReference(cluster.lon, referenceLon);
+              const projected = map.project([alignedLon, cluster.lat]);
+              const estimated = estimateClusterPillSize(cluster);
+              const width =
+                record.element.offsetWidth > 0 ? record.element.offsetWidth : estimated.width;
+              const height =
+                record.element.offsetHeight > 0 ? record.element.offsetHeight : estimated.height;
+              return { id: cluster.id, x: projected.x, y: projected.y, width, height };
+            })
+            .filter((item): item is NonNullable<typeof item> => item !== null);
+          const offsets = layoutOverviewClusterOffsets(items, {
+            width: node.clientWidth,
+            height: node.clientHeight,
+          });
+          for (const { id, dx, dy } of offsets) {
+            const record = clusterMarkers.get(id);
+            if (record === undefined) {
+              continue;
+            }
+            record.marker.setOffset([dx, dy]);
+            const displaced = Math.hypot(dx, dy) > CLUSTER_ANCHOR_MIN_OFFSET;
+            record.anchorElement.hidden = !displaced;
+          }
         };
 
         const fitToClusterBounds = (cluster: CityCluster): void => {
@@ -734,6 +787,7 @@ const StreetMapMount = Mount.makeStream(
           }
           record.renderedSignature = signature;
           record.dot.style.backgroundColor = cluster.color;
+          record.anchorElement.style.backgroundColor = cluster.color;
           record.city.textContent = cluster.city;
           record.range.textContent = cluster.stopRange;
           record.range.hidden = cluster.stopRange === "";
@@ -757,6 +811,7 @@ const StreetMapMount = Mount.makeStream(
           for (const [id, record] of clusterMarkers) {
             if (!nextIds.has(id)) {
               record.marker.remove();
+              record.anchorMarker.remove();
               clusterMarkers.delete(id);
             }
           }
@@ -772,10 +827,24 @@ const StreetMapMount = Mount.makeStream(
                 Math.abs(current.lng - alignedLon) > COORD_EPSILON
               ) {
                 existing.marker.setLngLat([alignedLon, cluster.lat]);
+                existing.anchorMarker.setLngLat([alignedLon, cluster.lat]);
               }
               applyClusterElementState(existing, cluster);
               continue;
             }
+            const anchorElement = doc.createElement("span");
+            anchorElement.className = "street-cluster-anchor";
+            anchorElement.style.zIndex = String(CLUSTER_MARKER_Z - 1);
+            anchorElement.style.backgroundColor = cluster.color;
+            anchorElement.setAttribute("aria-hidden", "true");
+            anchorElement.hidden = true;
+            const anchorMarker = new Api.Marker({
+              element: anchorElement,
+              anchor: "center",
+              subpixelPositioning: true,
+            })
+              .setLngLat([alignedLon, cluster.lat])
+              .addTo(map);
             const element = doc.createElement("button");
             element.type = "button";
             element.className = "street-cluster-marker street-cluster-pill";
@@ -801,6 +870,8 @@ const StreetMapMount = Mount.makeStream(
             const record: ClusterMarkerRecord = {
               marker,
               element,
+              anchorMarker,
+              anchorElement,
               dot,
               city,
               range,
@@ -815,6 +886,7 @@ const StreetMapMount = Mount.makeStream(
             applyClusterElementState(record, cluster);
             clusterMarkers.set(cluster.id, record);
           }
+          relayoutClusterOffsets();
         };
 
         const updateClusterMode = (): void => {
@@ -1061,6 +1133,7 @@ const StreetMapMount = Mount.makeStream(
         const handleMapMoveEnd = (): void => {
           updateZoomClass();
           updateClusterMode();
+          relayoutClusterOffsets();
           updateIdeaLabelDirections();
           repositionDetourMarkers();
           repositionProposalMarkers();
@@ -1077,6 +1150,7 @@ const StreetMapMount = Mount.makeStream(
         };
         const handleMapZoomEnd = (): void => {
           updateClusterMode();
+          relayoutClusterOffsets();
           // Re-clamp popups after zoom gestures and fit animations settle.
           if (popupOpen || legPopupOpen) {
             schedulePopupPan();
@@ -1165,6 +1239,7 @@ const StreetMapMount = Mount.makeStream(
             flyToSearch(pendingSearchFly);
           }
           updateZoomClass();
+          relayoutClusterOffsets();
           repositionSearchMarker();
           schedulePopupPan();
         };
