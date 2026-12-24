@@ -1,6 +1,7 @@
 // Pure parser that turns pasted itineraries, booking confirmations, and map links
 // into a validated Action[] batch ready for api.proposeSuggestion(...).
 
+import { lookupAirportByCode, type AirportInfo } from "./airports.ts";
 import { currencyDigits, formatMoney } from "./fx.ts";
 import { formatDurationMin, modeLabel } from "./mapsLinks.ts";
 import { propose } from "./model.ts";
@@ -11,10 +12,15 @@ import {
   recognizeSuggestions,
 } from "./recognize.ts";
 import { parseInlineCost, parseSmartInput } from "./smartTime.ts";
+import { deriveStaySearchContext } from "./travelLinks.ts";
 import type { Action, Day, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
+
+export type PasteImportMode = "auto" | "stay-options" | "flight-options";
 
 export interface PasteImportOptions {
   targetDayId?: Id;
+  mode?: PasteImportMode;
+  targetGroupId?: Id;
 }
 
 export interface PasteImportResult {
@@ -92,6 +98,38 @@ const BOOKED_WORD_PATTERN = /\b(?:booked|confirmed|reserved)\b/gi;
 const EDGE_CLEAN_PATTERN = /^[\s,;:\-–—·|•/]+|[\s,;:\-–—·|•/]+$/g;
 const MULTI_SPACE_PATTERN = /\s+/g;
 
+const BOOKING_HOST_PATTERN = /(?:^|\.)booking\.com$/i;
+const AIRBNB_HOST_PATTERN = /(?:^|\.)airbnb\.[a-z.]+$/i;
+const GOOGLE_HOST_PATTERN = /(?:^|\.)google\.[a-z.]+$/i;
+const EXPEDIA_HOST_PATTERN = /(?:^|\.)expedia\.[a-z.]+$/i;
+const HOTELS_COM_HOST_PATTERN = /(?:^|\.)hotels\.com$/i;
+const AGODA_HOST_PATTERN = /(?:^|\.)agoda\.com$/i;
+const BOOKING_HOTEL_PATH_PATTERN =
+  /^\/hotel\/[a-z]{2}\/([^/?#]+?)(?:\.[a-z]{2}(?:-[a-z]{2})?)?\.html?$/i;
+const AIRBNB_ROOM_PATH_PATTERN = /^\/rooms\/(\d+)/i;
+const EXPEDIA_HOTEL_PATH_PATTERN = /\/[^/]*?-Hotels-([^/?#]+?)\.h\d+\.Hotel-Information/i;
+const HOTELS_COM_PATH_PATTERN = /^\/ho\d+\/([^/?#]+)\/?/i;
+const AGODA_HOTEL_PATH_PATTERN = /^\/([^/?#]+)\/hotel\/[^/?#]+\.html?$/i;
+const GOOGLE_HOTELS_QUERY_PREFIX_PATTERN = /^hotels?\s+in\s+/i;
+const KEEP_HOTEL_QUERY_PARAMS = new Set([
+  "checkin",
+  "checkout",
+  "check_in",
+  "check_out",
+  "checkIn",
+  "checkOut",
+  "chkin",
+  "chkout",
+  "startDate",
+  "endDate",
+  "q",
+  "curr",
+  "ss",
+  "adults",
+  "group_adults",
+  "selected_currency",
+]);
+
 interface ExtractedCost {
   costMinor: number;
   costCurrency?: string;
@@ -105,9 +143,25 @@ interface ExtractedMapInfo {
   url?: string;
 }
 
+interface ExtractedHotelUrlInfo {
+  provider: "booking" | "airbnb" | "google-hotels" | "expedia" | "hotels" | "agoda";
+  name?: string;
+  checkIn?: string;
+  checkOut?: string;
+  currency?: string;
+  cleanUrl: string;
+  rawUrl: string;
+}
+
+interface FlightRouteCodes {
+  fromCode: string;
+  toCode: string;
+}
+
 interface ParseContext {
   trip: Trip;
   refDate: Date;
+  mode: PasteImportMode;
   actions: Action[];
   summaryLines: string[];
   warnings: string[];
@@ -116,6 +170,9 @@ interface ParseContext {
   existingPlaces: Place[];
   newPlaces: Place[];
   touchedDayIds: Set<Id>;
+  addedEntries: Entry[];
+  entryFlightRoutes: Map<Id, FlightRouteCodes>;
+  stayCityHint?: string;
   counts: {
     days: number;
     entries: number;
@@ -233,18 +290,246 @@ function extractFlightNumber(text: string, forceContext = false): string | null 
   return `${prefix}${bare[2]}`;
 }
 
+function humanizeSlug(raw: string): string {
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    decoded = raw;
+  }
+  const words = decoded
+    .replace(/[-_+]+/g, " ")
+    .replace(MULTI_SPACE_PATTERN, " ")
+    .trim()
+    .split(" ")
+    .filter((word) => word !== "");
+  return words.map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(" ");
+}
+
+function normalizeIsoDateParam(value: string | null): string | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (ISO_DATE_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function composeBookingDate(
+  params: URLSearchParams,
+  prefix: "checkin" | "checkout",
+): string | undefined {
+  const direct = normalizeIsoDateParam(params.get(prefix));
+  if (direct !== undefined) {
+    return direct;
+  }
+  const year = params.get(`${prefix}_year`);
+  const month = params.get(`${prefix}_month`);
+  const day = params.get(`${prefix}_monthday`);
+  if (year !== null && month !== null && day !== null) {
+    const candidate = `${year.padStart(4, "0")}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+    if (ISO_DATE_PATTERN.test(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function cleanBookingUrl(parsed: URL): string {
+  const kept = new URLSearchParams();
+  for (const [key, value] of parsed.searchParams.entries()) {
+    if (KEEP_HOTEL_QUERY_PARAMS.has(key)) {
+      kept.append(key, value);
+    }
+  }
+  const query = kept.toString();
+  return `${parsed.origin}${parsed.pathname}${query !== "" ? `?${query}` : ""}`;
+}
+
+function parseHotelBookingUrl(rawUrl: string): ExtractedHotelUrlInfo | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const params = parsed.searchParams;
+
+  if (BOOKING_HOST_PATTERN.test(host)) {
+    const pathMatch = BOOKING_HOTEL_PATH_PATTERN.exec(parsed.pathname);
+    const slugName = pathMatch !== null ? humanizeSlug(pathMatch[1]) : undefined;
+    const ssParam = params.get("ss")?.trim() || undefined;
+    const name = slugName || ssParam;
+    const checkIn = composeBookingDate(params, "checkin");
+    const checkOut = composeBookingDate(params, "checkout");
+    const currency = params.get("selected_currency")?.trim().toUpperCase() || undefined;
+    if (name !== undefined || parsed.pathname.toLowerCase().includes("/hotel/")) {
+      return {
+        provider: "booking",
+        ...(name !== undefined ? { name } : {}),
+        ...(checkIn !== undefined ? { checkIn } : {}),
+        ...(checkOut !== undefined ? { checkOut } : {}),
+        ...(currency !== undefined ? { currency } : {}),
+        cleanUrl: cleanBookingUrl(parsed),
+        rawUrl,
+      };
+    }
+    return null;
+  }
+
+  if (AIRBNB_HOST_PATTERN.test(host)) {
+    const roomMatch = AIRBNB_ROOM_PATH_PATTERN.exec(parsed.pathname);
+    if (roomMatch === null) {
+      return null;
+    }
+    const checkIn =
+      normalizeIsoDateParam(params.get("check_in")) ?? normalizeIsoDateParam(params.get("checkin"));
+    const checkOut =
+      normalizeIsoDateParam(params.get("check_out")) ??
+      normalizeIsoDateParam(params.get("checkout"));
+    return {
+      provider: "airbnb",
+      name: `Airbnb listing ${roomMatch[1]}`,
+      ...(checkIn !== undefined ? { checkIn } : {}),
+      ...(checkOut !== undefined ? { checkOut } : {}),
+      cleanUrl: cleanBookingUrl(parsed),
+      rawUrl,
+    };
+  }
+
+  if (GOOGLE_HOST_PATTERN.test(host) && /^\/travel\/(?:hotels|search)\b/i.test(parsed.pathname)) {
+    const rawQ = params.get("q")?.trim() ?? "";
+    const isGenericQuery = GOOGLE_HOTELS_QUERY_PREFIX_PATTERN.test(rawQ);
+    const cleanedQ = isGenericQuery
+      ? rawQ.replace(GOOGLE_HOTELS_QUERY_PREFIX_PATTERN, "").trim()
+      : rawQ;
+    const checkIn = normalizeIsoDateParam(params.get("checkin"));
+    const checkOut = normalizeIsoDateParam(params.get("checkout"));
+    const currency = params.get("curr")?.trim().toUpperCase() || undefined;
+    const name = !isGenericQuery && cleanedQ !== "" ? cleanedQ : undefined;
+    return {
+      provider: "google-hotels",
+      ...(name !== undefined ? { name } : {}),
+      ...(checkIn !== undefined ? { checkIn } : {}),
+      ...(checkOut !== undefined ? { checkOut } : {}),
+      ...(currency !== undefined ? { currency } : {}),
+      cleanUrl: cleanBookingUrl(parsed),
+      rawUrl,
+    };
+  }
+
+  if (EXPEDIA_HOST_PATTERN.test(host)) {
+    const match = EXPEDIA_HOTEL_PATH_PATTERN.exec(parsed.pathname);
+    if (match === null) {
+      return null;
+    }
+    const checkIn =
+      normalizeIsoDateParam(params.get("chkin")) ??
+      normalizeIsoDateParam(params.get("startDate")) ??
+      normalizeIsoDateParam(params.get("checkin"));
+    const checkOut =
+      normalizeIsoDateParam(params.get("chkout")) ??
+      normalizeIsoDateParam(params.get("endDate")) ??
+      normalizeIsoDateParam(params.get("checkout"));
+    return {
+      provider: "expedia",
+      name: humanizeSlug(match[1]),
+      ...(checkIn !== undefined ? { checkIn } : {}),
+      ...(checkOut !== undefined ? { checkOut } : {}),
+      cleanUrl: cleanBookingUrl(parsed),
+      rawUrl,
+    };
+  }
+
+  if (HOTELS_COM_HOST_PATTERN.test(host)) {
+    const match = HOTELS_COM_PATH_PATTERN.exec(parsed.pathname);
+    if (match === null) {
+      return null;
+    }
+    const checkIn =
+      normalizeIsoDateParam(params.get("chkin")) ??
+      normalizeIsoDateParam(params.get("startDate")) ??
+      normalizeIsoDateParam(params.get("checkin"));
+    const checkOut =
+      normalizeIsoDateParam(params.get("chkout")) ??
+      normalizeIsoDateParam(params.get("endDate")) ??
+      normalizeIsoDateParam(params.get("checkout"));
+    return {
+      provider: "hotels",
+      name: humanizeSlug(match[1]),
+      ...(checkIn !== undefined ? { checkIn } : {}),
+      ...(checkOut !== undefined ? { checkOut } : {}),
+      cleanUrl: cleanBookingUrl(parsed),
+      rawUrl,
+    };
+  }
+
+  if (AGODA_HOST_PATTERN.test(host)) {
+    const match = AGODA_HOTEL_PATH_PATTERN.exec(parsed.pathname);
+    if (match === null) {
+      return null;
+    }
+    const checkIn =
+      normalizeIsoDateParam(params.get("checkIn")) ?? normalizeIsoDateParam(params.get("checkin"));
+    const checkOut =
+      normalizeIsoDateParam(params.get("checkOut")) ??
+      normalizeIsoDateParam(params.get("checkout"));
+    return {
+      provider: "agoda",
+      name: humanizeSlug(match[1]),
+      ...(checkIn !== undefined ? { checkIn } : {}),
+      ...(checkOut !== undefined ? { checkOut } : {}),
+      cleanUrl: cleanBookingUrl(parsed),
+      rawUrl,
+    };
+  }
+
+  return null;
+}
+
+function countHotelBookingUrls(text: string): number {
+  URL_PATTERN.lastIndex = 0;
+  const urls = text.match(URL_PATTERN) ?? [];
+  let count = 0;
+  for (const rawUrl of urls) {
+    const url = rawUrl.replace(/[.,;!?]+$/, "");
+    if (parseHotelBookingUrl(url) !== null) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function extractMapInfo(
   text: string,
   warnings: string[],
-): { mapInfo: ExtractedMapInfo | null; cleanedText: string; sourceUrl?: string } {
+): {
+  mapInfo: ExtractedMapInfo | null;
+  hotelUrlInfo: ExtractedHotelUrlInfo | null;
+  cleanedText: string;
+  sourceUrl?: string;
+} {
   let cleanedText = text;
   let mapInfo: ExtractedMapInfo | null = null;
+  let hotelUrlInfo: ExtractedHotelUrlInfo | null = null;
   let sourceUrl: string | undefined;
 
   URL_PATTERN.lastIndex = 0;
   const urls = text.match(URL_PATTERN) ?? [];
   for (const rawUrl of urls) {
     const url = rawUrl.replace(/[.,;!?]+$/, "");
+    const hotel = parseHotelBookingUrl(url);
+    if (hotel !== null) {
+      if (hotelUrlInfo === null) {
+        hotelUrlInfo = hotel;
+      }
+      sourceUrl = sourceUrl ?? hotel.cleanUrl;
+      cleanedText = cleanedText.replace(rawUrl, " ");
+      continue;
+    }
     if (MAP_HOST_PATTERN.test(url)) {
       const parsed = parseMapUrl(url);
       if (parsed !== null && mapInfo === null) {
@@ -255,7 +540,7 @@ function extractMapInfo(
           url,
         };
         sourceUrl = url;
-        cleanedText = cleanedText.replace(url, " ");
+        cleanedText = cleanedText.replace(rawUrl, " ");
         continue;
       }
       if (SHORT_MAP_URL_PATTERN.test(url) && parsed === null) {
@@ -263,14 +548,14 @@ function extractMapInfo(
           `Shortened map link cannot be geocoded offline — paste the full URL for coordinates.`,
         );
         sourceUrl = sourceUrl ?? url;
-        cleanedText = cleanedText.replace(url, " ");
+        cleanedText = cleanedText.replace(rawUrl, " ");
         continue;
       }
     }
     if (sourceUrl === undefined) {
       sourceUrl = url;
     }
-    cleanedText = cleanedText.replace(url, " ");
+    cleanedText = cleanedText.replace(rawUrl, " ");
   }
 
   if (mapInfo === null) {
@@ -286,6 +571,7 @@ function extractMapInfo(
 
   return {
     mapInfo,
+    hotelUrlInfo,
     cleanedText,
     ...(sourceUrl !== undefined ? { sourceUrl } : {}),
   };
@@ -421,8 +707,33 @@ function inferEntryType(
   return { kind: "visit" };
 }
 
+function ensureAirportPlace(ctx: ParseContext, airport: AirportInfo): Id {
+  const allPlaces = [...ctx.existingPlaces, ...ctx.newPlaces];
+  const matched = allPlaces.find(
+    (place) =>
+      typeof place.lat === "number" &&
+      typeof place.lon === "number" &&
+      Math.abs(place.lat - airport.lat) < COORD_MATCH_EPSILON &&
+      Math.abs(place.lon - airport.lon) < COORD_MATCH_EPSILON,
+  );
+  if (matched !== undefined) {
+    return matched.id;
+  }
+  const place: Place = {
+    id: globalThis.crypto.randomUUID(),
+    name: `${airport.name} (${airport.code})`,
+    lat: airport.lat,
+    lon: airport.lon,
+  };
+  ctx.newPlaces.push(place);
+  ctx.actions.push({ op: "place.add", place });
+  ctx.counts.places += 1;
+  return place.id;
+}
+
 function pushEntry(ctx: ParseContext, entry: Entry, hasCoords: boolean): void {
   ctx.actions.push({ op: "entry.add", entry });
+  ctx.addedEntries.push(entry);
   ctx.counts.entries += 1;
   if (entry.dayId !== undefined) {
     ctx.touchedDayIds.add(entry.dayId);
@@ -501,16 +812,22 @@ function isStayConfirmationBlock(lines: readonly string[]): boolean {
     return false;
   }
   const joined = lines.join("\n");
-  const hasCheckInOut = lines.some(
-    (line) => CHECK_IN_LINE_PATTERN.test(line) || CHECK_OUT_LINE_PATTERN.test(line),
-  );
-  if (!hasCheckInOut) {
-    return false;
-  }
   if (FLIGHT_CONTEXT_PATTERN.test(joined) && extractFlightNumber(joined) !== null) {
     return false;
   }
-  return true;
+  const hotelUrlCount = countHotelBookingUrls(joined);
+  if (hotelUrlCount >= 2) {
+    return false;
+  }
+  const hasCheckInOut = lines.some((line) => {
+    const withoutUrls = line.replace(URL_PATTERN, " ");
+    return CHECK_IN_LINE_PATTERN.test(withoutUrls) || CHECK_OUT_LINE_PATTERN.test(withoutUrls);
+  });
+  if (hasCheckInOut) {
+    return true;
+  }
+  // A multi-line blurb with exactly one hotel booking URL merges title + link + price into one stay.
+  return hotelUrlCount === 1;
 }
 
 function parseFlightBlock(
@@ -565,6 +882,8 @@ function parseFlightBlock(
     notes.push(`Confirmation: ${confirmation.code}`);
   }
   const routeLabel = route !== null ? `${route[1]} → ${route[2]}` : "";
+  const originAirport = route !== null ? lookupAirportByCode(route[1]) : undefined;
+  const destAirport = route !== null ? lookupAirportByCode(route[2]) : undefined;
   const titleParts = ["Flight"];
   if (flightNumber !== null) {
     titleParts.push(flightNumber);
@@ -590,10 +909,19 @@ function parseFlightBlock(
     ...(depTime !== undefined ? { time: depTime } : {}),
     ...(arrDate !== undefined ? { endDate: arrDate } : {}),
     ...(arrTime !== undefined ? { endTime: arrTime } : {}),
+    ...(originAirport !== undefined ? { zone: originAirport.zone } : {}),
+    ...(destAirport !== undefined ? { endZone: destAirport.zone } : {}),
     ...(cost !== null ? { costMinor: cost.costMinor } : {}),
     ...(cost?.costCurrency !== undefined ? { costCurrency: cost.costCurrency } : {}),
     ...(notes.length > 0 ? { note: notes.join("\n") } : {}),
   };
+
+  if (route !== null && (originAirport !== undefined || destAirport !== undefined)) {
+    ctx.entryFlightRoutes.set(entry.id, {
+      fromCode: originAirport?.code ?? route[1].toUpperCase(),
+      toCode: destAirport?.code ?? route[2].toUpperCase(),
+    });
+  }
 
   pushEntry(ctx, entry, false);
 }
@@ -604,16 +932,17 @@ function parseStayBlock(
   activeDayId: Id | undefined,
 ): void {
   const joined = lines.join("\n");
-  const { mapInfo, sourceUrl } = extractMapInfo(joined, ctx.warnings);
+  const { mapInfo, hotelUrlInfo, sourceUrl } = extractMapInfo(joined, ctx.warnings);
   const confirmation = extractConfirmationCode(joined);
   const cost = extractCost(joined, ctx.trip.currency);
 
   let stayName = "";
-  let checkInDate: string | undefined;
+  let checkInDate: string | undefined = hotelUrlInfo?.checkIn;
   let checkInTime: string | undefined;
-  let checkOutDate: string | undefined;
+  let checkOutDate: string | undefined = hotelUrlInfo?.checkOut;
   let checkOutTime: string | undefined;
   let address: string | undefined;
+  let hasExplicitCheckInOut = false;
 
   for (const rawLine of lines) {
     const line = stripPrefixes(rawLine).text;
@@ -624,6 +953,7 @@ function parseStayBlock(
     }
     const checkInMatch = CHECK_IN_LINE_PATTERN.exec(line);
     if (checkInMatch !== null) {
+      hasExplicitCheckInOut = true;
       const parsed = parseSmartInput(checkInMatch[1], ctx.refDate);
       checkInDate = parsed.date ?? checkInDate;
       checkInTime = parsed.time ?? checkInTime;
@@ -631,6 +961,7 @@ function parseStayBlock(
     }
     const checkOutMatch = CHECK_OUT_LINE_PATTERN.exec(line);
     if (checkOutMatch !== null) {
+      hasExplicitCheckInOut = true;
       const parsed = parseSmartInput(checkOutMatch[1], ctx.refDate);
       checkOutDate = parsed.date ?? checkOutDate;
       checkOutTime = parsed.time ?? checkOutTime;
@@ -647,7 +978,10 @@ function parseStayBlock(
       !CONFIRMATION_ONLY_LINE_PATTERN.test(line) &&
       !COST_LABEL_PATTERN.test(line)
     ) {
-      const stripped = line.replace(URL_PATTERN, " ");
+      let stripped = line.replace(URL_PATTERN, " ");
+      if (cost !== null) {
+        stripped = stripCostText(stripped, cost);
+      }
       const candidate = cleanTitleText(stripped);
       if (candidate !== "") {
         stayName = candidate;
@@ -655,7 +989,25 @@ function parseStayBlock(
     }
   }
 
-  const title = stayName || mapInfo?.label || "Hotel stay";
+  const title = stayName || hotelUrlInfo?.name || mapInfo?.label || "Hotel stay";
+  if (
+    hotelUrlInfo?.provider === "google-hotels" &&
+    stayName === "" &&
+    hotelUrlInfo.cleanUrl !== ""
+  ) {
+    try {
+      const q = new URL(hotelUrlInfo.cleanUrl).searchParams.get("q")?.trim() ?? "";
+      if (GOOGLE_HOTELS_QUERY_PREFIX_PATTERN.test(q)) {
+        const city = q.replace(GOOGLE_HOTELS_QUERY_PREFIX_PATTERN, "").trim();
+        if (city !== "" && ctx.stayCityHint === undefined) {
+          ctx.stayCityHint = city;
+        }
+      }
+    } catch {
+      // Ignore malformed cleaned URL.
+    }
+  }
+
   let placeId = ensurePlace(ctx, title, mapInfo);
   if (placeId === undefined && address !== undefined) {
     const place: Place = {
@@ -677,11 +1029,18 @@ function parseStayBlock(
     notes.push(`Confirmation: ${confirmation.code}`);
   }
 
+  const isBooked =
+    hasExplicitCheckInOut ||
+    confirmation !== null ||
+    recognizeSuggestions(joined, ctx.trip.currency).some(
+      (suggestion) => suggestion.kind === "booked",
+    );
+
   const entry: Entry = {
     id: globalThis.crypto.randomUUID(),
     kind: "stay",
     title,
-    booked: true,
+    ...(isBooked ? { booked: true } : {}),
     ...(activeDayId !== undefined ? { dayId: activeDayId } : {}),
     ...(placeId !== undefined ? { placeId } : {}),
     ...(checkInDate !== undefined ? { date: checkInDate } : {}),
@@ -713,7 +1072,12 @@ function parseSingleLine(
     return ensureDayForHeading(ctx, dayMatch[1], dayMatch[2], dayMatch[3]);
   }
 
-  const { mapInfo, cleanedText: afterUrl, sourceUrl } = extractMapInfo(withoutPrefix, ctx.warnings);
+  const {
+    mapInfo,
+    hotelUrlInfo,
+    cleanedText: afterUrl,
+    sourceUrl,
+  } = extractMapInfo(withoutPrefix, ctx.warnings);
   let working = afterUrl;
 
   const confirmation = extractConfirmationCode(working);
@@ -721,7 +1085,10 @@ function parseSingleLine(
     working = working.replace(confirmation.raw, " ");
   }
 
+  const route = ROUTE_CODES_PATTERN.exec(withoutPrefix);
   const flightNumber = extractFlightNumber(withoutPrefix);
+  const originAirport = route !== null ? lookupAirportByCode(route[1]) : undefined;
+  const destAirport = route !== null ? lookupAirportByCode(route[2]) : undefined;
   const cost = extractCost(working, ctx.trip.currency);
   if (cost !== null) {
     working = stripCostText(working, cost);
@@ -750,6 +1117,9 @@ function parseSingleLine(
   }
   title = cleanTitleText(title);
 
+  if (title === "" && hotelUrlInfo?.name !== undefined) {
+    title = cleanTitleText(hotelUrlInfo.name);
+  }
   if (title === "" && mapInfo?.label !== undefined) {
     title = cleanTitleText(mapInfo.label);
   }
@@ -759,22 +1129,50 @@ function parseSingleLine(
   if (title === "" && flightNumber !== null) {
     title = `Flight ${flightNumber}`;
   }
+  if (title === "" && hotelUrlInfo !== null) {
+    title = "Hotel stay";
+  }
   if (title === "") {
     return activeDayId;
   }
 
+  if (
+    hotelUrlInfo?.provider === "google-hotels" &&
+    ctx.stayCityHint === undefined &&
+    hotelUrlInfo.cleanUrl !== ""
+  ) {
+    try {
+      const q = new URL(hotelUrlInfo.cleanUrl).searchParams.get("q")?.trim() ?? "";
+      if (GOOGLE_HOTELS_QUERY_PREFIX_PATTERN.test(q)) {
+        const city = q.replace(GOOGLE_HOTELS_QUERY_PREFIX_PATTERN, "").trim();
+        if (city !== "") {
+          ctx.stayCityHint = city;
+        }
+      }
+    } catch {
+      // Ignore malformed cleaned URL.
+    }
+  }
+
   const placeId = ensurePlace(ctx, title, mapInfo);
-  const inferred = inferEntryType(
-    withoutPrefix,
-    flightNumber,
-    STAY_KEYWORD_PATTERN.test(withoutPrefix) && CHECK_IN_LINE_PATTERN.test(withoutPrefix),
-  );
+  const inferred =
+    hotelUrlInfo !== null && flightNumber === null
+      ? { kind: "stay" as Kind }
+      : route !== null && (originAirport !== undefined || destAirport !== undefined)
+        ? { kind: "leg" as Kind, mode: "flight" as Mode }
+        : inferEntryType(
+            withoutPrefix,
+            flightNumber,
+            STAY_KEYWORD_PATTERN.test(withoutPrefix) && CHECK_IN_LINE_PATTERN.test(withoutPrefix),
+          );
 
   const notes: string[] = [];
   if (flightNumber !== null && confirmation !== null) {
     notes.push(`Confirmation: ${confirmation.code}`);
   }
   const entryNumber = flightNumber ?? confirmation?.code;
+  const resolvedDate = hotelUrlInfo?.checkIn ?? smart.date;
+  const resolvedEndDate = hotelUrlInfo?.checkOut;
 
   const entry: Entry = {
     id: globalThis.crypto.randomUUID(),
@@ -783,10 +1181,17 @@ function parseSingleLine(
     ...(inferred.mode !== undefined ? { mode: inferred.mode } : {}),
     ...(activeDayId !== undefined ? { dayId: activeDayId } : {}),
     ...(placeId !== undefined ? { placeId } : {}),
-    ...(smart.date !== undefined ? { date: smart.date } : {}),
+    ...(resolvedDate !== undefined ? { date: resolvedDate } : {}),
     ...(smart.time !== undefined ? { time: smart.time } : {}),
+    ...(resolvedEndDate !== undefined ? { endDate: resolvedEndDate } : {}),
     ...(smart.endTime !== undefined ? { endTime: smart.endTime } : {}),
     ...(smart.durationMin !== undefined ? { durationMin: smart.durationMin } : {}),
+    ...(inferred.mode === "flight" && originAirport !== undefined
+      ? { zone: originAirport.zone }
+      : {}),
+    ...(inferred.mode === "flight" && destAirport !== undefined
+      ? { endZone: destAirport.zone }
+      : {}),
     ...(smart.time === undefined && softTimeSuggestion?.kind === "softTime"
       ? { softTime: normalizeSoftTime(softTimeSuggestion.value) }
       : {}),
@@ -799,14 +1204,253 @@ function parseSingleLine(
     ...(notes.length > 0 ? { note: notes.join("\n") } : {}),
   };
 
+  if (
+    inferred.mode === "flight" &&
+    route !== null &&
+    (originAirport !== undefined || destAirport !== undefined)
+  ) {
+    ctx.entryFlightRoutes.set(entry.id, {
+      fromCode: originAirport?.code ?? route[1].toUpperCase(),
+      toCode: destAirport?.code ?? route[2].toUpperCase(),
+    });
+  }
+
   pushEntry(ctx, entry, mapInfo !== null);
   return activeDayId;
+}
+
+function enrichFlightOptionAirports(ctx: ParseContext, entries: readonly Entry[]): void {
+  const newPlaceActions: Extract<Action, { op: "place.add" }>[] = [];
+  const existingActionCount = ctx.actions.length;
+
+  for (const entry of entries) {
+    if (entry.kind !== "leg" || entry.mode !== "flight") {
+      continue;
+    }
+    const route = ctx.entryFlightRoutes.get(entry.id);
+    if (route === undefined) {
+      continue;
+    }
+    const originAirport = lookupAirportByCode(route.fromCode);
+    const destAirport = lookupAirportByCode(route.toCode);
+    if (originAirport !== undefined) {
+      if (entry.placeId === undefined) {
+        entry.placeId = ensureAirportPlace(ctx, originAirport);
+      }
+      if (entry.zone === undefined) {
+        entry.zone = originAirport.zone;
+      }
+    }
+    if (destAirport !== undefined) {
+      if (entry.toPlaceId === undefined) {
+        entry.toPlaceId = ensureAirportPlace(ctx, destAirport);
+      }
+      if (entry.endZone === undefined) {
+        entry.endZone = destAirport.zone;
+      }
+    }
+  }
+
+  // Hoist any newly added airport place.add actions ahead of entry.add actions so references resolve.
+  if (ctx.actions.length > existingActionCount) {
+    const added = ctx.actions.splice(existingActionCount);
+    for (const action of added) {
+      if (action.op === "place.add") {
+        newPlaceActions.push(action);
+      }
+    }
+    const firstEntryIdx = ctx.actions.findIndex((action) => action.op === "entry.add");
+    if (firstEntryIdx === -1) {
+      ctx.actions.push(...newPlaceActions);
+    } else {
+      ctx.actions.splice(firstEntryIdx, 0, ...newPlaceActions);
+    }
+  }
+}
+
+function commonFlightRouteLabel(ctx: ParseContext, entries: readonly Entry[]): string {
+  let shared = "";
+  for (const entry of entries) {
+    const route = ctx.entryFlightRoutes.get(entry.id);
+    if (route === undefined) {
+      return "";
+    }
+    const label = `${route.fromCode} → ${route.toCode}`;
+    if (shared === "") {
+      shared = label;
+    } else if (shared !== label) {
+      return "";
+    }
+  }
+  return shared;
+}
+
+function deriveStayGroupCity(ctx: ParseContext, dayId: Id | undefined): string {
+  if (dayId !== undefined) {
+    const derived = deriveStaySearchContext(ctx.trip, dayId).city.trim();
+    if (derived !== "") {
+      return derived;
+    }
+  }
+  return ctx.stayCityHint?.trim() ?? "";
+}
+
+function applyChoiceGroupWrapping(
+  ctx: ParseContext,
+  options: PasteImportOptions | undefined,
+): { groupTitle?: string; appendedToGroup?: Entry } {
+  const targetGroupId = options?.targetGroupId;
+  if (targetGroupId !== undefined) {
+    const targetGroup = ctx.trip.entries.find(
+      (entry) => entry.id === targetGroupId && entry.kind === "group",
+    );
+    if (targetGroup === undefined) {
+      ctx.warnings.push(`Target choice group was not found — imported items normally.`);
+    } else if (ctx.addedEntries.length > 0) {
+      const candidates =
+        ctx.mode === "stay-options"
+          ? ctx.addedEntries.filter((entry) => entry.kind === "stay")
+          : ctx.mode === "flight-options"
+            ? ctx.addedEntries.filter((entry) => entry.kind === "leg" && entry.mode === "flight")
+            : ctx.addedEntries;
+      const toAttach = candidates.length > 0 ? candidates : ctx.addedEntries;
+      for (const entry of toAttach) {
+        entry.parentId = targetGroup.id;
+        if (targetGroup.dayId !== undefined) {
+          entry.dayId = targetGroup.dayId;
+        } else {
+          delete entry.dayId;
+        }
+      }
+      if (ctx.mode === "flight-options" || toAttach.some((e) => e.mode === "flight")) {
+        enrichFlightOptionAirports(ctx, toAttach);
+      }
+      return { appendedToGroup: targetGroup };
+    }
+  }
+
+  if (ctx.addedEntries.length === 0) {
+    return {};
+  }
+
+  // In explicit stay-options / flight-options mode, upgrade generic entries when none matched directly.
+  if (ctx.mode === "stay-options") {
+    const stays = ctx.addedEntries.filter((entry) => entry.kind === "stay");
+    if (stays.length === 0) {
+      for (const entry of ctx.addedEntries) {
+        entry.kind = "stay";
+        delete entry.mode;
+      }
+      ctx.counts.stays = ctx.addedEntries.length;
+    }
+  } else if (ctx.mode === "flight-options") {
+    const flights = ctx.addedEntries.filter(
+      (entry) => entry.kind === "leg" && entry.mode === "flight",
+    );
+    if (flights.length === 0) {
+      for (const entry of ctx.addedEntries) {
+        entry.kind = "leg";
+        entry.mode = "flight";
+      }
+      ctx.counts.flights = ctx.addedEntries.length;
+      ctx.counts.legs = ctx.addedEntries.length;
+    }
+  }
+
+  const stayEntries = ctx.addedEntries.filter((entry) => entry.kind === "stay");
+  const flightEntries = ctx.addedEntries.filter(
+    (entry) => entry.kind === "leg" && entry.mode === "flight",
+  );
+  const allSameDayStay = new Set(stayEntries.map((entry) => entry.dayId)).size <= 1;
+  const allSameDayFlight = new Set(flightEntries.map((entry) => entry.dayId)).size <= 1;
+
+  const shouldWrapStays =
+    ctx.mode === "stay-options"
+      ? stayEntries.length >= 1
+      : ctx.mode === "auto" &&
+        stayEntries.length >= 2 &&
+        allSameDayStay &&
+        stayEntries.length === ctx.addedEntries.length;
+
+  const shouldWrapFlights =
+    !shouldWrapStays &&
+    (ctx.mode === "flight-options"
+      ? flightEntries.length >= 1
+      : ctx.mode === "auto" &&
+        flightEntries.length >= 2 &&
+        allSameDayFlight &&
+        flightEntries.length === ctx.addedEntries.length);
+
+  if (!shouldWrapStays && !shouldWrapFlights) {
+    return {};
+  }
+
+  const optionsToWrap = shouldWrapStays ? stayEntries : flightEntries;
+  const groupDayId = optionsToWrap[0].dayId;
+  const groupId = globalThis.crypto.randomUUID();
+  let groupTitle: string;
+
+  if (shouldWrapStays) {
+    const city = deriveStayGroupCity(ctx, groupDayId);
+    groupTitle = city !== "" ? `Stay options · ${city}` : "Stay options";
+  } else {
+    enrichFlightOptionAirports(ctx, optionsToWrap);
+    const routeLabel = commonFlightRouteLabel(ctx, optionsToWrap);
+    groupTitle = routeLabel !== "" ? `Flight options · ${routeLabel}` : "Flight options";
+  }
+
+  const groupEntry: Entry = {
+    id: groupId,
+    kind: "group",
+    title: groupTitle,
+    ...(groupDayId !== undefined ? { dayId: groupDayId } : {}),
+    activeOptionId: optionsToWrap[0].id,
+  };
+
+  for (const option of optionsToWrap) {
+    option.parentId = groupId;
+    if (groupDayId !== undefined) {
+      option.dayId = groupDayId;
+    } else {
+      delete option.dayId;
+    }
+  }
+
+  // Insert the group entry immediately before the first wrapped option action.
+  const firstOptionId = optionsToWrap[0].id;
+  const insertIdx = ctx.actions.findIndex(
+    (action) => action.op === "entry.add" && action.entry.id === firstOptionId,
+  );
+  const groupAction: Action = { op: "entry.add", entry: groupEntry };
+  if (insertIdx === -1) {
+    ctx.actions.push(groupAction);
+  } else {
+    ctx.actions.splice(insertIdx, 0, groupAction);
+  }
+
+  return { groupTitle };
 }
 
 function buildTitleAndRationale(
   ctx: ParseContext,
   targetDay: Day | undefined,
+  groupMeta: { groupTitle?: string; appendedToGroup?: Entry },
 ): { title: string; rationale: string } {
+  if (groupMeta.appendedToGroup !== undefined) {
+    const count = ctx.addedEntries.length;
+    return {
+      title: `Add ${count} ${count === 1 ? "option" : "options"} to ${groupMeta.appendedToGroup.title}`,
+      rationale: `Parsed from pasted text — added ${count} ${count === 1 ? "option" : "options"} to "${groupMeta.appendedToGroup.title}".`,
+    };
+  }
+  if (groupMeta.groupTitle !== undefined) {
+    const count = ctx.addedEntries.length;
+    return {
+      title: `${groupMeta.groupTitle} (${count})`,
+      rationale: `Parsed from pasted text — grouped ${count} ${count === 1 ? "option" : "options"} for comparison.`,
+    };
+  }
+
   const { days, entries, places, flights, stays } = ctx.counts;
   const parts: string[] = [];
   if (days > 0) {
@@ -891,6 +1535,7 @@ export function parsePastedItinerary(
   const ctx: ParseContext = {
     trip,
     refDate: parseTripRefDate(trip),
+    mode: options?.mode ?? "auto",
     actions: [],
     summaryLines: [],
     warnings: [],
@@ -899,6 +1544,8 @@ export function parsePastedItinerary(
     existingPlaces: [...trip.places],
     newPlaces: [],
     touchedDayIds: new Set(),
+    addedEntries: [],
+    entryFlightRoutes: new Map(),
     counts: {
       days: 0,
       entries: 0,
@@ -945,9 +1592,16 @@ export function parsePastedItinerary(
     };
   }
 
+  const groupMeta = applyChoiceGroupWrapping(ctx, options);
+
   // Only attach targetDayId when every added item lands in a single existing day.
   let proposalTargetDayId: Id | undefined;
-  if (ctx.newDayIds.size === 0 && ctx.touchedDayIds.size === 1) {
+  if (
+    groupMeta.appendedToGroup?.dayId !== undefined &&
+    trip.days.some((day) => day.id === groupMeta.appendedToGroup?.dayId)
+  ) {
+    proposalTargetDayId = groupMeta.appendedToGroup.dayId;
+  } else if (ctx.newDayIds.size === 0 && ctx.touchedDayIds.size === 1) {
     const [onlyDayId] = ctx.touchedDayIds;
     if (trip.days.some((day) => day.id === onlyDayId)) {
       proposalTargetDayId = onlyDayId;
@@ -958,7 +1612,7 @@ export function parsePastedItinerary(
       ? trip.days.find((day) => day.id === proposalTargetDayId)
       : undefined;
 
-  const { title, rationale } = buildTitleAndRationale(ctx, proposalTargetDay);
+  const { title, rationale } = buildTitleAndRationale(ctx, proposalTargetDay, groupMeta);
 
   if (ctx.counts.entries > MAX_SUMMARY_LINES) {
     ctx.summaryLines.push(`+${ctx.counts.entries - MAX_SUMMARY_LINES} more items`);
