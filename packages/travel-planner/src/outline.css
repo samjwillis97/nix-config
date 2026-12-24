@@ -845,6 +845,78 @@
   color: var(--wb-warn);
 }
 
+/* Calm inline deep-link launchers (Google Hotels, Booking.com, Airbnb, Google Flights) */
+.wb-out__search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.45rem;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--wb-muted);
+}
+
+.wb-out__search-label {
+  color: var(--wb-muted);
+  font-weight: 500;
+}
+
+.wb-out__search-link,
+.wb-out__search-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.08rem 0.3rem;
+  border: 0;
+  border-radius: var(--wb-r-sm);
+  background: transparent;
+  color: var(--wb-muted);
+  font-family: var(--wb-font-sans);
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.wb-out__search-link:hover,
+.wb-out__search-link:focus-visible,
+.wb-out__search-btn:hover,
+.wb-out__search-btn:focus-visible {
+  background: var(--wb-surface);
+  color: var(--wb-ink-2);
+  text-decoration: underline;
+  text-underline-offset: 0.15rem;
+}
+
+.wb-out__icon--ext {
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+.wb-out__gap-search {
+  flex: 1 0 100%;
+  margin-top: 0.15rem;
+}
+
+.wb-out__transit-search {
+  padding: 0.05rem 0 0.25rem 1.85rem;
+}
+
+.wb-out__group-search {
+  padding: 0.05rem 0.35rem 0.15rem 1.45rem;
+}
+
+.wb-out__pop-search {
+  width: 100%;
+  padding-top: 0.2rem;
+  border-top: 1px solid var(--wb-line);
+}
+
 /* Quiet icon/text buttons */
 .wb-out__ghost-btn {
   display: inline-flex;

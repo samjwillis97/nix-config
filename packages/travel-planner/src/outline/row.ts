@@ -4,6 +4,12 @@ import { tokenizeMentions } from "../mentions.ts";
 import { normalizeSoftTime, parseMapUrl } from "../recognize.ts";
 import type { SmartToken } from "../smartTime.ts";
 import { computeLegTiming } from "../timezones.ts";
+import {
+  buildFlightSearchLinks,
+  buildHotelSearchLinks,
+  deriveFlightSearchContext,
+  deriveStaySearchContext,
+} from "../travelLinks.ts";
 import type { Entry, Id } from "../types.ts";
 import {
   childrenOf,
@@ -27,7 +33,13 @@ import {
 } from "./helpers.ts";
 import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
-import { renderAlertIcon, renderEntryIcon, renderLockIcon, renderSplitIcon } from "./icons.ts";
+import {
+  renderAlertIcon,
+  renderEntryIcon,
+  renderExternalLinkIcon,
+  renderLockIcon,
+  renderSplitIcon,
+} from "./icons.ts";
 import {
   ACTIONS_ID_PREFIX,
   ACTION_CANCEL_LABEL,
@@ -947,6 +959,19 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     const descendants = descendantEntriesOf(trip, group.id);
     const activeId = activeOptionOf(trip, group.id);
     const activeEntry = allOptions.find((opt) => opt.id === activeId);
+    const hasStayOption = allOptions.some((opt) => opt.kind === "stay");
+    const hasFlightOption = allOptions.some((opt) => opt.kind === "leg" && opt.mode === "flight");
+    const groupSearchMode = hasStayOption
+      ? ("stay-options" as const)
+      : hasFlightOption
+        ? ("flight-options" as const)
+        : null;
+    const groupSearchLinks =
+      groupSearchMode === "stay-options"
+        ? buildHotelSearchLinks(deriveStaySearchContext(trip, group.dayId ?? ""))
+        : groupSearchMode === "flight-options"
+          ? buildFlightSearchLinks(deriveFlightSearchContext(trip, group.dayId ?? "", activeEntry))
+          : [];
     const optionZone = `${OPTION_ZONE_PREFIX}${group.id}`;
     const showOptionCapture =
       !gapFilterActive &&
@@ -1128,6 +1153,32 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   .children("×"),
           ),
         ),
+        groupSearchMode !== null
+          ? h.div.class("wb-out__group-search", "wb-out__search-row").children(
+              groupSearchLinks.map((link) =>
+                h.a
+                  .key(`grpsearch:${group.id}:${link.id}`)
+                  .class("wb-out__search-link")
+                  .attr("href", link.url)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .attr("title", link.hint)
+                  .children(link.label, renderExternalLinkIcon(h, "10")),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-out__search-btn")
+                .on(
+                  "click",
+                  LivingOutlineMessage.ClickedOpenQuickImport({
+                    ...(group.dayId !== undefined ? { dayId: group.dayId } : {}),
+                    mode: groupSearchMode,
+                    groupId: group.id,
+                  }),
+                )
+                .children("Paste option…"),
+            )
+          : null,
         h.div.class("wb-out__options").children(
           options.map((opt) =>
             renderEntryRow(opt, {

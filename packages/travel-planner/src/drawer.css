@@ -235,6 +235,45 @@
   color: var(--wb-muted);
 }
 
+.wb-drawer__search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--wb-muted);
+}
+
+.wb-drawer__search-label {
+  font-weight: 500;
+  color: var(--wb-muted);
+}
+
+.wb-drawer__search-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: var(--wb-r-sm);
+  color: var(--wb-muted);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.wb-drawer__search-link:hover,
+.wb-drawer__search-link:focus-visible {
+  background: var(--wb-surface);
+  color: var(--wb-ink-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* Kind & mode selectors */
 .wb-drawer__kinds {
   display: grid;

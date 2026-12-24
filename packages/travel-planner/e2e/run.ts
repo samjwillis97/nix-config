@@ -241,6 +241,112 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
       `desktop example trip: expected .wb-out__city-chip in city-grouped day rail, found ${cityChipCount}`,
     );
 
+    // Verify Stay Choice Group renders pre-filled Google Hotels, Booking.com, and Airbnb links
+    // plus a "Paste option…" launcher that opens Quick Import pre-targeted to that group.
+    await page.locator(".wb-out__group").first().waitFor({ state: "visible", timeout: 10_000 });
+    const stayLinksCheck = await page.evaluate(() => {
+      const groups = Array.from(document.querySelectorAll(".wb-out__group"));
+      const stayGroup = groups.find((el) => el.textContent?.includes("Paris hotels") === true);
+      if (!stayGroup) {
+        return { found: false, missing: ["Paris hotels group"], badHrefs: [] as string[] };
+      }
+      const anchors = Array.from(stayGroup.querySelectorAll("a"));
+      const missing: string[] = [];
+      const badHrefs: string[] = [];
+      for (const label of ["Google Hotels", "Booking.com", "Airbnb"]) {
+        const match = anchors.find((a) => a.textContent?.includes(label) === true);
+        if (!match) {
+          missing.push(label);
+        } else if (!match.getAttribute("href")?.startsWith("https://")) {
+          badHrefs.push(`${label}:${String(match.getAttribute("href"))}`);
+        }
+      }
+      const hasPasteBtn = Array.from(stayGroup.querySelectorAll("button")).some(
+        (btn) => btn.textContent?.trim() === "Paste option…",
+      );
+      if (!hasPasteBtn) {
+        missing.push("Paste option…");
+      }
+      return { found: true, missing, badHrefs };
+    });
+    assert.equal(stayLinksCheck.found, true, "Expected Paris hotels Stay Choice Group");
+    assert.deepEqual(stayLinksCheck.missing, [], "Stay Choice Group missing expected launchers");
+    assert.deepEqual(stayLinksCheck.badHrefs, [], "Stay Choice Group links must use https://");
+
+    // Verify Google Flights launcher renders with a valid pre-filled URL.
+    const flightsHref = await page.evaluate(() => {
+      const anchors = Array.from(document.querySelectorAll("a"));
+      const match = anchors.find((a) => a.textContent?.includes("Google Flights") === true);
+      return match?.getAttribute("href") ?? null;
+    });
+    assert.ok(
+      flightsHref?.startsWith("https://www.google.com/travel/flights?q="),
+      `Google Flights link should start with https://www.google.com/travel/flights?q=, got ${String(flightsHref)}`,
+    );
+
+    // Click "Paste option…" in Stay Choice Group -> opens Quick Import pre-targeted in Stay options mode.
+    await page.evaluate(() => {
+      const groups = Array.from(document.querySelectorAll(".wb-out__group"));
+      const stayGroup = groups.find((el) => el.textContent?.includes("Paris hotels") === true);
+      const btn = Array.from(stayGroup?.querySelectorAll("button") ?? []).find(
+        (candidate) => candidate.textContent?.trim() === "Paste option…",
+      );
+      if (!(btn instanceof HTMLButtonElement)) {
+        throw new Error("Could not find Paste option… button in Paris hotels group");
+      }
+      btn.click();
+    });
+    await page.locator(".wb-paste-dialog").waitFor({ state: "visible", timeout: 5_000 });
+    const stayModeState = await page.evaluate(() => {
+      const dialog = document.querySelector(".wb-paste-dialog");
+      const stayBtn = Array.from(dialog?.querySelectorAll(".wb-paste-mode") ?? []).find(
+        (el) => el.textContent?.trim() === "Stay options",
+      );
+      const groupPill = dialog?.querySelector(".wb-paste-group-pill")?.textContent ?? "";
+      return {
+        pressed: stayBtn?.getAttribute("aria-pressed") ?? null,
+        groupPill,
+      };
+    });
+    assert.equal(
+      stayModeState.pressed,
+      "true",
+      "Paste option… should open Quick Import in Stay options mode",
+    );
+    assert.ok(
+      stayModeState.groupPill.includes("Paris hotels"),
+      `Expected active Choice Group pill referencing Paris hotels, got ${stayModeState.groupPill}`,
+    );
+    await page
+      .locator(".wb-paste-textarea")
+      .fill(
+        "https://www.booking.com/hotel/fr/hotel-des-arts-montmartre.html?checkin=2026-05-01&checkout=2026-05-04",
+      );
+    await page.waitForFunction(
+      () => /Arts Montmartre/i.test(document.querySelector(".wb-paste-preview")?.textContent ?? ""),
+      undefined,
+      { timeout: 5_000, polling: 100 },
+    );
+    await page.getByRole("button", { name: "Create suggestion card" }).click();
+    await page.locator(".wb-paste-dialog").waitFor({ state: "detached", timeout: 10_000 });
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll(".wb-out__proposal")).some((el) =>
+          /Arts Montmartre/i.test(el.textContent ?? ""),
+        ),
+      undefined,
+      { timeout: 10_000, polling: 100 },
+    );
+    await page.locator(".wb-out__proposal .wb-out__proposal-actions button").nth(2).click();
+    await page.waitForFunction(
+      () =>
+        !Array.from(document.querySelectorAll(".wb-out__proposal")).some((el) =>
+          /Arts Montmartre/i.test(el.textContent ?? ""),
+        ),
+      undefined,
+      { timeout: 10_000, polling: 100 },
+    );
+
     // Verify typing "/" in a capture bar opens the inline slash command menu.
     const firstCapture = page.locator(".wb-out__capture-input").first();
     await firstCapture.waitFor({ state: "visible", timeout: 10_000 });

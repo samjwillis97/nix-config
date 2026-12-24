@@ -2438,6 +2438,45 @@ test("waybook_propose_flight_options formats titles, stops, airport places and c
     );
     assert.equal(singleLeg?.entry.title, "Air France AF168 · Paris → Tokyo");
     assert.equal(singleLeg?.entry.note, "Direct");
+
+    // Verify offline airport resolution fills coords & IANA zones for SYD → CDG.
+    const offline = toolData<{ revision: number; proposalId: string; trip: Trip }>(
+      await callTool(api, "waybook_propose_flight_options", {
+        tripId: created.trip.id,
+        revision: single.revision,
+        dayId: DAY_ID,
+        includeTrip: true,
+        options: [
+          {
+            fromName: "Sydney",
+            fromCode: "SYD",
+            toName: "Paris",
+            toCode: "CDG",
+            stops: 1,
+          },
+        ],
+      }),
+      "waybook_propose_flight_options offline airports",
+    );
+    const offlineProp = offline.trip.proposals?.find((item) => item.id === offline.proposalId);
+    assert.ok(offlineProp);
+    const offlineLeg = offlineProp.actions.find(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add" && action.entry.kind === "leg",
+    );
+    assert.equal(offlineLeg?.entry.zone, "Australia/Sydney");
+    assert.equal(offlineLeg?.entry.endZone, "Europe/Paris");
+    const cdgPlace = offlineProp.actions.find(
+      (action): action is Extract<Batch["actions"][number], { op: "place.add" }> =>
+        action.op === "place.add" && action.place.name.includes("(CDG)"),
+    );
+    assert.ok(cdgPlace, "Expected CDG place.add action");
+    assert.ok(
+      typeof cdgPlace.place.lat === "number" && typeof cdgPlace.place.lon === "number",
+      "Expected CDG lat/lon numbers",
+    );
+    assert.ok(Math.abs(cdgPlace.place.lat - 49.0097) < 0.05);
+    assert.ok(Math.abs(cdgPlace.place.lon - 2.5479) < 0.05);
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }

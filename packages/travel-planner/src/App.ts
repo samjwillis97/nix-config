@@ -19,6 +19,7 @@ import { timelineGaps } from "./gaps.ts";
 import { tripDurationSummary } from "./dayLabels.ts";
 import { formatDistance, formatDurationMin } from "./mapsLinks.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
+import type { PasteImportMode } from "./pasteImport.ts";
 import type { UndoGraph } from "./undoTree.ts";
 import type { DetourSlot, RouteBranchPreview } from "./detour.ts";
 
@@ -194,6 +195,8 @@ const State = Schema.Struct({
   json: Schema.String,
   pasteText: Schema.String,
   pasteTargetDayId: Schema.String,
+  quickImportMode: Schema.Literals(["auto", "stay-options", "flight-options"]),
+  quickImportGroupId: Schema.String,
   editingTitle: Schema.Boolean,
   titleDraft: Schema.String,
   previewItems: Schema.Array(ChangeItemSchema),
@@ -301,6 +304,15 @@ export const Message = UiSchema.TaggedEnum({
   CloseCommands: {},
   RunCommand: { id: Schema.String },
   OpenPasteImport: {},
+  OpenQuickImport: {
+    dayId: Schema.optional(Schema.String),
+    mode: Schema.optional(Schema.Literals(["auto", "stay-options", "flight-options"])),
+    groupId: Schema.optional(Schema.String),
+  },
+  QuickImportMode: {
+    mode: Schema.Literals(["auto", "stay-options", "flight-options"]),
+  },
+  ClearQuickImportGroup: {},
   PasteText: { value: Schema.String },
   PasteTargetDay: { dayId: Schema.String },
   SubmitPasteImport: {},
@@ -965,6 +977,7 @@ export const App = Html.component({
                           Inspect: ({ entry }) => Message.Edit({ entry }),
                           Commit: ({ actions }) => Message.Commit({ actions }),
                           RunCommand: ({ id }) => Message.RunCommand({ id }),
+                          OpenQuickImport: (payload) => Message.OpenQuickImport(payload),
                           AcceptProposal: ({ proposalId }) =>
                             Message.AcceptProposal({ proposalId }),
                           TryProposalOnBranch: ({ proposalId }) =>
@@ -1432,11 +1445,36 @@ export const App = Html.component({
               ),
             s.dialog === "paste-import" &&
               (() => {
-                const pastePreview = parsePastedItinerary(
-                  s.pasteText,
-                  trip,
-                  s.pasteTargetDayId !== "" ? { targetDayId: s.pasteTargetDayId } : undefined,
-                );
+                const activeGroup =
+                  s.quickImportGroupId !== ""
+                    ? trip.entries.find(
+                        (candidate) =>
+                          candidate.id === s.quickImportGroupId && candidate.kind === "group",
+                      )
+                    : undefined;
+                const pasteOptions = {
+                  ...(s.pasteTargetDayId !== "" ? { targetDayId: s.pasteTargetDayId } : {}),
+                  mode: s.quickImportMode,
+                  ...(activeGroup !== undefined ? { targetGroupId: activeGroup.id } : {}),
+                };
+                const pastePreview = parsePastedItinerary(s.pasteText, trip, pasteOptions);
+                const modeChoices: ReadonlyArray<{ id: PasteImportMode; label: string }> = [
+                  { id: "auto", label: "Auto" },
+                  { id: "stay-options", label: "Stay options" },
+                  { id: "flight-options", label: "Flight options" },
+                ];
+                const pastePlaceholder =
+                  s.quickImportMode === "stay-options"
+                    ? "Paste Booking.com, Airbnb, or Google Hotels links or text…"
+                    : s.quickImportMode === "flight-options"
+                      ? "Paste a Google Flights itinerary or flight snippet…"
+                      : "Paste a rough itinerary, booking confirmation, or Google Maps links…";
+                const pasteTip =
+                  s.quickImportMode === "stay-options"
+                    ? "Tip: paste one or more Booking.com, Airbnb, Google Hotels, or hotel blurbs to compare options."
+                    : s.quickImportMode === "flight-options"
+                      ? "Tip: paste flight snippets with airline/codes (e.g. SYD → CDG, AF168, $1,200) to compare options."
+                      : "Tip: include Day 1 headings, times (9am), durations (2h), costs (€12), flight codes (AF168), or Google/Apple Maps links.";
                 const entryCount = pastePreview.actions.filter(
                   (action) => action.op === "entry.add",
                 ).length;
@@ -1466,7 +1504,36 @@ export const App = Html.component({
                       .children(
                         "Creates a reviewable suggestion card in your outline so nothing changes until you accept.",
                       ),
+                    h.div
+                      .class("wb-paste-modes")
+                      .attr("role", "group")
+                      .attr("aria-label", "Import mode")
+                      .children(
+                        modeChoices.map((choice) => {
+                          const active = s.quickImportMode === choice.id;
+                          return h.button
+                            .key(`qimode:${choice.id}`)
+                            .attr("type", "button")
+                            .class("wb-paste-mode", active && "is-active")
+                            .attr("aria-pressed", active ? "true" : "false")
+                            .on("click", Message.QuickImportMode({ mode: choice.id }))
+                            .children(choice.label);
+                        }),
+                      ),
+                    activeGroup !== undefined &&
+                      h.div
+                        .class("wb-paste-group-pill")
+                        .children(
+                          h.span.children(`Adding to “${activeGroup.title}”`),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-paste-group-pill__clear")
+                            .attr("aria-label", `Stop adding to ${activeGroup.title}`)
+                            .on("click", Message.ClearQuickImportGroup())
+                            .children("×"),
+                        ),
                     trip.days.length > 0 &&
+                      activeGroup === undefined &&
                       h.label.class("wb-paste-day").children(
                         h.span("Target day (optional)"),
                         h.select
@@ -1489,10 +1556,7 @@ export const App = Html.component({
                       h.textarea
                         .class("wb-paste-textarea")
                         .attr("rows", "7")
-                        .attr(
-                          "placeholder",
-                          "Paste a rough itinerary, booking confirmation, or Google Maps links…",
-                        )
+                        .attr("placeholder", pastePlaceholder)
                         .value(s.pasteText)
                         .on("input", ({ value }) => Message.PasteText({ value })),
                     ),
@@ -1534,11 +1598,7 @@ export const App = Html.component({
                             .class("wb-paste-empty is-warning")
                             .attr("role", "status")
                             .children(pastePreview.warnings[0])
-                        : h.p
-                            .class("wb-paste-empty")
-                            .children(
-                              "Tip: include Day 1 headings, times (9am), durations (2h), costs (€12), flight codes (AF168), or Google/Apple Maps links.",
-                            ),
+                        : h.p.class("wb-paste-empty").children(pasteTip),
                     h.footer(
                       closeBtn,
                       h.button

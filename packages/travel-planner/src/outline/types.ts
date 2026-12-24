@@ -113,8 +113,8 @@ export const DEFAULT_STAY_TITLE = "Stay";
 export const DEFAULT_LEG_TITLE = "Leg";
 
 // Timeline gap kinds, labels, hints, and one-tap resolutions.
-const GAP_KIND_MISSING_STAY = "missing-stay";
-const GAP_KIND_MISSING_LEG = "missing-leg";
+export const GAP_KIND_MISSING_STAY = "missing-stay";
+export const GAP_KIND_MISSING_LEG = "missing-leg";
 const GAP_KIND_UNBOOKED_STAY = "unbooked-stay";
 const GAP_KIND_UNBOOKED_LEG = "unbooked-leg";
 const GAP_KIND_TIME_OVERLAP = "time-overlap";
@@ -362,6 +362,11 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   Inspect: { entry: EntryData },
   Commit: { actions: Actions },
   RunCommand: { id: Schema.String },
+  OpenQuickImport: {
+    dayId: Schema.optional(Schema.String),
+    mode: Schema.optional(Schema.Literals(["auto", "stay-options", "flight-options"])),
+    groupId: Schema.optional(Schema.String),
+  },
   AcceptProposal: { proposalId: Schema.String },
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
@@ -527,6 +532,11 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClickedAcceptProposal: { proposalId: Schema.String },
   ClickedTryProposalOnBranch: { proposalId: Schema.String },
   ClickedDismissProposal: { proposalId: Schema.String },
+  ClickedOpenQuickImport: {
+    dayId: Schema.optional(Schema.String),
+    mode: Schema.optional(Schema.Literals(["auto", "stay-options", "flight-options"])),
+    groupId: Schema.optional(Schema.String),
+  },
 });
 
 export type LivingOutlineMessageValue = typeof LivingOutlineMessage.Type;

@@ -9,6 +9,7 @@ import { createAgent, type Agent } from "./agent.ts";
 import { exampleTrip } from "./example.ts";
 import { savePlaceActions } from "./savePlace.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
+import type { PasteImportMode } from "./pasteImport.ts";
 import { describeChanges } from "./changes.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
 import { openStore, type Store } from "./store.ts";
@@ -335,6 +336,8 @@ const initial: State = {
   json: "",
   pasteText: "",
   pasteTargetDayId: "",
+  quickImportMode: "auto",
+  quickImportGroupId: "",
   editingTitle: false,
   titleDraft: "",
   dark: matchMedia("(prefers-color-scheme: dark)").matches,
@@ -2104,18 +2107,34 @@ function run(store: Store) {
     });
   }
 
-  function openPasteImportDialog() {
+  function openPasteImportDialog(options?: {
+    dayId?: string;
+    mode?: PasteImportMode;
+    groupId?: string;
+  }) {
     const trip = current();
     if (!trip) {
       return;
     }
     captureDialogFocus();
-    const scopedDay = trip.days.find((day) => day.id === state.scopeId);
+    const group =
+      options?.groupId !== undefined && options.groupId !== ""
+        ? trip.entries.find(
+            (candidate) => candidate.id === options.groupId && candidate.kind === "group",
+          )
+        : undefined;
+    const requestedDayId = options?.dayId ?? group?.dayId ?? "";
+    const resolvedDay =
+      requestedDayId !== ""
+        ? trip.days.find((day) => day.id === requestedDayId)
+        : trip.days.find((day) => day.id === state.scopeId);
     set({
       ...closed,
       dialog: DIALOG_PASTE_IMPORT,
       pasteText: "",
-      pasteTargetDayId: scopedDay?.id ?? "",
+      pasteTargetDayId: resolvedDay?.id ?? "",
+      quickImportMode: options?.mode ?? "auto",
+      quickImportGroupId: group?.id ?? "",
       editingTitle: false,
     });
     focusSelector(".wb-paste-textarea");
@@ -2126,11 +2145,17 @@ function run(store: Store) {
     if (!trip) {
       return;
     }
-    const parsed = parsePastedItinerary(
-      state.pasteText,
-      trip,
-      state.pasteTargetDayId !== "" ? { targetDayId: state.pasteTargetDayId } : undefined,
-    );
+    const activeGroup =
+      state.quickImportGroupId !== ""
+        ? trip.entries.find(
+            (candidate) => candidate.id === state.quickImportGroupId && candidate.kind === "group",
+          )
+        : undefined;
+    const parsed = parsePastedItinerary(state.pasteText, trip, {
+      ...(state.pasteTargetDayId !== "" ? { targetDayId: state.pasteTargetDayId } : {}),
+      mode: state.quickImportMode,
+      ...(activeGroup !== undefined ? { targetGroupId: activeGroup.id } : {}),
+    });
     if (parsed.actions.length === 0) {
       throw new Error(
         parsed.warnings[0] ?? "Paste at least one itinerary item, booking, or map link.",
@@ -2147,6 +2172,8 @@ function run(store: Store) {
       ...closed,
       pasteText: "",
       pasteTargetDayId: "",
+      quickImportMode: "auto",
+      quickImportGroupId: "",
     });
     restoreDialogFocus();
     await refresh();
@@ -2440,6 +2467,19 @@ function run(store: Store) {
         return;
       case "OpenPasteImport":
         openPasteImportDialog();
+        return;
+      case "OpenQuickImport":
+        openPasteImportDialog({
+          ...(event.dayId !== undefined ? { dayId: event.dayId } : {}),
+          ...(event.mode !== undefined ? { mode: event.mode } : {}),
+          ...(event.groupId !== undefined ? { groupId: event.groupId } : {}),
+        });
+        return;
+      case "QuickImportMode":
+        set({ quickImportMode: event.mode, error: "" });
+        return;
+      case "ClearQuickImportGroup":
+        set({ quickImportGroupId: "", error: "" });
         return;
       case "PasteText":
         set({ pasteText: event.value, error: "" });

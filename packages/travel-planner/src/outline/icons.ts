@@ -301,3 +301,15 @@ export const renderChevronLeftIcon = (h: H, size = "14") =>
 
 export const renderChevronRightIcon = (h: H, size = "14") =>
   iconSvg(h, size, "wb-out__icon--nudge", h.path.attrs({ d: "M6.2 3.5L10.8 8l-4.6 4.5" }));
+
+export const renderExternalLinkIcon = (h: H, size = "10", className = "wb-out__icon--ext") =>
+  iconSvg(
+    h,
+    size,
+    className,
+    h.path.attrs({
+      d: "M6.5 3.5H3.8a1.3 1.3 0 0 0-1.3 1.3v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5",
+    }),
+    h.path.attrs({ d: "M9.5 2.5h4v4" }),
+    h.path.attrs({ d: "M13.5 2.5L7 9" }),
+  );

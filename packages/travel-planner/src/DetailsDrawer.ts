@@ -7,6 +7,12 @@ import { costInput, formatCost, isValidTimeZone, parseCostMinor } from "./model.
 import { mergeSearchResults, searchLocalPlaces, searchPhoton } from "./photon.ts";
 import { normalizeSoftTime, parseMapUrl } from "./recognize.ts";
 import { COMMON_TIMEZONES, computeLegTiming } from "./timezones.ts";
+import {
+  buildFlightSearchLinks,
+  buildHotelSearchLinks,
+  deriveFlightSearchContext,
+  deriveStaySearchContext,
+} from "./travelLinks.ts";
 import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
 import {
@@ -1654,6 +1660,39 @@ export const DetailsDrawer = Html.component({
     const currencies = currencyChoices(trip, costCurrency);
     const costPreview = costIsForeign ? "" : previewCost(trip, model.cost, costCurrency);
     const nightlyHint = isStay ? stayNightlyHint(trip, model) : "";
+    const staySearchLinks = isStay
+      ? (() => {
+          const baseCtx = deriveStaySearchContext(trip, model.dayId);
+          return buildHotelSearchLinks({
+            ...baseCtx,
+            ...(trimOpt(model.date) !== undefined ? { checkIn: trimOpt(model.date) } : {}),
+            ...(trimOpt(model.endDate) !== undefined ? { checkOut: trimOpt(model.endDate) } : {}),
+          });
+        })()
+      : [];
+    const legSearchLinks = isLeg
+      ? (() => {
+          const draftPlaceId =
+            model.place.selection !== NO_PLACE && model.place.selection !== NEW_PLACE
+              ? model.place.selection
+              : entry.placeId;
+          const draftToPlaceId =
+            model.destination.selection !== NO_PLACE && model.destination.selection !== NEW_PLACE
+              ? model.destination.selection
+              : entry.toPlaceId;
+          const draftEntry: Entry = {
+            ...entry,
+            title: model.title.trim() !== "" ? model.title : entry.title,
+            ...(trimOpt(model.date) !== undefined ? { date: trimOpt(model.date) } : {}),
+            ...(draftPlaceId !== undefined ? { placeId: draftPlaceId } : {}),
+            ...(draftToPlaceId !== undefined ? { toPlaceId: draftToPlaceId } : {}),
+          };
+          const ctx = deriveFlightSearchContext(trip, model.dayId, draftEntry);
+          return model.mode === "flight" || (ctx.from !== "" && ctx.to !== "")
+            ? buildFlightSearchLinks(ctx)
+            : [];
+        })()
+      : [];
     const parsedDuration = parseDuration(model.durationMin);
     const durationWarning =
       parsedDuration.value !== undefined && parsedDuration.value >= DURATION_SANITY_MIN
@@ -2437,6 +2476,21 @@ export const DetailsDrawer = Html.component({
                               mono: true,
                             })
                           : null,
+                        legSearchLinks.length > 0
+                          ? h.div.class("wb-drawer__search-row").children(
+                              h.span.class("wb-drawer__search-label").children("Search flights:"),
+                              legSearchLinks.map((link) =>
+                                h.a
+                                  .key(`drawer-leg-search:${link.id}`)
+                                  .class("wb-drawer__search-link")
+                                  .attr("href", link.url)
+                                  .attr("target", "_blank")
+                                  .attr("rel", "noopener noreferrer")
+                                  .attr("title", link.hint)
+                                  .children(link.label, " ↗"),
+                              ),
+                            )
+                          : null,
                       ),
                   hasSchedule &&
                     (showDate ||
@@ -2483,6 +2537,21 @@ export const DetailsDrawer = Html.component({
                               }),
                           ),
                         timingSummary,
+                        isStay && staySearchLinks.length > 0
+                          ? h.div.class("wb-drawer__search-row").children(
+                              h.span.class("wb-drawer__search-label").children("Search stays:"),
+                              staySearchLinks.map((link) =>
+                                h.a
+                                  .key(`drawer-stay-search:${link.id}`)
+                                  .class("wb-drawer__search-link")
+                                  .attr("href", link.url)
+                                  .attr("target", "_blank")
+                                  .attr("rel", "noopener noreferrer")
+                                  .attr("title", link.hint)
+                                  .children(link.label, " ↗"),
+                              ),
+                            )
+                          : null,
                         (showZone || showDuration) &&
                           h.div.class("wb-drawer__row wb-drawer__row--auto").children(
                             showZone &&

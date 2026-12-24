@@ -4,6 +4,12 @@ import { photonAttributionUrl } from "../photon.ts";
 import { parseMapUrl } from "../recognize.ts";
 import { parseInlineCost, type SmartToken } from "../smartTime.ts";
 import {
+  buildFlightSearchLinks,
+  buildHotelSearchLinks,
+  deriveFlightSearchContext,
+  deriveStaySearchContext,
+} from "../travelLinks.ts";
+import {
   atResultsFor,
   detectInlineSlashQuery,
   draftClashesFor,
@@ -12,6 +18,7 @@ import {
   entryKindLabel,
   filteredSuggestionsForDraft,
   filterSlashCommands,
+  findEntry,
   findPlace,
   formatDuration,
   formatNightsLabel,
@@ -20,7 +27,12 @@ import {
   suggestionChipLabel,
   suggestionChipValue,
 } from "./helpers.ts";
-import { renderCalendarIcon, renderKindIcon, renderModeIcon } from "./icons.ts";
+import {
+  renderCalendarIcon,
+  renderExternalLinkIcon,
+  renderKindIcon,
+  renderModeIcon,
+} from "./icons.ts";
 import { mapUrlChipLabel } from "./actions.ts";
 import {
   AFTER_ZONE_PREFIX,
@@ -657,6 +669,13 @@ export function createCaptureRenderers(state: OutlineViewState) {
     }
     const data = model.popover.data;
     const nights = stayNightsCount(data.date, data.endDate);
+    const stayEntry = findEntry(trip, entryId);
+    const baseStayCtx = deriveStaySearchContext(trip, stayEntry?.dayId ?? "");
+    const stayLinks = buildHotelSearchLinks({
+      ...baseStayCtx,
+      ...(data.date !== "" ? { checkIn: data.date } : {}),
+      ...(data.endDate !== "" ? { checkOut: data.endDate } : {}),
+    });
     return h.form
       .class("wb-out__popover", "wb-out__popover--stay")
       .attr("data-popover-for", `stay:${entryId}`)
@@ -709,6 +728,21 @@ export function createCaptureRenderers(state: OutlineViewState) {
               .children("Cancel"),
             h.button.attr("type", "submit").class("wb-out__btn-primary").children("Save"),
           ),
+        stayLinks.length > 0
+          ? h.div.class("wb-out__pop-search", "wb-out__search-row").children(
+              h.span.class("wb-out__search-label").children("Search stays:"),
+              stayLinks.map((link) =>
+                h.a
+                  .key(`popstay:${entryId}:${link.id}`)
+                  .class("wb-out__search-link")
+                  .attr("href", link.url)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .attr("title", link.hint)
+                  .children(link.label, renderExternalLinkIcon(h, "10")),
+              ),
+            )
+          : null,
         data.error !== ""
           ? h.p.class("wb-out__error").attr("role", "alert").children(data.error)
           : null,
@@ -720,6 +754,12 @@ export function createCaptureRenderers(state: OutlineViewState) {
       return null;
     }
     const data = model.popover.data;
+    const transitEntry = findEntry(trip, entryId);
+    const flightCtx = deriveFlightSearchContext(trip, transitEntry?.dayId ?? "", transitEntry);
+    const flightLinks =
+      data.mode === "flight" || (flightCtx.from !== "" && flightCtx.to !== "")
+        ? buildFlightSearchLinks(flightCtx)
+        : [];
     return h.form
       .class("wb-out__popover", "wb-out__popover--transit")
       .attr("data-popover-for", `transit:${entryId}`)
@@ -794,6 +834,21 @@ export function createCaptureRenderers(state: OutlineViewState) {
             )
             .children(data.booked ? "Booked" : "Mark booked"),
         ),
+        flightLinks.length > 0
+          ? h.div.class("wb-out__pop-search", "wb-out__search-row").children(
+              h.span.class("wb-out__search-label").children("Search flights:"),
+              flightLinks.map((link) =>
+                h.a
+                  .key(`popflight:${entryId}:${link.id}`)
+                  .class("wb-out__search-link")
+                  .attr("href", link.url)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .attr("title", link.hint)
+                  .children(link.label, renderExternalLinkIcon(h, "10")),
+              ),
+            )
+          : null,
         h.div
           .class("wb-out__pop-actions")
           .children(

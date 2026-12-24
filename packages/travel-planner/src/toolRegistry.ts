@@ -3,6 +3,7 @@
 
 import { createAgent } from "./agent.ts";
 import type { Agent, MutationMeta } from "./agent.ts";
+import { resolveFlightEndpoint } from "./airports.ts";
 import { describeChanges, summarizeChanges } from "./changes.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import type { DayDisplayLabel } from "./dayLabels.ts";
@@ -2827,15 +2828,30 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
 
   for (let index = 0; index < parsedOptions.length; index += 1) {
     const option = parsedOptions[index];
-    const fromPlaceName = formatAirportPlaceName(option.fromName, option.fromCode);
-    const fromAlternates = option.fromCode ? [option.fromName, option.fromCode] : [];
+    const fromEndpoint = resolveFlightEndpoint({
+      name: option.fromName,
+      ...(option.fromCode === undefined ? {} : { code: option.fromCode }),
+      ...(option.fromLat === undefined ? {} : { lat: option.fromLat }),
+      ...(option.fromLon === undefined ? {} : { lon: option.fromLon }),
+      ...(option.departZone === undefined ? {} : { zone: option.departZone }),
+    });
+    const toEndpoint = resolveFlightEndpoint({
+      name: option.toName,
+      ...(option.toCode === undefined ? {} : { code: option.toCode }),
+      ...(option.toLat === undefined ? {} : { lat: option.toLat }),
+      ...(option.toLon === undefined ? {} : { lon: option.toLon }),
+      ...(option.arriveZone === undefined ? {} : { zone: option.arriveZone }),
+    });
+
+    const fromPlaceName = formatAirportPlaceName(fromEndpoint.name, fromEndpoint.code);
+    const fromAlternates = fromEndpoint.code ? [fromEndpoint.name, fromEndpoint.code] : [];
     const fromResolved = resolvePlaceForAction(
       placesPool,
       actions,
       {
         name: fromPlaceName,
-        ...(option.fromLat === undefined ? {} : { lat: option.fromLat }),
-        ...(option.fromLon === undefined ? {} : { lon: option.fromLon }),
+        ...(fromEndpoint.lat === undefined ? {} : { lat: fromEndpoint.lat }),
+        ...(fromEndpoint.lon === undefined ? {} : { lon: fromEndpoint.lon }),
       },
       fromAlternates,
     );
@@ -2843,15 +2859,15 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
       reusedPlaces += 1;
     }
 
-    const toPlaceName = formatAirportPlaceName(option.toName, option.toCode);
-    const toAlternates = option.toCode ? [option.toName, option.toCode] : [];
+    const toPlaceName = formatAirportPlaceName(toEndpoint.name, toEndpoint.code);
+    const toAlternates = toEndpoint.code ? [toEndpoint.name, toEndpoint.code] : [];
     const toResolved = resolvePlaceForAction(
       placesPool,
       actions,
       {
         name: toPlaceName,
-        ...(option.toLat === undefined ? {} : { lat: option.toLat }),
-        ...(option.toLon === undefined ? {} : { lon: option.toLon }),
+        ...(toEndpoint.lat === undefined ? {} : { lat: toEndpoint.lat }),
+        ...(toEndpoint.lon === undefined ? {} : { lon: toEndpoint.lon }),
       },
       toAlternates,
     );
@@ -2870,7 +2886,11 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
       id: optionIds[index],
       kind: "leg",
       mode: "flight",
-      title: buildFlightTitle(option),
+      title: buildFlightTitle({
+        ...option,
+        fromName: fromEndpoint.name,
+        toName: toEndpoint.name,
+      }),
       dayId,
       placeId: fromResolved.placeId,
       toPlaceId: toResolved.placeId,
@@ -2888,8 +2908,8 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
     if (option.departTime !== undefined) {
       entry.time = option.departTime;
     }
-    if (option.departZone !== undefined) {
-      entry.zone = option.departZone;
+    if (fromEndpoint.zone !== undefined) {
+      entry.zone = fromEndpoint.zone;
     }
     if (option.arriveDate !== undefined) {
       entry.endDate = option.arriveDate;
@@ -2897,8 +2917,8 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
     if (option.arriveTime !== undefined) {
       entry.endTime = option.arriveTime;
     }
-    if (option.arriveZone !== undefined) {
-      entry.endZone = option.arriveZone;
+    if (toEndpoint.zone !== undefined) {
+      entry.endZone = toEndpoint.zone;
     }
     if (option.durationMin !== undefined) {
       entry.durationMin = option.durationMin;
