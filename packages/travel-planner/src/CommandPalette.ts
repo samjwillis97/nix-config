@@ -119,6 +119,11 @@ function renderCommandIcon(h: PaletteBuilder, id: WaybookCommand["id"]) {
         }),
         h.path.attrs({ d: "M5.5 6h5M5.5 8.5h5M5.5 11h3" }),
       );
+    case "paste-import":
+      return icon(
+        h.rect.attrs({ x: "3", y: "3.5", width: "10", height: "11", rx: "1.6" }),
+        h.path.attrs({ d: "M6 2.5h4v2H6zM5.5 7.5h5M5.5 10.2h5M5.5 12.6h3" }),
+      );
     case "focus-show-all":
       return icon(
         h.path.attrs({ d: "M2 4l4-1.5L10 4l4-1.5v9.5L10 13.5 6 12l-4 1.5z" }),
@@ -484,6 +489,23 @@ export const CommandPalette = Html.component({
         })
         .children(
           h.div.class("wb-palette__search").children(
+            h.svg
+              .attrs({
+                width: "16",
+                height: "16",
+                viewBox: "0 0 16 16",
+                fill: "none",
+                stroke: "currentColor",
+                "stroke-width": "1.6",
+                "stroke-linecap": "round",
+                "stroke-linejoin": "round",
+                "aria-hidden": "true",
+              })
+              .class("wb-palette__search-icon")
+              .children(
+                h.circle.attrs({ cx: "7", cy: "7", r: "4.6" }),
+                h.path.attrs({ d: "M10.5 10.5 13.6 13.6" }),
+              ),
             input,
             h.button
               .attr("type", "button")

@@ -617,6 +617,48 @@ select:focus-visible {
   color: var(--wb-ink);
 }
 
+.wb-trip-title.is-editable {
+  display: inline-block;
+  max-width: 100%;
+  margin-left: -6px;
+  padding: 2px 6px;
+  border-radius: var(--wb-r-sm);
+  cursor: text;
+  transition: background-color var(--wb-transition-fast);
+}
+
+.wb-trip-title.is-editable:hover {
+  background: var(--wb-hover);
+}
+
+.wb-trip-title-input {
+  width: 100%;
+  max-width: 440px;
+  height: 32px;
+  margin-left: -7px;
+  padding: 0 7px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-sm);
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+  font: 700 20px/1.15 var(--wb-font-display);
+  letter-spacing: -0.035em;
+  transition:
+    border-color var(--wb-transition-fast),
+    box-shadow var(--wb-transition-fast);
+}
+
+.wb-trip-title-input::placeholder {
+  color: var(--wb-muted);
+  opacity: 1;
+}
+
+.wb-trip-title-input:focus-visible {
+  outline: none;
+  border-color: var(--wb-action);
+  box-shadow: var(--wb-focus-ring);
+}
+
 .wb-trip-mast-tools {
   display: flex;
   align-items: center;
@@ -894,23 +936,149 @@ select:focus-visible {
 }
 
 .wb-dialog input,
-.wb-dialog textarea {
+.wb-dialog textarea,
+.wb-dialog select {
   min-width: 0;
-  padding: 9px 11px;
-  border: 1px solid var(--wb-line-strong);
+  width: 100%;
+  border: 1px solid var(--wb-line);
   border-radius: var(--wb-r-sm);
   background: var(--wb-paper);
   color: var(--wb-ink);
   font: 14px/1.4 var(--wb-font-sans);
+  transition:
+    border-color var(--wb-transition-fast),
+    background-color var(--wb-transition-fast),
+    box-shadow var(--wb-transition-fast);
+}
+
+.wb-dialog input,
+.wb-dialog select {
+  height: 36px;
+  padding: 0 11px;
+}
+
+.wb-dialog textarea {
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+.wb-dialog input::placeholder,
+.wb-dialog textarea::placeholder {
+  color: var(--wb-muted);
+  opacity: 1;
+}
+
+.wb-dialog input:hover:not(:disabled):not(:focus-visible),
+.wb-dialog textarea:hover:not(:disabled):not(:focus-visible),
+.wb-dialog select:hover:not(:disabled):not(:focus-visible) {
+  border-color: var(--wb-line-strong);
+}
+
+.wb-dialog input:focus-visible,
+.wb-dialog textarea:focus-visible,
+.wb-dialog select:focus-visible {
+  outline: none;
+  border-color: var(--wb-action);
+  box-shadow: var(--wb-focus-ring);
+}
+
+.wb-dialog input:disabled,
+.wb-dialog textarea:disabled,
+.wb-dialog select:disabled {
+  background: var(--wb-disabled-bg);
+  border-color: var(--wb-disabled-border);
+  color: var(--wb-disabled-ink);
+  cursor: not-allowed;
 }
 
 .wb-dialog textarea,
 .wb-dialog pre {
-  font: 12.5px/1.45 var(--wb-font-mono);
+  font: 12.5px/1.5 var(--wb-font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 32vh;
   overflow: auto;
+}
+
+.wb-dialog .wb-paste-textarea {
+  min-height: 148px;
+  font: 13.5px/1.5 var(--wb-font-sans);
+}
+
+.wb-paste-preview {
+  margin: 4px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-paper);
+}
+
+.wb-paste-preview__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.wb-paste-preview__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-ink);
+  font: 600 13px/1.25 var(--wb-font-sans);
+}
+
+.wb-paste-preview__badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-place-soft);
+  color: var(--wb-place);
+  font: 600 11px/1.3 var(--wb-font-mono);
+  white-space: nowrap;
+}
+
+.wb-paste-preview__list {
+  display: grid;
+  gap: 5px;
+  max-height: 180px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 0 0 16px;
+  color: var(--wb-ink-2);
+  font: 400 12.5px/1.4 var(--wb-font-sans);
+}
+
+.wb-paste-preview__warnings {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  list-style: none;
+  border: 1px solid color-mix(in srgb, var(--wb-warn) 30%, var(--wb-line));
+  border-radius: var(--wb-r-sm);
+  background: var(--wb-warn-soft);
+  color: var(--wb-warn);
+  font: 500 12px/1.35 var(--wb-font-sans);
+}
+
+.wb-paste-empty {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--wb-line-strong);
+  border-radius: var(--wb-r-md);
+  color: var(--wb-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.wb-paste-empty.is-warning {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--wb-warn) 30%, var(--wb-line));
+  background: var(--wb-warn-soft);
+  color: var(--wb-warn);
 }
 
 .wb-dialog pre {
@@ -1083,7 +1251,8 @@ select:focus-visible {
   flex: 1;
   min-width: 72px;
   max-width: 120px;
-  padding: 6px 8px;
+  height: 32px;
+  padding: 0 9px;
   font: 13px/1.2 var(--wb-font-mono);
 }
 
@@ -1137,11 +1306,9 @@ select:focus-visible {
 .wb-dialog .wb-fx-add select {
   min-width: 0;
   flex: 1;
-  padding: 7px 9px;
-  border: 1px solid var(--wb-line-strong);
-  border-radius: var(--wb-r-sm);
+  height: 34px;
+  padding: 0 9px;
   background: var(--wb-elevated);
-  color: var(--wb-ink);
   font: 13px/1.2 var(--wb-font-sans);
 }
 
@@ -1300,10 +1467,12 @@ select:focus-visible {
 .wb-dialog .wb-sync-link input {
   flex: 1;
   min-width: 0;
-  padding: 7px 9px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--wb-line);
   border-radius: var(--wb-r-sm);
   background: var(--wb-surface);
-  color: var(--wb-muted);
+  color: var(--wb-ink-2);
   font: 12px/1.2 var(--wb-font-mono);
 }
 

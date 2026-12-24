@@ -8,6 +8,7 @@ import { App, Message, type Event, type State } from "./App.ts";
 import { createAgent, type Agent } from "./agent.ts";
 import { exampleTrip } from "./example.ts";
 import { savePlaceActions } from "./savePlace.ts";
+import { parsePastedItinerary } from "./pasteImport.ts";
 import { describeChanges } from "./changes.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
 import { openStore, type Store } from "./store.ts";
@@ -52,6 +53,8 @@ const FX_SOURCE_NONE = "none";
 const FX_RATE_PRECISION = 8;
 const DIALOG_COMMANDS = "commands";
 const DIALOG_MAYBE = "maybe";
+const DIALOG_PASTE_IMPORT = "paste-import";
+const QUICK_IMPORT_AUTHOR = "Quick import";
 const COMMAND_PALETTE_KEY = "k";
 const DEFAULT_DAY_TITLE_PREFIX = "Day ";
 const DEFAULT_BUCKET_TITLE = "Ideas";
@@ -330,6 +333,10 @@ const initial: State = {
   currency: "",
   startDate: "",
   json: "",
+  pasteText: "",
+  pasteTargetDayId: "",
+  editingTitle: false,
+  titleDraft: "",
   dark: matchMedia("(prefers-color-scheme: dark)").matches,
   storagePersisted: null,
   lastSavedAt: "",
@@ -2084,6 +2091,89 @@ function run(store: Store) {
     set({ ...closed, dialog: "editor", entry, draftTrip: trip });
   }
 
+  function focusSelector(selector: string, selectAll = false) {
+    window.requestAnimationFrame(() => {
+      const target = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+      if (target === null) {
+        return;
+      }
+      target.focus({ preventScroll: true });
+      if (selectAll && "select" in target) {
+        target.select();
+      }
+    });
+  }
+
+  function openPasteImportDialog() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    const scopedDay = trip.days.find((day) => day.id === state.scopeId);
+    set({
+      ...closed,
+      dialog: DIALOG_PASTE_IMPORT,
+      pasteText: "",
+      pasteTargetDayId: scopedDay?.id ?? "",
+      editingTitle: false,
+    });
+    focusSelector(".wb-paste-textarea");
+  }
+
+  async function submitPasteImport() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const parsed = parsePastedItinerary(
+      state.pasteText,
+      trip,
+      state.pasteTargetDayId !== "" ? { targetDayId: state.pasteTargetDayId } : undefined,
+    );
+    if (parsed.actions.length === 0) {
+      throw new Error(
+        parsed.warnings[0] ?? "Paste at least one itinerary item, booking, or map link.",
+      );
+    }
+    await api.proposeSuggestion(trip.id, trip.revision, {
+      authorLabel: QUICK_IMPORT_AUTHOR,
+      title: parsed.title,
+      rationale: parsed.rationale,
+      ...(parsed.targetDayId !== undefined ? { targetDayId: parsed.targetDayId } : {}),
+      actions: parsed.actions,
+    });
+    set({
+      ...closed,
+      pasteText: "",
+      pasteTargetDayId: "",
+    });
+    restoreDialogFocus();
+    await refresh();
+    await syncHistoryGraph();
+    markSaved();
+    notify(`Created suggestion card: “${parsed.title}”`);
+  }
+
+  async function commitInlineTitleEdit() {
+    const trip = current();
+    if (!state.editingTitle) {
+      return;
+    }
+    const nextTitle = state.titleDraft.trim();
+    set({ editingTitle: false, titleDraft: "" });
+    if (!trip || nextTitle === "" || nextTitle === trip.title) {
+      return;
+    }
+    await api.apply({
+      tripId: trip.id,
+      revision: trip.revision,
+      actions: [{ op: "trip.edit", fields: { title: nextTitle } }],
+    });
+    await refresh();
+    markSaved();
+  }
+
   function openHistoryPanel() {
     const trip = current();
     if (!trip) {
@@ -2164,6 +2254,9 @@ function run(store: Store) {
         return;
       case "add-note":
         openNewEntryDraft(NOTE_ENTRY_KIND);
+        return;
+      case "paste-import":
+        openPasteImportDialog();
         return;
       case "focus-show-all":
         receive(Message.Scope({ id: "" }));
@@ -2344,6 +2437,33 @@ function run(store: Store) {
         return;
       case "RunCommand":
         runCommand(event.id);
+        return;
+      case "OpenPasteImport":
+        openPasteImportDialog();
+        return;
+      case "PasteText":
+        set({ pasteText: event.value, error: "" });
+        return;
+      case "PasteTargetDay":
+        set({ pasteTargetDayId: event.dayId, error: "" });
+        return;
+      case "SubmitPasteImport":
+        runAction(() => submitPasteImport());
+        return;
+      case "StartTitleEdit":
+        if (trip) {
+          set({ editingTitle: true, titleDraft: trip.title });
+          focusSelector(".wb-trip-title-input", true);
+        }
+        return;
+      case "TitleDraft":
+        set({ titleDraft: event.value });
+        return;
+      case "CancelTitleEdit":
+        set({ editingTitle: false, titleDraft: "" });
+        return;
+      case "CommitTitleEdit":
+        runAction(() => commitInlineTitleEdit());
         return;
       case "DetourCandidate":
         chooseDetourCandidate({

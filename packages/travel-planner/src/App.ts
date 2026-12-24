@@ -18,6 +18,7 @@ import { COMMON_CURRENCIES } from "./fx.ts";
 import { timelineGaps } from "./gaps.ts";
 import { tripDurationSummary } from "./dayLabels.ts";
 import { formatDistance, formatDurationMin } from "./mapsLinks.ts";
+import { parsePastedItinerary } from "./pasteImport.ts";
 import type { UndoGraph } from "./undoTree.ts";
 import type { DetourSlot, RouteBranchPreview } from "./detour.ts";
 
@@ -191,6 +192,10 @@ const State = Schema.Struct({
   currency: Schema.String,
   startDate: Schema.String,
   json: Schema.String,
+  pasteText: Schema.String,
+  pasteTargetDayId: Schema.String,
+  editingTitle: Schema.Boolean,
+  titleDraft: Schema.String,
   previewItems: Schema.Array(ChangeItemSchema),
   dark: Schema.Boolean,
   flights: Schema.Boolean,
@@ -295,6 +300,14 @@ export const Message = UiSchema.TaggedEnum({
   Commands: {},
   CloseCommands: {},
   RunCommand: { id: Schema.String },
+  OpenPasteImport: {},
+  PasteText: { value: Schema.String },
+  PasteTargetDay: { dayId: Schema.String },
+  SubmitPasteImport: {},
+  StartTitleEdit: {},
+  TitleDraft: { value: Schema.String },
+  CommitTitleEdit: {},
+  CancelTitleEdit: {},
   Close: {},
 });
 export type Event = typeof Message.Type;
@@ -779,13 +792,36 @@ export const App = Html.component({
                       .on("click", Message.SwitchPane())
                       .children(h.span.class("wb-sheet-grip-bar")),
                   h.header.class("wb-trip-mast").children(
-                    h.div
-                      .class("wb-trip-mast-main")
-                      .children(
-                        h.h1.class("wb-trip-title").children(trip.title),
-                        tripDurationLabel !== "" &&
-                          h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
-                      ),
+                    h.div.class("wb-trip-mast-main").children(
+                      s.editingTitle
+                        ? h.input
+                            .class("wb-trip-title-input")
+                            .attr("type", "text")
+                            .attr("aria-label", "Trip name")
+                            .attr("autocomplete", "off")
+                            .value(s.titleDraft)
+                            .on("input", ({ value }) => Message.TitleDraft({ value }))
+                            .on("blur", Message.CommitTitleEdit())
+                            .on("keydown", (payload) => {
+                              if (payload.composing) {
+                                return undefined;
+                              }
+                              if (payload.key === "Enter") {
+                                return Message.CommitTitleEdit();
+                              }
+                              if (payload.key === "Escape") {
+                                return Message.CancelTitleEdit();
+                              }
+                              return undefined;
+                            })
+                        : h.h1
+                            .class("wb-trip-title is-editable")
+                            .attr("title", "Click to rename trip")
+                            .on("click", Message.StartTitleEdit())
+                            .children(trip.title),
+                      tripDurationLabel !== "" &&
+                        h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
+                    ),
                     h.div.class("wb-trip-mast-tools").children(
                       h.button
                         .attr("type", "button")
@@ -797,6 +833,16 @@ export const App = Html.component({
                         .disabled(s.busy)
                         .on("click", Message.Maybe())
                         .children("Try a city"),
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-share-btn")
+                        .attr(
+                          "title",
+                          "Paste a rough itinerary, booking confirmation, or Google Maps links",
+                        )
+                        .disabled(s.busy)
+                        .on("click", Message.OpenPasteImport())
+                        .children("Import"),
                       h.button
                         .attr("type", "button")
                         .class("wb-share-btn")
@@ -1384,6 +1430,125 @@ export const App = Html.component({
                     .children("Save settings"),
                 ),
               ),
+            s.dialog === "paste-import" &&
+              (() => {
+                const pastePreview = parsePastedItinerary(
+                  s.pasteText,
+                  trip,
+                  s.pasteTargetDayId !== "" ? { targetDayId: s.pasteTargetDayId } : undefined,
+                );
+                const entryCount = pastePreview.actions.filter(
+                  (action) => action.op === "entry.add",
+                ).length;
+                const dayCount = pastePreview.actions.filter(
+                  (action) => action.op === "day.add",
+                ).length;
+                const placeCount = pastePreview.actions.filter(
+                  (action) => action.op === "place.add",
+                ).length;
+                const badgeParts: string[] = [];
+                if (dayCount > 0) {
+                  badgeParts.push(plural(dayCount, "day"));
+                }
+                if (entryCount > 0) {
+                  badgeParts.push(plural(entryCount, "item"));
+                }
+                if (placeCount > 0) {
+                  badgeParts.push(plural(placeCount, "place"));
+                }
+                return h.form
+                  .class("wb-paste-dialog")
+                  .on("submit", Message.SubmitPasteImport())
+                  .children(
+                    modalHeader("Quick import"),
+                    h.p
+                      .class("wb-dialog-hint")
+                      .children(
+                        "Creates a reviewable suggestion card in your outline so nothing changes until you accept.",
+                      ),
+                    trip.days.length > 0 &&
+                      h.label.class("wb-paste-day").children(
+                        h.span("Target day (optional)"),
+                        h.select
+                          .value(s.pasteTargetDayId)
+                          .on("change", ({ value }) => Message.PasteTargetDay({ dayId: value }))
+                          .children(
+                            h.option.attr("value", "").children("Auto-detect / trip-wide"),
+                            trip.days.map((day) =>
+                              h.option
+                                .key(day.id)
+                                .attr("value", day.id)
+                                .children(
+                                  day.kind === "bucket" ? `${day.title} (ideas)` : day.title,
+                                ),
+                            ),
+                          ),
+                      ),
+                    h.label.class("wb-paste-field").children(
+                      h.span("Text to import"),
+                      h.textarea
+                        .class("wb-paste-textarea")
+                        .attr("rows", "7")
+                        .attr(
+                          "placeholder",
+                          "Paste a rough itinerary, booking confirmation, or Google Maps links…",
+                        )
+                        .value(s.pasteText)
+                        .on("input", ({ value }) => Message.PasteText({ value })),
+                    ),
+                    pastePreview.actions.length > 0
+                      ? h.section
+                          .class("wb-paste-preview")
+                          .attr("aria-live", "polite")
+                          .children(
+                            h.div
+                              .class("wb-paste-preview__head")
+                              .children(
+                                h.strong
+                                  .class("wb-paste-preview__title")
+                                  .children(pastePreview.title),
+                                badgeParts.length > 0 &&
+                                  h.span
+                                    .class("wb-paste-preview__badge")
+                                    .children(badgeParts.join(" · ")),
+                              ),
+                            pastePreview.summaryLines.length > 0 &&
+                              h.ul
+                                .class("wb-paste-preview__list")
+                                .children(
+                                  pastePreview.summaryLines.map((line, index) =>
+                                    h.li.key(`${index}:${line}`).children(line),
+                                  ),
+                                ),
+                            pastePreview.warnings.length > 0 &&
+                              h.ul
+                                .class("wb-paste-preview__warnings")
+                                .children(
+                                  pastePreview.warnings.map((warning, index) =>
+                                    h.li.key(`${index}:${warning}`).children(warning),
+                                  ),
+                                ),
+                          )
+                      : pastePreview.warnings.length > 0
+                        ? h.p
+                            .class("wb-paste-empty is-warning")
+                            .attr("role", "status")
+                            .children(pastePreview.warnings[0])
+                        : h.p
+                            .class("wb-paste-empty")
+                            .children(
+                              "Tip: include Day 1 headings, times (9am), durations (2h), costs (€12), flight codes (AF168), or Google/Apple Maps links.",
+                            ),
+                    h.footer(
+                      closeBtn,
+                      h.button
+                        .class("wb-btn wb-btn--primary")
+                        .attr("type", "submit")
+                        .disabled(s.busy || pastePreview.actions.length === 0)
+                        .children("Create suggestion card"),
+                    ),
+                  );
+              })(),
             s.dialog === "delete" &&
               h.div(
                 h.h2("Delete trip?"),

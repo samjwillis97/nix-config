@@ -16,6 +16,7 @@ const ALL_IDS: readonly CommandId[] = [
   "add-flight",
   "add-stay",
   "add-note",
+  "paste-import",
   "focus-show-all",
   "mode-plan",
   "mode-travel",
@@ -55,8 +56,8 @@ function ids(commands: ReadonlyArray<{ id: CommandId }>): CommandId[] {
   });
 }
 
-// The registry exposes all 20 commands with unique ids and complete metadata.
-test("WAYBOOK_COMMANDS defines all 20 commands with unique ids and non-empty metadata", () => {
+// The registry exposes all 21 commands with unique ids and complete metadata.
+test("WAYBOOK_COMMANDS defines all 21 commands with unique ids and non-empty metadata", () => {
   assert.equal(WAYBOOK_COMMANDS.length, ALL_IDS.length);
   assert.deepEqual(ids(WAYBOOK_COMMANDS), ALL_IDS);
   assert.equal(new Set(ids(WAYBOOK_COMMANDS)).size, ALL_IDS.length);
@@ -95,7 +96,7 @@ test("WAYBOOK_COMMANDS marks the slash commands and trip requirements", () => {
 });
 
 // An empty query lists every available command in registry order.
-test("filterCommands returns all 20 commands in order when query is empty", () => {
+test("filterCommands returns all 21 commands in order when query is empty", () => {
   assert.deepEqual(ids(filterCommands("", { hasTrip: true })), ALL_IDS);
   assert.deepEqual(ids(filterCommands("   ", { hasTrip: true })), ALL_IDS);
 });
@@ -181,6 +182,8 @@ test("filterCommands matches keywords, groups and subtitles", () => {
   assert.equal(filterCommands("currency", { hasTrip: true })[0]?.id, "open-settings");
   assert.equal(filterCommands("appearance", { hasTrip: true })[0]?.id, "toggle-theme");
   assert.equal(filterCommands("compare", { hasTrip: true })[0]?.id, "add-compare");
+  assert.equal(filterCommands("paste", { hasTrip: true })[0]?.id, "paste-import");
+  assert.equal(filterCommands("maps", { hasTrip: true })[0]?.id, "paste-import");
 
   const exploreIds = ids(filterCommands("explore", { hasTrip: true }));
   assert.deepEqual(exploreIds, ["open-maybe", "try-berlin", "try-amsterdam"]);
