@@ -2108,3 +2108,527 @@ test("waybook_propose_batch, waybook_list_proposals, and waybook_dismiss_proposa
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("waybook_propose_stay_options wraps choice groups, reuses places, appends existing groups, and accepts single stay", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: "init-stay-1",
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          clientInfo: { name: "HotelHunter", version: "1.0.0" },
+        },
+      },
+      api,
+    );
+
+    const listedTools = await handleMcpRequest(
+      { jsonrpc: "2.0", id: "list-stay-1", method: "tools/list" },
+      api,
+    );
+    assert.ok(listedTools, "expected tools/list response");
+    const tools = (
+      listedTools.result as {
+        tools: Array<{
+          name: string;
+          annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+        }>;
+      }
+    ).tools;
+    const stayTool = tools.find((tool) => tool.name === "waybook_propose_stay_options");
+    assert.ok(stayTool);
+    assert.deepEqual(stayTool.annotations, {
+      readOnlyHint: false,
+      destructiveHint: false,
+    });
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", { title: "Stay Hunt", currency: "JPY" }),
+      "waybook_create_trip",
+    );
+    const setup = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          {
+            op: "place.add",
+            place: { id: PLACE_ID, name: "Park Hyatt Kyoto", lat: 34.9993, lon: 135.7809 },
+          },
+          { op: "day.add", day: { id: DAY_ID, title: "Kyoto Night 1", date: "2026-04-10" } },
+          {
+            op: "entry.add",
+            entry: { id: ENTRY_ID, kind: "group", title: "Existing stays", dayId: DAY_ID },
+          },
+        ],
+      }),
+      "waybook_apply_batch setup",
+    );
+
+    // 2+ options create a Choice Group with activeOptionId on the recommended stay,
+    // default checkIn from the day's date, and reuse Park Hyatt Kyoto by name/coords.
+    const multi = toolData<{
+      tripId: string;
+      revision: number;
+      proposalId: string;
+      title: string;
+      optionCount: number;
+      reusedPlaces: number;
+      previewSummary: string[];
+      author: string;
+      authorLabel: string;
+      trip: Trip;
+    }>(
+      await callTool(api, "waybook_propose_stay_options", {
+        tripId: created.trip.id,
+        revision: setup.revision,
+        dayId: DAY_ID,
+        checkOut: "2026-04-12",
+        rationale: "Compare Higashiyama options",
+        includeTrip: true,
+        options: [
+          {
+            name: "park hyatt kyoto",
+            lat: 34.9994,
+            lon: 135.7809,
+            costMinor: 180000,
+            costCurrency: "JPY",
+            bookingUrl: "https://example.com/hyatt",
+            note: "Great views",
+          },
+          {
+            name: "The Shinmonzen",
+            lat: 35.007,
+            lon: 135.774,
+            costMinor: 150000,
+            costCurrency: "JPY",
+            recommended: true,
+          },
+        ],
+      }),
+      "waybook_propose_stay_options multi",
+    );
+    assert.equal(multi.optionCount, 2);
+    assert.equal(multi.reusedPlaces, 1);
+    assert.equal(multi.author, "agent");
+    assert.equal(multi.authorLabel, "HotelHunter");
+    assert.equal(multi.title, "Stay options · Kyoto Night 1");
+    const proposal = multi.trip.proposals?.find((item) => item.id === multi.proposalId);
+    assert.ok(proposal);
+    assert.equal(proposal.targetDayId, DAY_ID);
+    const groupAction = proposal.actions.find(
+      (action) => action.op === "entry.add" && action.entry.kind === "group",
+    );
+    assert.ok(groupAction && groupAction.op === "entry.add");
+    const stayActions = proposal.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add" && action.entry.kind === "stay",
+    );
+    assert.equal(stayActions.length, 2);
+    assert.equal(stayActions[0].entry.parentId, groupAction.entry.id);
+    assert.equal(stayActions[0].entry.placeId, PLACE_ID);
+    assert.equal(stayActions[0].entry.date, "2026-04-10");
+    assert.equal(stayActions[0].entry.endDate, "2026-04-12");
+    assert.equal(stayActions[0].entry.booked, false);
+    assert.equal(stayActions[0].entry.source, "https://example.com/hyatt");
+    assert.equal(groupAction.entry.activeOptionId, stayActions[1].entry.id);
+    const placeAdds = proposal.actions.filter((action) => action.op === "place.add");
+    assert.equal(placeAdds.length, 1);
+
+    // Compact response omits trip when includeTrip is not set, and single option adds directly on dayId.
+    const single = toolData<{
+      revision: number;
+      proposalId: string;
+      optionCount: number;
+      reusedPlaces: number;
+      trip?: Trip;
+    }>(
+      await callTool(api, "waybook_propose_stay_options", {
+        tripId: created.trip.id,
+        revision: multi.revision,
+        dayId: DAY_ID,
+        options: [{ name: "Ace Hotel Kyoto", booked: true }],
+      }),
+      "waybook_propose_stay_options single",
+    );
+    assert.equal(single.optionCount, 1);
+    assert.equal(single.reusedPlaces, 0);
+    assert.equal("trip" in single, false);
+
+    // Appending into an existing group attaches options with parentId: existingGroupId.
+    const appended = toolData<{ revision: number; proposalId: string; trip: Trip }>(
+      await callTool(api, "waybook_propose_stay_options", {
+        tripId: created.trip.id,
+        revision: single.revision,
+        dayId: DAY_ID,
+        existingGroupId: ENTRY_ID,
+        includeTrip: true,
+        options: [{ name: "Suiran Kyoto" }, { name: "Sowaka Kyoto" }],
+      }),
+      "waybook_propose_stay_options existingGroupId",
+    );
+    const appendProposal = appended.trip.proposals?.find((item) => item.id === appended.proposalId);
+    assert.ok(appendProposal);
+    assert.equal(
+      appendProposal.actions.some(
+        (action) => action.op === "entry.add" && action.entry.kind === "group",
+      ),
+      false,
+    );
+    const childStays = appendProposal.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add" && action.entry.kind === "stay",
+    );
+    assert.equal(childStays.length, 2);
+    assert.equal(childStays[0].entry.parentId, ENTRY_ID);
+    assert.equal(childStays[1].entry.parentId, ENTRY_ID);
+
+    // Non-group existingGroupId is rejected.
+    const badGroup = await callTool(api, "waybook_propose_stay_options", {
+      tripId: created.trip.id,
+      revision: appended.revision,
+      dayId: DAY_ID,
+      existingGroupId: "missing-group",
+      options: [{ name: "Nope" }],
+    });
+    assert.equal(badGroup.isError, true);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook_propose_flight_options formats titles, stops, airport places and choice groups", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", { title: "Flight Hunt", currency: "AUD" }),
+      "waybook_create_trip",
+    );
+    const setup = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          {
+            op: "place.add",
+            place: { id: PLACE_ID, name: "Sydney Airport (SYD)", lat: -33.9399, lon: 151.1753 },
+          },
+          { op: "day.add", day: { id: DAY_ID, title: "Fly to London", date: "2026-06-01" } },
+        ],
+      }),
+      "waybook_apply_batch setup",
+    );
+
+    const proposed = toolData<{
+      revision: number;
+      proposalId: string;
+      optionCount: number;
+      reusedPlaces: number;
+      trip: Trip;
+    }>(
+      await callTool(api, "waybook_propose_flight_options", {
+        tripId: created.trip.id,
+        revision: setup.revision,
+        dayId: DAY_ID,
+        includeTrip: true,
+        options: [
+          {
+            flightNumber: "QF1",
+            fromName: "Sydney Airport",
+            fromCode: "SYD",
+            fromLat: -33.9399,
+            fromLon: 151.1753,
+            toName: "London Heathrow",
+            toCode: "LHR",
+            toLat: 51.47,
+            toLon: -0.4543,
+            date: "2026-06-01",
+            departTime: "15:55",
+            departZone: "Australia/Sydney",
+            arriveDate: "2026-06-02",
+            arriveTime: "06:35",
+            arriveZone: "Europe/London",
+            durationMin: 1420,
+            stops: 1,
+            costMinor: 240000,
+            costCurrency: "AUD",
+            bookingUrl: "https://example.com/qf1",
+            note: "Via SIN",
+          },
+          {
+            fromName: "Sydney Airport (SYD)",
+            fromCode: "SYD",
+            toName: "Paris Charles de Gaulle",
+            toCode: "CDG",
+            stops: 0,
+            recommended: true,
+          },
+        ],
+      }),
+      "waybook_propose_flight_options",
+    );
+    assert.equal(proposed.optionCount, 2);
+    // SYD reused on both options (2)
+    assert.equal(proposed.reusedPlaces, 2);
+    const proposal = proposed.trip.proposals?.find((item) => item.id === proposed.proposalId);
+    assert.ok(proposal);
+    const groupAction = proposal.actions.find(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add" && action.entry.kind === "group",
+    );
+    assert.ok(groupAction);
+    const legActions = proposal.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add" && action.entry.kind === "leg",
+    );
+    assert.equal(legActions.length, 2);
+    assert.equal(legActions[0].entry.title, "QF1 · SYD → LHR");
+    assert.equal(legActions[0].entry.mode, "flight");
+    assert.equal(legActions[0].entry.number, "QF1");
+    assert.equal(legActions[0].entry.placeId, PLACE_ID);
+    assert.equal(legActions[0].entry.note, "1 stop · Via SIN");
+    assert.equal(legActions[0].entry.source, "https://example.com/qf1");
+    assert.equal(legActions[1].entry.title, "Direct · SYD → CDG");
+    assert.equal(legActions[1].entry.note, "Direct");
+    assert.equal(groupAction.entry.activeOptionId, legActions[1].entry.id);
+    const placeAdds = proposal.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "place.add" }> =>
+        action.op === "place.add",
+    );
+    assert.deepEqual(
+      placeAdds.map((action) => action.place.name),
+      ["London Heathrow (LHR)", "Paris Charles de Gaulle (CDG)"],
+    );
+
+    // Single flight option adds directly without creating a group.
+    const single = toolData<{ revision: number; proposalId: string; trip: Trip }>(
+      await callTool(api, "waybook_propose_flight_options", {
+        tripId: created.trip.id,
+        revision: proposed.revision,
+        dayId: DAY_ID,
+        includeTrip: true,
+        options: [
+          {
+            airline: "Air France",
+            flightNumber: "AF168",
+            fromName: "Paris",
+            toName: "Tokyo",
+            stops: 0,
+          },
+        ],
+      }),
+      "waybook_propose_flight_options single",
+    );
+    const singleProp = single.trip.proposals?.find((item) => item.id === single.proposalId);
+    assert.ok(singleProp);
+    assert.equal(
+      singleProp.actions.some(
+        (action) => action.op === "entry.add" && action.entry.kind === "group",
+      ),
+      false,
+    );
+    const singleLeg = singleProp.actions.find(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add" && action.entry.kind === "leg",
+    );
+    assert.equal(singleLeg?.entry.title, "Air France AF168 · Paris → Tokyo");
+    assert.equal(singleLeg?.entry.note, "Direct");
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook_propose_places dedupes places, defaults isIdea, and enriches search_places + get_gaps", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    api.fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        features: [
+          {
+            geometry: { coordinates: [135.7851, 34.9949] },
+            properties: {
+              osm_type: "N",
+              osm_id: 100,
+              name: "Kiyomizu Temple",
+              country: "Japan",
+            },
+          },
+          {
+            geometry: { coordinates: [135.67, 35.017] },
+            properties: {
+              osm_type: "N",
+              osm_id: 200,
+              name: "Arashiyama Bamboo Grove",
+              country: "Japan",
+            },
+          },
+        ],
+      }),
+    });
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", { title: "Places & Gaps" }),
+      "waybook_create_trip",
+    );
+    const setup = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          {
+            op: "place.add",
+            place: { id: PLACE_ID, name: "Kiyomizu-dera", lat: 34.9949, lon: 135.785 },
+          },
+          {
+            op: "place.add",
+            place: { id: PLACE_TWO_ID, name: "Tokyo Station", lat: 35.6812, lon: 139.7671 },
+          },
+          { op: "day.add", day: { id: DAY_ID, title: "Day 1 · Kyoto", date: "2026-04-01" } },
+          { op: "day.add", day: { id: DAY_TWO_ID, title: "Day 2 · Tokyo", date: "2026-04-02" } },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_ID,
+              kind: "visit",
+              title: "Morning temple",
+              dayId: DAY_ID,
+              placeId: PLACE_ID,
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_TWO_ID,
+              kind: "visit",
+              title: "Arrive Tokyo",
+              dayId: DAY_TWO_ID,
+              placeId: PLACE_TWO_ID,
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch setup",
+    );
+
+    // search_places annotates both local and nearby remote matches with existingPlaceId.
+    const searched = toolData<{
+      results: Array<{ name: string; origin: string; existingPlaceId?: string }>;
+    }>(
+      await callTool(api, "waybook_search_places", {
+        tripId: created.trip.id,
+        query: "Kiyomizu",
+      }),
+      "waybook_search_places existingPlaceId",
+    );
+    const localHit = searched.results.find((item) => item.origin === "local");
+    const remoteMatch = searched.results.find((item) => item.name === "Kiyomizu Temple");
+    const remoteFresh = searched.results.find((item) => item.name === "Arashiyama Bamboo Grove");
+    assert.equal(localHit?.existingPlaceId, PLACE_ID);
+    assert.equal(remoteMatch?.existingPlaceId, PLACE_ID);
+    assert.equal(remoteFresh?.existingPlaceId, undefined);
+
+    // get_gaps enriches missing-stay and missing-leg with context.
+    const gaps = toolData<{
+      items: Array<{
+        kind: string;
+        context?: {
+          dayId?: string;
+          dayTitle?: string;
+          date?: string;
+          fromPlace?: string;
+          toPlace?: string;
+        };
+      }>;
+    }>(
+      await callTool(api, "waybook_get_gaps", { tripId: created.trip.id, filter: "gaps" }),
+      "waybook_get_gaps context",
+    );
+    const stayGap = gaps.items.find((gap) => gap.kind === "missing-stay");
+    const legGap = gaps.items.find((gap) => gap.kind === "missing-leg");
+    assert.deepEqual(stayGap?.context, {
+      dayId: DAY_ID,
+      dayTitle: "Day 1 · Kyoto",
+      date: "2026-04-01",
+    });
+    assert.deepEqual(legGap?.context, {
+      dayId: DAY_TWO_ID,
+      date: "2026-04-02",
+      fromPlace: "Kiyomizu-dera",
+      toPlace: "Tokyo Station",
+    });
+
+    // propose_places without dayId goes to Loose thoughts with isIdea: true and dedupes existing places.
+    const loose = toolData<{
+      revision: number;
+      proposalId: string;
+      addedPlaces: number;
+      reusedPlaces: number;
+      trip: Trip;
+    }>(
+      await callTool(api, "waybook_propose_places", {
+        tripId: created.trip.id,
+        revision: setup.revision,
+        includeTrip: true,
+        places: [
+          { name: "kiyomizu-dera", kind: "visit" },
+          {
+            name: "Nishiki Market",
+            kind: "meal",
+            lat: 35.005,
+            lon: 135.7649,
+            bookingUrl: "https://example.com/nishiki",
+          },
+        ],
+      }),
+      "waybook_propose_places loose",
+    );
+    assert.equal(loose.addedPlaces, 1);
+    assert.equal(loose.reusedPlaces, 1);
+    const looseProp = loose.trip.proposals?.find((item) => item.id === loose.proposalId);
+    assert.ok(looseProp);
+    const looseEntries = looseProp.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add",
+    );
+    assert.equal(looseEntries[0].entry.placeId, PLACE_ID);
+    assert.equal(looseEntries[0].entry.isIdea, true);
+    assert.equal(looseEntries[0].entry.dayId, undefined);
+    assert.equal(looseEntries[1].entry.kind, "meal");
+    assert.equal(looseEntries[1].entry.isIdea, true);
+    assert.equal(looseEntries[1].entry.source, "https://example.com/nishiki");
+
+    // propose_places with dayId and explicit time defaults isIdea off; untimed stays an idea.
+    const scheduled = toolData<{ revision: number; proposalId: string; trip: Trip }>(
+      await callTool(api, "waybook_propose_places", {
+        tripId: created.trip.id,
+        revision: loose.revision,
+        dayId: DAY_ID,
+        includeTrip: true,
+        places: [
+          { name: "Timed Lunch", kind: "meal", time: "12:30", durationMin: 60 },
+          { name: "Flexible Note", kind: "note" },
+        ],
+      }),
+      "waybook_propose_places scheduled",
+    );
+    const schedProp = scheduled.trip.proposals?.find((item) => item.id === scheduled.proposalId);
+    assert.ok(schedProp);
+    const schedEntries = schedProp.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "entry.add" }> =>
+        action.op === "entry.add",
+    );
+    assert.equal(schedEntries[0].entry.isIdea, undefined);
+    assert.equal(schedEntries[0].entry.time, "12:30");
+    assert.equal(schedEntries[1].entry.isIdea, true);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

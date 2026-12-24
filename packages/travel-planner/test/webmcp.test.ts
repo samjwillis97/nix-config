@@ -269,6 +269,19 @@ test("registers every tool, executes against the store and unregisters all", asy
   assert.equal(mutations[0].author, "agent");
   assert.ok(mutations[0].tripId);
 
+  for (const huntingToolName of [
+    "waybook_propose_stay_options",
+    "waybook_propose_flight_options",
+    "waybook_propose_places",
+  ]) {
+    const huntingTool = host.tools.get(huntingToolName);
+    assert.ok(huntingTool, `missing ${huntingToolName}`);
+    assert.deepEqual(huntingTool.annotations, {
+      readOnlyHint: false,
+      consequentialHint: false,
+    });
+  }
+
   const afterCreate = await listTool.execute({});
   const listed = JSON.parse(afterCreate.content[0].text) as {
     count: number;

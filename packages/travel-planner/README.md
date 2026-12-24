@@ -143,6 +143,36 @@ claude mcp add waybook -- node packages/travel-planner/server/mcp.ts
 directly (with Node 24 on PATH). The **Agent** dialog also shows local setup
 commands with copy buttons.
 
+### Agentic hotel, flight, and place hunting
+
+Agents can propose reviewable options directly into an itinerary as inline
+`TripProposal` cards (with ghost map pins and one-click **Accept**, **Try on
+branch**, and **Dismiss** actions) instead of mutating the plan directly:
+
+1. **Inspect gaps first**: call `waybook_get_gaps` — `missing-stay` items
+   include `context: { dayId, dayTitle, date? }` and `missing-leg` items include
+   `context: { dayId?, fromPlace?, toPlace?, date? }` so you immediately have
+   the cities and dates needed to search.
+2. **Search coordinates without double-pinning**: call `waybook_search_places`
+   with `tripId` — matches against saved places (by normalized name or within
+   150 m) are annotated with `existingPlaceId`.
+3. **Propose options (non-destructive)**:
+   - `waybook_propose_stay_options` — propose 1–8 hotel/stay options for a
+     `dayId` (defaults `checkIn` to the day's date if dated, wraps 2+ options in
+     a Choice Group with `activeOptionId` on the `recommended` option, or
+     appends into `existingGroupId`). Auto-reuses matching `trip.places`.
+   - `waybook_propose_flight_options` — propose 1–8 flight options for a `dayId`
+     with airport place reuse, crisp titles (e.g. `QF1 · SYD → LHR`), stop
+     counts in notes, and Choice Group wrapping for 2+ options (or appending to
+     `existingGroupId`).
+   - `waybook_propose_places` — propose 1–12 visits, meals, or notes for a
+     `dayId` or into **Loose thoughts** (omit `dayId`), defaulting `isIdea` to
+     `true` when unscheduled or untimed, with automatic place deduplication.
+
+All three tools declare `readOnlyHint: false`, `destructiveHint: false`, and
+`consequentialHint: false`, validate atomically against the trip revision, and
+return compact summaries (`includeTrip: true` opts into the full trip).
+
 ## Live sync bridge
 
 The optional localhost bridge shares the MCP server's trip files with the open
