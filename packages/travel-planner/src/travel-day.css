@@ -134,6 +134,13 @@
   flex: 1 1 auto;
 }
 
+.td-day-head__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
 .td-day-head__title {
   margin: 0;
   font-family: var(--wb-font-display);
@@ -143,6 +150,27 @@
   line-height: 1.2;
   color: var(--wb-ink);
   overflow-wrap: anywhere;
+}
+
+.td-offline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-booked-soft);
+  color: var(--wb-booked);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.td-offline-badge svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
 }
 
 .td-day-head__date {
@@ -798,19 +826,180 @@
   box-shadow: var(--wb-focus-ring);
 }
 
-/* Mobile / map-sheet: keep UP NEXT at natural height and smoothly scrollable with timeline. */
+/* Full-screen high-contrast offline Taxi Address Card */
+.td-taxi-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: max(16px, env(safe-area-inset-top)) 20px max(18px, env(safe-area-inset-bottom));
+  background: #ffffff;
+  color: #111111;
+  font-family: var(--wb-font-sans);
+}
+
+.td-taxi-overlay__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 2px solid #111111;
+}
+
+.td-taxi-overlay__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--wb-font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #111111;
+}
+
+.td-taxi-overlay__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 84px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 2px solid #111111;
+  border-radius: var(--wb-r-pill);
+  background: #ffffff;
+  color: #111111;
+  font-family: var(--wb-font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.td-taxi-overlay__close:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.td-taxi-overlay__body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 0;
+  overflow-y: auto;
+}
+
+.td-taxi-overlay__place {
+  margin: 0;
+  font-family: var(--wb-font-display);
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  color: #111111;
+  overflow-wrap: anywhere;
+}
+
+.td-taxi-overlay__address {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.32;
+  color: #111111;
+  overflow-wrap: anywhere;
+}
+
+.td-taxi-overlay__subtitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: #444444;
+  overflow-wrap: anywhere;
+}
+
+.td-taxi-overlay__coords {
+  margin: 4px 0 0;
+  font-family: var(--wb-font-mono);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #333333;
+  font-variant-numeric: tabular-nums;
+}
+
+.td-taxi-overlay__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid #d4d4d4;
+}
+
+.td-taxi-overlay__btn {
+  flex: 1 1 140px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: var(--wb-r-pill);
+  font-family: var(--wb-font-sans);
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.td-taxi-overlay__btn--secondary {
+  border: 2px solid #111111;
+  background: #ffffff;
+  color: #111111;
+}
+
+.td-taxi-overlay__btn--secondary.is-copied {
+  border-color: #16794f;
+  background: #ecfdf3;
+  color: #16794f;
+}
+
+.td-taxi-overlay__btn--secondary.is-failed {
+  border-color: #c8372d;
+  background: #fef1f0;
+  color: #c8372d;
+}
+
+.td-taxi-overlay__btn--primary {
+  border: 2px solid #111111;
+  background: #111111;
+  color: #ffffff;
+}
+
+.td-taxi-overlay__btn:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* Mobile: keep .td-shell as a locked flex column so .td-impromptu stays pinned at the bottom. */
 @media (max-width: 800px) {
   .td-shell {
+    display: flex;
+    flex-direction: column;
     flex: 1 1 0;
+    height: 100%;
     min-height: 0;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior: contain;
+    overflow: hidden;
   }
 
   .td-scroll {
-    flex: 0 0 auto;
-    overflow-y: visible;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
   }
 
   .td-day-head {
@@ -821,6 +1010,16 @@
     flex: 0 0 auto;
     flex-shrink: 0;
     padding: 10px 14px;
+  }
+
+  /* Avoid repeating both Directions and Apple Maps side-by-side on narrow screens. */
+  .td-dir-btn--apple,
+  .td-action-btn--apple {
+    display: none;
+  }
+
+  .td-impromptu__input {
+    font-size: 16px;
   }
 }
 

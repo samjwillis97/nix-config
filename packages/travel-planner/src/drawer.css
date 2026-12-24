@@ -66,6 +66,10 @@
   overflow: hidden;
 }
 
+.wb-drawer__grabber {
+  display: none;
+}
+
 /* Header */
 .wb-drawer__head {
   flex: none;
@@ -1239,14 +1243,118 @@
     }
   }
 
+  .wb-drawer__grabber {
+    display: block;
+    flex: none;
+    width: 36px;
+    height: 4px;
+    margin: 8px auto 0;
+    border-radius: var(--wb-r-pill);
+    background: var(--wb-line-strong);
+  }
+
   .wb-drawer__head {
-    padding: 14px 16px 12px;
+    padding: 8px 16px 12px;
+  }
+
+  .wb-drawer__icon-btn {
+    width: 44px;
+    height: 44px;
   }
 
   .wb-drawer__body {
     flex: 1 1 auto;
     min-height: 0;
     padding: 14px 16px 32px;
+  }
+
+  .wb-drawer input,
+  .wb-drawer select,
+  .wb-drawer textarea,
+  .wb-drawer__input,
+  .wb-drawer__input--mono,
+  .wb-drawer__select,
+  .wb-drawer__currency-select,
+  .wb-drawer__textarea,
+  .wb-drawer__place-foot .wb-drawer__select {
+    font-size: 16px;
+  }
+
+  .wb-drawer__input,
+  .wb-drawer__select,
+  .wb-drawer__place-foot .wb-drawer__select {
+    min-height: 44px;
+  }
+
+  .wb-drawer__geo-input {
+    padding-right: 42px;
+  }
+
+  .wb-drawer__geo-clear {
+    width: 36px;
+    height: 36px;
+  }
+
+  .wb-drawer__kind {
+    min-height: 44px;
+    height: auto;
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+
+  .wb-drawer__text-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .wb-drawer__add-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+
+  .wb-drawer__toggle {
+    min-height: 44px;
+    padding: 6px 14px;
+    font-size: 13px;
+  }
+
+  .wb-drawer__photon-btn,
+  .wb-drawer__fx-toggle {
+    min-height: 44px;
+    height: auto;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+
+  .wb-drawer__url-btn {
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+
+  .wb-drawer__result-btn {
+    min-height: 44px;
+    padding: 8px;
+  }
+
+  .wb-drawer__search-link {
+    min-height: 40px;
+    padding: 4px 8px;
+  }
+
+  .wb-drawer__btn {
+    min-height: 44px;
+    height: auto;
+    padding: 0 16px;
+    font-size: 14px;
   }
 
   .wb-drawer__foot {
