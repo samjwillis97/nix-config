@@ -514,6 +514,9 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
               if (run.kind === "smart") {
                 return h.mark.key(`els:${idx}`).class("wb-out__live-smart").children(run.text);
               }
+              if (run.kind === "cost") {
+                return h.mark.key(`elc:${idx}`).class("wb-out__live-cost").children(run.text);
+              }
               return h.span.key(`elt:${idx}`).children(run.text);
             }),
           ),

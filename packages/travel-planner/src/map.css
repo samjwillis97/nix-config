@@ -18,9 +18,9 @@
   -webkit-user-select: none;
 }
 
-/* Lift the offline atlas stacking context while its legend card is open so it always sits above map controls and search. */
+/* Lift the offline atlas stacking context while its legend card is open above map controls (10), strictly below map search (20). */
 .journey-map:has(.journey-map__legend-card) {
-  z-index: 40;
+  z-index: 15;
 }
 
 .journey-map__surface {
@@ -734,6 +734,10 @@
 }
 
 @media (max-width: 800px) {
+  .journey-map:has(.journey-map__legend-card) {
+    z-index: 40;
+  }
+
   .journey-map__legend {
     left: 10px;
     top: 70px;

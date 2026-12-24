@@ -15,10 +15,10 @@
   font-family: var(--wb-font-sans);
 }
 
-/* Lift the map stacking context while a popup or legend card is open so it always sits above map controls and search. */
+/* Lift the map stacking context while a popup or legend card is open above map controls (10), strictly below map search (20). */
 .street-map:has(.maplibregl-popup),
 .street-map:has(.street-map__legend-card) {
-  z-index: 40;
+  z-index: 15;
 }
 
 [data-finish="dark"] .street-map {
@@ -1061,6 +1061,11 @@
 }
 
 @media (max-width: 800px) {
+  .street-map:has(.maplibregl-popup),
+  .street-map:has(.street-map__legend-card) {
+    z-index: 40;
+  }
+
   .street-map__actions {
     right: 10px;
     bottom: 44px;

@@ -281,6 +281,9 @@ export function createCaptureRenderers(state: OutlineViewState) {
               if (run.kind === "smart") {
                 return h.mark.key(`ls:${idx}`).class("wb-out__live-smart").children(run.text);
               }
+              if (run.kind === "cost") {
+                return h.mark.key(`lc:${idx}`).class("wb-out__live-cost").children(run.text);
+              }
               return h.span.key(`lt:${idx}`).children(run.text);
             },
           ),

@@ -1,4 +1,5 @@
 import type { Entry, Place } from "./types.ts";
+import { detectAtQuery, type AtQuery } from "./recognize.ts";
 
 export type MentionRun =
   | { kind: "text"; text: string }
@@ -174,4 +175,58 @@ export function insertMentionText(
   const nextText = `${prefix}${mention}${after}`;
   const cursor = prefix.length + mention.length + (needsTrailingSpace ? 1 : 0);
   return { text: nextText, cursor };
+}
+
+export interface ActiveAtMentionOptions {
+  pickedName?: string;
+  resolvedNames?: ReadonlyArray<string>;
+}
+
+// Returns the active @ autocomplete query at `cursor`, or null once `@<PlaceName>`
+// matches the already-picked place (or an existing resolved place followed by whitespace
+// that cannot extend to a longer known place name).
+export function activeAtMention(
+  text: string,
+  cursor: number,
+  options?: ActiveAtMentionOptions,
+): AtQuery | null {
+  const detected = detectAtQuery(text, cursor);
+  if (detected === null) {
+    return null;
+  }
+  const rawQuery = text.slice(detected.start + MENTION_MARKER.length, detected.end);
+  const rawLower = rawQuery.toLowerCase();
+
+  const matchesResolvedPrefix = (name: string): boolean => {
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      return false;
+    }
+    const lower = trimmed.toLowerCase();
+    return (
+      rawLower.startsWith(lower) &&
+      rawQuery.length > lower.length &&
+      /\s/.test(rawQuery[lower.length])
+    );
+  };
+
+  if (options?.pickedName !== undefined && matchesResolvedPrefix(options.pickedName)) {
+    return null;
+  }
+
+  const resolvedNames = options?.resolvedNames;
+  if (resolvedNames !== undefined && resolvedNames.length > 0) {
+    const matchedExisting = resolvedNames.some((name) => matchesResolvedPrefix(name));
+    if (matchedExisting) {
+      const couldExtend = resolvedNames.some((name) => {
+        const lower = name.trim().toLowerCase();
+        return lower.length > rawLower.length && lower.startsWith(rawLower);
+      });
+      if (!couldExtend) {
+        return null;
+      }
+    }
+  }
+
+  return detected;
 }

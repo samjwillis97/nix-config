@@ -1,9 +1,9 @@
 import { dayDate, formatCost, parseCostMinor, resolveEntryCost } from "../model.ts";
 import { formatMoney } from "../fx.ts";
-import { insertMentionText } from "../mentions.ts";
+import { activeAtMention, insertMentionText } from "../mentions.ts";
 import { mergeSearchResults, searchLocalPlaces } from "../photon.ts";
 import type { FoundPlace } from "../photon.ts";
-import { detectAtQuery, normalizeSoftTime, recognizeSuggestions } from "../recognize.ts";
+import { normalizeSoftTime, recognizeSuggestions } from "../recognize.ts";
 import type { AtQuery, Suggestion } from "../recognize.ts";
 import { parseInlineCost, parseSmartInput } from "../smartTime.ts";
 import type { SmartParseResult, SmartToken } from "../smartTime.ts";
@@ -840,6 +840,27 @@ function atQueryHasAnyMatch(
   );
 }
 
+function pickedPlaceNameForSource(
+  trip: Trip,
+  model: LivingOutlineModel,
+  source: string,
+): string | undefined {
+  if (source.startsWith(CAPTURE_SOURCE_PREFIX)) {
+    const zone = source.slice(CAPTURE_SOURCE_PREFIX.length);
+    const draft = draftOf(model, zone);
+    return (
+      draft.pendingPlace?.name ??
+      findPlace(trip, draft.placeId !== "" ? draft.placeId : undefined)?.name
+    );
+  }
+  if (source.startsWith(ENTRY_SOURCE_PREFIX)) {
+    const entryId = source.slice(ENTRY_SOURCE_PREFIX.length);
+    const entry = findEntry(trip, entryId);
+    return findPlace(trip, entry?.placeId)?.name;
+  }
+  return undefined;
+}
+
 // Closes @ suggestions once the query turns into trailing prose or an unmatched completed mention.
 function detectAtQueryForOutline(
   trip: Trip,
@@ -848,7 +869,10 @@ function detectAtQueryForOutline(
   text: string,
   cursor: number,
 ): AtQuery | null {
-  const detected = detectAtQuery(text, cursor);
+  const detected = activeAtMention(text, cursor, {
+    pickedName: pickedPlaceNameForSource(trip, model, source),
+    resolvedNames: trip.places.map((place) => place.name),
+  });
   if (detected === null) {
     return null;
   }
