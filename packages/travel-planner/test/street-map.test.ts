@@ -5,7 +5,7 @@ import type { Entry, Place, Trip } from "../src/types.ts";
 import { distanceKm, estimateLegMinutes, formatDurationMin } from "../src/mapsLinks.ts";
 import { fillPinDisc, markerZOffset } from "../src/street/markers.ts";
 import { buildLegPopupContent, buildPlacePopupContent } from "../src/street/popups.ts";
-import { extractProposalGhostPins } from "../src/street/geometry.ts";
+import { extractProposalGhostPins, legVisualFeatures } from "../src/street/geometry.ts";
 import type { MapStop, ProjectedLeg } from "../src/geo.ts";
 import { buildMapData, buildMapProjection, normalizeLon, shouldFitMapCamera } from "../src/geo.ts";
 import {
@@ -803,4 +803,48 @@ test("street popups render monochrome 1.5px SVG kickers with zero emoji characte
     assert.equal(svg.attrs["stroke-width"], "1.5");
     assert.equal(emojiRe.test(collectText(kicker)), false);
   }
+});
+
+test("legVisualFeatures softly dims legs from non-active days when scrollDayId is set", () => {
+  const legs: ProjectedLeg[] = [
+    {
+      id: "leg-d1",
+      fromX: 0,
+      fromY: 0,
+      toX: 1,
+      toY: 1,
+      fromLat: 48.86,
+      fromLon: 2.35,
+      toLat: 48.87,
+      toLon: 2.36,
+      mode: "walk",
+      dayId: "d1",
+      ghost: false,
+      inScope: true,
+    },
+    {
+      id: "leg-d2",
+      fromX: 2,
+      fromY: 2,
+      toX: 3,
+      toY: 3,
+      fromLat: 48.58,
+      fromLon: 7.75,
+      toLat: 48.59,
+      toLon: 7.76,
+      mode: "walk",
+      dayId: "d2",
+      ghost: false,
+      inScope: true,
+    },
+  ];
+  const full = legVisualFeatures(legs, "", "", "light", "");
+  assert.equal(full.legs.features[0]?.properties.opacity, 0.92);
+  assert.equal(full.legs.features[1]?.properties.opacity, 0.92);
+
+  const scrolled = legVisualFeatures(legs, "", "", "light", "d1");
+  assert.equal(scrolled.legs.features[0]?.properties.opacity, 0.92);
+  assert.equal(scrolled.legs.features[0]?.properties.showCasing, 1);
+  assert.ok((scrolled.legs.features[1]?.properties.opacity ?? 1) < 0.4);
+  assert.equal(scrolled.legs.features[1]?.properties.showCasing, 0);
 });

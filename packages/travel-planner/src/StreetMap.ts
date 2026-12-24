@@ -3,6 +3,7 @@ import { Mount } from "effect/ui";
 import { Html } from "effect/ui/html";
 import type * as Maplibre from "maplibre-gl";
 import { bindPinMenu } from "./pinMenu.ts";
+import { computeDayLabels } from "./dayLabels.ts";
 import type { LatLon, MapCameraState, ProjectedLeg, ProjectedPin } from "./geo.ts";
 import { shouldFitMapCamera } from "./geo.ts";
 import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
@@ -36,6 +37,12 @@ import {
   resolveDerivedLegModes,
   stayMarkerOffset,
 } from "./street/geometry.ts";
+import {
+  CLUSTER_EXPAND_MAX_ZOOM,
+  buildOverviewCityClusters,
+  shouldShowOverviewClusters,
+  type CityCluster,
+} from "./street/clusters.ts";
 import { fillPinDisc, markerZOffset, pinGroupLabel } from "./street/markers.ts";
 import {
   buildLegPopupContent as buildLegPopupDom,
@@ -55,6 +62,7 @@ import {
 } from "./street/style.ts";
 import {
   ALL_FIT_MAX_ZOOM,
+  CLUSTER_MARKER_Z,
   COMPACT_ICON_SIZE,
   COMPACT_MAP_WIDTH,
   COORD_EPSILON,
@@ -98,6 +106,7 @@ import {
   MAP_LAYER_PROPERTY_SORT_KEY,
   MAP_MAX_ZOOM,
   MAP_MIN_ZOOM,
+  MARKER_HOVERED_Z,
   OPENFREEMAP_URL,
   OPENMAPTILES_URL,
   OSM_COPYRIGHT_URL,
@@ -119,6 +128,7 @@ import {
   RESERVED_BOTTOM,
   RESERVED_TOP,
   SCOPE_FIT_MAX_ZOOM,
+  SCROLL_FOLLOW_MAX_ZOOM,
   SEARCH_ICON_SIZE,
   SEARCH_MARKER_Z,
   SEARCH_ZOOM,
@@ -218,9 +228,12 @@ const StreetMapMount = Mount.makeStream(
         let lastZoomOut = initialArgs.zoomOut;
         let lastFit = initialArgs.fit;
         let lastFitFocus = initialArgs.fitFocus;
+        let lastResumeFollow = initialArgs.resumeFollow ?? 0;
         let cameraState: MapCameraState | null = null;
         let pins: ProjectedPin[] = [];
         let pinGroups: ProjectedPinGroup[] = [];
+        let clusters: CityCluster[] = [];
+        let clustersActive = false;
         let entryModeById = new Map<string, Mode>();
         let visibleLegs: readonly ProjectedLeg[] = [];
         let legCollections: StreetLegCollections = {
@@ -233,6 +246,17 @@ const StreetMapMount = Mount.makeStream(
         let detourMarkers: DetourMarkerRecord[] = [];
         let proposalMarkers: ProposalMarkerRecord[] = [];
         const markerRecords = new Map<string, MarkerRecord>();
+        interface ClusterMarkerRecord {
+          readonly marker: Maplibre.Marker;
+          readonly element: HTMLButtonElement;
+          readonly dot: HTMLSpanElement;
+          readonly city: HTMLSpanElement;
+          readonly range: HTMLSpanElement;
+          readonly stayDot: HTMLSpanElement;
+          cluster: CityCluster;
+          renderedSignature: string;
+        }
+        const clusterMarkers = new Map<string, ClusterMarkerRecord>();
         let allBounds: ViewBounds | null = null;
         let scopeBounds: ViewBounds | null = null;
         let lastPinSize = 0;
@@ -246,6 +270,10 @@ const StreetMapMount = Mount.makeStream(
         let legPopupSelectedId = "";
         let activeLegId = "";
         let hoveredLegId = "";
+        let currentScrollDayId = initialArgs.scrollDayId ?? "";
+        let lastScrollDayId = currentScrollDayId;
+        let hoveredEntryId = initialArgs.hoveredEntryId ?? "";
+        let scrollFollowPaused = false;
         let lastPopupPinId = "";
         let lastSelectedId = "";
         let lastScopeId = "";
@@ -628,12 +656,19 @@ const StreetMapMount = Mount.makeStream(
           }
         }
 
+        const isScrollFollowActive = (): boolean =>
+          lastScopeId === "" &&
+          currentScrollDayId !== "" &&
+          !scrollFollowPaused &&
+          currentDetour === null;
+
         const publishLegData = (): void => {
           legCollections = legVisualFeatures(
             visibleLegs,
             activeLegId,
             hoveredLegId,
             currentFinish(doc),
+            isScrollFollowActive() ? currentScrollDayId : "",
           );
           if (!routeLayersInstalled) {
             return;
@@ -654,6 +689,214 @@ const StreetMapMount = Mount.makeStream(
           const zoom = map.getZoom();
           node.classList.toggle("street-map--zoomed-out", zoom < IDEA_LABEL_MIN_ZOOM);
           node.classList.toggle("street-map--overview", zoom < OVERVIEW_ZOOM_THRESHOLD);
+        };
+
+        const clearClusterMarkers = (): void => {
+          for (const record of clusterMarkers.values()) {
+            record.marker.remove();
+          }
+          clusterMarkers.clear();
+        };
+
+        const fitToClusterBounds = (cluster: CityCluster): void => {
+          if (disposed || !hasUsableSize()) {
+            return;
+          }
+          pauseScrollFollow();
+          cameraDirty = true;
+          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          pendingPopupClamp = true;
+          map.fitBounds(cluster.bounds, {
+            padding: {
+              top: padding.topLeft[1],
+              left: padding.topLeft[0],
+              bottom: padding.bottomRight[1],
+              right: padding.bottomRight[0],
+            },
+            maxZoom: CLUSTER_EXPAND_MAX_ZOOM,
+            duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
+          });
+        };
+
+        const applyClusterElementState = (
+          record: ClusterMarkerRecord,
+          cluster: CityCluster,
+        ): void => {
+          const hovered = hoveredEntryId !== "" && cluster.entryIds.includes(hoveredEntryId);
+          const signature = JSON.stringify([
+            cluster.label,
+            cluster.color,
+            cluster.stayCount > 0,
+            hovered,
+          ]);
+          if (record.renderedSignature === signature) {
+            return;
+          }
+          record.renderedSignature = signature;
+          record.dot.style.backgroundColor = cluster.color;
+          record.city.textContent = cluster.city;
+          record.range.textContent = cluster.stopRange;
+          record.range.hidden = cluster.stopRange === "";
+          record.stayDot.hidden = cluster.stayCount === 0;
+          record.element.classList.toggle("street-cluster-pill--hovered", hovered);
+          record.element.style.zIndex = String(hovered ? MARKER_HOVERED_Z : CLUSTER_MARKER_Z);
+          const stayNote =
+            cluster.stayCount > 0
+              ? `, ${cluster.stayCount} ${cluster.stayCount === 1 ? "stay" : "stays"}`
+              : "";
+          const ariaLabel =
+            cluster.stopRange !== ""
+              ? `${cluster.city}, stops ${cluster.stopRange}${stayNote}. Zoom to explore.`
+              : `${cluster.city}${stayNote}. Zoom to explore.`;
+          record.element.setAttribute("aria-label", ariaLabel);
+          record.element.setAttribute("title", cluster.label);
+        };
+
+        const syncClusterMarkers = (): void => {
+          const nextIds = new Set(clusters.map((cluster) => cluster.id));
+          for (const [id, record] of clusterMarkers) {
+            if (!nextIds.has(id)) {
+              record.marker.remove();
+              clusterMarkers.delete(id);
+            }
+          }
+          const referenceLon = map.getCenter().lng;
+          for (const cluster of clusters) {
+            const alignedLon = alignLonToReference(cluster.lon, referenceLon);
+            const existing = clusterMarkers.get(cluster.id);
+            if (existing !== undefined) {
+              existing.cluster = cluster;
+              const current = existing.marker.getLngLat();
+              if (
+                Math.abs(current.lat - cluster.lat) > COORD_EPSILON ||
+                Math.abs(current.lng - alignedLon) > COORD_EPSILON
+              ) {
+                existing.marker.setLngLat([alignedLon, cluster.lat]);
+              }
+              applyClusterElementState(existing, cluster);
+              continue;
+            }
+            const element = doc.createElement("button");
+            element.type = "button";
+            element.className = "street-cluster-marker street-cluster-pill";
+            element.style.zIndex = String(CLUSTER_MARKER_Z);
+            const dot = doc.createElement("span");
+            dot.className = "street-cluster-pill__dot";
+            dot.setAttribute("aria-hidden", "true");
+            const city = doc.createElement("span");
+            city.className = "street-cluster-pill__city";
+            const range = doc.createElement("span");
+            range.className = "street-cluster-pill__range";
+            const stayDot = doc.createElement("span");
+            stayDot.className = "street-cluster-pill__stay-dot";
+            stayDot.setAttribute("aria-hidden", "true");
+            element.append(dot, city, range, stayDot);
+            const marker = new Api.Marker({
+              element,
+              anchor: "center",
+              subpixelPositioning: true,
+            })
+              .setLngLat([alignedLon, cluster.lat])
+              .addTo(map);
+            const record: ClusterMarkerRecord = {
+              marker,
+              element,
+              dot,
+              city,
+              range,
+              stayDot,
+              cluster,
+              renderedSignature: "",
+            };
+            element.addEventListener("click", (event) => {
+              event.stopPropagation();
+              fitToClusterBounds(record.cluster);
+            });
+            applyClusterElementState(record, cluster);
+            clusterMarkers.set(cluster.id, record);
+          }
+        };
+
+        const updateClusterMode = (): void => {
+          const nextActive =
+            currentDetour === null &&
+            shouldShowOverviewClusters(lastScopeId, map.getZoom(), pins.length, clusters.length);
+          clustersActive = nextActive;
+          node.classList.toggle("street-map--clustered", nextActive);
+          if (nextActive) {
+            syncClusterMarkers();
+          } else if (clusterMarkers.size > 0) {
+            clearClusterMarkers();
+          }
+        };
+
+        const refreshMarkerHoverAndScrollState = (): void => {
+          const focusedScope = lastScopeId !== "";
+          const compact = node.clientWidth > 0 && node.clientWidth <= COMPACT_MAP_WIDTH;
+          const pinSize = compact ? COMPACT_ICON_SIZE : ICON_SIZE;
+          for (const record of markerRecords.values()) {
+            const offset = stayMarkerOffset(record.group, pinGroups, compact);
+            applyMarkerElementState(record, record.group, pinSize, focusedScope, offset);
+          }
+          if (clustersActive) {
+            for (const record of clusterMarkers.values()) {
+              applyClusterElementState(record, record.cluster);
+            }
+          }
+        };
+
+        const pauseScrollFollow = (): void => {
+          if (scrollFollowPaused || currentScrollDayId === "" || lastScopeId !== "") {
+            return;
+          }
+          scrollFollowPaused = true;
+          offer(StreetMapMessage.SetScrollFollowPaused({ paused: true }));
+          publishLegData();
+          refreshMarkerHoverAndScrollState();
+        };
+
+        const scrollDayBounds = (dayId: string): ViewBounds | null => {
+          if (dayId === "") {
+            return null;
+          }
+          const primaryPins = pins.filter(
+            (pin) => pin.dayId === dayId && (pin.role === "stop" || pin.role === "stay"),
+          );
+          const sourcePins =
+            primaryPins.length > 0 ? primaryPins : pins.filter((pin) => pin.dayId === dayId);
+          if (sourcePins.length === 0) {
+            return null;
+          }
+          const referenceLon = map.getCenter().lng;
+          const points = sourcePins.map((pin) => {
+            const pt = worldPointToLatLng({ x: pin.x, y: pin.y });
+            return { lat: pt[0], lon: alignLonToReference(pt[1], referenceLon) };
+          });
+          return boundsFromLatLons(points);
+        };
+
+        const fitToScrollDay = (dayId: string, animate: boolean): boolean => {
+          if (disposed || !hasUsableSize()) {
+            return false;
+          }
+          const bounds = scrollDayBounds(dayId);
+          if (bounds === null) {
+            return false;
+          }
+          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          pendingPopupClamp = true;
+          map.fitBounds(boundsToLngLatBounds(bounds), {
+            padding: {
+              top: padding.topLeft[1],
+              left: padding.topLeft[0],
+              bottom: padding.bottomRight[1],
+              right: padding.bottomRight[0],
+            },
+            maxZoom: SCROLL_FOLLOW_MAX_ZOOM,
+            duration: animate && !reducedMotion() ? FOCUS_DURATION_MS : 0,
+          });
+          updateClusterMode();
+          return true;
         };
 
         const updateIdeaLabelDirections = (): void => {
@@ -795,7 +1038,7 @@ const StreetMapMount = Mount.makeStream(
           if (
             target instanceof Element &&
             target.closest(
-              ".street-marker, .maplibregl-marker, .maplibregl-popup, .maplibregl-ctrl, button, a",
+              ".street-marker, .street-cluster-marker, .maplibregl-marker, .maplibregl-popup, .maplibregl-ctrl, button, a",
             ) !== null
           ) {
             return;
@@ -817,6 +1060,7 @@ const StreetMapMount = Mount.makeStream(
 
         const handleMapMoveEnd = (): void => {
           updateZoomClass();
+          updateClusterMode();
           updateIdeaLabelDirections();
           repositionDetourMarkers();
           repositionProposalMarkers();
@@ -828,9 +1072,11 @@ const StreetMapMount = Mount.makeStream(
         const handleUserCameraInput = (event: { originalEvent?: Event }): void => {
           if (event.originalEvent !== undefined) {
             cameraDirty = true;
+            pauseScrollFollow();
           }
         };
         const handleMapZoomEnd = (): void => {
+          updateClusterMode();
           // Re-clamp popups after zoom gestures and fit animations settle.
           if (popupOpen || legPopupOpen) {
             schedulePopupPan();
@@ -991,6 +1237,7 @@ const StreetMapMount = Mount.makeStream(
               record.marker.remove();
             }
             markerRecords.clear();
+            clearClusterMarkers();
             removeDetourMarkers();
             removeProposalMarkers();
             if (searchMarker !== null) {
@@ -1633,6 +1880,16 @@ const StreetMapMount = Mount.makeStream(
           offset: readonly [number, number],
         ): void {
           const active = group.selectedId !== null;
+          const hovered =
+            hoveredEntryId !== "" &&
+            (group.visitIds.includes(hoveredEntryId) ||
+              group.pins.some((pin) => pin.entryId === hoveredEntryId));
+          const scrollDimmed =
+            isScrollFollowActive() &&
+            !active &&
+            !hovered &&
+            group.inScope &&
+            !group.pins.some((pin) => pin.dayId === currentScrollDayId);
           const coLocatedStay = group.role === "stay" && (offset[0] !== 0 || offset[1] !== 0);
           const label = pinGroupLabel(group);
           const primaryPin = group.primaryPin;
@@ -1641,12 +1898,14 @@ const StreetMapMount = Mount.makeStream(
           const labelPinned =
             group.role === "idea" &&
             ideaLabel !== "" &&
-            (pinIsNearby(primaryPin) || (group.inScope && focusedScope) || active);
+            (pinIsNearby(primaryPin) || (group.inScope && focusedScope) || active || hovered);
           const signature = JSON.stringify([
             group.role,
             group.number ?? null,
             group.inScope,
             active,
+            hovered,
+            scrollDimmed,
             coLocatedStay,
             offset[0],
             offset[1],
@@ -1662,8 +1921,11 @@ const StreetMapMount = Mount.makeStream(
           }
           record.renderedSignature = signature;
           fillPinDisc(doc, record.disc, group, entryMode);
+          record.disc.classList.toggle("street-pin--hovered", hovered);
           record.marker.setOffset([offset[0], offset[1]]);
-          record.element.style.zIndex = String(markerZOffset(group, coLocatedStay));
+          record.element.style.zIndex = String(
+            hovered && !active ? MARKER_HOVERED_Z : markerZOffset(group, coLocatedStay),
+          );
           record.element.style.width = `${pinSize}px`;
           record.element.style.height = `${pinSize}px`;
           if (group.role === "idea") {
@@ -1682,14 +1944,17 @@ const StreetMapMount = Mount.makeStream(
           record.element.setAttribute("data-role", group.role);
           record.element.setAttribute("data-in-scope", group.inScope ? "true" : "false");
           record.element.classList.toggle("street-marker--selected", active);
+          record.element.classList.toggle("street-marker--hovered", hovered);
+          record.element.classList.toggle("street-marker--scroll-dimmed", scrollDimmed);
           record.element.classList.toggle("street-marker--out-of-scope", !group.inScope);
           record.element.classList.toggle("street-marker--stay", group.role === "stay");
           record.element.classList.toggle("street-marker--stay-colocated", coLocatedStay);
           record.element.classList.toggle("street-marker--idea", group.role === "idea");
           record.element.classList.toggle("street-marker--idea-labeled", labelPinned);
           record.element.classList.toggle("street-marker--ghost", group.role === "option-inactive");
+          const baseOpacity = pinOpacity({ role: group.role, inScope: group.inScope });
           record.element.style.opacity = String(
-            pinOpacity({ role: group.role, inScope: group.inScope }),
+            scrollDimmed ? Math.min(baseOpacity, 0.36) : baseOpacity,
           );
           const containerWidth = node.clientWidth;
           if (group.role === "idea" && containerWidth > 0) {
@@ -1898,10 +2163,26 @@ const StreetMapMount = Mount.makeStream(
           const previousScopeId = lastScopeId;
           const legendOpened = args.legendOpen === true && !lastLegendOpen;
           lastLegendOpen = args.legendOpen === true;
+          const nextScrollDayId = args.scrollDayId ?? "";
+          const scrollDayChanged = nextScrollDayId !== lastScrollDayId;
+          currentScrollDayId = nextScrollDayId;
+          lastScrollDayId = nextScrollDayId;
+          const nextHoveredEntryId = args.hoveredEntryId ?? "";
+          hoveredEntryId = nextHoveredEntryId;
+          const nextResumeFollow = args.resumeFollow ?? 0;
+          const resumeRequested = nextResumeFollow !== lastResumeFollow;
+          if (resumeRequested) {
+            lastResumeFollow = nextResumeFollow;
+            scrollFollowPaused = false;
+          }
           const scopeChanged = args.scopeId !== lastScopeId;
           const scopeCleared = scopeChanged && args.scopeId === "" && previousScopeId !== "";
           const selectionCleared = args.selectedId === "" && lastSelectedId !== "";
           lastScopeId = args.scopeId;
+          if (scopeChanged && scrollFollowPaused) {
+            scrollFollowPaused = false;
+            offer(StreetMapMessage.SetScrollFollowPaused({ paused: false }));
+          }
           if (legendOpened && (popupOpen || legPopupOpen)) {
             closePopupProgrammatically();
             closeLegPopup();
@@ -1937,6 +2218,10 @@ const StreetMapMount = Mount.makeStream(
 
           const projection = getCachedMapProjection(args.trip, args.scopeId, args.flights);
           pins = projection.pins;
+          clusters =
+            args.scopeId === ""
+              ? buildOverviewCityClusters(args.trip, projection.pins, computeDayLabels(args.trip))
+              : [];
           entryModeById = new Map<string, Mode>();
           for (const entry of args.trip.entries) {
             if (entry.mode !== undefined) {
@@ -2019,6 +2304,8 @@ const StreetMapMount = Mount.makeStream(
             fitToBounds(detourBounds, true, "detour");
           } else if (fitFocusRequested && scopeBounds !== null) {
             fitToBounds(scopeBounds, true, "focus");
+          } else if (resumeRequested && args.scopeId === "" && nextScrollDayId !== "") {
+            fitToScrollDay(nextScrollDayId, true);
           } else if (scopeChanged) {
             if (args.scopeId !== "" && scopeBounds !== null) {
               fitToBounds(scopeBounds, true, "focus");
@@ -2027,10 +2314,33 @@ const StreetMapMount = Mount.makeStream(
             } else if (shouldFitMapCamera(cameraState, nextCamera) || fitRequested) {
               fitToBounds(allBounds, fitRequested || flightsChanged, "all");
             }
-          } else if (shouldFitMapCamera(cameraState, nextCamera) || fitRequested) {
-            fitToBounds(allBounds, fitRequested || flightsChanged, "all");
+          } else if (fitRequested) {
+            pauseScrollFollow();
+            fitToBounds(allBounds, true, "all");
+          } else if (shouldFitMapCamera(cameraState, nextCamera)) {
+            if (
+              cameraState === null &&
+              args.scopeId === "" &&
+              nextScrollDayId !== "" &&
+              !scrollFollowPaused &&
+              currentDetour === null &&
+              fitToScrollDay(nextScrollDayId, false)
+            ) {
+              lastFitTarget = "all";
+            } else {
+              fitToBounds(allBounds, flightsChanged, "all");
+            }
+          } else if (
+            scrollDayChanged &&
+            args.scopeId === "" &&
+            nextScrollDayId !== "" &&
+            !scrollFollowPaused &&
+            currentDetour === null
+          ) {
+            fitToScrollDay(nextScrollDayId, true);
           }
           cameraState = nextCamera;
+          updateClusterMode();
 
           syncSearch(args.lat, args.lon, args.label);
         }
@@ -2054,6 +2364,8 @@ export const StreetMap = Html.component({
     fit: 0,
     fitFocus: 0,
     legendOpen: false,
+    scrollFollowPaused: false,
+    resumeFollow: 0,
   }),
   update: {
     Select: ($, { id }) => $.emit(StreetMapEvents.Select({ id })),
@@ -2065,12 +2377,20 @@ export const StreetMap = Html.component({
     ClickedFitFocus: ($) => $.evolve({ fitFocus: (value) => value + 1 }),
     ClickedToggleLegend: ($) => $.evolve({ legendOpen: (value) => !value }),
     CloseLegend: ($) => $.evolve({ legendOpen: () => false }),
+    SetScrollFollowPaused: ($, { paused }) => $.evolve({ scrollFollowPaused: () => paused }),
+    ClickedFollowScroll: ($) =>
+      $.evolve({
+        scrollFollowPaused: () => false,
+        resumeFollow: (value) => value + 1,
+      }),
   },
   view: (h, model) => {
     const trip = h.props.trip;
     const scopeId = h.props.scopeId;
     const projection = getCachedMapProjection(trip, scopeId, h.props.flights);
     const showFitFocus = scopeId !== "" && projection.scopeBounds !== null;
+    const scrollDayId = h.props.scrollDayId ?? "";
+    const showFollowPill = model.scrollFollowPaused && scopeId === "" && scrollDayId !== "";
     const title = trip.title.trim();
     const mapLabel = title === "" ? "Street map" : `Street map for ${title}`;
     const control = (
@@ -2249,6 +2569,9 @@ export const StreetMap = Html.component({
             lon: h.props.lon,
             label: h.props.label,
             detour: h.props.detour ?? null,
+            scrollDayId,
+            hoveredEntryId: h.props.hoveredEntryId ?? "",
+            resumeFollow: model.resumeFollow,
             zoomIn: model.zoomIn,
             zoomOut: model.zoomOut,
             fit: model.fit,
@@ -2256,6 +2579,18 @@ export const StreetMap = Html.component({
             legendOpen: model.legendOpen,
           }),
         ),
+      showFollowPill
+        ? h.button
+            .key("follow-scroll")
+            .attr("type", "button")
+            .class("street-follow-pill")
+            .attr("aria-label", "Resume following scrolled day on map")
+            .on("click", StreetMapMessage.ClickedFollowScroll())
+            .children(
+              h.span.class("street-follow-pill__dot").attr("aria-hidden", "true").children(""),
+              "Follow scroll",
+            )
+        : null,
       h.div.class("street-map__legend").children(legendCard, legendToggle),
       h.div
         .class("street-map__actions")

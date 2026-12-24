@@ -292,8 +292,157 @@
   opacity: 0.24;
 }
 
+.street-marker--scroll-dimmed:not(.street-marker--selected):not(.street-marker--hovered) {
+  opacity: 0.36;
+}
+
 .street-marker--ghost:not(.street-marker--out-of-scope) {
   opacity: 0.52;
+}
+
+/* Hover lift/halo driven by outline row hover (or direct pin focus). */
+.street-marker--hovered:not(.street-marker--selected) .street-pin,
+.street-pin--hovered {
+  transform: scale(1.14);
+  box-shadow:
+    0 0 0 2px var(--street-pin-halo),
+    0 0 0 5px color-mix(in srgb, var(--wb-action) 34%, transparent),
+    var(--wb-shadow-md);
+}
+
+/* Overview city cluster mode replaces stacked individual pins with calm editorial pills. */
+.street-map--clustered .maplibregl-marker.street-marker {
+  display: none;
+}
+
+.street-map .maplibregl-marker.street-cluster-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--wb-r-pill);
+  background: color-mix(in srgb, var(--wb-paper) 94%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--wb-ink);
+  box-shadow: var(--wb-shadow-sm);
+  font-family: var(--wb-font-sans);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition:
+    border-color var(--wb-transition-fast),
+    background-color var(--wb-transition-fast),
+    box-shadow var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.street-cluster-pill:hover,
+.street-cluster-pill--hovered {
+  border-color: var(--wb-action);
+  background: var(--wb-paper);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--wb-action) 18%, transparent),
+    var(--wb-shadow-md);
+}
+
+.street-cluster-pill:focus-visible {
+  border-color: var(--wb-action);
+  box-shadow: var(--wb-focus-ring), var(--wb-shadow-md);
+}
+
+.street-cluster-pill__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-place);
+}
+
+.street-cluster-pill__city {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.street-cluster-pill__range {
+  color: var(--wb-muted);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.street-cluster-pill__range[hidden] {
+  display: none;
+}
+
+.street-cluster-pill__stay-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: -1px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-stay);
+}
+
+.street-cluster-pill__stay-dot[hidden] {
+  display: none;
+}
+
+/* Quiet resume pill shown after user pans/zooms during scroll-synced camera follow. */
+.street-follow-pill {
+  position: absolute;
+  top: 16px;
+  right: 12px;
+  z-index: 900;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--wb-r-pill);
+  background: color-mix(in srgb, var(--wb-paper) 94%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--wb-ink-2);
+  box-shadow: var(--wb-shadow-sm);
+  font-family: var(--wb-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--wb-transition-fast),
+    border-color var(--wb-transition-fast),
+    color var(--wb-transition-fast),
+    box-shadow var(--wb-transition-fast);
+}
+
+.street-follow-pill__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-action);
+}
+
+.street-follow-pill:hover {
+  border-color: var(--wb-action);
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+  box-shadow: var(--wb-shadow-md);
+}
+
+.street-follow-pill:focus-visible {
+  outline: none;
+  box-shadow: var(--wb-focus-ring), var(--wb-shadow-md);
 }
 
 /* Transient search result marker and label. */
@@ -1083,6 +1232,11 @@
     font-size: 9.5px;
   }
 
+  .street-follow-pill {
+    top: 56px;
+    right: 10px;
+  }
+
   .street-map__legend {
     left: 10px;
     top: 70px;
@@ -1169,6 +1323,8 @@
 @media (prefers-reduced-motion: reduce) {
   .street-pin,
   .street-pin-label,
+  .street-cluster-pill,
+  .street-follow-pill,
   .street-control,
   .street-map .maplibregl-marker,
   .street-map .maplibregl-marker.street-marker,

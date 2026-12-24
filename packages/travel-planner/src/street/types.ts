@@ -43,6 +43,7 @@ export const MAP_MIN_ZOOM = 1;
 export const MAP_MAX_ZOOM = 19;
 export const SCOPE_FIT_MAX_ZOOM = 15;
 export const ALL_FIT_MAX_ZOOM = 14;
+export const SCROLL_FOLLOW_MAX_ZOOM = 14;
 export const STREET_ZOOM = 17;
 export const SEARCH_ZOOM = 14;
 export const FLY_DURATION_MS = 850;
@@ -53,6 +54,8 @@ export const COMPACT_ICON_SIZE = 26;
 export const COMPACT_MAP_WIDTH = 600;
 export const SEARCH_ICON_SIZE = 24;
 export const MARKER_SELECTED_Z = 1000;
+export const MARKER_HOVERED_Z = 950;
+export const CLUSTER_MARKER_Z = 520;
 export const MARKER_STOP_Z = 220;
 export const MARKER_STAY_Z = 210;
 export const MARKER_IDEA_Z = 140;
@@ -374,6 +377,8 @@ export const StreetMapProps = Schema.Struct({
   lon: Schema.NullOr(Schema.Number),
   label: Schema.String,
   detour: Schema.optional(Schema.NullOr(StreetDetourSchema)),
+  scrollDayId: Schema.optional(Schema.String),
+  hoveredEntryId: Schema.optional(Schema.String),
 });
 
 export const StreetMapEvents = UiSchema.TaggedEnum({
@@ -392,6 +397,8 @@ export const StreetMapMessage = UiSchema.TaggedEnum({
   ClickedFitFocus: {},
   ClickedToggleLegend: {},
   CloseLegend: {},
+  SetScrollFollowPaused: { paused: Schema.Boolean },
+  ClickedFollowScroll: {},
 });
 export type StreetMapMessage = typeof StreetMapMessage.Type;
 
@@ -401,6 +408,8 @@ export const StreetMapModel = Schema.Struct({
   fit: Schema.Number,
   fitFocus: Schema.Number,
   legendOpen: Schema.Boolean,
+  scrollFollowPaused: Schema.Boolean,
+  resumeFollow: Schema.Number,
 });
 
 export const StreetMapMountArgs = Schema.Struct({
@@ -412,6 +421,9 @@ export const StreetMapMountArgs = Schema.Struct({
   lon: Schema.NullOr(Schema.Number),
   label: Schema.String,
   detour: Schema.optional(Schema.NullOr(StreetDetourSchema)),
+  scrollDayId: Schema.optional(Schema.String),
+  hoveredEntryId: Schema.optional(Schema.String),
+  resumeFollow: Schema.optional(Schema.Number),
   zoomIn: Schema.Number,
   zoomOut: Schema.Number,
   fit: Schema.Number,

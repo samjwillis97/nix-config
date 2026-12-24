@@ -552,11 +552,15 @@ export function legVisualFeatures(
   activeLegId: string,
   hoveredLegId: string,
   finish: "light" | "dark" = "light",
+  scrollDayId: string = "",
 ): StreetLegCollections {
   const legFeatures: Array<GeoFeature<GeoLineString, StreetLegProperties>> = [];
   const labelFeatures: Array<GeoFeature<GeoPoint, StreetLegLabelProperties>> = [];
   for (const leg of legs) {
+    const scrollDimmed =
+      scrollDayId !== "" && leg.inScope && leg.dayId !== undefined && leg.dayId !== scrollDayId;
     const style = legVisualStyle(leg, finish);
+    const legOpacity = scrollDimmed ? Math.min(style.opacity, 0.34) : style.opacity;
     const fromLatLng = worldPointToLatLng({ x: leg.fromX, y: leg.fromY });
     const toLatLng = worldPointToLatLng({ x: leg.toX, y: leg.toY });
     const points = style.curved ? arcLatLngs(fromLatLng, toLatLng) : [fromLatLng, toLatLng];
@@ -571,10 +575,10 @@ export function legVisualFeatures(
         legId: leg.id,
         mode: leg.mode,
         color: style.color,
-        opacity: style.opacity,
+        opacity: legOpacity,
         weight: style.weight,
         dashKey,
-        showCasing: style.showCasing ? 1 : 0,
+        showCasing: style.showCasing && !scrollDimmed ? 1 : 0,
         active,
         hovered,
       },
@@ -586,7 +590,13 @@ export function legVisualFeatures(
           number,
           number,
         ]);
-    const labelOpacity = !leg.inScope ? OUT_OF_SCOPE_OPACITY : leg.ghost ? GHOST_OPACITY : 1;
+    const labelOpacity = !leg.inScope
+      ? OUT_OF_SCOPE_OPACITY
+      : scrollDimmed
+        ? 0.32
+        : leg.ghost
+          ? GHOST_OPACITY
+          : 1;
     const labelPriority =
       active === 1
         ? 60

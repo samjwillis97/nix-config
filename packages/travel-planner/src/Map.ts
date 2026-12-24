@@ -133,6 +133,8 @@ type JourneyMapMessage = typeof JourneyMapMessage.Type;
 const WORLD_FILE = "world.svg";
 const WORLD_LOAD_ERROR = "Unable to load the local world map";
 const PIN_MARGIN = 24;
+const FOCUS_MIN_SPAN_X = 14;
+const FOCUS_MIN_SPAN_Y = 10;
 const LABEL_EDGE = 64;
 const LABEL_ABOVE_MIN_Y = 56;
 const DRAG_THRESHOLD = 4;
@@ -810,6 +812,32 @@ function beginPinch(model: MapModel, current: View, sizeNow: Size): MapModel {
   };
 }
 
+// Fits a focused day/scope tightly around city scale while keeping coastlines readable.
+function fitFocusView(bounds: Bounds | null, size: Size): View {
+  if (size.width <= 0 || size.height <= 0 || bounds === null) {
+    return fitView(bounds, size);
+  }
+  const padding = fitPadding(size);
+  const availableWidth = Math.max(1, size.width - 2 * padding);
+  const availableHeight = Math.max(1, size.height - 2 * padding);
+  const spanX = Math.max(bounds.maxX - bounds.minX, FOCUS_MIN_SPAN_X);
+  const spanY = Math.max(bounds.maxY - bounds.minY, FOCUS_MIN_SPAN_Y);
+  const base = coverScale(size);
+  if (base <= 0) {
+    return fitView(bounds, size);
+  }
+  const fitScale = Math.min(availableWidth / spanX, availableHeight / spanY);
+  const zoom = clamp(fitScale / base, minimumZoom(size), MAX_ZOOM);
+  return clampView(
+    {
+      centerX: (bounds.minX + bounds.maxX) / 2,
+      centerY: (bounds.minY + bounds.maxY) / 2,
+      zoom,
+    },
+    size,
+  );
+}
+
 function measuredModel(
   trip: Trip,
   scopeId: string,
@@ -839,12 +867,15 @@ function measuredModel(
     scopeId,
     showFlights: flights,
   });
+  const isFocusFit = fitDetour || (scopeId !== "" && projection.scopeBounds !== null);
   const scopeOrAllBounds =
     scopeId !== "" ? (projection.scopeBounds ?? projection.bounds) : projection.bounds;
   const fitBounds = fitDetour ? detourBoundsOf(detourPoints) : scopeOrAllBounds;
   return {
     ...next,
-    view: fitView(fitBounds, { width, height }),
+    view: isFocusFit
+      ? fitFocusView(fitBounds, { width, height })
+      : fitView(fitBounds, { width, height }),
   };
 }
 
@@ -1269,25 +1300,27 @@ export const JourneyMap = Html.component({
         lastDetourKey: detourKey,
       };
       let fitBounds: Bounds | null | undefined;
+      let isFocusFit = false;
       if (scopeChanged) {
         fitBounds = $.props.scopeId !== "" ? projection.scopeBounds : projection.bounds;
+        isFocusFit = $.props.scopeId !== "" && projection.scopeBounds !== null;
       }
       if (fitBounds === undefined && shouldFitMapCamera($.model, next)) {
         fitBounds = projection.bounds;
+        isFocusFit = false;
       }
       if (detourChanged) {
         const detourBounds = detourBoundsOf(detourPoints);
         if (detourBounds !== null) {
           fitBounds = detourBounds;
+          isFocusFit = true;
         }
       }
       if (fitBounds !== null && fitBounds !== undefined && next.width > 0 && next.height > 0) {
+        const nextSize = { width: next.width, height: next.height };
         next = {
           ...next,
-          view: fitView(fitBounds, {
-            width: next.width,
-            height: next.height,
-          }),
+          view: isFocusFit ? fitFocusView(fitBounds, nextSize) : fitView(fitBounds, nextSize),
         };
       }
       return syncSelection(next, projection, $.props.selectedId);
@@ -1427,7 +1460,7 @@ export const JourneyMap = Html.component({
       const sizeNow: Size = { width: $.model.width, height: $.model.height };
       return {
         ...$.model,
-        view: fitView(projection.scopeBounds, sizeNow),
+        view: fitFocusView(projection.scopeBounds, sizeNow),
       };
     },
     ClickedStop: ($, { id }) =>
