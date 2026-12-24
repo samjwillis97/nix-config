@@ -14,10 +14,6 @@ const FALLBACK_CLUSTER_COLOR = "#2563eb";
 const RANGE_DASH = "–";
 const RANGE_JOIN = ", ";
 const LABEL_SEP = " · ";
-const DEFAULT_SAFE_TOP = 76;
-const DEFAULT_SAFE_RIGHT = 64;
-const DEFAULT_SAFE_BOTTOM = 68;
-const DEFAULT_SAFE_LEFT = 16;
 
 // Prioritized screen-space offsets radiating from the exact city coordinate.
 const CLUSTER_OFFSET_CANDIDATES: readonly (readonly [number, number])[] = [
@@ -74,17 +70,6 @@ export interface ClusterLayoutItem {
   readonly height: number;
 }
 
-export interface ClusterLayoutViewport {
-  readonly width: number;
-  readonly height: number;
-  readonly padding?: {
-    readonly top?: number;
-    readonly right?: number;
-    readonly bottom?: number;
-    readonly left?: number;
-  };
-}
-
 export interface ClusterLayoutOffset {
   readonly id: string;
   readonly dx: number;
@@ -110,52 +95,23 @@ function rectOverlapArea(a: PlacedRect, b: PlacedRect, gap: number): number {
   return overlapW * overlapH;
 }
 
-function clampCenterToViewport(
-  cx: number,
-  cy: number,
-  halfW: number,
-  halfH: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-): readonly [number, number] {
-  const loX = minX + halfW;
-  const hiX = maxX - halfW;
-  const loY = minY + halfH;
-  const hiY = maxY - halfH;
-  const clampedX = loX <= hiX ? Math.min(hiX, Math.max(loX, cx)) : (minX + maxX) / 2;
-  const clampedY = loY <= hiY ? Math.min(hiY, Math.max(loY, cy)) : (minY + maxY) / 2;
-  return [clampedX, clampedY];
-}
-
-// Deterministic greedy screen-space offset layout keeping overview cluster pills legible and inside safe bounds.
+// Deterministic, pan-invariant screen-space offset layout keeping overview cluster pills
+// legible next to their true geographic coordinates without ever clamping off-screen cities.
 export function layoutOverviewClusterOffsets(
   items: readonly ClusterLayoutItem[],
-  viewport: ClusterLayoutViewport,
   gap: number = CLUSTER_COLLISION_GAP,
 ): ClusterLayoutOffset[] {
   if (items.length === 0) {
     return [];
   }
-  const padTop = viewport.padding?.top ?? DEFAULT_SAFE_TOP;
-  const padRight = viewport.padding?.right ?? DEFAULT_SAFE_RIGHT;
-  const padBottom = viewport.padding?.bottom ?? DEFAULT_SAFE_BOTTOM;
-  const padLeft = viewport.padding?.left ?? DEFAULT_SAFE_LEFT;
-  const hasViewport = viewport.width > 0 && viewport.height > 0;
-  const minX = hasViewport ? padLeft : Number.NEGATIVE_INFINITY;
-  const maxX = hasViewport
-    ? Math.max(padLeft, viewport.width - padRight)
-    : Number.POSITIVE_INFINITY;
-  const minY = hasViewport ? padTop : Number.NEGATIVE_INFINITY;
-  const maxY = hasViewport
-    ? Math.max(padTop, viewport.height - padBottom)
-    : Number.POSITIVE_INFINITY;
-
+  const originX = items[0]!.x;
+  const originY = items[0]!.y;
   const placed: PlacedRect[] = [];
   const results: ClusterLayoutOffset[] = [];
 
   for (const item of items) {
+    const relX = item.x - originX;
+    const relY = item.y - originY;
     const width = Math.max(0, item.width);
     const height = Math.max(0, item.height);
     const halfW = width / 2;
@@ -165,32 +121,18 @@ export function layoutOverviewClusterOffsets(
     let bestOverlap = Number.POSITIVE_INFINITY;
     let bestDistSq = Number.POSITIVE_INFINITY;
     let bestRect: PlacedRect = {
-      left: item.x - halfW,
-      top: item.y - halfH,
-      right: item.x + halfW,
-      bottom: item.y + halfH,
+      left: relX - halfW,
+      top: relY - halfH,
+      right: relX + halfW,
+      bottom: relY + halfH,
     };
 
-    for (const [candDx, candDy] of CLUSTER_OFFSET_CANDIDATES) {
-      const [cx, cy] = hasViewport
-        ? clampCenterToViewport(
-            item.x + candDx,
-            item.y + candDy,
-            halfW,
-            halfH,
-            minX,
-            maxX,
-            minY,
-            maxY,
-          )
-        : [item.x + candDx, item.y + candDy];
-      const dx = Math.round(cx - item.x);
-      const dy = Math.round(cy - item.y);
+    for (const [dx, dy] of CLUSTER_OFFSET_CANDIDATES) {
       const rect: PlacedRect = {
-        left: item.x + dx - halfW,
-        top: item.y + dy - halfH,
-        right: item.x + dx + halfW,
-        bottom: item.y + dy + halfH,
+        left: relX + dx - halfW,
+        top: relY + dy - halfH,
+        right: relX + dx + halfW,
+        bottom: relY + dy + halfH,
       };
       let overlap = 0;
       for (const other of placed) {

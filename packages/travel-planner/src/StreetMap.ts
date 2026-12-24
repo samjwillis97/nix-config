@@ -236,6 +236,7 @@ const StreetMapMount = Mount.makeStream(
         let pinGroups: ProjectedPinGroup[] = [];
         let clusters: CityCluster[] = [];
         let clustersActive = false;
+        let lastClusterLayoutKey = "";
         let entryModeById = new Map<string, Mode>();
         let visibleLegs: readonly ProjectedLeg[] = [];
         let legCollections: StreetLegCollections = {
@@ -259,6 +260,8 @@ const StreetMapMount = Mount.makeStream(
           readonly stayDot: HTMLSpanElement;
           cluster: CityCluster;
           renderedSignature: string;
+          lastOffsetX: number;
+          lastOffsetY: number;
         }
         const clusterMarkers = new Map<string, ClusterMarkerRecord>();
         let allBounds: ViewBounds | null = null;
@@ -701,6 +704,7 @@ const StreetMapMount = Mount.makeStream(
             record.anchorMarker.remove();
           }
           clusterMarkers.clear();
+          lastClusterLayoutKey = "";
         };
 
         const estimateClusterPillSize = (
@@ -715,10 +719,11 @@ const StreetMapMount = Mount.makeStream(
           };
         };
 
-        const relayoutClusterOffsets = (): void => {
+        const relayoutClusterOffsets = (force = false): void => {
           if (!clustersActive || clusterMarkers.size === 0 || !hasUsableSize()) {
             return;
           }
+          const zoomBucket = Math.round(map.getZoom() * 20);
           const referenceLon = map.getCenter().lng;
           const items = clusters
             .map((cluster) => {
@@ -736,16 +741,22 @@ const StreetMapMount = Mount.makeStream(
               return { id: cluster.id, x: projected.x, y: projected.y, width, height };
             })
             .filter((item): item is NonNullable<typeof item> => item !== null);
-          const offsets = layoutOverviewClusterOffsets(items, {
-            width: node.clientWidth,
-            height: node.clientHeight,
-          });
+          const layoutKey = `${zoomBucket}|${items.map((item) => `${item.id}:${item.width}x${item.height}`).join(",")}`;
+          if (!force && layoutKey === lastClusterLayoutKey) {
+            return;
+          }
+          lastClusterLayoutKey = layoutKey;
+          const offsets = layoutOverviewClusterOffsets(items);
           for (const { id, dx, dy } of offsets) {
             const record = clusterMarkers.get(id);
             if (record === undefined) {
               continue;
             }
-            record.marker.setOffset([dx, dy]);
+            if (record.lastOffsetX !== dx || record.lastOffsetY !== dy) {
+              record.marker.setOffset([dx, dy]);
+              record.lastOffsetX = dx;
+              record.lastOffsetY = dy;
+            }
             const displaced = Math.hypot(dx, dy) > CLUSTER_ANCHOR_MIN_OFFSET;
             record.anchorElement.hidden = !displaced;
           }
@@ -878,6 +889,8 @@ const StreetMapMount = Mount.makeStream(
               stayDot,
               cluster,
               renderedSignature: "",
+              lastOffsetX: Number.NaN,
+              lastOffsetY: Number.NaN,
             };
             element.addEventListener("click", (event) => {
               event.stopPropagation();
@@ -1133,7 +1146,6 @@ const StreetMapMount = Mount.makeStream(
         const handleMapMoveEnd = (): void => {
           updateZoomClass();
           updateClusterMode();
-          relayoutClusterOffsets();
           updateIdeaLabelDirections();
           repositionDetourMarkers();
           repositionProposalMarkers();
@@ -1158,6 +1170,8 @@ const StreetMapMount = Mount.makeStream(
         };
         const handleZoom = (): void => {
           updateZoomClass();
+          updateClusterMode();
+          relayoutClusterOffsets();
         };
 
         map.on("error", handleMapError);
