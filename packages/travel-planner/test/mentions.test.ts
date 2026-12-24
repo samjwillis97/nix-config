@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type { Entry, Place } from "../src/types.ts";
 import {
   displayRunsForEntry,
+  insertMentionText,
   reconcilePlaceIdFromText,
   tokenizeMentions,
 } from "../src/mentions.ts";
@@ -145,5 +146,39 @@ test("reconcilePlaceIdFromText tracks edits, additions and deletions", () => {
   assert.equal(
     reconcilePlaceIdFromText("Walk nowhere, email a@b.com", PLACES, "p-paris"),
     undefined,
+  );
+});
+
+// Mention insertion always yields exact single-space separation before and after.
+test("insertMentionText normalizes leading and trailing spaces around @Place", () => {
+  assert.deepEqual(insertMentionText("lunch @Nish", { start: 6, end: 11 }, "Nishiki Market"), {
+    text: "lunch @Nishiki Market ",
+    cursor: 22,
+  });
+  assert.deepEqual(insertMentionText("lunch  @Nish", { start: 7, end: 12 }, "Nishiki Market"), {
+    text: "lunch @Nishiki Market ",
+    cursor: 22,
+  });
+  assert.deepEqual(insertMentionText("lunch@Nish", { start: 5, end: 10 }, "Nishiki Market"), {
+    text: "lunch @Nishiki Market ",
+    cursor: 22,
+  });
+  assert.deepEqual(insertMentionText("@Nish", { start: 0, end: 5 }, "Nishiki Market"), {
+    text: "@Nishiki Market ",
+    cursor: 16,
+  });
+  assert.deepEqual(
+    insertMentionText("lunch @Nish  at 1pm", { start: 6, end: 11 }, "Nishiki Market"),
+    {
+      text: "lunch @Nishiki Market at 1pm",
+      cursor: 22,
+    },
+  );
+  assert.deepEqual(
+    insertMentionText("lunch @Nish, for 1h", { start: 6, end: 11 }, "Nishiki Market"),
+    {
+      text: "lunch @Nishiki Market, for 1h",
+      cursor: 21,
+    },
   );
 });

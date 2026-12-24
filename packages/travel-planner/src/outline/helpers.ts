@@ -1,5 +1,6 @@
 import { dayDate, formatCost, parseCostMinor, resolveEntryCost } from "../model.ts";
 import { formatMoney } from "../fx.ts";
+import { insertMentionText } from "../mentions.ts";
 import { mergeSearchResults, searchLocalPlaces } from "../photon.ts";
 import type { FoundPlace } from "../photon.ts";
 import { detectAtQuery, normalizeSoftTime, recognizeSuggestions } from "../recognize.ts";
@@ -47,6 +48,7 @@ import {
   REAL_GAP_KINDS,
   RemoteStateSchema,
   SHORT_DATE_FORMAT,
+  TRANSIT_MODE_LABELS,
   VISIT_KIND,
   emptyDraft,
   type AtState,
@@ -89,6 +91,105 @@ export function allocateId(forbidden: Set<Id>): Id {
     }
   }
   throw new Error("Could not allocate a unique identifier");
+}
+
+const STAY_DAY_MONTH_FORMAT = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
+
+function parseUtcDateMs(value: string): number | null {
+  const match = DATE_PATTERN.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return date.getTime();
+}
+
+const MS_PER_CALENDAR_DAY = 86_400_000;
+
+export function stayNightsCount(checkIn: string, checkOut: string): number | null {
+  const start = parseUtcDateMs(checkIn);
+  const end = parseUtcDateMs(checkOut);
+  if (start === null || end === null) {
+    return null;
+  }
+  return Math.round((end - start) / MS_PER_CALENDAR_DAY);
+}
+
+function formatCompactDayMonth(value: string): string {
+  const ms = parseUtcDateMs(value);
+  if (ms === null) {
+    return value.trim();
+  }
+  return STAY_DAY_MONTH_FORMAT.format(new Date(ms));
+}
+
+export function formatNightsLabel(nights: number): string {
+  return nights === 1 ? "1 night" : `${nights} nights`;
+}
+
+// Concise inline stay dates/nights pill label for Stay rows.
+export function stayDatesPillLabel(entry: Pick<Entry, "date" | "endDate">): string {
+  const start = entry.date?.trim() ?? "";
+  const end = entry.endDate?.trim() ?? "";
+  if (start !== "" && end !== "") {
+    const startLabel = formatCompactDayMonth(start);
+    const endLabel = formatCompactDayMonth(end);
+    const nights = stayNightsCount(start, end);
+    if (nights !== null && nights >= 1) {
+      return `${startLabel}${INLINE_DATE_RANGE_SEPARATOR}${endLabel}${INLINE_CHIP_SEPARATOR}${formatNightsLabel(nights)}`;
+    }
+    if (nights === 0) {
+      return startLabel;
+    }
+    return `${startLabel}${INLINE_DATE_RANGE_SEPARATOR}${endLabel}`;
+  }
+  if (start !== "") {
+    return `Check-in ${formatCompactDayMonth(start)}`;
+  }
+  if (end !== "") {
+    return `Check-out ${formatCompactDayMonth(end)}`;
+  }
+  return "Set dates";
+}
+
+export function transitModeLabel(mode: Entry["mode"]): string {
+  if (mode === undefined) {
+    return "Transit";
+  }
+  return TRANSIT_MODE_LABELS[mode] ?? "Transit";
+}
+
+// Returns the inline currency token when an existing entry title already repeats the saved cost.
+export function matchingInlineCostForEntry(
+  trip: Trip,
+  entry: Entry,
+): ReturnType<typeof parseInlineCost> {
+  if (entry.costMinor === undefined) {
+    return null;
+  }
+  const inline = parseInlineCost(entry.title);
+  if (inline === null) {
+    return null;
+  }
+  const entryCurrency = entry.costCurrency ?? trip.currency;
+  if (inline.costMinor !== entry.costMinor || inline.costCurrency !== entryCurrency) {
+    return null;
+  }
+  return inline;
 }
 
 export function formatShortDate(value: string): string {
@@ -674,12 +775,6 @@ export function entryKindLabel(kind: Kind): string {
     default:
       return "Note";
   }
-}
-
-function stripAtToken(text: string, at: AtQuery): string {
-  const before = text.slice(0, at.start);
-  const after = text.slice(at.end);
-  return `${before} ${after}`.replace(/\s{2,}/g, " ").trim();
 }
 
 export function stripUrlOrCoords(text: string): string {
@@ -1447,18 +1542,25 @@ export function resolvePickedAtOption(
   actions?: Action[];
   focusCaptureZone?: string;
   focusEntryId?: Id;
+  focusCursor?: number;
 } {
   if (source.startsWith(CAPTURE_SOURCE_PREFIX)) {
     const zone = source.slice(CAPTURE_SOURCE_PREFIX.length);
     const draft = draftOf(model, zone);
     const token = atQueryForPickedSource(trip, model, source, draft.text, draft.cursor);
-    const stripped = token !== null ? stripAtToken(draft.text, token) : draft.text.trim();
-    const nextText = stripped !== "" ? stripped : result.name;
+    const inserted =
+      token !== null
+        ? insertMentionText(draft.text, token, result.name)
+        : insertMentionText(
+            draft.text,
+            { start: draft.text.length, end: draft.text.length },
+            result.name,
+          );
     const localId = placeIdFromFound(result);
     const nextDraft: CaptureDraft = {
       ...draft,
-      text: nextText,
-      cursor: nextText.length,
+      text: inserted.text,
+      cursor: inserted.cursor,
       placeId: localId ?? "",
       pendingPlace:
         localId === null
@@ -1473,6 +1575,7 @@ export function resolvePickedAtOption(
     return {
       nextModel: setDraft({ ...model, at: null }, zone, nextDraft),
       focusCaptureZone: zone,
+      focusCursor: inserted.cursor,
     };
   }
 
@@ -1487,8 +1590,15 @@ export function resolvePickedAtOption(
     const editingCursor =
       model.editingEntry?.id === entryId ? model.editingEntry.cursor : editingTitle.length;
     const token = atQueryForPickedSource(trip, model, source, editingTitle, editingCursor);
-    const stripped = token !== null ? stripAtToken(editingTitle, token) : editingTitle.trim();
-    const nextTitle = stripped !== "" ? stripped : result.name;
+    const inserted =
+      token !== null
+        ? insertMentionText(editingTitle, token, result.name)
+        : insertMentionText(
+            editingTitle,
+            { start: editingTitle.length, end: editingTitle.length },
+            result.name,
+          );
+    const nextTitle = inserted.text.trim();
     const localId = placeIdFromFound(result);
     const actions: Action[] = [];
     let placeId: Id;
@@ -1522,13 +1632,14 @@ export function resolvePickedAtOption(
 
     const nextEditing =
       model.editingEntry?.id === entryId
-        ? { ...model.editingEntry, title: nextTitle, cursor: nextTitle.length }
+        ? { ...model.editingEntry, title: inserted.text, cursor: inserted.cursor }
         : model.editingEntry;
 
     return {
       nextModel: { ...model, at: null, editingEntry: nextEditing },
       actions,
       focusEntryId: entry.id,
+      focusCursor: inserted.cursor,
     };
   }
 

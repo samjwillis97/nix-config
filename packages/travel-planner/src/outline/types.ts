@@ -5,6 +5,14 @@ import { searchPhoton } from "../photon.ts";
 import type { Entry, Id, Trip } from "../types.ts";
 import { Actions, EntryData, TripData } from "../ui.ts";
 import { FoundPlaceSchema, PHOTON_SEARCH_ERROR, RemoteSearchStateSchema } from "../uiShared.ts";
+import {
+  POINTER_DRAG_THRESHOLD_PX,
+  collectPointerDropCandidates,
+  computeAutoScrollDelta,
+  resolvePointerDropTarget,
+  sameDropTarget,
+  type PointerDropTarget,
+} from "./pointerDrag.ts";
 
 // Named constants for zone keys, keyboard grammar, and display formatting.
 export const INBOX_ZONE = "inbox";
@@ -42,10 +50,9 @@ export const COORD_DECIMALS = 4;
 export const MOVE_UP = -1;
 export const MOVE_DOWN = 1;
 
-// Drag-and-drop vocabulary shared by map-to-outline reveal and HTML5 drag targets.
+// Drag-and-drop vocabulary shared by map-to-outline reveal and pointer/HTML5 drag targets.
 export const DRAG_TYPE = "application/x-waybook-entry";
 export const DROP_EFFECT_MOVE = "move";
-export const EFFECT_ALLOWED_MOVE = "move";
 export const DROP_ZONE_ROW = "row";
 export const DROP_ZONE_DAY = "day";
 export const DROP_ZONE_DAY_IDEAS = "dayIdeas";
@@ -261,11 +268,53 @@ const CostPopoverSchema = Schema.Struct({
   error: Schema.String,
 });
 
+export const TRANSIT_MODE_OPTIONS = [
+  "walk",
+  "cycle",
+  "drive",
+  "train",
+  "flight",
+  "ferry",
+  "bus",
+] as const;
+
+export const TRANSIT_MODE_LABELS: Record<(typeof TRANSIT_MODE_OPTIONS)[number] | "other", string> =
+  {
+    walk: "Walk",
+    cycle: "Cycle",
+    drive: "Drive",
+    train: "Train",
+    flight: "Flight",
+    ferry: "Ferry",
+    bus: "Bus",
+    other: "Other",
+  };
+
+const StayPopoverSchema = Schema.Struct({
+  entryId: Schema.String,
+  date: Schema.String,
+  endDate: Schema.String,
+  booked: Schema.Boolean,
+  error: Schema.String,
+});
+
+const TransitPopoverSchema = Schema.Struct({
+  entryId: Schema.String,
+  mode: Schema.String,
+  time: Schema.String,
+  endTime: Schema.String,
+  number: Schema.String,
+  booked: Schema.Boolean,
+  error: Schema.String,
+});
+
 export const InlinePopoverSchema = UiSchema.TaggedEnum({
   None: {},
   Day: { data: DayPopoverSchema },
   Time: { data: TimePopoverSchema },
   Cost: { data: CostPopoverSchema },
+  Stay: { data: StayPopoverSchema },
+  Transit: { data: TransitPopoverSchema },
 });
 
 const DropHoverSchema = Schema.Struct({
@@ -426,6 +475,18 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   OpenedCostPopover: { entryId: Schema.String },
   UpdatedCostPopover: { raw: Schema.String },
   SubmittedCostPopover: {},
+  OpenedStayPopover: { entryId: Schema.String },
+  UpdatedStayPopover: {
+    field: Schema.Literals(["date", "endDate", "booked"]),
+    value: Schema.String,
+  },
+  SubmittedStayPopover: {},
+  OpenedTransitPopover: { entryId: Schema.String },
+  UpdatedTransitPopover: {
+    field: Schema.Literals(["mode", "time", "endTime", "number", "booked"]),
+    value: Schema.String,
+  },
+  SubmittedTransitPopover: {},
   ClosedPopover: {},
 
   UpdatedCapture: {
@@ -645,21 +706,288 @@ export const SyncLiveBackdropScroll = Mount.makeStream(
         if (backdrop === null || input === null) {
           return;
         }
-        const sync = () => {
+        let rafId: number | null = null;
+        const applySync = () => {
           const offset = input.scrollLeft;
           backdrop.style.transform = offset > 0 ? `translateX(-${offset}px)` : "";
         };
-        const events = ["scroll", "input", "keyup", "focus"] as const;
+        const scheduleSync = () => {
+          applySync();
+          if (rafId !== null) {
+            return;
+          }
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            applySync();
+          });
+        };
+        const events = [
+          "scroll",
+          "input",
+          "keydown",
+          "keyup",
+          "pointerup",
+          "focus",
+          "select",
+        ] as const;
         for (const event of events) {
-          input.addEventListener(event, sync, { passive: true });
+          input.addEventListener(event, scheduleSync, { passive: true });
         }
-        sync();
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver === "function") {
+          ro = new ResizeObserver(scheduleSync);
+          ro.observe(input);
+        }
+        applySync();
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            for (const event of events) {
-              input.removeEventListener(event, sync);
+            if (rafId !== null) {
+              cancelAnimationFrame(rafId);
             }
+            for (const event of events) {
+              input.removeEventListener(event, scheduleSync);
+            }
+            ro?.disconnect();
             backdrop.style.transform = "";
+          }),
+        );
+      }),
+    ),
+);
+
+// Smooth Pointer Events drag-to-reorder mounted on the outline root.
+// Commits via DroppedOnTarget so Undo, History, and live E2EE sync all stay identical.
+export const PointerDragController = Mount.makeStream(
+  "LivingOutline.PointerDragController",
+  {},
+  (root: HTMLElement) =>
+    Stream.callback<LivingOutlineMessageValue>((queue) =>
+      Effect.gen(function* () {
+        const doc = root.ownerDocument;
+        const abort = new AbortController();
+
+        let pending: {
+          pointerId: number;
+          draggedId: string;
+          label: string;
+          startX: number;
+          startY: number;
+          lastX: number;
+          lastY: number;
+          active: boolean;
+          target: PointerDropTarget | null;
+          ghost: HTMLDivElement | null;
+          sourceEl: HTMLElement | null;
+          rafId: number | null;
+        } | null = null;
+
+        const findScroller = (): HTMLElement | null => {
+          const inner = root.querySelector<HTMLElement>(".wb-out__scroll");
+          if (inner !== null && inner.scrollHeight > inner.clientHeight) {
+            return inner;
+          }
+          const outer = root.closest<HTMLElement>(".wb-doc-pane");
+          if (outer !== null && outer.scrollHeight > outer.clientHeight) {
+            return outer;
+          }
+          return inner ?? outer;
+        };
+
+        const updateGhostPosition = (x: number, y: number) => {
+          if (pending?.ghost === null || pending?.ghost === undefined) {
+            return;
+          }
+          pending.ghost.style.transform = `translate3d(${Math.round(x + 14)}px, ${Math.round(y + 10)}px, 0)`;
+        };
+
+        const updateTarget = (y: number) => {
+          if (pending === null || !pending.active) {
+            return;
+          }
+          const candidates = collectPointerDropCandidates(root, pending.draggedId);
+          const next = resolvePointerDropTarget(y, candidates);
+          if (!sameDropTarget(pending.target, next)) {
+            pending.target = next;
+            if (next !== null) {
+              Queue.offerUnsafe(
+                queue,
+                LivingOutlineMessage.DraggedOverDropTarget({
+                  zone: next.zone,
+                  targetId: next.targetId,
+                  position: next.position,
+                }),
+              );
+            } else {
+              Queue.offerUnsafe(queue, LivingOutlineMessage.DragEnded());
+            }
+          }
+        };
+
+        const stopAutoScroll = () => {
+          if (pending !== null && pending.rafId !== null) {
+            cancelAnimationFrame(pending.rafId);
+            pending.rafId = null;
+          }
+        };
+
+        const tickAutoScroll = () => {
+          if (pending === null || !pending.active) {
+            stopAutoScroll();
+            return;
+          }
+          const scroller = findScroller();
+          if (scroller !== null) {
+            const rect = scroller.getBoundingClientRect();
+            const delta = computeAutoScrollDelta(pending.lastY, rect.top, rect.bottom);
+            if (delta !== 0) {
+              const before = scroller.scrollTop;
+              scroller.scrollTop += delta;
+              if (scroller.scrollTop !== before) {
+                updateTarget(pending.lastY);
+              }
+            }
+          }
+          pending.rafId = requestAnimationFrame(tickAutoScroll);
+        };
+
+        const cleanup = () => {
+          stopAutoScroll();
+          if (pending !== null) {
+            pending.ghost?.remove();
+            pending.sourceEl?.classList.remove("is-dragging");
+          }
+          root.classList.remove("is-pointer-dragging");
+          pending = null;
+        };
+
+        const activateDrag = () => {
+          if (pending === null || pending.active) {
+            return;
+          }
+          pending.active = true;
+          root.classList.add("is-pointer-dragging");
+          for (const el of root.querySelectorAll<HTMLElement>("[data-entry-tree-id]")) {
+            if (el.getAttribute("data-entry-tree-id") === pending.draggedId) {
+              pending.sourceEl = el;
+              el.classList.add("is-dragging");
+              break;
+            }
+          }
+          const ghost = doc.createElement("div");
+          ghost.className = "wb-out__drag-ghost";
+          ghost.setAttribute("aria-hidden", "true");
+          ghost.textContent = pending.label || "Moving item…";
+          doc.body.appendChild(ghost);
+          pending.ghost = ghost;
+          updateGhostPosition(pending.lastX, pending.lastY);
+          updateTarget(pending.lastY);
+          pending.rafId = requestAnimationFrame(tickAutoScroll);
+        };
+
+        const onPointerDown = (event: PointerEvent) => {
+          if (event.button !== 0 || !(event.target instanceof Element)) {
+            return;
+          }
+          const grip = event.target.closest<HTMLElement>("[data-drag-entry-id]");
+          if (grip === null || !root.contains(grip)) {
+            return;
+          }
+          const draggedId = grip.getAttribute("data-drag-entry-id");
+          if (draggedId === null || draggedId === "") {
+            return;
+          }
+          event.preventDefault();
+          cleanup();
+          pending = {
+            pointerId: event.pointerId,
+            draggedId,
+            label: grip.getAttribute("data-drag-label") ?? "",
+            startX: event.clientX,
+            startY: event.clientY,
+            lastX: event.clientX,
+            lastY: event.clientY,
+            active: false,
+            target: null,
+            ghost: null,
+            sourceEl: null,
+            rafId: null,
+          };
+        };
+
+        const onPointerMove = (event: PointerEvent) => {
+          if (pending === null || event.pointerId !== pending.pointerId) {
+            return;
+          }
+          pending.lastX = event.clientX;
+          pending.lastY = event.clientY;
+          if (!pending.active) {
+            const dist = Math.hypot(event.clientX - pending.startX, event.clientY - pending.startY);
+            if (dist < POINTER_DRAG_THRESHOLD_PX) {
+              return;
+            }
+            activateDrag();
+          }
+          event.preventDefault();
+          updateGhostPosition(event.clientX, event.clientY);
+          updateTarget(event.clientY);
+        };
+
+        const finishDrag = (commit: boolean) => {
+          if (pending === null) {
+            return;
+          }
+          const current = pending;
+          cleanup();
+          if (!current.active) {
+            return;
+          }
+          if (commit && current.target !== null) {
+            Queue.offerUnsafe(
+              queue,
+              LivingOutlineMessage.DroppedOnTarget({
+                id: current.draggedId,
+                zone: current.target.zone,
+                targetId: current.target.targetId,
+                position: current.target.position,
+              }),
+            );
+          } else {
+            Queue.offerUnsafe(queue, LivingOutlineMessage.DragEnded());
+          }
+        };
+
+        const onPointerUp = (event: PointerEvent) => {
+          if (pending === null || event.pointerId !== pending.pointerId) {
+            return;
+          }
+          finishDrag(true);
+        };
+
+        const onPointerCancel = (event: PointerEvent) => {
+          if (pending === null || event.pointerId !== pending.pointerId) {
+            return;
+          }
+          finishDrag(false);
+        };
+
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (pending !== null && event.key === KEY_ESCAPE) {
+            event.preventDefault();
+            event.stopPropagation();
+            finishDrag(false);
+          }
+        };
+
+        root.addEventListener("pointerdown", onPointerDown, { signal: abort.signal });
+        doc.addEventListener("pointermove", onPointerMove, { signal: abort.signal });
+        doc.addEventListener("pointerup", onPointerUp, { signal: abort.signal });
+        doc.addEventListener("pointercancel", onPointerCancel, { signal: abort.signal });
+        doc.addEventListener("keydown", onKeyDown, { capture: true, signal: abort.signal });
+
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            cleanup();
+            abort.abort();
           }),
         );
       }),

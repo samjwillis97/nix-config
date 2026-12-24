@@ -7,13 +7,30 @@ import {
   detectInlineSlashQuery,
   filterSlashCommands,
   groupDaysByCity,
+  matchingInlineCostForEntry,
+  resolvePickedAtOption,
   shouldUseCityDayRail,
+  stayDatesPillLabel,
+  stayNightsCount,
+  transitModeLabel,
 } from "../src/outline/helpers.ts";
+import {
+  buildCaptureActions,
+  buildStayEditAction,
+  buildTransitEditAction,
+  reconcileEntryTitleFields,
+} from "../src/outline/actions.ts";
 import {
   entryIconPrimitives,
   kindIconPrimitives,
   modeIconPrimitives,
 } from "../src/outline/icons.ts";
+import {
+  computeAutoScrollDelta,
+  resolvePointerDropTarget,
+  sameDropTarget,
+} from "../src/outline/pointerDrag.ts";
+import { emptyDraft, emptyModel, type LivingOutlineModel } from "../src/outline/types.ts";
 
 function makeTrip(days: Day[], entries: Entry[] = []): Trip {
   return {
@@ -168,4 +185,262 @@ test("monochrome SVG icon primitives cover every entry kind and transit mode", (
   );
   assert.deepEqual(entryIconPrimitives({ kind: "leg" }), kindIconPrimitives("leg"));
   assert.deepEqual(entryIconPrimitives({ kind: "stay" }), kindIconPrimitives("stay"));
+});
+
+test("resolvePickedAtOption inserts @Place with single-space separation in capture and entry edit", () => {
+  const trip: Trip = {
+    ...makeTrip(
+      [{ id: "d1", title: "Kyoto" }],
+      [{ id: "e1", kind: "visit", title: "lunch  @nish", dayId: "d1" }],
+    ),
+    places: [{ id: "p1", name: "Nishiki Market", lat: 35.005, lon: 135.7649 }],
+  };
+  const found = {
+    id: "place:p1",
+    name: "Nishiki Market",
+    address: "Kyoto",
+    lat: 35.005,
+    lon: 135.7649,
+    origin: "local" as const,
+  };
+  const captureModel: LivingOutlineModel = {
+    ...emptyModel(),
+    drafts: { d1: { ...emptyDraft(), text: "lunch @nish", cursor: 11 } },
+    at: {
+      source: "capture:d1",
+      query: "nish",
+      start: 6,
+      end: 11,
+      activeIndex: 0,
+      remote: { _tag: "Idle" },
+    },
+  };
+  const capOut = resolvePickedAtOption(trip, captureModel, "capture:d1", found);
+  assert.equal(capOut.nextModel.drafts.d1?.text, "lunch @Nishiki Market ");
+  assert.equal(capOut.nextModel.drafts.d1?.cursor, 22);
+  assert.equal(capOut.nextModel.drafts.d1?.placeId, "p1");
+  assert.equal(capOut.focusCursor, 22);
+
+  const editModel: LivingOutlineModel = {
+    ...emptyModel(),
+    editingEntry: { id: "e1", title: "lunch  @nish", note: "", cursor: 12 },
+    at: {
+      source: "entry:e1",
+      query: "nish",
+      start: 7,
+      end: 12,
+      activeIndex: 0,
+      remote: { _tag: "Idle" },
+    },
+  };
+  const editOut = resolvePickedAtOption(trip, editModel, "entry:e1", found);
+  assert.equal(editOut.nextModel.editingEntry?.title, "lunch @Nishiki Market ");
+  assert.equal(editOut.nextModel.editingEntry?.cursor, 22);
+  assert.equal(editOut.actions?.[0]?.op, "entry.edit");
+  if (editOut.actions?.[0]?.op === "entry.edit") {
+    assert.equal(editOut.actions[0].fields.title, "lunch @Nishiki Market");
+    assert.equal(editOut.actions[0].fields.placeId, "p1");
+  }
+});
+
+test("buildCaptureActions and reconcileEntryTitleFields strip redundant inline cost tokens", () => {
+  const trip = makeTrip(
+    [{ id: "d1", title: "Day 1" }],
+    [{ id: "e1", kind: "meal", title: "Ramen", dayId: "d1" }],
+  );
+  const actions = buildCaptureActions(trip, "d1", {
+    ...emptyDraft(),
+    text: "Lunch at Nishiki $25",
+    cursor: 20,
+  });
+  assert.notEqual(actions, null);
+  assert.equal(actions?.[0]?.op, "entry.add");
+  if (actions?.[0]?.op === "entry.add") {
+    assert.equal(actions[0].entry.title, "Lunch at Nishiki");
+    assert.equal(actions[0].entry.costMinor, 2500);
+    assert.equal(actions[0].entry.costCurrency, "USD");
+  }
+
+  const editResult = reconcileEntryTitleFields(
+    trip,
+    trip.entries[0],
+    "Ramen €12",
+    new Date("2026-12-22T10:00:00"),
+  );
+  assert.equal(editResult.changed, true);
+  // Stripping "€12" returns "Ramen", which matches the existing title so no redundant title edit is emitted.
+  assert.equal("title" in editResult.fields, false);
+  assert.equal(editResult.fields.costMinor, 1200);
+  assert.equal(editResult.fields.costCurrency, "EUR");
+
+  const editRenameAndCost = reconcileEntryTitleFields(
+    trip,
+    trip.entries[0],
+    "Ramen with Sam €12",
+    new Date("2026-12-22T10:00:00"),
+  );
+  assert.equal(editRenameAndCost.changed, true);
+  assert.equal(editRenameAndCost.fields.title, "Ramen with Sam");
+  assert.equal(editRenameAndCost.fields.costMinor, 1200);
+  assert.equal(editRenameAndCost.fields.costCurrency, "EUR");
+
+  const legacyTrip = makeTrip(
+    [{ id: "d1", title: "Day 1" }],
+    [
+      {
+        id: "e-legacy",
+        kind: "meal",
+        title: "Ramen ¥2,000",
+        costMinor: 2000,
+        costCurrency: "JPY",
+        dayId: "d1",
+      },
+    ],
+  );
+  assert.equal(matchingInlineCostForEntry(legacyTrip, legacyTrip.entries[0])?.raw, "¥2,000");
+});
+
+test("resolvePointerDropTarget prioritizes rows, groups, ideas, days, and loose thoughts", () => {
+  const candidates = [
+    { zone: "loose" as const, targetId: "loose", top: 0, bottom: 400 },
+    { zone: "day" as const, targetId: "d1", top: 50, bottom: 300 },
+    { zone: "dayIdeas" as const, targetId: "d1", top: 220, bottom: 290 },
+    { zone: "group" as const, targetId: "g1", top: 130, bottom: 210 },
+    { zone: "row" as const, targetId: "e1", top: 60, bottom: 100 },
+    { zone: "row" as const, targetId: "e2", top: 100, bottom: 140 },
+  ];
+
+  assert.deepEqual(resolvePointerDropTarget(70, candidates), {
+    zone: "row",
+    targetId: "e1",
+    position: "before",
+  });
+  assert.deepEqual(resolvePointerDropTarget(90, candidates), {
+    zone: "row",
+    targetId: "e1",
+    position: "after",
+  });
+  assert.deepEqual(resolvePointerDropTarget(180, candidates), {
+    zone: "group",
+    targetId: "g1",
+    position: "on",
+  });
+  assert.deepEqual(resolvePointerDropTarget(250, candidates), {
+    zone: "dayIdeas",
+    targetId: "d1",
+    position: "on",
+  });
+  assert.deepEqual(resolvePointerDropTarget(295, candidates), {
+    zone: "day",
+    targetId: "d1",
+    position: "on",
+  });
+  assert.deepEqual(resolvePointerDropTarget(350, candidates), {
+    zone: "loose",
+    targetId: "loose",
+    position: "on",
+  });
+  assert.equal(resolvePointerDropTarget(500, candidates), null);
+  assert.equal(
+    sameDropTarget(
+      { zone: "row", targetId: "e1", position: "before" },
+      { zone: "row", targetId: "e1", position: "before" },
+    ),
+    true,
+  );
+  assert.equal(
+    sameDropTarget(
+      { zone: "row", targetId: "e1", position: "before" },
+      { zone: "row", targetId: "e1", position: "after" },
+    ),
+    false,
+  );
+});
+
+test("computeAutoScrollDelta scrolls smoothly near container edges and stays idle in middle", () => {
+  assert.equal(computeAutoScrollDelta(250, 0, 500), 0);
+  assert.ok(computeAutoScrollDelta(10, 0, 500) < 0);
+  assert.ok(computeAutoScrollDelta(490, 0, 500) > 0);
+  assert.ok(
+    Math.abs(computeAutoScrollDelta(2, 0, 500)) >= Math.abs(computeAutoScrollDelta(40, 0, 500)),
+  );
+});
+
+test("stayDatesPillLabel and transitModeLabel format inline popover pills cleanly", () => {
+  assert.equal(stayNightsCount("2026-10-12", "2026-10-15"), 3);
+  assert.equal(stayNightsCount("2026-10-15", "2026-10-12"), -3);
+  assert.match(stayDatesPillLabel({ date: "2026-10-12", endDate: "2026-10-15" }), /3 nights/);
+  assert.match(stayDatesPillLabel({ date: "2026-10-12", endDate: "2026-10-13" }), /1 night$/);
+  assert.match(stayDatesPillLabel({ date: "2026-10-12" }), /^Check-in /);
+  assert.match(stayDatesPillLabel({ endDate: "2026-10-15" }), /^Check-out /);
+  assert.equal(stayDatesPillLabel({}), "Set dates");
+  assert.equal(transitModeLabel("flight"), "Flight");
+  assert.equal(transitModeLabel("train"), "Train");
+  assert.equal(transitModeLabel(undefined), "Transit");
+});
+
+test("Stay and Transit inline popovers validate and build entry.edit actions", () => {
+  const trip = makeTrip(
+    [{ id: "d1", title: "Day 1" }],
+    [
+      { id: "s1", kind: "stay", title: "Hotel Kyoto", dayId: "d1", date: "2026-10-12" },
+      { id: "l1", kind: "leg", title: "Shinkansen to Kyoto", dayId: "d1", mode: "train" },
+    ],
+  );
+
+  // Stay: reject check-out before check-in, then build clean edit action.
+  const stayBad = buildStayEditAction(trip, {
+    entryId: "s1",
+    date: "2026-10-12",
+    endDate: "2026-10-10",
+    booked: true,
+  });
+  assert.equal(stayBad.action, null);
+  assert.ok(stayBad.error !== undefined && stayBad.error !== "");
+
+  const stayOk = buildStayEditAction(trip, {
+    entryId: "s1",
+    date: "2026-10-12",
+    endDate: "2026-10-15",
+    booked: true,
+  });
+  assert.equal(stayOk.error, undefined);
+  assert.deepEqual(stayOk.action, {
+    op: "entry.edit",
+    id: "s1",
+    fields: { date: "2026-10-12", endDate: "2026-10-15", booked: true },
+  });
+
+  // Transit: reject malformed clock time, then build clean edit action.
+  const trBad = buildTransitEditAction(trip, {
+    entryId: "l1",
+    mode: "flight",
+    time: "25:99",
+    endTime: "11:40",
+    number: "NH 212",
+    booked: true,
+  });
+  assert.equal(trBad.action, null);
+  assert.ok(trBad.error !== undefined && trBad.error !== "");
+
+  const trOk = buildTransitEditAction(trip, {
+    entryId: "l1",
+    mode: "flight",
+    time: "09:15",
+    endTime: "11:40",
+    number: " NH 212 ",
+    booked: true,
+  });
+  assert.equal(trOk.error, undefined);
+  assert.deepEqual(trOk.action, {
+    op: "entry.edit",
+    id: "l1",
+    fields: {
+      mode: "flight",
+      time: "09:15",
+      endTime: "11:40",
+      number: "NH 212",
+      booked: true,
+    },
+  });
 });

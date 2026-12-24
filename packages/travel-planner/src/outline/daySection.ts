@@ -337,6 +337,8 @@ export function createSectionRenderers(
                     .class("wb-out__section-title-input")
                     .ref(DayTitleInputRef.at(day.id))
                     .attr("aria-label", bucket ? "Bucket title" : "Day title")
+                    .attr("placeholder", bucket ? "Bucket title…" : "Day title…")
+                    .attr("autocomplete", "off")
                     .value(model.editingDay!.title)
                     .on("input", ({ value }) =>
                       LivingOutlineMessage.UpdatedEditDayTitle({
@@ -505,6 +507,7 @@ export function createSectionRenderers(
           ? h.div.class("wb-out__rows").children(
               h.div
                 .class("wb-out__schedule", scheduleDropActive && "is-drop-target")
+                .attr("data-drop-day", day.id)
                 .dropTarget({
                   accepts: [DRAG_TYPE],
                   dropEffect: DROP_EFFECT_MOVE,
@@ -549,6 +552,7 @@ export function createSectionRenderers(
                       !hasIdeas && ideasCollapsed && "wb-out__ideas--empty",
                       ideasDropActive && "is-drop-target",
                     )
+                    .attr("data-drop-day-ideas", day.id)
                     .dropTarget({
                       accepts: [DRAG_TYPE],
                       dropEffect: DROP_EFFECT_MOVE,
@@ -676,6 +680,7 @@ export function createSectionRenderers(
         !inboxIsExpanded && "is-collapsed",
         looseDropActive && "is-drop-target",
       )
+      .attr("data-drop-loose", LOOSE_DROP_TARGET_ID)
       .attr("aria-label", "Loose thoughts")
       .dropTarget({ accepts: [DRAG_TYPE], dropEffect: DROP_EFFECT_MOVE })
       .on("dragenter", () =>

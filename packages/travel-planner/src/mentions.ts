@@ -133,8 +133,7 @@ export function displayRunsForEntry(entry: Entry, places: ReadonlyArray<Place>):
   return { runs, syntheticPlace: place ?? null };
 }
 
-// Keeps the entry's place link in sync with the mentions still present in the
-// edited text, preferring the previous link while it survives.
+// Reconciliation keeps the previous place while it remains, otherwise picks the first mention.
 export function reconcilePlaceIdFromText(
   text: string,
   places: ReadonlyArray<Place>,
@@ -152,4 +151,27 @@ export function reconcilePlaceIdFromText(
     return previousPlaceId;
   }
   return mentionIds[0];
+}
+
+const TRAILING_PUNCTUATION_PATTERN = /^[,.;:!?)\]]/;
+
+// Inserts `@PlaceName` at the active `@` token range with exact single-space separation:
+// never double spaces (`lunch  @Nishiki`) and never smashed text (`lunch@Nishiki`).
+export function insertMentionText(
+  text: string,
+  range: { start: number; end: number },
+  placeName: string,
+): { text: string; cursor: number } {
+  const trimmedName = placeName.trim();
+  const safeStart = Math.max(0, Math.min(range.start, text.length));
+  const safeEnd = Math.max(safeStart, Math.min(range.end, text.length));
+  const before = text.slice(0, safeStart).replace(/\s+$/, "");
+  const afterRaw = text.slice(safeEnd).replace(/^\s+/, "");
+  const mention = `@${trimmedName}`;
+  const prefix = before === "" ? "" : `${before} `;
+  const needsTrailingSpace = afterRaw === "" || !TRAILING_PUNCTUATION_PATTERN.test(afterRaw);
+  const after = needsTrailingSpace ? ` ${afterRaw}` : afterRaw;
+  const nextText = `${prefix}${mention}${after}`;
+  const cursor = prefix.length + mention.length + (needsTrailingSpace ? 1 : 0);
+  return { text: nextText, cursor };
 }

@@ -245,6 +245,9 @@ function kindIconSvg(
 export const renderKindIcon = (h: H, kind: Kind, size = "14", extraClass?: string) =>
   kindIconSvg(h, KIND_ICON_PRIMITIVES[kind], size, extraClass);
 
+export const renderModeIcon = (h: H, mode: Mode, size = "13", extraClass?: string) =>
+  kindIconSvg(h, MODE_ICON_PRIMITIVES[mode], size, extraClass);
+
 export const renderEntryIcon = (
   h: H,
   entry: Pick<Entry, "kind" | "mode">,

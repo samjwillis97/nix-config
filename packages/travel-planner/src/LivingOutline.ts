@@ -32,6 +32,7 @@ import {
   LivingOutlineComponent,
   LivingOutlineMessage,
   NO_DAY_VALUE,
+  PointerDragController,
   SyncJumpsScroll,
   emptyModel,
   type DropPosition,
@@ -427,6 +428,7 @@ export const LivingOutline = LivingOutlineComponent.make({
 
     return h.div
       .class("wb-out")
+      .onMount(PointerDragController())
       .children(
         topbar,
         h.div
