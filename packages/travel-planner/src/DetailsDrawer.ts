@@ -1825,23 +1825,37 @@ export const DetailsDrawer = Html.component({
                 .children("Clear"),
             ),
         h.div.class("wb-drawer__geo-bar").children(
-          h.input
-            .class("wb-drawer__input")
-            .attrs({
-              id: fid(`${slot}-query`),
-              type: "search",
-              placeholder: "Search places or paste Maps URL…",
-              autocomplete: "off",
-              "aria-label": `Search ${label.toLowerCase()}`,
-            })
-            .value(d.query)
-            .ref(PropertyInputRef.at(slot))
-            .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
-            .on("keydown", ({ key, ctrl, meta, composing }) =>
-              !composing && key === "Enter" && !ctrl && !meta
-                ? DrawerMessage.RequestedPhoton({ slot })
-                : undefined,
-            ),
+          h.div.class("wb-drawer__geo-input-wrap").children(
+            h.input
+              .class("wb-drawer__input wb-drawer__geo-input")
+              .attrs({
+                id: fid(`${slot}-query`),
+                type: "search",
+                placeholder: "Search places or paste Maps URL…",
+                autocomplete: "off",
+                "aria-label": `Search ${label.toLowerCase()}`,
+              })
+              .value(d.query)
+              .ref(PropertyInputRef.at(slot))
+              .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
+              .on("keydown", ({ key, ctrl, meta, composing }) =>
+                !composing && key === "Enter" && !ctrl && !meta
+                  ? DrawerMessage.RequestedPhoton({ slot })
+                  : undefined,
+              ),
+            h.button
+              .attr("type", "button")
+              .class("wb-drawer__geo-clear", d.query === "" && "wb-drawer__geo-clear--hidden")
+              .attrs({
+                "aria-label": d.query === "" ? undefined : `Clear ${label.toLowerCase()} search`,
+                "aria-hidden": d.query === "" ? "true" : undefined,
+                title: d.query === "" ? undefined : "Clear search",
+                tabindex: d.query === "" ? "-1" : undefined,
+              })
+              .disabled(d.query === "")
+              .on("click", DrawerMessage.UpdatedPlaceQuery({ slot, query: "" }))
+              .children(svgIcon("M4 4l8 8M12 4l-8 8")),
+          ),
           h.button
             .attr("type", "button")
             .class("wb-drawer__photon-btn")
@@ -2416,15 +2430,13 @@ export const DetailsDrawer = Html.component({
                       .class("wb-drawer__section")
                       .children(
                         h.p.class("wb-drawer__section-label").children("Transport"),
+                        modeField,
                         showNumber
-                          ? h.div.class("wb-drawer__row").children(
-                              modeField,
-                              textInput("number", "Service / Flight #", {
-                                placeholder: "e.g. JL 123",
-                                mono: true,
-                              }),
-                            )
-                          : modeField,
+                          ? textInput("number", "Service / Flight #", {
+                              placeholder: "e.g. JL 123",
+                              mono: true,
+                            })
+                          : null,
                       ),
                   hasSchedule &&
                     (showDate ||

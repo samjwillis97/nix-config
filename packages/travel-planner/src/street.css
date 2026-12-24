@@ -1,6 +1,7 @@
 /* Waybook 2.0 — Calm Notion Canvas street map styling (light + dark). */
 .street-map {
   --street-detour-color: #7c3aed;
+  --street-pin-halo: #ffffff;
   position: relative;
   z-index: 1;
   box-sizing: border-box;
@@ -22,6 +23,7 @@
 
 [data-finish="dark"] .street-map {
   --street-detour-color: var(--wb-active);
+  --street-pin-halo: var(--wb-paper);
 }
 
 .street-map__canvas {
@@ -79,7 +81,7 @@
   width: var(--street-pin-size, 30px);
   height: var(--street-pin-size, 30px);
   margin: 1px;
-  border: 2px solid #ffffff;
+  border: 2px solid var(--street-pin-halo);
   border-radius: var(--wb-r-pill);
   background: var(--pin-color, var(--wb-place));
   color: #ffffff;
@@ -134,18 +136,22 @@
   width: var(--street-idea-size);
   height: var(--street-idea-size);
   margin: calc((var(--street-pin-size, 30px) + 2px - var(--street-idea-size)) / 2);
-  border: 2.5px dashed var(--pin-color, var(--wb-place));
+  border: 2px dashed var(--pin-color, var(--wb-place));
   background: color-mix(in srgb, var(--pin-color, var(--wb-place)) 14%, var(--wb-paper));
-  color: var(--wb-ink);
+  color: color-mix(in srgb, var(--pin-color, var(--wb-place)) 68%, var(--wb-ink));
   box-shadow:
-    0 0 0 2.5px #ffffff,
+    0 0 0 2px var(--street-pin-halo),
     var(--wb-shadow-sm);
 }
 
-.street-pin__emoji {
+[data-finish="dark"] .street-pin--idea {
+  background: color-mix(in srgb, var(--pin-color, var(--wb-place)) 22%, var(--wb-paper));
+  color: var(--wb-ink);
+}
+
+.street-pin__icon {
   display: block;
-  font-size: 15px;
-  line-height: 1;
+  flex: none;
 }
 
 /* Subtle idea label pill sits beside the pin and reveals on focus or selection. */
@@ -202,13 +208,13 @@
   width: 14px;
   height: 14px;
   border-width: 1.5px;
-  box-shadow: 0 0 0 1.5px #ffffff;
+  box-shadow: 0 0 0 1.5px var(--street-pin-halo);
   opacity: 0.72;
 }
 
 .street-map--zoomed-out
   .street-marker--idea:not(.street-marker--selected):not(:hover):not(:focus-visible)
-  .street-pin__emoji {
+  .street-pin__icon {
   display: none;
 }
 
@@ -234,7 +240,7 @@
 .street-marker--selected .street-pin {
   background: var(--wb-active);
   color: #ffffff;
-  border-color: #ffffff;
+  border-color: var(--street-pin-halo);
   transform: scale(1.14);
   box-shadow:
     0 0 0 4px color-mix(in srgb, var(--wb-active) 24%, transparent),
@@ -244,8 +250,9 @@
 .street-marker--selected .street-pin--idea {
   background: color-mix(in srgb, var(--wb-active) 14%, var(--wb-paper));
   border-color: var(--wb-active);
+  color: var(--wb-active);
   box-shadow:
-    0 0 0 2.5px #ffffff,
+    0 0 0 2px var(--street-pin-halo),
     0 0 0 5px color-mix(in srgb, var(--wb-active) 24%, transparent),
     var(--wb-shadow-md);
 }
@@ -276,7 +283,7 @@
 
 .street-marker:focus-visible .street-pin {
   box-shadow:
-    0 0 0 2px #ffffff,
+    0 0 0 2px var(--street-pin-halo),
     0 0 0 4px var(--wb-action),
     var(--wb-shadow-sm);
 }
@@ -305,7 +312,7 @@
   width: 14px;
   height: 14px;
   margin: 5px;
-  border: 2px solid #ffffff;
+  border: 2px solid var(--street-pin-halo);
   border-radius: var(--wb-r-pill);
   background: var(--wb-active);
   box-shadow:
@@ -395,7 +402,7 @@
   border-radius: var(--wb-r-pill);
   background: color-mix(in srgb, var(--street-detour-color) 14%, var(--wb-paper));
   box-shadow:
-    0 0 0 2px #ffffff,
+    0 0 0 2px var(--street-pin-halo),
     var(--wb-shadow-sm);
 }
 
@@ -631,6 +638,9 @@
 }
 
 .street-popup__kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--wb-place);
   font-family: var(--wb-font-mono);
   font-size: 10.5px;
@@ -638,6 +648,10 @@
   letter-spacing: 0.08em;
   line-height: 1.3;
   text-transform: uppercase;
+}
+
+.street-popup__kicker-icon {
+  flex: none;
 }
 
 .street-popup--stay .street-popup__kicker {
@@ -879,7 +893,7 @@
   box-sizing: border-box;
   width: 16px;
   height: 16px;
-  border: 1.5px solid #ffffff;
+  border: 1.5px solid var(--street-pin-halo);
   border-radius: var(--wb-r-pill);
   color: #ffffff;
   box-shadow: var(--wb-shadow-sm);
@@ -931,10 +945,15 @@
 .street-legend__line-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   color: var(--wb-ink-2);
   font-size: 10.5px;
   white-space: nowrap;
+}
+
+.street-legend__mode-icon {
+  flex: none;
+  color: var(--wb-muted);
 }
 
 .street-legend__line {

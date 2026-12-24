@@ -427,8 +427,6 @@ export const POPUP_ICON_PATHS: Record<PopupIcon, readonly string[]> = {
   external: ["M9 3h4v4", "M13 3L7.5 8.5", "M11 9.5V13H3V5h3.5"],
 };
 
-export const STAY_ICON_PATHS: readonly string[] = ["M2.5 7.6L8 3l5.5 4.6", "M4.2 6.8V13h7.6V6.8"];
-
 export const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 
 export interface MarkerRecord {

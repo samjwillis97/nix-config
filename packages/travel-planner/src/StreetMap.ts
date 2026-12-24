@@ -5,8 +5,9 @@ import type * as Maplibre from "maplibre-gl";
 import { bindPinMenu } from "./pinMenu.ts";
 import type { LatLon, MapCameraState, ProjectedLeg, ProjectedPin } from "./geo.ts";
 import { shouldFitMapCamera } from "./geo.ts";
-import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeEmoji, modeLabel } from "./mapsLinks.ts";
-import type { Trip } from "./types.ts";
+import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
+import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "./outline/icons.ts";
+import type { Mode, Trip } from "./types.ts";
 import {
   alignLonToReference,
   arcLatLngs,
@@ -121,7 +122,6 @@ import {
   SEARCH_ICON_SIZE,
   SEARCH_MARKER_Z,
   SEARCH_ZOOM,
-  STAY_ICON_PATHS,
   STREET_ZOOM,
   ZOOM_BUTTON_DURATION_MS,
   StreetMapEvents,
@@ -221,6 +221,7 @@ const StreetMapMount = Mount.makeStream(
         let cameraState: MapCameraState | null = null;
         let pins: ProjectedPin[] = [];
         let pinGroups: ProjectedPinGroup[] = [];
+        let entryModeById = new Map<string, Mode>();
         let visibleLegs: readonly ProjectedLeg[] = [];
         let legCollections: StreetLegCollections = {
           legs: emptyLegCollection(),
@@ -1635,6 +1636,7 @@ const StreetMapMount = Mount.makeStream(
           const coLocatedStay = group.role === "stay" && (offset[0] !== 0 || offset[1] !== 0);
           const label = pinGroupLabel(group);
           const primaryPin = group.primaryPin;
+          const entryMode = entryModeById.get(primaryPin.entryId);
           const ideaLabel = group.role === "idea" ? projectedPinLabel(primaryPin) : "";
           const labelPinned =
             group.role === "idea" &&
@@ -1652,14 +1654,14 @@ const StreetMapMount = Mount.makeStream(
             labelPinned,
             pinSize,
             primaryPin.color ?? null,
-            primaryPin.emoji ?? null,
             primaryPin.kind ?? null,
+            entryMode ?? null,
           ]);
           if (record.renderedSignature === signature) {
             return;
           }
           record.renderedSignature = signature;
-          fillPinDisc(doc, record.disc, group);
+          fillPinDisc(doc, record.disc, group, entryMode);
           record.marker.setOffset([offset[0], offset[1]]);
           record.element.style.zIndex = String(markerZOffset(group, coLocatedStay));
           record.element.style.width = `${pinSize}px`;
@@ -1751,7 +1753,7 @@ const StreetMapMount = Mount.makeStream(
             element.tabIndex = 0;
             const disc = doc.createElement("span");
             disc.setAttribute("aria-hidden", "true");
-            fillPinDisc(doc, disc, group);
+            fillPinDisc(doc, disc, group, entryModeById.get(group.primaryPin.entryId));
             const labelEl = doc.createElement("span");
             labelEl.className = "street-pin-label";
             labelEl.setAttribute("aria-hidden", "true");
@@ -1935,6 +1937,12 @@ const StreetMapMount = Mount.makeStream(
 
           const projection = getCachedMapProjection(args.trip, args.scopeId, args.flights);
           pins = projection.pins;
+          entryModeById = new Map<string, Mode>();
+          for (const entry of args.trip.entries) {
+            if (entry.mode !== undefined) {
+              entryModeById.set(entry.id, entry.mode);
+            }
+          }
 
           const nextAllPoints: LatLon[] = [];
           const nextScopePoints: LatLon[] = [];
@@ -2108,6 +2116,35 @@ export const StreetMap = Html.component({
         .style({ borderColor: color })
         .children(""),
     );
+    const renderMonoIcon = (
+      primitives: readonly IconPrimitive[],
+      size: string,
+      extraClass?: string,
+    ) =>
+      h.svg
+        .class(extraClass)
+        .attrs({
+          width: size,
+          height: size,
+          viewBox: "0 0 16 16",
+          "aria-hidden": "true",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "1.5",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        })
+        .children(
+          primitives.map((item) => {
+            if (item.tag === "circle") {
+              return h.circle.attrs(item.attrs);
+            }
+            if (item.tag === "rect") {
+              return h.rect.attrs(item.attrs);
+            }
+            return h.path.attrs(item.attrs);
+          }),
+        );
     const legendLines = LEGEND_MODES.map((mode) => {
       const dash = legDash(mode);
       const attrs: Record<string, string> = {
@@ -2135,7 +2172,8 @@ export const StreetMap = Html.component({
               "aria-hidden": "true",
             })
             .children(h.line.attrs(attrs)),
-          h.span.children(`${modeEmoji(mode)} ${modeLabel(mode)}`),
+          renderMonoIcon(modeIconPrimitives(mode), "12", "street-legend__mode-icon"),
+          h.span.children(modeLabel(mode)),
         );
     });
     const legendCard = model.legendOpen
@@ -2163,21 +2201,7 @@ export const StreetMap = Html.component({
                 h.span
                   .class("street-legend__stay-dot")
                   .attr("aria-hidden", "true")
-                  .children(
-                    h.svg
-                      .attrs({
-                        width: "12",
-                        height: "12",
-                        viewBox: "0 0 16 16",
-                        "aria-hidden": "true",
-                        fill: "none",
-                        stroke: "currentColor",
-                        "stroke-width": "1.7",
-                        "stroke-linecap": "round",
-                        "stroke-linejoin": "round",
-                      })
-                      .children(STAY_ICON_PATHS.map((d) => h.path.attr("d", d))),
-                  ),
+                  .children(renderMonoIcon(kindIconPrimitives("stay"), "12")),
               ),
             ),
             h.ul.class("street-legend__lines").children(legendLines),

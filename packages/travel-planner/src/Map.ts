@@ -38,15 +38,13 @@ import {
   zoomViewAt,
 } from "./geo.ts";
 import { bindPinMenu } from "./pinMenu.ts";
+import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
 import {
-  AREA_PALETTE,
-  DAY_PALETTE,
-  entryEmoji,
-  legColor,
-  legDash,
-  modeEmoji,
-  modeLabel,
-} from "./mapsLinks.ts";
+  entryIconPrimitives,
+  kindIconPrimitives,
+  modeIconPrimitives,
+  type IconPrimitive,
+} from "./outline/icons.ts";
 import "./map.css";
 
 const ViewSchema = Schema.Struct({
@@ -215,7 +213,7 @@ const DETOUR_PIN_STYLE: Record<string, string> = {
   border: "2px dashed var(--wb-stay)",
   borderRadius: DETOUR_RADIUS,
   background: "color-mix(in srgb, var(--wb-stay) 14%, var(--wb-paper))",
-  boxShadow: "0 0 0 2px #fcfbf8, var(--wb-shadow-sm)",
+  boxShadow: "0 0 0 2px var(--wb-paper), var(--wb-shadow-sm)",
 };
 const DETOUR_PULSE_STYLE: Record<string, string> = {
   position: "absolute",
@@ -291,8 +289,6 @@ const DetourSchema = Schema.Struct({
   waypoints: Schema.optional(Schema.Array(DetourWaypointSchema)),
 });
 type DetourPreview = typeof DetourSchema.Type;
-
-const STAY_ICON_PATHS: readonly string[] = ["M2.5 7.6L8 3l5.5 4.6", "M4.2 6.8V13h7.6V6.8"];
 
 const MAP_KEYS = new Set([
   "ArrowLeft",
@@ -1804,6 +1800,41 @@ export const JourneyMap = Html.component({
         : null;
 
     // Render pins in ascending rank order so in-scope active stops sit above dimmed ones.
+    const entryModeById = new Map<string, Mode>();
+    for (const entry of trip.entries) {
+      if (entry.mode !== undefined) {
+        entryModeById.set(entry.id, entry.mode);
+      }
+    }
+    const renderMonoIcon = (
+      primitives: readonly IconPrimitive[],
+      size: string,
+      extraClass?: string,
+    ) =>
+      h.svg
+        .class(extraClass)
+        .attrs({
+          width: size,
+          height: size,
+          viewBox: "0 0 16 16",
+          "aria-hidden": "true",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "1.5",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        })
+        .children(
+          primitives.map((item) => {
+            if (item.tag === "circle") {
+              return h.circle.attrs(item.attrs);
+            }
+            if (item.tag === "rect") {
+              return h.rect.attrs(item.attrs);
+            }
+            return h.path.attrs(item.attrs);
+          }),
+        );
     const drawOrder = [...orderedPins].reverse();
     const labels: ScreenPoint[] = [];
     const pins = h.div.class("journey-map__pins").children(
@@ -1851,31 +1882,22 @@ export const JourneyMap = Html.component({
                   ? "right"
                   : "center";
             const nudge = ideaNudgeById.get(pin.id);
+            const entryMode = entryModeById.get(pin.entryId);
             const discChildren =
               pin.role === "stop"
                 ? [String(pin.number ?? 1)]
                 : pin.role === "stay"
-                  ? [
-                      h.svg
-                        .attrs({
-                          width: "14",
-                          height: "14",
-                          viewBox: "0 0 16 16",
-                          "aria-hidden": "true",
-                          fill: "none",
-                          stroke: "currentColor",
-                          "stroke-width": "1.7",
-                          "stroke-linecap": "round",
-                          "stroke-linejoin": "round",
-                        })
-                        .children(STAY_ICON_PATHS.map((d) => h.path.attr("d", d))),
-                    ]
+                  ? [renderMonoIcon(kindIconPrimitives("stay"), "14", "journey-map__pin-icon")]
                   : pin.role === "idea"
                     ? [
-                        h.span
-                          .class("journey-map__pin-emoji")
-                          .attr("aria-hidden", "true")
-                          .children(pin.emoji ?? entryEmoji(pin.kind ?? "note")),
+                        renderMonoIcon(
+                          entryIconPrimitives({
+                            kind: pin.kind ?? "note",
+                            ...(entryMode !== undefined ? { mode: entryMode } : {}),
+                          }),
+                          "14",
+                          "journey-map__pin-icon",
+                        ),
                       ]
                     : pin.role === "option-inactive"
                       ? [h.span.class("journey-map__pin-ghost-dot").attr("aria-hidden", "true")]
@@ -2129,7 +2151,8 @@ export const JourneyMap = Html.component({
               "aria-hidden": "true",
             })
             .children(h.line.attrs(attrs)),
-          h.span.children(`${modeEmoji(mode)} ${modeLabel(mode)}`),
+          renderMonoIcon(modeIconPrimitives(mode), "12", "journey-legend__mode-icon"),
+          h.span.children(modeLabel(mode)),
         );
     });
     const legendCard = model.legendOpen
@@ -2157,21 +2180,7 @@ export const JourneyMap = Html.component({
                 h.span
                   .class("journey-legend__stay-dot")
                   .attr("aria-hidden", "true")
-                  .children(
-                    h.svg
-                      .attrs({
-                        width: "12",
-                        height: "12",
-                        viewBox: "0 0 16 16",
-                        "aria-hidden": "true",
-                        fill: "none",
-                        stroke: "currentColor",
-                        "stroke-width": "1.7",
-                        "stroke-linecap": "round",
-                        "stroke-linejoin": "round",
-                      })
-                      .children(STAY_ICON_PATHS.map((d) => h.path.attr("d", d))),
-                  ),
+                  .children(renderMonoIcon(kindIconPrimitives("stay"), "12")),
               ),
             ),
             h.ul.class("journey-legend__lines").children(legendLines),
