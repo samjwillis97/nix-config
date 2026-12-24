@@ -1036,3 +1036,170 @@
   width: 14px;
   background: var(--wb-active);
 }
+
+/* Proposal banner pill on mobile Plan tab */
+.wb-m-proposal-banner {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 8px 12px 0;
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--wb-place) 28%, var(--wb-line));
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-place-soft);
+  color: var(--wb-place);
+  font: 600 13px/1.2 var(--wb-font-sans);
+  text-align: center;
+}
+
+.wb-m-proposal-banner:active {
+  background: color-mix(in srgb, var(--wb-place) 16%, var(--wb-paper));
+}
+
+.wb-m-proposal-banner__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-active);
+  flex: 0 0 7px;
+}
+
+/* Field Notebook mobile shell layout — strictly <= 800px so desktop stays untouched */
+@media (max-width: 800px) {
+  .wb-shell--trip > .wb-header,
+  .wb-shell--trip .wb-trip-mast,
+  .wb-shell--trip .wb-mobile-map-ribbon,
+  .wb-shell--trip .wb-sheet-grip {
+    display: none !important;
+  }
+
+  .wb-shell--trip {
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .wb-shell--trip .wb-workspace {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .wb-shell--trip.is-m-tab-agent .wb-workspace {
+    display: none;
+  }
+
+  .wb-shell--trip.is-m-tab-plan .wb-doc-pane,
+  .wb-shell--trip.is-m-tab-today .wb-doc-pane {
+    position: relative;
+    inset: auto;
+    flex: 1 1 0;
+    min-height: 0;
+    height: auto;
+    display: flex;
+    flex-direction: column;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: hidden;
+    z-index: auto;
+  }
+
+  .wb-shell--trip.is-m-tab-plan .wb-map-pane,
+  .wb-shell--trip.is-m-tab-today .wb-map-pane {
+    display: none;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-doc-pane {
+    display: none;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-pane {
+    position: relative;
+    inset: auto;
+    bottom: auto;
+    flex: 1 1 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    visibility: visible;
+    pointer-events: auto;
+    display: block;
+    z-index: 1;
+  }
+
+  /* Leave room for the bottom nav (already padded by .wb-workspace) without double-padding */
+  .wb-shell--trip.is-m-tab-today .td-impromptu {
+    padding-bottom: 10px;
+  }
+
+  /* Keep the + FAB cleanly above the pinned impromptu bar on Today */
+  .wb-shell--trip.is-m-tab-today .wb-m-fab {
+    bottom: calc(134px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Breathing room so the last outline item scrolls cleanly above the + FAB */
+  .wb-shell--trip.is-m-tab-plan .wb-out {
+    padding-bottom: 84px;
+  }
+
+  /* Clean non-overlapping top search + single-row controls on the full-screen Map tab */
+  .wb-shell--trip.is-m-tab-map .wb-map-search {
+    top: 8px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    z-index: 40;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-controls {
+    top: 58px;
+    left: 10px;
+    right: 10px;
+    bottom: auto;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    z-index: 35;
+    padding-bottom: 2px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-controls::-webkit-scrollbar {
+    display: none;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-controls button {
+    flex: 0 0 auto;
+    min-height: 32px;
+    padding: 0 10px;
+    white-space: nowrap;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-toast {
+    top: 100px;
+    bottom: auto;
+    left: 10px;
+    right: 10px;
+    max-width: none;
+  }
+
+  /* Keep mobile Agent tab full-height above the bottom nav */
+  .wb-shell--trip.is-m-tab-agent .wb-m-agent {
+    min-height: 0;
+    flex: 1 1 0;
+  }
+
+  /* Raise Agent/Settings error banner cleanly when desktop header is hidden */
+  .wb-shell--trip > .wb-error {
+    margin: 0;
+    border-radius: 0;
+  }
+}

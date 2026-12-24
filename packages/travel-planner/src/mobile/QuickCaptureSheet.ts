@@ -18,10 +18,9 @@ import {
 import type { Action, Entry, Kind, Mode, Place, Trip } from "../types.ts";
 import { Actions, TripData } from "../ui.ts";
 
-export type QuickCaptureMode = "add" | "paste";
 export type QuickCaptureKindOverride = "" | "stay" | "leg";
 
-export interface QuickCaptureBadge {
+interface QuickCaptureBadge {
   readonly id: string;
   readonly label: string;
   readonly tone: "time" | "cost" | "kind" | "place" | "booked" | "idea";
@@ -74,14 +73,14 @@ const MEAL_HINT_PATTERN =
 const ModeSchema = Schema.Literals(["add", "paste"]);
 const KindOverrideSchema = Schema.Literals(["", "stay", "leg"]);
 
-export const QuickCaptureSheetProps = Schema.Struct({
+const QuickCaptureSheetProps = Schema.Struct({
   trip: TripData,
   initialMode: Schema.optional(ModeSchema),
   initialDayId: Schema.optional(Schema.String),
   busy: Schema.Boolean,
 });
 
-export const QuickCaptureSheetEvents = UiSchema.TaggedEnum({
+const QuickCaptureSheetEvents = UiSchema.TaggedEnum({
   AddActions: { actions: Actions, dayId: Schema.String },
   SubmitPaste: { text: Schema.String, targetDayId: Schema.String },
   Close: {},

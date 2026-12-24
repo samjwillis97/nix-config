@@ -1261,6 +1261,44 @@
     pointer-events: none;
   }
 
+  /* Field Notebook mobile full-screen Map tab: clear top search/controls and bottom carousel */
+  .wb-shell--trip.is-m-tab-map .street-follow-pill {
+    top: 100px;
+    right: 10px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-pane.has-m-carousel .street-map__attribution {
+    right: 10px;
+    bottom: 98px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-pane.has-m-carousel .street-map__actions {
+    right: 10px;
+    bottom: 126px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-pane.has-m-carousel .street-map__legend {
+    left: 10px;
+    top: 102px;
+    bottom: 102px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-pane:not(.has-m-carousel) .street-map__attribution {
+    right: 8px;
+    bottom: 8px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-pane:not(.has-m-carousel) .street-map__actions {
+    right: 10px;
+    bottom: 36px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-pane:not(.has-m-carousel) .street-map__legend {
+    left: 10px;
+    top: 102px;
+    bottom: 14px;
+  }
+
   .street-map__legend > * {
     pointer-events: auto;
   }
