@@ -18,27 +18,6 @@ export const SOFT_TIME_RANK: Record<string, number> = {
   night: 3,
 };
 
-// Calm emoji vocabulary shared across outline, travel day, and details drawer.
-export const KIND_EMOJI: Record<Kind, string> = {
-  visit: "📍",
-  meal: "🍽️",
-  stay: "🏨",
-  leg: "🧭",
-  note: "📝",
-  group: "🔀",
-};
-
-export const MODE_EMOJI: Record<Mode, string> = {
-  walk: "🚶",
-  cycle: "🚲",
-  drive: "🚗",
-  train: "🚆",
-  flight: "✈️",
-  ferry: "⛴️",
-  bus: "🚌",
-  other: "🧭",
-};
-
 export const KIND_LABELS: Record<Kind, string> = {
   visit: "Visit",
   meal: "Meal",
@@ -59,7 +38,7 @@ export const MODE_LABELS: Record<Mode, string> = {
   other: "Other",
 };
 
-export const PHOTON_SEARCH_ERROR = "Photon search failed.";
+export const PHOTON_SEARCH_ERROR = "Online search failed. Please try again.";
 
 const PlaceOriginSchema = Schema.Literals(["local", "remote"]);
 

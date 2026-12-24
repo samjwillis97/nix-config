@@ -239,3 +239,49 @@ test("describeChanges formats costMinor with entry.costCurrency and fxRates clea
   ]);
   assert.deepEqual(describeChanges(after, sameFx), []);
 });
+
+test("describeChanges formats proposal.add and proposal.dismiss cleanly", () => {
+  const before = change(createTrip("Weekend"), [
+    { op: "day.add", day: { id: "day-1", title: "Saturday" } },
+  ]);
+  const added = change(before, [
+    {
+      op: "proposal.add",
+      proposal: {
+        id: "prop-1",
+        authorLabel: "Claude Code",
+        title: "Add Nishiki Market",
+        rationale: "Great rainy-day lunch",
+        targetDayId: "day-1",
+        createdAt: "2026-12-23T21:00:00.000Z",
+        actions: [
+          {
+            op: "entry.add",
+            entry: { id: "e-market", kind: "meal", title: "Nishiki Market", dayId: "day-1" },
+          },
+        ],
+      },
+    },
+  ]);
+
+  const addItems = describeChanges(before, added);
+  assert.deepEqual(addItems, [
+    {
+      id: "proposal-add-prop-1",
+      kind: "add",
+      summary: "Suggest “Add Nishiki Market”",
+      detail: "Great rainy-day lunch",
+    },
+  ]);
+  assert.deepEqual(summarizeChanges(before, added), ["Suggest “Add Nishiki Market”"]);
+
+  const dismissed = change(added, [{ op: "proposal.dismiss", id: "prop-1" }]);
+  assert.deepEqual(describeChanges(added, dismissed), [
+    {
+      id: "proposal-dismiss-prop-1",
+      kind: "delete",
+      summary: "Dismiss suggestion “Add Nishiki Market”",
+    },
+  ]);
+  assert.deepEqual(summarizeChanges(added, dismissed), ["Dismiss suggestion “Add Nishiki Market”"]);
+});

@@ -1,5 +1,5 @@
 /*
- * Waybook 2.0 — Command Palette (Field & Atlas)
+ * Waybook 2.0 — Command Palette (Calm Notion Canvas)
  * Centered, calm modal palette using only tokens.css custom properties.
  */
 
@@ -27,7 +27,11 @@
 .wb-palette__backdrop {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--wb-ink) 32%, transparent);
+  background: rgb(25 25 24 / 0.36);
+}
+
+[data-finish="dark"] .wb-palette__backdrop {
+  background: rgb(0 0 0 / 0.56);
 }
 
 .wb-palette__dialog {
@@ -61,14 +65,43 @@
   flex: none;
   display: flex;
   align-items: center;
-  padding: 0 16px;
+  gap: 8px;
+  padding: 0 10px 0 16px;
   border-bottom: 1px solid var(--wb-line);
   background: var(--wb-elevated);
   transition: border-color var(--wb-transition-base);
 }
 
+.wb-palette__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wb-r-sm);
+  background: transparent;
+  color: var(--wb-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--wb-transition-fast),
+    color var(--wb-transition-fast);
+}
+
+.wb-palette__close:hover {
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+}
+
+.wb-palette__close:focus-visible {
+  outline: none;
+  box-shadow: var(--wb-focus-ring);
+}
+
 .wb-palette__search:focus-within {
-  border-bottom-color: var(--wb-active);
+  border-bottom-color: var(--wb-action);
 }
 
 .wb-palette__input {
@@ -95,11 +128,14 @@
 
 /* Results */
 .wb-palette__results {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: 8px 8px 20px;
   background: var(--wb-elevated);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 28px), transparent 100%);
 }
 
 .wb-palette__group + .wb-palette__group {
@@ -141,10 +177,11 @@
 
 .wb-palette__command:hover,
 .wb-palette__command.is-active {
-  background: var(--wb-surface);
+  background: var(--wb-hover);
 }
 
 .wb-palette__command.is-active {
+  background: var(--wb-surface);
   box-shadow: inset 2px 0 0 var(--wb-active);
 }
 
@@ -153,12 +190,23 @@
   box-shadow: var(--wb-focus-ring);
 }
 
-.wb-palette__emoji {
+.wb-palette__icon {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
-  font-size: 16px;
-  line-height: 1;
-  text-align: center;
+  height: 22px;
+  color: var(--wb-muted);
+}
+
+.wb-palette__command:hover .wb-palette__icon,
+.wb-palette__command.is-active .wb-palette__icon {
+  color: var(--wb-ink);
+}
+
+.wb-palette__icon-svg {
+  display: block;
 }
 
 .wb-palette__text {
@@ -216,6 +264,21 @@
 
   .wb-palette__dialog {
     max-height: calc(100dvh - 24px);
+  }
+
+  .wb-palette__close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .wb-palette__kbd {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .wb-palette__kbd {
+    display: none;
   }
 }
 

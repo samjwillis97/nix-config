@@ -1,9 +1,10 @@
-/* Waybook 2.0 — Field & Atlas local journey map styling (light + obsidian dark). */
+/* Waybook 2.0 — Calm Notion Canvas local journey map styling (light + dark). */
 .journey-map {
   --journey-ocean: var(--wb-bg);
   --journey-land: var(--wb-paper);
   --journey-coast: var(--wb-line-strong);
   position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -15,6 +16,11 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* Lift the offline atlas stacking context while its legend card is open so it always sits above map controls and search. */
+.journey-map:has(.journey-map__legend-card) {
+  z-index: 40;
 }
 
 .journey-map__surface {
@@ -98,6 +104,10 @@
 }
 
 .journey-map__leg.is-ghost {
+  stroke: var(--wb-muted);
+}
+
+[data-finish="dark"] .journey-map__leg--drive {
   stroke: var(--wb-muted);
 }
 
@@ -354,9 +364,9 @@
   display: none;
 }
 
-/* Hide unselected idea pills and shrink dense pins on the zoomed-out world view to keep it calm. */
+/* Hide unselected pin labels and shrink dense pins on the zoomed-out world view to keep it calm. */
 .journey-map--zoomed-out
-  .journey-map__pin--idea:not(.is-active):not(:hover):not(:focus-visible)
+  .journey-map__pin:not(.is-active):not(:hover):not(:focus-visible)
   .journey-map__pin-label {
   display: none;
 }
@@ -406,11 +416,11 @@
   transform: none;
 }
 
-/* Minimal elevated controls. */
+/* Minimal elevated controls sit bottom-right to match the Street Map layout. */
 .journey-map__controls {
   position: absolute;
-  top: 14px;
-  right: 14px;
+  right: 12px;
+  bottom: 42px;
   z-index: 6;
   display: flex;
   flex-direction: column;
@@ -475,15 +485,15 @@
 
 .journey-map__hint {
   position: absolute;
-  right: 14px;
-  bottom: 28px;
+  right: 12px;
+  bottom: 8px;
   z-index: 5;
   display: flex;
   align-items: center;
   gap: 6px;
   max-width: calc(100% - 210px);
   margin: 0;
-  padding: 5px 10px;
+  padding: 3px 8px;
   overflow: hidden;
   background: color-mix(in srgb, var(--wb-paper) 92%, transparent);
   backdrop-filter: blur(4px);
@@ -491,7 +501,7 @@
   border-radius: var(--wb-r-sm);
   box-shadow: var(--wb-shadow-sm);
   color: var(--wb-muted);
-  font: 500 11px/1.3 var(--wb-font-mono);
+  font: 500 10px/1.35 var(--wb-font-mono);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -640,8 +650,13 @@
   height: 18px;
   border-radius: var(--wb-r-pill);
   background: var(--wb-stay);
+  color: var(--wb-paper);
   font-size: 10px;
   line-height: 1;
+}
+
+[data-finish="dark"] .journey-legend__line--drive line {
+  stroke: var(--wb-muted);
 }
 
 .journey-legend__lines {
@@ -710,20 +725,44 @@
   font: 400 13px/1.4 var(--wb-font-sans);
 }
 
+@media (max-width: 800px) {
+  .journey-map__legend {
+    left: 10px;
+    top: 70px;
+    bottom: 70px;
+    justify-content: flex-end;
+    max-width: calc(100% - 20px);
+    pointer-events: none;
+  }
+
+  .journey-map__legend > * {
+    pointer-events: auto;
+  }
+
+  .journey-map__legend-card {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 100%;
+    padding: 8px 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
 @media (max-width: 520px) {
   .journey-map__controls {
-    top: 10px;
     right: 10px;
+    bottom: 40px;
   }
 
   .journey-map__hint {
     right: 10px;
     left: auto;
-    bottom: 24px;
+    bottom: 6px;
     gap: 5px;
     max-width: calc(100% - 170px);
-    padding: 5px 8px;
-    font-size: 10px;
+    padding: 3px 7px;
+    font-size: 9.5px;
   }
 
   .journey-map__legend {

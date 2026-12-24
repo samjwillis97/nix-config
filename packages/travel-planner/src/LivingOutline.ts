@@ -9,21 +9,30 @@ import {
   dayLabelFor,
   descendantEntriesOf,
   findDay,
+  findEntry,
   formatShortDate,
   gapFilterInfoForDay,
+  groupDaysByCity,
   isBucketDay,
+  shouldUseCityDayRail,
 } from "./outline/helpers.ts";
 import { createRowRenderers } from "./outline/row.ts";
 import {
-  BUCKET_EMOJI,
-  DATE_EMOJI,
+  renderAlertIcon,
+  renderCalendarIcon,
+  renderChevronLeftIcon,
+  renderChevronRightIcon,
+  renderIdeaIcon,
+  renderKindIcon,
+} from "./outline/icons.ts";
+import {
   DROP_POSITION_AFTER,
   DROP_POSITION_BEFORE,
   GAP_FILTER_ALL,
   LivingOutlineComponent,
   LivingOutlineMessage,
   NO_DAY_VALUE,
-  WARNING_EMOJI,
+  SyncJumpsScroll,
   emptyModel,
   type DropPosition,
   type GapFilterValue,
@@ -125,11 +134,8 @@ export const LivingOutline = LivingOutlineComponent.make({
 
     const capture = createCaptureRenderers(state);
     const row = createRowRenderers(state, capture);
-    const { showFullInbox, renderDaySection, renderInboxSection } = createSectionRenderers(
-      state,
-      capture,
-      row,
-    );
+    const { showFullInbox, renderDaySection, renderInboxSection, renderTripWideProposals } =
+      createSectionRenderers(state, capture, row);
     const { renderEntryNode } = row;
 
     const windowLabel =
@@ -148,20 +154,13 @@ export const LivingOutline = LivingOutlineComponent.make({
           h.span
             .class("wb-out__budget-booked")
             .children(`Booked ${formatCost(trip, budget.bookedMinor)}`),
-          h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·"),
           h.span
             .class("wb-out__budget-planned")
             .children(`Planned ${formatCost(trip, budget.plannedMinor)}`),
           budget.ideasMinor > 0
-            ? h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·")
-            : null,
-          budget.ideasMinor > 0
             ? h.span
                 .class("wb-out__budget-ideas")
                 .children(`Ideas ${formatCost(trip, budget.ideasMinor)}`)
-            : null,
-          windowLabel !== ""
-            ? h.span.class("wb-out__dot-sep").attr("aria-hidden", "true").children("·")
             : null,
           windowLabel !== "" ? h.span.class("wb-out__window").children(windowLabel) : null,
           tripWarningList.length > 0
@@ -177,9 +176,14 @@ export const LivingOutline = LivingOutlineComponent.make({
                 .class("wb-out__fx-missing")
                 .attr(
                   "title",
-                  `No FX rate set for ${budget.missingCurrencies.join(", ")}. Add rates in Trip settings.`,
+                  `No exchange rate set for ${budget.missingCurrencies.join(", ")}. Add rates in Trip settings.`,
                 )
-                .children(`${WARNING_EMOJI} Missing FX: ${budget.missingCurrencies.join(", ")}`)
+                .children(
+                  renderAlertIcon(h),
+                  budget.missingCurrencies.length === 1
+                    ? `Add ${budget.missingCurrencies[0]} rate`
+                    : `Add ${budget.missingCurrencies.join(", ")} rates`,
+                )
             : null,
         ),
         h.div
@@ -226,36 +230,112 @@ export const LivingOutline = LivingOutlineComponent.make({
             )
         : null,
       trip.days.length > 1
-        ? h.nav
-            .class("wb-out__jumps")
-            .attr("aria-label", "Jump to day")
+        ? h.div
+            .class("wb-out__jumps-wrap")
+            .attrs({ "data-can-scroll-left": "false", "data-can-scroll-right": "false" })
+            .onMount(SyncJumpsScroll())
             .children(
-              trip.days.filter(dayMatchesGapFilter).map((day) => {
-                const bucket = isBucketDay(day);
-                const dayLabel = dayLabelFor(dayLabels, day);
-                const active =
-                  (scope.kind === "day" && scope.day.id === day.id) ||
-                  (scope.kind === "entry" && scope.day?.id === day.id);
-                return h.button
-                  .key(`jump:${day.id}`)
-                  .attr("type", "button")
-                  .class("wb-out__jump", active && "is-active")
-                  .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }))
-                  .children(
-                    bucket
-                      ? h.span
-                          .class("wb-out__emoji", "wb-out__emoji--jump")
-                          .attr("aria-hidden", "true")
-                          .children(BUCKET_EMOJI)
-                      : dayDate(trip, day.id) !== ""
-                        ? h.span
-                            .class("wb-out__emoji", "wb-out__emoji--jump")
-                            .attr("aria-hidden", "true")
-                            .children(DATE_EMOJI)
-                        : null,
-                    h.span.children(dayLabel.chipLabel),
-                  );
-              }),
+              h.button
+                .attr("type", "button")
+                .attr("data-jump-nudge", "prev")
+                .attr("aria-label", "Scroll days left")
+                .class("wb-out__jump-nudge", "wb-out__jump-nudge--prev")
+                .children(renderChevronLeftIcon(h)),
+              h.nav
+                .class("wb-out__jumps")
+                .attr("aria-label", "Jump to day")
+                .children(
+                  (() => {
+                    const jumpDays = trip.days.filter(dayMatchesGapFilter);
+                    const cityGroups = groupDaysByCity(jumpDays, dayLabels);
+                    const activeDayId =
+                      scope.kind === "day"
+                        ? scope.day.id
+                        : scope.kind === "entry"
+                          ? scope.day?.id
+                          : selectedId !== ""
+                            ? findEntry(trip, selectedId)?.dayId
+                            : undefined;
+
+                    if (shouldUseCityDayRail(cityGroups)) {
+                      return cityGroups.map((group) => {
+                        const activeIdx =
+                          activeDayId !== undefined ? group.dayIds.indexOf(activeDayId) : -1;
+                        const active = activeIdx >= 0;
+                        const targetDayId =
+                          active && group.dayIds.length > 1
+                            ? group.dayIds[(activeIdx + 1) % group.dayIds.length]
+                            : group.dayIds[0];
+                        if (group.kind === "day") {
+                          return h.button
+                            .key(`jump:${group.key}`)
+                            .attr("type", "button")
+                            .attr("aria-label", group.ariaLabel)
+                            .attr("aria-current", active ? "true" : undefined)
+                            .attr(
+                              "title",
+                              group.dayIds.length > 1
+                                ? `${group.ariaLabel} — click again to cycle days`
+                                : group.ariaLabel,
+                            )
+                            .class("wb-out__jump", "wb-out__city-chip", active && "is-active")
+                            .on(
+                              "click",
+                              LivingOutlineMessage.ClickedJumpDay({ dayId: targetDayId }),
+                            )
+                            .children(
+                              group.rangeLabel !== ""
+                                ? h.span.class("wb-out__city-days").children(group.rangeLabel)
+                                : null,
+                              h.span.class("wb-out__city-name").children(group.city),
+                            );
+                        }
+                        return h.button
+                          .key(`jump:${group.key}`)
+                          .attr("type", "button")
+                          .attr("aria-label", group.ariaLabel)
+                          .attr("aria-current", active ? "true" : undefined)
+                          .class("wb-out__jump", active && "is-active")
+                          .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: targetDayId }))
+                          .children(
+                            group.kind === "bucket"
+                              ? renderIdeaIcon(h, "12", "wb-out__icon--jump")
+                              : renderKindIcon(h, "leg", "12", "wb-out__icon--jump"),
+                            h.span.children(group.chipLabel),
+                          );
+                      });
+                    }
+
+                    return jumpDays.map((day) => {
+                      const bucket = isBucketDay(day);
+                      const dayLabel = dayLabelFor(dayLabels, day);
+                      const active = activeDayId === day.id;
+                      return h.button
+                        .key(`jump:${day.id}`)
+                        .attr("type", "button")
+                        .attr("aria-label", `Jump to ${dayLabel.chipLabel}`)
+                        .attr("aria-current", active ? "true" : undefined)
+                        .class("wb-out__jump", active && "is-active")
+                        .on("click", LivingOutlineMessage.ClickedJumpDay({ dayId: day.id }))
+                        .children(
+                          bucket
+                            ? renderIdeaIcon(h, "12", "wb-out__icon--jump")
+                            : dayLabel.kind === "transit"
+                              ? renderKindIcon(h, "leg", "12", "wb-out__icon--jump")
+                              : dayDate(trip, day.id) !== ""
+                                ? renderCalendarIcon(h, "11", "wb-out__icon--jump")
+                                : null,
+                          h.span.children(dayLabel.chipLabel),
+                        );
+                    });
+                  })(),
+                ),
+              h.button
+                .attr("type", "button")
+                .attr("data-jump-nudge", "next")
+                .attr("aria-label", "Scroll days right")
+                .class("wb-out__jump-nudge", "wb-out__jump-nudge--next")
+                .children(renderChevronRightIcon(h)),
             )
         : null,
     );
@@ -342,7 +422,7 @@ export const LivingOutline = LivingOutlineComponent.make({
         .class("wb-out__footer-btn")
         .attr("title", footerCompareTitle)
         .on("click", LivingOutlineMessage.ClickedAddGroup({ dayId: footerDayTarget }))
-        .children("+ Compare (here)"),
+        .children("+ Compare options"),
     );
 
     return h.div
@@ -356,6 +436,7 @@ export const LivingOutline = LivingOutlineComponent.make({
               .class("wb-out__doc")
               .children(
                 renderInboxSection(),
+                renderTripWideProposals(),
                 visibleDays,
                 hoistedEntryView,
                 filterEmptyView,

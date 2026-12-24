@@ -24,6 +24,7 @@ import {
   detourStopMarkers,
   emptyLegCollection,
   emptyLegLabelCollection,
+  extractProposalGhostPins,
   groupProjectedPins,
   legEndpoints,
   legPopupContentKeyFor,
@@ -32,6 +33,7 @@ import {
   pinIsNearby,
   projectedPinLabel,
   resolveDerivedLegModes,
+  stayMarkerOffset,
 } from "./street/geometry.ts";
 import { fillPinDisc, markerZOffset, pinGroupLabel } from "./street/markers.ts";
 import {
@@ -98,6 +100,7 @@ import {
   OPENFREEMAP_URL,
   OPENMAPTILES_URL,
   OSM_COPYRIGHT_URL,
+  OVERVIEW_ZOOM_THRESHOLD,
   POPUP_COMPACT_BOTTOM_RATIO,
   POPUP_COMPACT_HEIGHT,
   POPUP_COMPACT_SIDE_PADDING,
@@ -110,12 +113,15 @@ import {
   POPUP_PADDING_SIDE,
   POPUP_PADDING_TOP,
   POPUP_PAN_EPSILON_PX,
+  PROPOSAL_MARKER_BOX,
+  PROPOSAL_MARKER_Z,
   RESERVED_BOTTOM,
   RESERVED_TOP,
   SCOPE_FIT_MAX_ZOOM,
   SEARCH_ICON_SIZE,
   SEARCH_MARKER_Z,
   SEARCH_ZOOM,
+  STAY_ICON_PATHS,
   STREET_ZOOM,
   ZOOM_BUTTON_DURATION_MS,
   StreetMapEvents,
@@ -131,9 +137,11 @@ import {
   type MapLibreLib,
   type MarkerRecord,
   type ProjectedPinGroup,
+  type ProposalMarkerRecord,
   type StreetDetour,
   type StreetDetourStopMarker,
   type StreetLegCollections,
+  type StreetProposalGhostPin,
   type ViewBounds,
 } from "./street/types.ts";
 
@@ -159,6 +167,7 @@ export {
   groupMapStops,
   groupProjectedPins,
   resolveDerivedLegModes,
+  stayMarkerOffset,
 } from "./street/geometry.ts";
 
 let runtimePromise: Promise<MapLibreLib> | null = null;
@@ -221,6 +230,7 @@ const StreetMapMount = Mount.makeStream(
         let lastDetourKey = "";
         let detourBounds: ViewBounds | null = null;
         let detourMarkers: DetourMarkerRecord[] = [];
+        let proposalMarkers: ProposalMarkerRecord[] = [];
         const markerRecords = new Map<string, MarkerRecord>();
         let allBounds: ViewBounds | null = null;
         let scopeBounds: ViewBounds | null = null;
@@ -238,8 +248,13 @@ const StreetMapMount = Mount.makeStream(
         let lastPopupPinId = "";
         let lastSelectedId = "";
         let lastScopeId = "";
+        let lastLegendOpen = initialArgs.legendOpen === true;
         let suppressedPopupSelection = "";
         let pendingFitTarget: FitTarget = "all";
+        let lastFitTarget: FitTarget = "all";
+        let cameraDirty = false;
+        let reFitOnStyleLoad = false;
+        let resizeFitTimer: ReturnType<typeof setTimeout> | null = null;
         let pendingSearchFly: LatLon | null = null;
         let popupPanFrame = 0;
         let pendingPopupClamp = false;
@@ -334,7 +349,12 @@ const StreetMapMount = Mount.makeStream(
         };
         const handleStyleLoad = (): void => {
           styleLoaded = true;
+          boostDarkOverviewBasemap();
           installRouteLayers();
+          if (reFitOnStyleLoad) {
+            reFitOnStyleLoad = false;
+            refitCurrentTarget(false);
+          }
         };
         const handleStyleImageMissing = (event: { id: string }): void => {
           if (disposed || event.id === "" || map.hasImage(event.id)) {
@@ -577,8 +597,43 @@ const StreetMapMount = Mount.makeStream(
           }
         }
 
+        // Slightly lift land, boundary, and label contrast on OpenFreeMap Dark so continents stay legible at overview zoom.
+        function boostDarkOverviewBasemap(): void {
+          if (disposed || currentFinish(doc) !== "dark") {
+            return;
+          }
+          try {
+            const style = map.getStyle();
+            for (const layer of style?.layers ?? []) {
+              const id = layer.id;
+              if (layer.type === "background") {
+                map.setPaintProperty(id, "background-color", "#141820");
+              } else if (layer.type === "fill" && id === "water") {
+                map.setPaintProperty(id, "fill-color", "#0c111a");
+              } else if (layer.type === "line" && /boundary/i.test(id)) {
+                map.setPaintProperty(id, "line-color", "#435066");
+                map.setPaintProperty(id, "line-opacity", 0.72);
+              } else if (
+                layer.type === "symbol" &&
+                /label_country|label_city|place_country|place_city|continent/i.test(id)
+              ) {
+                map.setPaintProperty(id, "text-color", "#d8dfeb");
+                map.setPaintProperty(id, "text-halo-color", "#0e1118");
+                map.setPaintProperty(id, "text-halo-width", 1.5);
+              }
+            }
+          } catch {
+            /* optional basemap style tweak */
+          }
+        }
+
         const publishLegData = (): void => {
-          legCollections = legVisualFeatures(visibleLegs, activeLegId, hoveredLegId);
+          legCollections = legVisualFeatures(
+            visibleLegs,
+            activeLegId,
+            hoveredLegId,
+            currentFinish(doc),
+          );
           if (!routeLayersInstalled) {
             return;
           }
@@ -595,7 +650,37 @@ const StreetMapMount = Mount.makeStream(
         };
 
         const updateZoomClass = (): void => {
-          node.classList.toggle("street-map--zoomed-out", map.getZoom() < IDEA_LABEL_MIN_ZOOM);
+          const zoom = map.getZoom();
+          node.classList.toggle("street-map--zoomed-out", zoom < IDEA_LABEL_MIN_ZOOM);
+          node.classList.toggle("street-map--overview", zoom < OVERVIEW_ZOOM_THRESHOLD);
+        };
+
+        const updateIdeaLabelDirections = (): void => {
+          const containerWidth = node.clientWidth;
+          if (containerWidth <= 0) {
+            return;
+          }
+          for (const record of markerRecords.values()) {
+            if (record.group.role !== "idea") {
+              continue;
+            }
+            const projected = map.project([record.group.lon, record.group.lat]);
+            record.element.classList.toggle(
+              "street-marker--label-left",
+              projected.x > containerWidth - IDEA_LABEL_FLIP_MARGIN,
+            );
+          }
+        };
+
+        const refitCurrentTarget = (animate: boolean): void => {
+          const target = pendingFitTarget !== "none" ? pendingFitTarget : lastFitTarget;
+          if (target === "detour" && detourBounds !== null) {
+            fitToBounds(detourBounds, animate, "detour");
+          } else if (target === "focus" && scopeBounds !== null) {
+            fitToBounds(scopeBounds, animate, "focus");
+          } else if (allBounds !== null) {
+            fitToBounds(allBounds, animate, "all");
+          }
         };
 
         const featureLegId = (event: Maplibre.MapLayerMouseEvent): string => {
@@ -620,6 +705,9 @@ const StreetMapMount = Mount.makeStream(
           }
           if (popupOpen) {
             closePopupProgrammatically();
+          }
+          if (lastLegendOpen) {
+            offer(StreetMapMessage.CloseLegend());
           }
           const targetId = legSelectionTargetId(leg);
           legPopupSelectedId = targetId;
@@ -728,10 +816,17 @@ const StreetMapMount = Mount.makeStream(
 
         const handleMapMoveEnd = (): void => {
           updateZoomClass();
+          updateIdeaLabelDirections();
           repositionDetourMarkers();
+          repositionProposalMarkers();
           if (pendingPopupClamp) {
             pendingPopupClamp = false;
             schedulePopupPan();
+          }
+        };
+        const handleUserCameraInput = (event: { originalEvent?: Event }): void => {
+          if (event.originalEvent !== undefined) {
+            cameraDirty = true;
           }
         };
         const handleMapZoomEnd = (): void => {
@@ -753,6 +848,8 @@ const StreetMapMount = Mount.makeStream(
         map.on("zoom", handleZoom);
         map.on("zoomend", handleMapZoomEnd);
         map.on("moveend", handleMapMoveEnd);
+        map.on("dragstart", handleUserCameraInput);
+        map.on("zoomstart", handleUserCameraInput);
         map.on("click", LEG_INTERACTIVE_LAYERS, handleLegLayerClick);
         map.on("mousemove", LEG_INTERACTIVE_LAYERS, handleLegLayerMove);
         map.on("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerLeave);
@@ -777,9 +874,11 @@ const StreetMapMount = Mount.makeStream(
           activeStyleUrl = nextUrl;
           styleLoaded = false;
           routeLayersInstalled = false;
+          reFitOnStyleLoad = true;
           try {
             map.setStyle(nextUrl, { diff: false });
           } catch {
+            reFitOnStyleLoad = false;
             emitOffline();
           }
         };
@@ -797,12 +896,23 @@ const StreetMapMount = Mount.makeStream(
           }
           map.resize();
           syncPopupMaxWidths();
-          if (pendingFitTarget === "detour" && detourBounds !== null) {
-            fitToBounds(detourBounds, false, "detour");
-          } else if (pendingFitTarget === "focus" && scopeBounds !== null) {
-            fitToBounds(scopeBounds, false, "focus");
-          } else if (pendingFitTarget === "all") {
-            fitToBounds(allBounds, false, "all");
+          updateIdeaLabelDirections();
+          if (pendingFitTarget !== "none") {
+            refitCurrentTarget(false);
+          } else {
+            if (resizeFitTimer !== null) {
+              clearTimeout(resizeFitTimer);
+            }
+            resizeFitTimer = setTimeout(() => {
+              resizeFitTimer = null;
+              if (disposed || !hasUsableSize()) {
+                return;
+              }
+              if (!cameraDirty || cameraState?.flights === true) {
+                refitCurrentTarget(false);
+              }
+              updateIdeaLabelDirections();
+            }, 100);
           }
           if (pendingSearchFly !== null) {
             flyToSearch(pendingSearchFly);
@@ -860,6 +970,12 @@ const StreetMapMount = Mount.makeStream(
             map.off("zoom", handleZoom);
             map.off("zoomend", handleMapZoomEnd);
             map.off("moveend", handleMapMoveEnd);
+            map.off("dragstart", handleUserCameraInput);
+            map.off("zoomstart", handleUserCameraInput);
+            if (resizeFitTimer !== null) {
+              clearTimeout(resizeFitTimer);
+              resizeFitTimer = null;
+            }
             map.off("click", LEG_INTERACTIVE_LAYERS, handleLegLayerClick);
             map.off("mousemove", LEG_INTERACTIVE_LAYERS, handleLegLayerMove);
             map.off("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerLeave);
@@ -875,6 +991,7 @@ const StreetMapMount = Mount.makeStream(
             }
             markerRecords.clear();
             removeDetourMarkers();
+            removeProposalMarkers();
             if (searchMarker !== null) {
               searchMarker.remove();
               searchMarker = null;
@@ -904,9 +1021,16 @@ const StreetMapMount = Mount.makeStream(
           }
           if (!hasUsableSize()) {
             pendingFitTarget = target;
+            if (target !== "none") {
+              lastFitTarget = target;
+            }
             return;
           }
           pendingFitTarget = "none";
+          if (target !== "none") {
+            lastFitTarget = target;
+          }
+          cameraDirty = false;
           pendingPopupClamp = true;
           if (bounds === null) {
             map.jumpTo({ center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM });
@@ -921,10 +1045,30 @@ const StreetMapMount = Mount.makeStream(
             target === "detour"
               ? Math.max(padding.topLeft[1], Math.min(148, Math.round(node.clientHeight * 0.28)))
               : padding.topLeft[1];
+          // Account for any overlapping left drawer (e.g. MaybePanel) during detour previews.
+          let leftPad = padding.topLeft[0];
+          if (target === "detour") {
+            const drawer = doc.querySelector(".wb-maybe");
+            if (drawer !== null) {
+              const mapRect = node.getBoundingClientRect();
+              const drawerRect = drawer.getBoundingClientRect();
+              if (
+                drawerRect.width > 0 &&
+                drawerRect.right > mapRect.left &&
+                drawerRect.left < mapRect.right
+              ) {
+                const overlap = Math.round(drawerRect.right - mapRect.left);
+                leftPad = Math.max(
+                  leftPad,
+                  Math.min(Math.round(mapRect.width * 0.45), overlap + 24),
+                );
+              }
+            }
+          }
           map.fitBounds(boundsToLngLatBounds(bounds), {
             padding: {
               top: topPad,
-              left: padding.topLeft[0],
+              left: leftPad,
               bottom: padding.bottomRight[1],
               right: padding.bottomRight[0],
             },
@@ -1095,9 +1239,16 @@ const StreetMapMount = Mount.makeStream(
             return;
           }
           const compact = mapRect.height < POPUP_COMPACT_HEIGHT;
-          const sidePad = compact
-            ? Math.min(POPUP_COMPACT_SIDE_PADDING, mapRect.width * POPUP_COMPACT_SIDE_RATIO)
-            : POPUP_PADDING_SIDE;
+          const compactSidePad = Math.min(
+            POPUP_COMPACT_SIDE_PADDING,
+            mapRect.width * POPUP_COMPACT_SIDE_RATIO,
+          );
+          const sidePad =
+            mapRect.width <= 480
+              ? Math.max(8, compactSidePad)
+              : compact
+                ? compactSidePad
+                : POPUP_PADDING_SIDE;
           // Keep the readout clear of the sticky search dock at the top and map switches at the bottom.
           const dockTopPad = RESERVED_TOP + POPUP_DOCK_GAP;
           const dockBottomPad = RESERVED_BOTTOM + POPUP_DOCK_GAP;
@@ -1128,7 +1279,7 @@ const StreetMapMount = Mount.makeStream(
           const canFitVertically = rect.height <= fitSlotHeight + POPUP_PAN_EPSILON_PX;
           let dx = 0;
           let dy = 0;
-          // MapLibre panBy moves map content by the offset, so clamp by shifting the popup toward the pane.
+          // MapLibre panBy shifts the camera center by the offset, so negate screen-space popup shifts.
           if (canFitHorizontally) {
             if (rect.left < mapRect.left + sidePad) {
               dx = mapRect.left + sidePad - rect.left;
@@ -1144,7 +1295,7 @@ const StreetMapMount = Mount.makeStream(
             }
           }
           if (Math.abs(dx) >= POPUP_PAN_EPSILON_PX || Math.abs(dy) >= POPUP_PAN_EPSILON_PX) {
-            map.panBy([Math.round(dx), Math.round(dy)], {
+            map.panBy([-Math.round(dx), -Math.round(dy)], {
               duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
             });
           }
@@ -1215,6 +1366,9 @@ const StreetMapMount = Mount.makeStream(
           }
 
           if (!popupOpen) {
+            if (lastLegendOpen) {
+              offer(StreetMapMessage.CloseLegend());
+            }
             popup
               .setLngLat(lngLat)
               .setDOMContent(buildPopupContent(trip, selectedPin, group, selectedId))
@@ -1245,6 +1399,102 @@ const StreetMapMount = Mount.makeStream(
           visibleLegs = nextLegs;
           publishLegData();
           syncLegPopup(nextLegs);
+        }
+
+        function removeProposalMarkers(): void {
+          for (const record of proposalMarkers) {
+            record.marker.remove();
+          }
+          proposalMarkers = [];
+        }
+
+        function createProposalMarkerElement(): {
+          element: HTMLElement;
+          label: HTMLSpanElement;
+        } {
+          const element = doc.createElement("div");
+          element.className = "street-proposal-marker";
+          element.style.width = `${PROPOSAL_MARKER_BOX}px`;
+          element.style.height = `${PROPOSAL_MARKER_BOX}px`;
+          element.style.zIndex = String(PROPOSAL_MARKER_Z);
+          element.setAttribute("role", "note");
+          element.tabIndex = 0;
+          const pin = doc.createElement("span");
+          pin.className = "street-proposal-pin";
+          pin.setAttribute("aria-hidden", "true");
+          pin.textContent = "+";
+          const label = doc.createElement("span");
+          label.className = "street-proposal-label";
+          element.append(pin, label);
+          return { element, label };
+        }
+
+        function syncProposalMarkers(trip: Trip, scopeId: string): void {
+          const specs: StreetProposalGhostPin[] = extractProposalGhostPins(trip, scopeId);
+          if (specs.length === 0) {
+            removeProposalMarkers();
+            return;
+          }
+          const existing = new Map<string, ProposalMarkerRecord>();
+          for (const record of proposalMarkers) {
+            existing.set(record.key, record);
+          }
+          const nextRecords: ProposalMarkerRecord[] = [];
+          const referenceLon = map.getCenter().lng;
+          for (const spec of specs) {
+            const alignedLon = alignLonToReference(spec.lon, referenceLon);
+            let record = existing.get(spec.key);
+            if (record === undefined) {
+              const parts = createProposalMarkerElement();
+              const marker = new Api.Marker({
+                element: parts.element,
+                anchor: "center",
+                subpixelPositioning: true,
+                opacity: 1,
+              })
+                .setLngLat([alignedLon, spec.lat])
+                .addTo(map);
+              record = {
+                key: spec.key,
+                marker,
+                element: parts.element,
+                label: parts.label,
+                lat: spec.lat,
+                lon: spec.lon,
+              };
+            } else {
+              existing.delete(spec.key);
+              record.marker.setLngLat([alignedLon, spec.lat]);
+              record.lat = spec.lat;
+              record.lon = spec.lon;
+            }
+            record.label.textContent = spec.name;
+            record.element.setAttribute("title", spec.label);
+            record.element.setAttribute("aria-label", spec.label);
+            record.element.setAttribute("data-proposal-id", spec.proposalId);
+            nextRecords.push(record);
+          }
+          for (const stale of existing.values()) {
+            stale.marker.remove();
+          }
+          proposalMarkers = nextRecords;
+        }
+
+        function repositionProposalMarkers(): void {
+          if (proposalMarkers.length === 0) {
+            return;
+          }
+          const referenceLon = map.getCenter().lng;
+          for (const record of proposalMarkers) {
+            const aligned = alignLonToReference(record.lon, referenceLon);
+            const current = record.marker.getLngLat();
+            if (
+              Math.abs(current.lng - aligned) > COORD_EPSILON ||
+              Math.abs(current.lat - record.lat) > COORD_EPSILON
+            ) {
+              record.marker.setLngLat([aligned, record.lat]);
+            }
+          }
         }
 
         function removeDetourMarkers(): void {
@@ -1379,8 +1629,10 @@ const StreetMapMount = Mount.makeStream(
           group: ProjectedPinGroup,
           pinSize: number,
           focusedScope: boolean,
+          offset: readonly [number, number],
         ): void {
           const active = group.selectedId !== null;
+          const coLocatedStay = group.role === "stay" && (offset[0] !== 0 || offset[1] !== 0);
           const label = pinGroupLabel(group);
           const primaryPin = group.primaryPin;
           const ideaLabel = group.role === "idea" ? projectedPinLabel(primaryPin) : "";
@@ -1393,6 +1645,9 @@ const StreetMapMount = Mount.makeStream(
             group.number ?? null,
             group.inScope,
             active,
+            coLocatedStay,
+            offset[0],
+            offset[1],
             label,
             labelPinned,
             pinSize,
@@ -1405,7 +1660,8 @@ const StreetMapMount = Mount.makeStream(
           }
           record.renderedSignature = signature;
           fillPinDisc(doc, record.disc, group);
-          record.element.style.zIndex = String(markerZOffset(group));
+          record.marker.setOffset([offset[0], offset[1]]);
+          record.element.style.zIndex = String(markerZOffset(group, coLocatedStay));
           record.element.style.width = `${pinSize}px`;
           record.element.style.height = `${pinSize}px`;
           if (group.role === "idea") {
@@ -1426,6 +1682,7 @@ const StreetMapMount = Mount.makeStream(
           record.element.classList.toggle("street-marker--selected", active);
           record.element.classList.toggle("street-marker--out-of-scope", !group.inScope);
           record.element.classList.toggle("street-marker--stay", group.role === "stay");
+          record.element.classList.toggle("street-marker--stay-colocated", coLocatedStay);
           record.element.classList.toggle("street-marker--idea", group.role === "idea");
           record.element.classList.toggle("street-marker--idea-labeled", labelPinned);
           record.element.classList.toggle("street-marker--ghost", group.role === "option-inactive");
@@ -1450,10 +1707,8 @@ const StreetMapMount = Mount.makeStream(
         ): void {
           pinGroups = groupProjectedPins(nextPins, selectedId);
           const focusedScope = scopeId !== "";
-          const pinSize =
-            node.clientWidth > 0 && node.clientWidth <= COMPACT_MAP_WIDTH
-              ? COMPACT_ICON_SIZE
-              : ICON_SIZE;
+          const compact = node.clientWidth > 0 && node.clientWidth <= COMPACT_MAP_WIDTH;
+          const pinSize = compact ? COMPACT_ICON_SIZE : ICON_SIZE;
           const sizeChanged = pinSize !== lastPinSize;
           if (sizeChanged) {
             lastPinSize = pinSize;
@@ -1469,6 +1724,7 @@ const StreetMapMount = Mount.makeStream(
           }
 
           for (const group of pinGroups) {
+            const offset = stayMarkerOffset(group, pinGroups, compact);
             const existing = markerRecords.get(group.key);
             if (existing !== undefined) {
               existing.group = group;
@@ -1484,7 +1740,7 @@ const StreetMapMount = Mount.makeStream(
                 existing.element.style.height = `${pinSize}px`;
                 existing.renderedSignature = "";
               }
-              applyMarkerElementState(existing, group, pinSize, focusedScope);
+              applyMarkerElementState(existing, group, pinSize, focusedScope, offset);
               continue;
             }
 
@@ -1503,6 +1759,7 @@ const StreetMapMount = Mount.makeStream(
             const marker = new Api.Marker({
               element,
               anchor: "center",
+              offset: [offset[0], offset[1]],
               subpixelPositioning: true,
             })
               .setLngLat([group.lon, group.lat])
@@ -1526,7 +1783,7 @@ const StreetMapMount = Mount.makeStream(
                 activate();
               }
             });
-            applyMarkerElementState(record, group, pinSize, focusedScope);
+            applyMarkerElementState(record, group, pinSize, focusedScope, offset);
             markerRecords.set(group.key, record);
           }
         }
@@ -1637,10 +1894,21 @@ const StreetMapMount = Mount.makeStream(
             return;
           }
           const previousScopeId = lastScopeId;
+          const legendOpened = args.legendOpen === true && !lastLegendOpen;
+          lastLegendOpen = args.legendOpen === true;
           const scopeChanged = args.scopeId !== lastScopeId;
           const scopeCleared = scopeChanged && args.scopeId === "" && previousScopeId !== "";
           const selectionCleared = args.selectedId === "" && lastSelectedId !== "";
           lastScopeId = args.scopeId;
+          if (legendOpened && (popupOpen || legPopupOpen)) {
+            closePopupProgrammatically();
+            closeLegPopup();
+            suppressedPopupSelection = args.selectedId;
+            if (lastSelectedId !== "") {
+              lastSelectedId = "";
+              offer(StreetMapMessage.Select({ id: "" }));
+            }
+          }
           if (scopeCleared) {
             closePopupProgrammatically();
             closeLegPopup();
@@ -1710,6 +1978,7 @@ const StreetMapMount = Mount.makeStream(
           syncLegs(visibleLegsNext);
           const detourFitRequested = syncDetour(args.detour ?? null);
           syncMarkers(projection.pins, args.selectedId, args.scopeId);
+          syncProposalMarkers(args.trip, args.scopeId);
 
           // Always close open popups when changing focus day/scope so stale cards never linger.
           if (scopeChanged) {
@@ -1787,6 +2056,7 @@ export const StreetMap = Html.component({
     ClickedFit: ($) => $.evolve({ fit: (value) => value + 1 }),
     ClickedFitFocus: ($) => $.evolve({ fitFocus: (value) => value + 1 }),
     ClickedToggleLegend: ($) => $.evolve({ legendOpen: (value) => !value }),
+    CloseLegend: ($) => $.evolve({ legendOpen: () => false }),
   },
   view: (h, model) => {
     const trip = h.props.trip;
@@ -1857,7 +2127,7 @@ export const StreetMap = Html.component({
         .class("street-legend__line-row")
         .children(
           h.svg
-            .class("street-legend__line")
+            .class("street-legend__line", `street-legend__line--${mode}`)
             .attrs({
               width: "28",
               height: "10",
@@ -1887,19 +2157,29 @@ export const StreetMap = Html.component({
                 h.div.class("street-legend__heading").children("Loose ideas"),
                 h.div.class("street-legend__swatches").children(legendIdeaSwatches),
               ),
-            h.div
-              .class("street-legend__section")
-              .children(
-                h.div.class("street-legend__heading").children("Stays"),
-                h.div
-                  .class("street-legend__swatches")
+            h.div.class("street-legend__section").children(
+              h.div.class("street-legend__heading").children("Stays"),
+              h.div.class("street-legend__swatches").children(
+                h.span
+                  .class("street-legend__stay-dot")
+                  .attr("aria-hidden", "true")
                   .children(
-                    h.span
-                      .class("street-legend__stay-dot")
-                      .attr("aria-hidden", "true")
-                      .children("🏨"),
+                    h.svg
+                      .attrs({
+                        width: "12",
+                        height: "12",
+                        viewBox: "0 0 16 16",
+                        "aria-hidden": "true",
+                        fill: "none",
+                        stroke: "currentColor",
+                        "stroke-width": "1.7",
+                        "stroke-linecap": "round",
+                        "stroke-linejoin": "round",
+                      })
+                      .children(STAY_ICON_PATHS.map((d) => h.path.attr("d", d))),
                   ),
               ),
+            ),
             h.ul.class("street-legend__lines").children(legendLines),
           )
       : null;
@@ -1949,6 +2229,7 @@ export const StreetMap = Html.component({
             zoomOut: model.zoomOut,
             fit: model.fit,
             fitFocus: model.fitFocus,
+            legendOpen: model.legendOpen,
           }),
         ),
       h.div.class("street-map__legend").children(legendCard, legendToggle),

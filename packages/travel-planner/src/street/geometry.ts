@@ -1,5 +1,11 @@
 import type { LatLon, MapStop, ProjectedLeg, ProjectedPin, ProjectedPinRole } from "../geo.ts";
-import { distanceKm, estimateLegMinutes, formatDurationMin, modeLabel } from "../mapsLinks.ts";
+import {
+  distanceKm,
+  estimateLegMinutes,
+  formatDurationMin,
+  legColor,
+  modeLabel,
+} from "../mapsLinks.ts";
 import type { Mode, Trip } from "../types.ts";
 import {
   alignLonToReference,
@@ -25,6 +31,9 @@ import {
   INTERCITY_MODE_MATCH_KM,
   NEARBY_THRESHOLD_METERS,
   OUT_OF_SCOPE_OPACITY,
+  STAY_COLOCATED_METERS,
+  STAY_COLOCATED_OFFSET,
+  STAY_COLOCATED_OFFSET_COMPACT,
   type GeoFeature,
   type GeoLineString,
   type GeoPoint,
@@ -41,6 +50,7 @@ import {
   type StreetLegLabelCollection,
   type StreetLegLabelProperties,
   type StreetLegProperties,
+  type StreetProposalGhostPin,
 } from "./types.ts";
 
 export function legSelectionTargetId(leg: ProjectedLeg): string {
@@ -504,19 +514,49 @@ export function resolveDerivedLegModes(legs: readonly ProjectedLeg[], trip: Trip
     if (match === undefined) {
       return leg;
     }
-    return { ...leg, mode: match.mode };
+    const km = leg.distanceKm ?? distanceKm(legFrom, legTo);
+    return {
+      ...leg,
+      mode: match.mode,
+      color: legColor(match.mode),
+      estimatedMin: estimateLegMinutes(km, match.mode),
+    };
   });
+}
+
+// Offsets a stay marker diagonally when a stop shares the same coordinates so both stay visible and clickable.
+export function stayMarkerOffset(
+  group: ProjectedPinGroup,
+  groups: readonly ProjectedPinGroup[],
+  compact: boolean = false,
+): readonly [number, number] {
+  if (group.role !== "stay") {
+    return [0, 0];
+  }
+  const stayPlaceId = group.primaryPin.placeId;
+  const stayPoint = { lat: group.lat, lon: group.lon };
+  const coLocated = groups.some(
+    (other) =>
+      other.role === "stop" &&
+      (other.primaryPin.placeId === stayPlaceId ||
+        haversineMeters(stayPoint, { lat: other.lat, lon: other.lon }) <= STAY_COLOCATED_METERS),
+  );
+  if (!coLocated) {
+    return [0, 0];
+  }
+  return compact ? STAY_COLOCATED_OFFSET_COMPACT : STAY_COLOCATED_OFFSET;
 }
 
 export function legVisualFeatures(
   legs: readonly ProjectedLeg[],
   activeLegId: string,
   hoveredLegId: string,
+  finish: "light" | "dark" = "light",
 ): StreetLegCollections {
   const legFeatures: Array<GeoFeature<GeoLineString, StreetLegProperties>> = [];
   const labelFeatures: Array<GeoFeature<GeoPoint, StreetLegLabelProperties>> = [];
   for (const leg of legs) {
-    const style = legVisualStyle(leg);
+    const style = legVisualStyle(leg, finish);
     const fromLatLng = worldPointToLatLng({ x: leg.fromX, y: leg.fromY });
     const toLatLng = worldPointToLatLng({ x: leg.toX, y: leg.toY });
     const points = style.curved ? arcLatLngs(fromLatLng, toLatLng) : [fromLatLng, toLatLng];
@@ -582,4 +622,84 @@ export function legVisualFeatures(
     legs: { type: "FeatureCollection", features: legFeatures },
     labels: { type: "FeatureCollection", features: labelFeatures },
   };
+}
+
+// Extracts geotagged places proposed via op: "place.add" for rendering as ghost "+" pins.
+export function extractProposalGhostPins(
+  trip: Trip,
+  scopeId: string = "",
+): StreetProposalGhostPin[] {
+  const proposals = trip.proposals;
+  if (proposals === undefined || proposals.length === 0) {
+    return [];
+  }
+
+  let activeDayId: string | undefined;
+  if (scopeId !== "") {
+    if (trip.days.some((day) => day.id === scopeId)) {
+      activeDayId = scopeId;
+    } else {
+      activeDayId = trip.entries.find((entry) => entry.id === scopeId)?.dayId;
+    }
+  }
+
+  const seen = new Set<string>();
+  const pins: StreetProposalGhostPin[] = [];
+
+  for (const proposal of proposals) {
+    if (
+      activeDayId !== undefined &&
+      proposal.targetDayId !== undefined &&
+      proposal.targetDayId !== activeDayId
+    ) {
+      continue;
+    }
+
+    const entryDaysByPlace = new Map<string, Set<string>>();
+    for (const action of proposal.actions) {
+      if (action.op === "entry.add" && action.entry.placeId !== undefined) {
+        const set = entryDaysByPlace.get(action.entry.placeId) ?? new Set<string>();
+        if (action.entry.dayId !== undefined) {
+          set.add(action.entry.dayId);
+        }
+        entryDaysByPlace.set(action.entry.placeId, set);
+      }
+    }
+
+    for (const action of proposal.actions) {
+      if (action.op !== "place.add") {
+        continue;
+      }
+      const place = action.place;
+      const coords = validCoordinates(place.lat, place.lon);
+      if (coords === null) {
+        continue;
+      }
+      if (activeDayId !== undefined && proposal.targetDayId === undefined) {
+        const linkedDays = entryDaysByPlace.get(place.id);
+        if (linkedDays !== undefined && linkedDays.size > 0 && !linkedDays.has(activeDayId)) {
+          continue;
+        }
+      }
+      const key = `${proposal.id}:${place.id}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const author = proposal.authorLabel.trim() || "Agent";
+      const name = place.name.trim() || "Suggested place";
+      pins.push({
+        key,
+        proposalId: proposal.id,
+        placeId: place.id,
+        authorLabel: author,
+        name,
+        lat: coords.lat,
+        lon: coords.lon,
+        label: `Suggested by ${author}: ${name}`,
+      });
+    }
+  }
+
+  return pins;
 }

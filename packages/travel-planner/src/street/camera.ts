@@ -104,15 +104,11 @@ export function arcLatLngs(
     return [from, to];
   }
 
-  // Bend the quadratic midpoint perpendicular to the chord; bias poleward slightly.
+  // Bend left of the travel vector so outbound and return arcs separate cleanly.
   const midLat = (fromLat + toLat) / 2;
   const midLon = (fromLon + toLon) / 2;
-  let normalX = -dy / distance;
-  let normalY = dx / distance;
-  if (normalY < 0 && midLat >= 0) {
-    normalX = -normalX;
-    normalY = -normalY;
-  }
+  const normalX = -dy / distance;
+  const normalY = dx / distance;
   const offset = distance * FLIGHT_ARC_BEND;
   const controlLat = clamp(midLat + normalY * offset, -85, 85);
   const controlLon = midLon + normalX * offset;

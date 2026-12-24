@@ -4,6 +4,7 @@ import {
   DARK_STYLE_URL,
   DETOUR_COLOR_DARK,
   DETOUR_COLOR_LIGHT,
+  DRIVE_COLOR_DARK,
   GHOST_DASH_ARRAY,
   GHOST_OPACITY,
   LABEL_HALO_DARK,
@@ -55,6 +56,7 @@ export function pinOpacity(pin: Pick<ProjectedPin, "role" | "inScope">): number 
 
 export function legVisualStyle(
   leg: Pick<ProjectedLeg, "mode" | "ghost" | "inScope">,
+  finish: "light" | "dark" = "light",
 ): LegVisualStyle {
   const opacity = !leg.inScope ? OUT_OF_SCOPE_OPACITY : leg.ghost ? GHOST_OPACITY : 0.92;
   const scopeClass = leg.inScope ? "is-in-scope" : "is-out-of-scope";
@@ -121,7 +123,7 @@ export function legVisualStyle(
     mode: leg.mode,
     ghost: false,
     inScope: leg.inScope,
-    color: legColor(leg.mode),
+    color: finish === "dark" && leg.mode === "drive" ? DRIVE_COLOR_DARK : legColor(leg.mode),
     dashArray,
     weight,
     opacity,

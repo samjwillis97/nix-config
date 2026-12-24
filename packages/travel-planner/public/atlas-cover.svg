@@ -92,10 +92,10 @@
     <text x="96" y="196">FRANCE</text>
     <text x="234" y="174">GERMANY</text>
     <text x="273" y="290">ITALY</text>
-    <text x="381" y="170">AUSTRIA</text>
-    <text x="454" y="174">HUNGARY</text>
+    <text x="352" y="152">AUSTRIA</text>
+    <text x="458" y="154">HUNGARY</text>
     <text x="451" y="302">BALKANS</text>
-    <text x="607" y="359">TÜRKİYE</text>
+    <text x="588" y="368">TÜRKİYE</text>
     <text x="331" y="78">BALTIC</text>
     <text x="588" y="111">EAST</text>
   </g>
@@ -113,14 +113,14 @@
   <g class="city">
     <text x="126" y="236" text-anchor="middle">Paris</text>
     <text x="224" y="192" text-anchor="middle">Strasbourg</text>
-    <text x="330" y="171" text-anchor="middle">Munich</text>
+    <text x="328" y="168" text-anchor="middle">Munich</text>
     <text x="381" y="226" text-anchor="middle">Salzburg</text>
-    <text x="432" y="171" text-anchor="middle">Vienna</text>
+    <text x="424" y="168" text-anchor="middle">Vienna</text>
     <text x="493" y="203" text-anchor="middle">Budapest</text>
-    <text x="523" y="284" text-anchor="middle">Novi Sad</text>
+    <text x="512" y="290" text-anchor="middle">Novi Sad</text>
     <text x="572" y="266" text-anchor="middle">Belgrade</text>
-    <text x="594" y="341" text-anchor="middle">Sofia</text>
-    <text x="660" y="402" text-anchor="middle">Istanbul</text>
+    <text x="586" y="344" text-anchor="middle">Sofia</text>
+    <text x="664" y="401" text-anchor="middle">Istanbul</text>
   </g>
 
   <!-- Route pins -->
@@ -144,5 +144,5 @@
     <path d="M0 0V6M36 0V6M72 0V6M0 3.5H72" stroke="#9aa6ba" stroke-width=".85" fill="none"/>
     <text x="0" y="19" class="label" style="font-size:7px;letter-spacing:.8px">500 KM</text>
   </g>
-  <text x="688" y="386" text-anchor="end" class="label" style="font-size:7px;letter-spacing:1.2px">WAYBOOK ATLAS · LOCAL</text>
+  <text x="688" y="424" text-anchor="end" class="label" style="font-size:7px;letter-spacing:1.2px">WAYBOOK ATLAS · LOCAL</text>
 </svg>

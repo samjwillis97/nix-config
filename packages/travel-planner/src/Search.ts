@@ -25,7 +25,7 @@ const KEY_ARROW_UP = "ArrowUp";
 const KEY_ENTER = "Enter";
 const KEY_ESCAPE = "Escape";
 const SEARCH_KEYS = new Set([KEY_ARROW_DOWN, KEY_ARROW_UP, KEY_ENTER, KEY_ESCAPE]);
-const PHOTON_FAILURE_FALLBACK = "Photon search failed.";
+const PHOTON_FAILURE_FALLBACK = "Place search unavailable.";
 const NOTEBOOK_DAY_ID = "";
 const NO_DAY_ID = "";
 const BUCKET_DAY_KIND = "bucket";
@@ -41,7 +41,7 @@ const MAX_LON = 180;
 const BIAS_HINT_MAP = "Biased near map view";
 const BIAS_HINT_TRIP = "Biased near your trip";
 const LOADING_NEARBY_PREFIX = "Searching nearby for ";
-const LOADING_REMOTE_PREFIX = "Searching Photon for ";
+const LOADING_REMOTE_PREFIX = "Searching online for ";
 const EMPTY_LOADED_MESSAGE = "No places found — try adding the city name.";
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
@@ -818,14 +818,14 @@ const PlaceSearchDefinition = Html.component({
       .attr("type", "submit")
       .class("wb-search__submit")
       .disabled(queryTrimmed === "" || !online)
-      .attr("title", online ? "Search Photon online" : "Offline — searching saved places only")
+      .attr("title", online ? "Search online" : "Offline — searching saved places only")
       .attr(
         "aria-label",
         !online
           ? "Online search unavailable offline"
           : queryTrimmed === ""
-            ? "Search places online with Photon"
-            : `Search Photon online for ${queryTrimmed}`,
+            ? "Search places online"
+            : `Search online for ${queryTrimmed}`,
       )
       .children(
         loading ? h.span.class("wb-search__spinner").attr("aria-hidden", "true") : searchIcon,
@@ -915,7 +915,7 @@ const PlaceSearchDefinition = Html.component({
                 ),
               h.span
                 .class("wb-search__origin")
-                .children(result.origin === "local" ? "Saved" : "Photon"),
+                .children(result.origin === "local" ? "Saved" : "Online"),
             ),
         );
     });
@@ -929,7 +929,7 @@ const PlaceSearchDefinition = Html.component({
               online
                 ? loaded
                   ? EMPTY_LOADED_MESSAGE
-                  : `No saved places match “${queryTrimmed}”. Press Enter to search Photon online.`
+                  : `No saved places match “${queryTrimmed}”. Press Enter to search online.`
                 : `No saved places match “${queryTrimmed}”.`,
             )
         : null;
@@ -937,7 +937,7 @@ const PlaceSearchDefinition = Html.component({
       online && !loading && error === null && !loaded && local.length > 0
         ? h.p
             .class("wb-search__hint")
-            .children(`Press Enter to search Photon online for “${queryTrimmed}”.`)
+            .children(`Press Enter to search online for “${queryTrimmed}”.`)
         : null;
     const noOnlineMatches =
       online &&
@@ -946,7 +946,7 @@ const PlaceSearchDefinition = Html.component({
       loaded &&
       photonResults.length === 0 &&
       local.length > 0
-        ? h.p.class("wb-search__hint").attr("role", "status").children("No online Photon matches.")
+        ? h.p.class("wb-search__hint").attr("role", "status").children("No online matches.")
         : null;
     const loadingRow = loading
       ? h.p
@@ -1072,7 +1072,7 @@ const PlaceSearchDefinition = Html.component({
                     .children(
                       selected.origin === "local"
                         ? "Preview · Saved place"
-                        : "Preview · Photon result",
+                        : "Preview · Search result",
                     ),
                 ),
               h.div

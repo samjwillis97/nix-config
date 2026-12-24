@@ -615,3 +615,28 @@ test("timelineGaps accepts nearby station legs for inter-city transitions", () =
   const trip = makeTrip(days, entries, places);
   assert.equal(timelineGaps(trip).filter((gap) => gap.kind === "missing-leg").length, 0);
 });
+
+// Fresh multi-day trips with zero entries stay calm without missing-stay warnings.
+test("timelineGaps does not flag missing accommodation on completely empty days before planning starts", () => {
+  const days: Day[] = [
+    { id: "d1", title: "Day 1" },
+    { id: "d2", title: "Day 2" },
+    { id: "d3", title: "Day 3" },
+    { id: "d4", title: "Day 4" },
+  ];
+  const blankTrip = makeTrip(days, [], []);
+  assert.equal(timelineGaps(blankTrip).filter((gap) => gap.kind === "missing-stay").length, 0);
+
+  // Adding activity on Day 1 only flags Day 1, leaving empty Days 2-4 quiet.
+  const oneActivityTrip = makeTrip(
+    days,
+    [{ id: "v1", kind: "visit", title: "Louvre", dayId: "d1" }],
+    [],
+  );
+  assert.deepEqual(
+    timelineGaps(oneActivityTrip)
+      .filter((gap) => gap.kind === "missing-stay")
+      .map((gap) => gap.dayId),
+    ["d1"],
+  );
+});

@@ -60,8 +60,12 @@ export const MARKER_GHOST_Z = 80;
 export const INTERCITY_MODE_MATCH_KM = 60;
 export const SEARCH_MARKER_Z = MARKER_SELECTED_Z + 200;
 export const IDEA_LABEL_MIN_ZOOM = 11;
-export const IDEA_LABEL_FLIP_MARGIN = 120;
-export const POPUP_MAX_WIDTH = 272;
+export const IDEA_LABEL_FLIP_MARGIN = 184;
+export const POPUP_MAX_WIDTH = 304;
+export const OVERVIEW_ZOOM_THRESHOLD = 7.5;
+export const STAY_COLOCATED_METERS = 35;
+export const STAY_COLOCATED_OFFSET: readonly [number, number] = [18, -14];
+export const STAY_COLOCATED_OFFSET_COMPACT: readonly [number, number] = [15, -12];
 export const POPUP_HORIZONTAL_MARGIN = 32;
 export const POPUP_OFFSET_PX = 14;
 export const POPUP_MIN_VISIBLE_HEIGHT = 96;
@@ -99,6 +103,7 @@ export const LABEL_HALO_DARK = "#15181e";
 export const LABEL_TEXT_LIGHT = "#17181c";
 export const LABEL_TEXT_DARK = "#f1efe9";
 export const ROUTE_GHOST_COLOR = "#676b76";
+export const DRIVE_COLOR_DARK = "#94a3b8";
 export const DETOUR_COLOR_LIGHT = "#7c3aed";
 export const DETOUR_COLOR_DARK = "#ff7757";
 export const DETOUR_DASH_LENGTH = 5.2;
@@ -129,7 +134,7 @@ export const LEG_DISTANCE_SEPARATOR = " · ";
 export const LEG_ESTIMATE_PREFIX = "~";
 export const LEG_ESTIMATE_SUFFIX = " (straight-line est.)";
 export const LEG_FIT_PADDING = 64;
-export const LEG_ACTION_ZOOM = "Zoom to leg";
+export const LEG_ACTION_ZOOM = "Zoom";
 export const LEG_ACTION_GOOGLE = "Google Maps";
 export const LEG_ACTION_APPLE = "Apple Maps";
 export const LEG_POPUP_CLASS = "street-popup street-popup--leg";
@@ -251,6 +256,29 @@ export interface StreetDetourStopMarker {
   readonly delta: string;
 }
 
+export interface StreetProposalGhostPin {
+  readonly key: string;
+  readonly proposalId: string;
+  readonly placeId: string;
+  readonly authorLabel: string;
+  readonly name: string;
+  readonly lat: number;
+  readonly lon: number;
+  readonly label: string;
+}
+
+export interface ProposalMarkerRecord {
+  readonly key: string;
+  readonly marker: Maplibre.Marker;
+  readonly element: HTMLElement;
+  readonly label: HTMLSpanElement;
+  lat: number;
+  lon: number;
+}
+
+export const PROPOSAL_MARKER_BOX = 26;
+export const PROPOSAL_MARKER_Z = 1450; // strictly above detour/selected/stop/stay/idea pins and below popups (1500)
+
 export interface MapFitPadding {
   readonly topLeft: readonly [number, number];
   readonly bottomRight: readonly [number, number];
@@ -363,6 +391,7 @@ export const StreetMapMessage = UiSchema.TaggedEnum({
   ClickedFit: {},
   ClickedFitFocus: {},
   ClickedToggleLegend: {},
+  CloseLegend: {},
 });
 export type StreetMapMessage = typeof StreetMapMessage.Type;
 
@@ -387,6 +416,7 @@ export const StreetMapMountArgs = Schema.Struct({
   zoomOut: Schema.Number,
   fit: Schema.Number,
   fitFocus: Schema.Number,
+  legendOpen: Schema.optional(Schema.Boolean),
 });
 
 export type PopupIcon = "close" | "street" | "external";

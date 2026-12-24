@@ -93,17 +93,21 @@ export function pinGroupLabel(group: ProjectedPinGroup): string {
   }
 }
 
-export function markerZOffset(group: ProjectedPinGroup): number {
+export function markerZOffset(group: ProjectedPinGroup, coLocatedStay: boolean = false): number {
   if (group.selectedId !== null) {
     return MARKER_SELECTED_Z;
   }
-  const base = !group.inScope ? 0 : 40;
+  const base = !group.inScope ? 0 : 250;
   switch (group.role) {
     case "stop": {
-      return base + MARKER_STOP_Z;
+      const stopNumber = group.number ?? group.primaryPin.number ?? 1;
+      // Earlier stops sit above later stops so Stop 1 stays visible atop tight overview clusters.
+      const orderBonus = Math.max(0, 100 - stopNumber);
+      return base + MARKER_STOP_Z + orderBonus;
     }
     case "stay": {
-      return base + MARKER_STAY_Z;
+      // Keep co-located offset stay badges cleanly clickable atop their stop shoulder.
+      return base + (coLocatedStay ? MARKER_STOP_Z + 105 : MARKER_STAY_Z);
     }
     case "idea": {
       return base + MARKER_IDEA_Z;

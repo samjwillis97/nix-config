@@ -464,9 +464,22 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
   const legs = usable.filter((entry) => entry.kind === ENTRY_KIND_LEG && entry.isIdea !== true);
 
   // Warn when a scheduled non-transit day before the final day has no stay covering that night.
+  // Skip completely empty days until either the day has activity or stay planning has begun.
+  const hasAnyStay = stays.length > 0;
   for (let index = 0; index < days.length - 1; index += 1) {
     const day = days[index];
     if (isTransitDay(trip, day)) {
+      continue;
+    }
+    const dayHasPlan = usable.some(
+      (entry) =>
+        entry.dayId === day.id &&
+        entry.isIdea !== true &&
+        (entry.kind === ENTRY_KIND_STAY ||
+          entry.kind === ENTRY_KIND_LEG ||
+          STOP_KINDS.has(entry.kind)),
+    );
+    if (!dayHasPlan && !hasAnyStay) {
       continue;
     }
     const date = dayDate(trip, day.id);

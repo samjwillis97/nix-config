@@ -56,6 +56,16 @@ export interface Entry {
   softTime?: string;
 }
 
+export interface TripProposal {
+  id: Id;
+  authorLabel: string;
+  title: string;
+  rationale?: string;
+  targetDayId?: Id;
+  createdAt: string;
+  actions: Action[];
+}
+
 // Array order defines sibling order. An absent dayId means the notebook.
 export interface Trip {
   id: Id;
@@ -66,6 +76,7 @@ export interface Trip {
   source?: string;
   window?: string;
   fxRates?: Record<string, FxRate>;
+  proposals?: TripProposal[];
   days: Day[];
   entries: Entry[];
   places: Place[];
@@ -92,7 +103,9 @@ export type Action =
   | { op: "entry.delete"; id: Id }
   | { op: "place.add"; place: Place }
   | { op: "place.edit"; id: Id; fields: Partial<Omit<Place, "id">> }
-  | { op: "place.delete"; id: Id };
+  | { op: "place.delete"; id: Id }
+  | { op: "proposal.add"; proposal: TripProposal }
+  | { op: "proposal.dismiss"; id: Id };
 export interface Batch {
   tripId: Id;
   revision: number;

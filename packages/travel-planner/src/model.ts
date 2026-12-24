@@ -1,4 +1,17 @@
-import type { Batch, Day, DayKind, Entry, FxRate, Id, Kind, Mode, Place, Trip } from "./types.ts";
+import type {
+  Action,
+  Batch,
+  Day,
+  DayKind,
+  Entry,
+  FxRate,
+  Id,
+  Kind,
+  Mode,
+  Place,
+  Trip,
+  TripProposal,
+} from "./types.ts";
 import { convertMinor, currencyDigits, formatMoney } from "./fx.ts";
 
 const DEFAULT_TITLE = "Untitled trip";
@@ -47,10 +60,21 @@ const TRIP_KEYS = [
   "source",
   "window",
   "fxRates",
+  "proposals",
   "days",
   "entries",
   "places",
 ] as const;
+const PROPOSAL_KEYS = [
+  "id",
+  "authorLabel",
+  "title",
+  "rationale",
+  "targetDayId",
+  "createdAt",
+  "actions",
+] as const;
+const FORBIDDEN_PROPOSAL_OPS = new Set<string>(["proposal.add", "proposal.dismiss"]);
 const DAY_KEYS = ["id", "title", "date", "note", "kind", "flex"] as const;
 const PLACE_KEYS = ["id", "name", "address", "lat", "lon"] as const;
 const ENTRY_KEYS = [
@@ -577,6 +601,159 @@ function assertEntryTree(trip: Trip, entryById: Map<Id, Entry>, placeIds: Set<Id
   }
 }
 
+function readTimestamp(value: unknown, path: string): string {
+  if (
+    !isNonEmptyString(value) ||
+    CONTROL_PATTERN.test(value) ||
+    !Number.isFinite(Date.parse(value))
+  ) {
+    throw new Error(`${path} must be a valid timestamp string`);
+  }
+  return value;
+}
+
+function validateProposalAction(rawAction: unknown, path: string): Action {
+  if (!isRecord(rawAction)) {
+    throw new Error(`${path} must be an object`);
+  }
+  if (typeof rawAction.op !== "string") {
+    throw new Error(`${path}.op must be a string`);
+  }
+  if (FORBIDDEN_PROPOSAL_OPS.has(rawAction.op)) {
+    throw new Error(`Proposal action "${rawAction.op}" is not allowed inside a proposal`);
+  }
+
+  switch (rawAction.op) {
+    case "trip.edit": {
+      const action = assertObject(rawAction, path, ["op", "fields"]);
+      assertRequired(action, ["op", "fields"], path);
+      editTrip(
+        {
+          id: "proposal-check",
+          revision: 1,
+          title: "Trip",
+          currency: DEFAULT_CURRENCY,
+          days: [],
+          entries: [],
+          places: [],
+        },
+        action.fields,
+        path,
+      );
+      return structuredClone(action) as unknown as Action;
+    }
+    case "day.add": {
+      const action = assertObject(rawAction, path, ["op", "day", "beforeId"]);
+      assertRequired(action, ["op", "day"], path);
+      validateDay(action.day, `${path}.day`);
+      readOptionalId(action.beforeId, `${path}.beforeId`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "day.edit": {
+      const action = assertObject(rawAction, path, ["op", "id", "fields"]);
+      assertRequired(action, ["op", "id", "fields"], path);
+      readId(action.id, `${path}.id`);
+      editDay({ id: action.id as Id, title: "Day" }, action.fields, path);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "day.move": {
+      const action = assertObject(rawAction, path, ["op", "id", "beforeId"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      readOptionalId(action.beforeId, `${path}.beforeId`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "day.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "entry.add": {
+      const action = assertObject(rawAction, path, ["op", "entry", "beforeId"]);
+      assertRequired(action, ["op", "entry"], path);
+      validateEntry(action.entry, `${path}.entry`);
+      readOptionalId(action.beforeId, `${path}.beforeId`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "entry.edit": {
+      const action = assertObject(rawAction, path, ["op", "id", "fields"]);
+      assertRequired(action, ["op", "id", "fields"], path);
+      readId(action.id, `${path}.id`);
+      editEntry(
+        undefined,
+        { id: action.id as Id, kind: "note", title: "Entry" },
+        action.fields,
+        path,
+      );
+      return structuredClone(action) as unknown as Action;
+    }
+    case "entry.move": {
+      const action = assertObject(rawAction, path, ["op", "id", "dayId", "parentId", "beforeId"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      readOptionalId(action.dayId, `${path}.dayId`);
+      readOptionalId(action.parentId, `${path}.parentId`);
+      readOptionalId(action.beforeId, `${path}.beforeId`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "entry.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "place.add": {
+      const action = assertObject(rawAction, path, ["op", "place"]);
+      assertRequired(action, ["op", "place"], path);
+      validatePlace(action.place, `${path}.place`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "place.edit": {
+      const action = assertObject(rawAction, path, ["op", "id", "fields"]);
+      assertRequired(action, ["op", "id", "fields"], path);
+      readId(action.id, `${path}.id`);
+      editPlace({ id: action.id as Id, name: "Place" }, action.fields, path);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "place.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      return structuredClone(action) as unknown as Action;
+    }
+    default: {
+      throw new Error(`Unknown action op "${rawAction.op}"`);
+    }
+  }
+}
+
+function validateProposal(raw: unknown, path: string): TripProposal {
+  const record = assertObject(raw, path, PROPOSAL_KEYS);
+  assertRequired(record, ["id", "authorLabel", "title", "createdAt", "actions"], path);
+  if (!Array.isArray(record.actions) || record.actions.length === 0) {
+    throw new Error(`${path}.actions must be a non-empty array`);
+  }
+  const proposal: TripProposal = {
+    id: readId(record.id, `${path}.id`),
+    authorLabel: readRequiredString(record.authorLabel, `${path}.authorLabel`),
+    title: readRequiredString(record.title, `${path}.title`),
+    createdAt: readTimestamp(record.createdAt, `${path}.createdAt`),
+    actions: record.actions.map((action, index) =>
+      validateProposalAction(action, `${path}.actions[${index}]`),
+    ),
+  };
+  const rationale = readOptionalString(record.rationale, `${path}.rationale`);
+  const targetDayId = readOptionalId(record.targetDayId, `${path}.targetDayId`);
+  if (rationale !== undefined) {
+    proposal.rationale = rationale;
+  }
+  if (targetDayId !== undefined) {
+    proposal.targetDayId = targetDayId;
+  }
+  return proposal;
+}
+
 export function validateTrip(input: unknown): Trip {
   const record = assertObject(input, "trip", TRIP_KEYS);
   assertRequired(
@@ -618,6 +795,30 @@ export function validateTrip(input: unknown): Trip {
   }
   if (fxRates !== undefined) {
     trip.fxRates = fxRates;
+  }
+  if (record.proposals !== undefined && record.proposals !== null) {
+    if (!Array.isArray(record.proposals)) {
+      throw new Error("trip.proposals must be an array");
+    }
+    const proposals = record.proposals.map((proposal, index) =>
+      validateProposal(proposal, `trip.proposals[${index}]`),
+    );
+    const proposalIds = new Set<Id>();
+    const dayIds = new Set<Id>(trip.days.map((day) => day.id));
+    for (const proposal of proposals) {
+      if (proposalIds.has(proposal.id)) {
+        throw new Error(`Duplicate proposal ID "${proposal.id}" in trip`);
+      }
+      if (proposal.targetDayId !== undefined && !dayIds.has(proposal.targetDayId)) {
+        throw new Error(
+          `Proposal "${proposal.id}" references unknown targetDayId "${proposal.targetDayId}"`,
+        );
+      }
+      proposalIds.add(proposal.id);
+    }
+    if (proposals.length > 0) {
+      trip.proposals = proposals;
+    }
   }
 
   const ids = new Set<Id>([trip.id]);
@@ -1037,7 +1238,7 @@ function editDay(day: Day, fields: unknown, path: string): void {
   }
 }
 
-function editEntry(trip: Trip, entry: Entry, fields: unknown, path: string): void {
+function editEntry(trip: Trip | undefined, entry: Entry, fields: unknown, path: string): void {
   const record = assertObject(fields, `${path}.fields`, ENTRY_EDIT_KEYS);
   for (const [key, value] of Object.entries(record)) {
     switch (key) {
@@ -1055,7 +1256,7 @@ function editEntry(trip: Trip, entry: Entry, fields: unknown, path: string): voi
       }
       case "placeId": {
         const placeId = readOptionalId(value, `${path}.fields.placeId`);
-        if (placeId !== undefined) {
+        if (trip !== undefined && placeId !== undefined) {
           assertPlaceExists(trip, placeId, `${path}.fields.placeId`);
         }
         applyOptionalOrDelete(entry, "placeId", placeId);
@@ -1063,7 +1264,7 @@ function editEntry(trip: Trip, entry: Entry, fields: unknown, path: string): voi
       }
       case "toPlaceId": {
         const toPlaceId = readOptionalId(value, `${path}.fields.toPlaceId`);
-        if (toPlaceId !== undefined) {
+        if (trip !== undefined && toPlaceId !== undefined) {
           assertPlaceExists(trip, toPlaceId, `${path}.fields.toPlaceId`);
         }
         applyOptionalOrDelete(entry, "toPlaceId", toPlaceId);
@@ -1386,6 +1587,13 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
           applyOptionalOrDelete(entry, "dayId", undefined);
         }
       }
+      if (trip.proposals !== undefined) {
+        for (const proposal of trip.proposals) {
+          if (proposal.targetDayId === id) {
+            applyOptionalOrDelete(proposal, "targetDayId", undefined);
+          }
+        }
+      }
       return;
     }
     case "entry.add": {
@@ -1455,6 +1663,44 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
         if (entry.toPlaceId === id) {
           applyOptionalOrDelete(entry, "toPlaceId", undefined);
         }
+      }
+      return;
+    }
+    case "proposal.add": {
+      const action = assertObject(rawAction, path, ["op", "proposal"]);
+      assertRequired(action, ["op", "proposal"], path);
+      const proposal = validateProposal(action.proposal, `${path}.proposal`);
+      if (trip.proposals?.some((candidate) => candidate.id === proposal.id)) {
+        throw new Error(`Duplicate proposal ID "${proposal.id}" in trip`);
+      }
+      if (proposal.targetDayId !== undefined) {
+        assertDayExists(trip, proposal.targetDayId);
+      }
+      // Test-apply nested actions against a clone of the current trip (without
+      // proposals) so invalid or broken proposals are rejected up front.
+      const trialTrip = structuredClone(trip);
+      delete trialTrip.proposals;
+      for (let index = 0; index < proposal.actions.length; index += 1) {
+        applyAction(trialTrip, proposal.actions[index], `${path}.proposal.actions[${index}]`);
+      }
+      validateTrip(trialTrip);
+      if (trip.proposals === undefined) {
+        trip.proposals = [proposal];
+      } else {
+        trip.proposals.push(proposal);
+      }
+      return;
+    }
+    case "proposal.dismiss": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      const id = readId(action.id, `${path}.id`);
+      if (trip.proposals === undefined) {
+        throw new Error(`Unknown proposal "${id}"`);
+      }
+      removeById(trip.proposals, id, "proposal");
+      if (trip.proposals.length === 0) {
+        delete trip.proposals;
       }
       return;
     }

@@ -11,7 +11,7 @@ import {
   descendantEntriesOf,
   entryClashesFor,
   entryCostPillLabel,
-  entryEmoji,
+  entryCostPillStatus,
   entryKindLabel,
   filteredSuggestionsForEntry,
   findDay,
@@ -24,6 +24,7 @@ import {
 } from "./helpers.ts";
 import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
+import { renderAlertIcon, renderEntryIcon, renderLockIcon, renderSplitIcon } from "./icons.ts";
 import {
   ACTIONS_ID_PREFIX,
   ACTION_CANCEL_LABEL,
@@ -120,6 +121,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     return h.button
       .attr("type", "button")
       .class("wb-out__inline-time")
+      .attr("data-popover-toggle", `time:${entryId}`)
       .attr("title", loadedTitle)
       .attr("aria-label", loadedTitle)
       .on("mousedown", () => undefined, { preventDefault: "always" })
@@ -262,7 +264,10 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
             .attr("aria-label", `${entryKindLabel(entry.kind)}: ${entry.title}`)
             .on("click", LivingOutlineMessage.ClickedSelectEntry({ id: entry.id }))
             .children(
-              h.span.class("wb-out__emoji").attr("aria-hidden", "true").children(entryEmoji(entry)),
+              h.span
+                .class("wb-out__emoji")
+                .attr("aria-hidden", "true")
+                .children(renderEntryIcon(h, entry, "14")),
             );
 
     const moveSelect = h.select
@@ -655,6 +660,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__fact", "wb-out__fact--time")
+                      .attr("data-popover-toggle", `time:${entry.id}`)
                       .on("mousedown", () => undefined, {
                         preventDefault: "always",
                       })
@@ -669,6 +675,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                     ? h.button
                         .attr("type", "button")
                         .class("wb-out__fact", "wb-out__fact--time")
+                        .attr("data-popover-toggle", `time:${entry.id}`)
                         .on("mousedown", () => undefined, {
                           preventDefault: "always",
                         })
@@ -693,6 +700,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__fact", "wb-out__fact--cost")
+                      .attr("data-popover-toggle", `cost:${entry.id}`)
                       .on("mousedown", () => undefined, {
                         preventDefault: "always",
                       })
@@ -702,7 +710,15 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                           entryId: entry.id,
                         }),
                       )
-                      .children(entryCostPillLabel(trip, entry))
+                      .children(
+                        entryCostPillStatus(trip, entry) === "missing"
+                          ? renderAlertIcon(h, "11", "wb-out__icon--warn")
+                          : null,
+                        entryCostPillLabel(trip, entry),
+                        entryCostPillStatus(trip, entry) === "fixed"
+                          ? renderLockIcon(h, "10", "wb-out__icon--lock")
+                          : null,
+                      )
                   : null,
                 options?.delta !== undefined && options.delta !== null
                   ? h.span
@@ -891,7 +907,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         h.div.class("wb-out__group-head").children(
           h.div.class("wb-out__group-title-wrap").children(
             groupDragHandle,
-            h.span.class("wb-out__group-tag").children("🔀 OPTIONS · pick one"),
+            h.span.class("wb-out__group-tag").children(renderSplitIcon(h), "OPTIONS · pick one"),
             isEditing
               ? h.input
                   .attr("type", "text")
@@ -948,7 +964,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   groupId: group.id,
                 }),
               )
-              .children("🔀 + Option"),
+              .children("+ Option"),
             h.button
               .attr("type", "button")
               .class("wb-out__ghost-btn", h.props.scopeId === group.id && "is-active")

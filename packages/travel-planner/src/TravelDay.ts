@@ -7,12 +7,16 @@ import { computeLegTiming, type FlightDurationInfo } from "./timezones.ts";
 import { appleLegUrl, googleLegUrl } from "./mapsLinks.ts";
 import { normalizeSoftTime } from "./recognize.ts";
 import {
-  KIND_EMOJI as SHARED_KIND_EMOJI,
   KIND_LABELS as SHARED_KIND_LABELS,
-  MODE_EMOJI as SHARED_MODE_EMOJI,
   MODE_LABELS as SHARED_MODE_LABELS,
   SOFT_TIME_RANK as SHARED_SOFT_TIME_RANK,
 } from "./uiShared.ts";
+import {
+  alertIconPrimitives,
+  calendarIconPrimitives,
+  entryIconPrimitives,
+  type IconPrimitive,
+} from "./outline/icons.ts";
 import type { LatLon } from "./geo.ts";
 import type { Action, Day, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
@@ -24,8 +28,6 @@ const GOOGLE_MAPS_API_BASE = "https://www.google.com/maps/dir/?api=1";
 const GOOGLE_MAPS_DIR_BASE = `${GOOGLE_MAPS_API_BASE}&destination=`;
 const APPLE_MAPS_API_BASE = "https://maps.apple.com/";
 const APPLE_MAPS_DIR_BASE = `${APPLE_MAPS_API_BASE}?daddr=`;
-const TODAY_EMOJI = "📅";
-const WARNING_EMOJI = "⚠️";
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const CLOCK_TIME_PATTERN = /^(\d{1,2}):(\d{2})$/;
 const MAX_CLOCK_HOURS = 23;
@@ -60,10 +62,6 @@ const MODE_LABELS: Record<Mode, string> = {
   ...SHARED_MODE_LABELS,
   other: "Transit",
 };
-
-const KIND_EMOJI = SHARED_KIND_EMOJI;
-
-const MODE_EMOJI = SHARED_MODE_EMOJI;
 
 const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
@@ -395,13 +393,6 @@ function kindOrModeLabel(entry: Entry): string {
   return KIND_LABELS[entry.kind];
 }
 
-function kindOrModeEmoji(entry: Entry): string {
-  if (entry.kind === "leg") {
-    return MODE_EMOJI[entry.mode ?? "other"];
-  }
-  return KIND_EMOJI[entry.kind];
-}
-
 // Format foreign-currency stop costs as native amount plus converted base.
 function entryCostLabel(trip: Trip, entry: Entry): string {
   if (entry.costMinor === undefined || entry.costMinor <= 0) {
@@ -413,9 +404,17 @@ function entryCostLabel(trip: Trip, entry: Entry): string {
   }
   const native = formatMoney(resolved.nativeMinor, resolved.currency);
   if (resolved.mode === "missing" || resolved.baseMinor === null) {
-    return `${native} · ${WARNING_EMOJI} ${resolved.currency}`;
+    return `${native} · ${resolved.currency}`;
   }
   return `${native} · ≈ ${formatCost(trip, resolved.baseMinor)}`;
+}
+
+function entryCostMissingRate(trip: Trip, entry: Entry): boolean {
+  if (entry.costMinor === undefined || entry.costMinor <= 0) {
+    return false;
+  }
+  const resolved = resolveEntryCost(trip, entry);
+  return resolved.mode === "missing" || (resolved.mode !== "same" && resolved.baseMinor === null);
 }
 
 function resolvePlaces(
@@ -817,6 +816,36 @@ const TravelDayDefinition = Html.component({
     const scheduledDays = scheduledDaysOf(trip);
 
     // Inline icon constructors bound to the component view builder.
+    const renderMonoIcon = (
+      primitives: readonly IconPrimitive[],
+      size = "14",
+      extraClass?: string,
+    ) =>
+      h.svg
+        .attrs({
+          width: size,
+          height: size,
+          viewBox: "0 0 16 16",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "1.5",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "aria-hidden": "true",
+        })
+        .class("wb-kind-icon", extraClass)
+        .children(
+          ...primitives.map((item) => {
+            if (item.tag === "circle") {
+              return h.circle.attrs(item.attrs);
+            }
+            if (item.tag === "rect") {
+              return h.rect.attrs(item.attrs);
+            }
+            return h.path.attrs(item.attrs);
+          }),
+        );
+
     const checkIcon = () =>
       h.svg
         .attrs({
@@ -1013,7 +1042,7 @@ const TravelDayDefinition = Html.component({
                       ? h.span
                           .class("td-day-chip__emoji")
                           .attr("aria-hidden", "true")
-                          .children(TODAY_EMOJI)
+                          .children(renderMonoIcon(calendarIconPrimitives, "11"))
                       : null,
                     h.span.class("td-day-chip__title").children(dayTitleLabel(day, index)),
                   ),
@@ -1081,21 +1110,17 @@ const TravelDayDefinition = Html.component({
           .class("td-upnext", selectedId === upNext.id && "is-selected")
           .attr("aria-label", "Up next stop")
           .children(
-            h.div
-              .class("td-upnext__eyebrow-row")
-              .children(
-                h.span.class("td-upnext__eyebrow").children("UP NEXT"),
+            h.div.class("td-upnext__eyebrow-row").children(
+              h.span.class("td-upnext__eyebrow").children("UP NEXT"),
+              h.span.class("td-kind").children(
                 h.span
-                  .class("td-kind")
-                  .children(
-                    h.span
-                      .class("td-kind__emoji")
-                      .attr("aria-hidden", "true")
-                      .children(kindOrModeEmoji(upNext)),
-                    h.span.children(kindOrModeLabel(upNext)),
-                  ),
-                upNext.booked === true ? h.span.class("td-booked").children("Booked") : null,
+                  .class("td-kind__emoji")
+                  .attr("aria-hidden", "true")
+                  .children(renderMonoIcon(entryIconPrimitives(upNext), "13")),
+                h.span.children(kindOrModeLabel(upNext)),
               ),
+              upNext.booked === true ? h.span.class("td-booked").children("Booked") : null,
+            ),
             h.button
               .attr("type", "button")
               .class("td-upnext__body")
@@ -1188,6 +1213,7 @@ const TravelDayDefinition = Html.component({
       const addrState = copyState(model, entry.id, "address");
       const refState = copyState(model, entry.id, "ref");
       const costLabel = entryCostLabel(trip, entry);
+      const missingRate = entryCostMissingRate(trip, entry);
 
       return h.article
         .key(entry.id)
@@ -1218,23 +1244,26 @@ const TravelDayDefinition = Html.component({
               .class("td-stop__body")
               .on("click", TravelDayMessage.ClickedSelectEntry({ id: entry.id }))
               .children(
-                h.div
-                  .class("td-stop__meta")
-                  .children(
-                    timeRow(entry, "td-time"),
+                h.div.class("td-stop__meta").children(
+                  timeRow(entry, "td-time"),
+                  h.span.class("td-kind").children(
                     h.span
-                      .class("td-kind")
-                      .children(
-                        h.span
-                          .class("td-kind__emoji")
-                          .attr("aria-hidden", "true")
-                          .children(kindOrModeEmoji(entry)),
-                        h.span.children(kindOrModeLabel(entry)),
-                      ),
-                    isNext ? h.span.class("td-next-tag").children("Next") : null,
-                    entry.booked === true ? h.span.class("td-booked").children("Booked") : null,
-                    costLabel !== "" ? h.span.class("td-cost").children(costLabel) : null,
+                      .class("td-kind__emoji")
+                      .attr("aria-hidden", "true")
+                      .children(renderMonoIcon(entryIconPrimitives(entry), "13")),
+                    h.span.children(kindOrModeLabel(entry)),
                   ),
+                  isNext ? h.span.class("td-next-tag").children("Next") : null,
+                  entry.booked === true ? h.span.class("td-booked").children("Booked") : null,
+                  costLabel !== ""
+                    ? h.span
+                        .class("td-cost")
+                        .children(
+                          missingRate ? renderMonoIcon(alertIconPrimitives, "11") : null,
+                          costLabel,
+                        )
+                    : null,
+                ),
                 h.span.class("td-stop__title").children(entry.title),
                 heading !== "" ? h.span.class("td-stop__place").children(heading) : null,
                 address !== "" ? h.span.class("td-stop__address").children(address) : null,

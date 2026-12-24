@@ -137,3 +137,59 @@ test("fxRates merges per currency key across concurrent patches", () => {
   const cleared = applyPatch(merged, diffTrips(merged, tripWith([])));
   assert.equal(cleared.fxRates, undefined);
 });
+
+test("proposals merge per proposal ID and clear dangling targetDayId on day delete", () => {
+  const days = [{ id: "day-1", title: "Day 1" }];
+  const base = tripWith([], days);
+  const p1 = {
+    id: "prop-1",
+    authorLabel: "Agent A",
+    title: "Add café",
+    targetDayId: "day-1",
+    createdAt: "2026-12-23T21:00:00.000Z",
+    actions: [
+      { op: "entry.add" as const, entry: { id: "e1", kind: "meal" as const, title: "Café" } },
+    ],
+  };
+  const p2 = {
+    id: "prop-2",
+    authorLabel: "Agent B",
+    title: "Add museum",
+    targetDayId: "day-1",
+    createdAt: "2026-12-23T21:01:00.000Z",
+    actions: [
+      { op: "entry.add" as const, entry: { id: "e2", kind: "visit" as const, title: "Museum" } },
+    ],
+  };
+
+  const withP1: Trip = { ...base, proposals: [p1] };
+  const withP2: Trip = { ...base, proposals: [p2] };
+  assert.equal(isEmptyPatch(diffTrips(withP1, withP1)), true);
+
+  // Concurrent additions merge cleanly without clobbering either proposal.
+  const merged = applyPatch(applyPatch(base, diffTrips(base, withP1)), diffTrips(base, withP2));
+  assert.deepEqual(
+    merged.proposals?.map((proposal) => proposal.id),
+    ["prop-1", "prop-2"],
+  );
+
+  // Concurrent dismiss of prop-1 leaves prop-2 intact.
+  const onlyP1Dismissed = applyPatch(merged, diffTrips(merged, { ...merged, proposals: [p2] }));
+  assert.deepEqual(
+    onlyP1Dismissed.proposals?.map((proposal) => proposal.id),
+    ["prop-2"],
+  );
+
+  // Concurrent day delete clears dangling targetDayId instead of failing validation.
+  const dayDeleted = tripWith([], []);
+  const afterDayDelete = applyPatch(
+    applyPatch(base, diffTrips(base, dayDeleted)),
+    diffTrips(base, withP1),
+  );
+  assert.equal(afterDayDelete.proposals?.length, 1);
+  assert.equal(afterDayDelete.proposals?.[0].targetDayId, undefined);
+
+  // Dismissing the final proposal removes the property cleanly.
+  const cleared = applyPatch(onlyP1Dismissed, diffTrips(onlyP1Dismissed, base));
+  assert.equal(cleared.proposals, undefined);
+});

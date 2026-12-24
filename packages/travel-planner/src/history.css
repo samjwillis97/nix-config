@@ -1,5 +1,5 @@
 /*
- * Waybook 2.0 — History panel (Field & Atlas)
+ * Waybook 2.0 — History panel (Calm Notion Canvas)
  * Non-blocking left drawer matching tokens.css so the map stays fully visible.
  */
 
@@ -12,11 +12,15 @@
 
 .wb-history {
   position: fixed;
-  inset: 0 auto 0 0;
+  top: var(--wb-bar-height);
+  right: auto;
+  bottom: 0;
+  left: 0;
   z-index: 60;
-  width: min(430px, 42vw);
+  width: var(--wb-doc-width);
   min-width: 320px;
   max-width: 100vw;
+  height: auto;
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -243,7 +247,7 @@
 .wb-history__input:focus-visible,
 .wb-history__select:focus-visible {
   outline: none;
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
 }
 
@@ -284,14 +288,14 @@
 }
 
 .wb-history__btn--primary {
-  border-color: var(--wb-ink);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  border-color: var(--wb-action);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 .wb-history__btn--primary:hover:not(:disabled) {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .wb-history__btn--quiet {
@@ -324,9 +328,13 @@
 }
 
 .wb-history__btn:disabled,
+.wb-history__btn--primary:disabled,
 .wb-history__restore-btn:disabled {
+  background: var(--wb-disabled-bg);
+  border-color: var(--wb-disabled-border);
+  color: var(--wb-disabled-ink);
+  opacity: 1;
   cursor: not-allowed;
-  opacity: 0.48;
 }
 
 /* Checkpoint and fork forms */
@@ -338,8 +346,12 @@
 
 .wb-history__fork-form {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
   gap: 6px;
+}
+
+.wb-history__fork-form .wb-history__btn {
+  grid-column: 1 / -1;
 }
 
 /* Undo tree */
@@ -393,15 +405,18 @@
 }
 
 .wb-history__nodes {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 0;
-  padding: 0;
+  margin: 0 0 0 8px;
+  padding: 2px 0 2px 14px;
   list-style: none;
+  border-left: 1.5px solid var(--wb-line-strong);
 }
 
 .wb-history__node {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -412,6 +427,20 @@
   transition:
     border-color var(--wb-transition-fast),
     background-color var(--wb-transition-fast);
+}
+
+.wb-history__node::before {
+  content: "";
+  position: absolute;
+  top: 20px;
+  left: -14px;
+  width: 14px;
+  height: 1.5px;
+  background: var(--wb-line-strong);
+}
+
+.wb-history__node.is-current::before {
+  background: color-mix(in srgb, var(--wb-active) 55%, var(--wb-line-strong));
 }
 
 .wb-history__node.is-current {
@@ -606,6 +635,26 @@
   box-shadow: var(--wb-focus-ring);
 }
 
+/* Sticky compare dock keeps branch delta summary visible without bottom clipping */
+.wb-history__compare-dock {
+  flex: none;
+  max-height: 44dvh;
+  overflow-y: auto;
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--wb-line-strong);
+  background: var(--wb-paper);
+  box-shadow: 0 -8px 20px -14px rgb(25 25 24 / 0.12);
+}
+
+[data-finish="dark"] .wb-history__compare-dock {
+  box-shadow: 0 -10px 24px -14px rgb(0 0 0 / 0.48);
+}
+
+.wb-history__compare-dock .wb-history__section {
+  padding-top: 0;
+  border-top: 0;
+}
+
 /* Branch compare */
 .wb-history__compare-card {
   display: flex;
@@ -706,18 +755,17 @@
   color: var(--wb-faint);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 800px) {
   .wb-history {
-    width: min(390px, 88vw);
+    top: 0;
+    width: 100%;
     min-width: 0;
+    max-width: 100vw;
+    border-right: 0;
   }
 
-  .wb-history__fork-form {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .wb-history__fork-form .wb-history__btn {
-    grid-column: 1 / -1;
+  .wb-history__compare-dock {
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
   }
 }
 

@@ -15,6 +15,7 @@ import {
   createTrip,
   daySummary,
   formatCost,
+  propose,
   tripBudget,
   validateTrip,
   warnings as tripWarnings,
@@ -1178,6 +1179,81 @@ const TOOLS: WaybookToolDefinition[] = [
     },
   },
   {
+    name: "waybook_propose_batch",
+    description:
+      "Validate a batch of itinerary edits and save it as a reviewable inline suggestion card without modifying the trip plan itself.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        title: {
+          type: "string",
+          description: "Short human-readable summary shown on the suggestion card.",
+        },
+        rationale: {
+          type: "string",
+          description: "Optional explanation of why this suggestion improves the trip.",
+        },
+        targetDayId: {
+          type: "string",
+          description: "Optional day ID where this suggestion should appear inline.",
+        },
+        actions: {
+          type: "array",
+          items: BATCH_ACTION_ITEM_SCHEMA,
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description: "Include the full updated trip document in the response (default: false).",
+        },
+      },
+      required: ["tripId", "revision", "title", "actions"],
+      additionalProperties: false,
+    },
+    consequentialHint: false,
+    destructiveHint: false,
+  },
+  {
+    name: "waybook_list_proposals",
+    description:
+      "List active inline suggestion cards on a trip along with computed change summaries against the current revision.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to inspect." },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_dismiss_proposal",
+    description: "Dismiss a pending suggestion card from a trip by proposal ID.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        proposalId: { type: "string", description: "ID of the proposal to dismiss." },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+        includeTrip: {
+          type: "boolean",
+          description: "Include the full updated trip document in the response (default: false).",
+        },
+      },
+      required: ["tripId", "revision", "proposalId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "waybook_undo",
     description: "Revert the last applied batch for a trip at the given current revision.",
     inputSchema: {
@@ -1555,6 +1631,7 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_resolve",
   "waybook_query_summary",
   "waybook_preview_batch",
+  "waybook_list_proposals",
   "waybook_export_trip",
   "waybook_get_gaps",
   "waybook_check_draft_clashes",
@@ -2028,6 +2105,146 @@ async function handleApplyBatch(api: WaybookToolApi, args: unknown): Promise<unk
   return result;
 }
 
+async function handleProposeBatch(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const title = requireString(record, "title");
+  const rationale = optionalString(record, "rationale");
+  const targetDayId = optionalString(record, "targetDayId");
+  const rawActions = record.actions;
+  if (!Array.isArray(rawActions)) {
+    throw new Error('Argument "actions" must be an array');
+  }
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  const {
+    trip: applied,
+    proposal,
+    previewChanges,
+  } = await agent.proposeSuggestion(
+    tripId,
+    revision,
+    {
+      title,
+      authorLabel: agentName,
+      actions: rawActions as Action[],
+      ...(rationale === undefined ? {} : { rationale }),
+      ...(targetDayId === undefined ? {} : { targetDayId }),
+    },
+    mutationMeta(agentName),
+  );
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_propose_batch",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+    label: title,
+  });
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    previousRevision: before.revision,
+    revision: applied.revision,
+    proposal,
+    previewChanges,
+    summary: previewChanges.map((item) => item.summary),
+    ...attribution,
+  };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
+async function handleListProposals(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const proposals = (trip.proposals ?? []).map((proposal) => {
+    try {
+      const previewTrip = propose(trip, {
+        tripId: trip.id,
+        revision: trip.revision,
+        actions: proposal.actions,
+      });
+      const changes = describeChanges(trip, previewTrip);
+      return {
+        ...proposal,
+        applicable: true,
+        changes,
+        summary: changes.length === 0 ? ["No changes"] : changes.map((item) => item.summary),
+      };
+    } catch (error) {
+      return {
+        ...proposal,
+        applicable: false,
+        changes: [],
+        summary: [],
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
+  return {
+    tripId: trip.id,
+    revision: trip.revision,
+    count: proposals.length,
+    proposals,
+  };
+}
+
+async function handleDismissProposal(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const proposalId = requireString(record, "proposalId");
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  const applied = await agent.dismissProposal(
+    tripId,
+    revision,
+    proposalId,
+    mutationMeta(agentName),
+  );
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_dismiss_proposal",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+  });
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    previousRevision: before.revision,
+    revision: applied.revision,
+    proposalId,
+    dismissed: true,
+    changes: describeChanges(before, applied),
+    summary: summarizeChanges(before, applied),
+    ...attribution,
+  };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
 async function handleUndo(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
@@ -2398,6 +2615,9 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_query_summary: handleQuerySummary,
   waybook_preview_batch: handlePreviewBatch,
   waybook_apply_batch: handleApplyBatch,
+  waybook_propose_batch: handleProposeBatch,
+  waybook_list_proposals: handleListProposals,
+  waybook_dismiss_proposal: handleDismissProposal,
   waybook_undo: handleUndo,
   waybook_export_trip: handleExportTrip,
   waybook_import_trip: handleImportTrip,

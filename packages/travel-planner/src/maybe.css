@@ -1,5 +1,5 @@
 /*
- * Waybook 2.0 — Maybe panel (Field & Atlas)
+ * Waybook 2.0 — Maybe panel (Calm Notion Canvas)
  * Non-blocking left drawer matching tokens.css so the map stays fully visible.
  */
 
@@ -20,11 +20,15 @@
 
 .wb-maybe {
   position: fixed;
-  inset: 0 auto 0 0;
+  top: var(--wb-bar-height);
+  right: auto;
+  bottom: 0;
+  left: 0;
   z-index: 60;
-  width: min(430px, 42vw);
+  width: var(--wb-doc-width);
   min-width: 320px;
   max-width: 100vw;
+  height: auto;
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -249,7 +253,7 @@
 
 .wb-maybe__input:focus-visible {
   outline: none;
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
 }
 
@@ -283,17 +287,25 @@
 }
 
 .wb-maybe__btn--primary {
-  border-color: var(--wb-ink);
-  background: var(--wb-ink);
-  color: var(--wb-paper);
+  border-color: var(--wb-action);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 .wb-maybe__btn--primary:hover:not(:disabled) {
-  background: var(--wb-ink-2);
-  border-color: var(--wb-ink-2);
+  background: var(--wb-action-hover);
+  border-color: var(--wb-action-hover);
 }
 
 .wb-maybe__btn:disabled,
+.wb-maybe__btn--primary:disabled {
+  background: var(--wb-disabled-bg);
+  border-color: var(--wb-disabled-border);
+  color: var(--wb-disabled-ink);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 .wb-maybe__input:disabled,
 .wb-maybe__text-btn:disabled,
 .wb-maybe__manual-toggle:disabled,
@@ -863,7 +875,7 @@
 
 .wb-maybe__select:focus-visible {
   outline: none;
-  border-color: var(--wb-active);
+  border-color: var(--wb-action);
   box-shadow: var(--wb-focus-ring);
 }
 
@@ -1011,6 +1023,7 @@
   }
 
   .wb-maybe {
+    top: 0;
     width: 100vw;
     min-width: 0;
     max-width: 100vw;

@@ -11,14 +11,13 @@ import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
 import {
   FoundPlaceSchema,
-  KIND_EMOJI,
   KIND_LABELS,
-  MODE_EMOJI,
   MODE_LABELS,
   PHOTON_SEARCH_ERROR,
   RemoteSearchStateSchema,
   SOFT_TIME_CHOICES,
 } from "./uiShared.ts";
+import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "./outline/icons.ts";
 import "./drawer.css";
 
 // Sentinel values keep inbox, unset, and unsaved place states unambiguous.
@@ -147,7 +146,12 @@ type TimeField = (typeof TIME_FIELD_VALUES)[number];
 
 const KIND_VALUES = ["note", "visit", "stay", "leg", "meal", "group"] as const;
 const MODE_VALUES = ["walk", "cycle", "train", "drive", "flight", "ferry", "bus", "other"] as const;
-const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
+const DRAWER_KIND_LABELS: Partial<Record<Kind, string>> = {
+  leg: "Transit",
+  group: "Options",
+};
+
+const KINDS: ReadonlyArray<{ value: Kind; label: string }> = [
   "visit",
   "stay",
   "leg",
@@ -156,9 +160,12 @@ const KINDS: ReadonlyArray<{ value: Kind; emoji: string; label: string }> = [
   "group",
 ].map((value) => {
   const kind = value as Kind;
-  return { value: kind, emoji: KIND_EMOJI[kind], label: KIND_LABELS[kind] };
+  return {
+    value: kind,
+    label: DRAWER_KIND_LABELS[kind] ?? KIND_LABELS[kind],
+  };
 });
-const MODES: ReadonlyArray<{ value: Mode; emoji: string; label: string }> = [
+const MODES: ReadonlyArray<{ value: Mode; label: string }> = [
   "walk",
   "cycle",
   "train",
@@ -169,7 +176,7 @@ const MODES: ReadonlyArray<{ value: Mode; emoji: string; label: string }> = [
   "other",
 ].map((value) => {
   const mode = value as Mode;
-  return { value: mode, emoji: MODE_EMOJI[mode], label: MODE_LABELS[mode] };
+  return { value: mode, label: MODE_LABELS[mode] };
 });
 const SOFT_TIMES = SOFT_TIME_CHOICES;
 
@@ -572,7 +579,7 @@ function propertyChipLabel(kind: Kind, key: PropertyKey): string {
     case PROPERTY_NOTE:
       return "Notes";
     case PROPERTY_PARENT:
-      return "Parent";
+      return "Sub-item of";
     default:
       return key;
   }
@@ -582,7 +589,6 @@ function propertyChipLabel(kind: Kind, key: PropertyKey): string {
 function focusPropertyCommand(key: string) {
   switch (key) {
     case PROPERTY_PARENT:
-    case PROPERTY_MODE:
     case PROPERTY_SOFT_TIME:
       return HtmlCommand.focus(PropertySelectRef.at(key), silent);
     case PROPERTY_NOTE:
@@ -734,6 +740,23 @@ function normalizeTimeFields(model: DrawerModel): DrawerModel {
     }
   }
   return next;
+}
+
+function nextDayIso(dateIso: string): string | undefined {
+  if (!isValidIsoDate(dateIso)) {
+    return undefined;
+  }
+  const start = Date.parse(`${dateIso}T00:00:00Z`);
+  if (!Number.isFinite(start)) {
+    return undefined;
+  }
+  return new Date(start + MS_PER_DAY).toISOString().slice(0, 10);
+}
+
+function isCoarsePointer(): boolean {
+  return (
+    typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)")?.matches === true
+  );
 }
 
 function nightsBetween(checkIn: string, checkOut: string): number | undefined {
@@ -1308,9 +1331,8 @@ export const DetailsDrawer = Html.component({
 }).make({
   init: ($) => {
     captureFocusBeforeOpen();
-    return $.set(initialModel($.props.trip, $.props.entry)).run(
-      HtmlCommand.focus(TitleInputRef, silent),
-    );
+    const model = $.set(initialModel($.props.trip, $.props.entry));
+    return isCoarsePointer() ? model : model.run(HtmlCommand.focus(TitleInputRef, silent));
   },
   onPropsChange: (props, prev) =>
     props.entry.id !== prev.entry.id || props.trip.id !== prev.trip.id
@@ -1326,8 +1348,19 @@ export const DetailsDrawer = Html.component({
     ]),
   ],
   update: {
-    UpdatedField: ($, { key, value }) =>
-      $.evolve({ [key]: value, errors: dropErrors($.model.errors, [key]) }),
+    UpdatedField: ($, { key, value }) => {
+      if (key === "date" && $.model.kind === "stay" && $.model.endDate.trim() === "") {
+        const nextDay = nextDayIso(value);
+        if (nextDay !== undefined) {
+          return $.evolve({
+            date: value,
+            endDate: nextDay,
+            errors: dropErrors($.model.errors, ["date", "endDate"]),
+          });
+        }
+      }
+      return $.evolve({ [key]: value, errors: dropErrors($.model.errors, [key]) });
+    },
     RevealedProperty: ($, { key }) => {
       if ($.model.revealed.includes(key)) {
         return $.model;
@@ -1558,10 +1591,10 @@ export const DetailsDrawer = Html.component({
       restoreFocusAfterClose();
       return $.set(normalized).emit(DetailsDrawerEvents.Save({ actions }));
     },
-    ResetFromProps: ($) =>
-      $.set(initialModel($.props.trip, $.props.entry)).run(
-        HtmlCommand.focus(TitleInputRef, silent),
-      ),
+    ResetFromProps: ($) => {
+      const model = $.set(initialModel($.props.trip, $.props.entry));
+      return isCoarsePointer() ? model : model.run(HtmlCommand.focus(TitleInputRef, silent));
+    },
   },
   view: (h, model) => {
     const { trip, entry, busy, error } = h.props;
@@ -1773,7 +1806,7 @@ export const DetailsDrawer = Html.component({
             .attr("type", "button")
             .class("wb-drawer__text-btn")
             .on("click", DrawerMessage.ToggledManualPlace({ slot }))
-            .children(d.manualOpen ? "Hide manual" : "Manual coords"),
+            .children(d.manualOpen ? "Hide coordinates" : "Coordinates"),
         ),
         d.selection !== NO_PLACE &&
           h.div
@@ -1814,7 +1847,7 @@ export const DetailsDrawer = Html.component({
             .class("wb-drawer__photon-btn")
             .disabled(busy || loading || trimmed === "")
             .on("click", DrawerMessage.RequestedPhoton({ slot }))
-            .children(loading ? "Searching…" : "Search Photon"),
+            .children(loading ? "Searching…" : "Search online"),
         ),
         urlHit !== null &&
           h.div.class("wb-drawer__url-hint").children(
@@ -1997,21 +2030,75 @@ export const DetailsDrawer = Html.component({
           )
       : null;
 
+    const renderMonoIcon = (primitives: readonly IconPrimitive[], size = "14") =>
+      h.svg
+        .attrs({
+          width: size,
+          height: size,
+          viewBox: "0 0 16 16",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "1.5",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "aria-hidden": "true",
+        })
+        .class("wb-kind-icon")
+        .children(
+          ...primitives.map((item) => {
+            if (item.tag === "circle") {
+              return h.circle.attrs(item.attrs);
+            }
+            if (item.tag === "rect") {
+              return h.rect.attrs(item.attrs);
+            }
+            return h.path.attrs(item.attrs);
+          }),
+        );
+
     const modeField = h.div
       .key(PROPERTY_MODE)
       .class("wb-drawer__field")
       .children(
-        h.label.class("wb-drawer__label").attr("for", fid("mode")).children("Mode"),
-        h.select
-          .class("wb-drawer__select")
-          .attr("id", fid("mode"))
-          .value(model.mode)
-          .on("change", ({ value }) => DrawerMessage.UpdatedMode({ mode: value as Mode | "" }))
-          .ref(PropertySelectRef.at(PROPERTY_MODE))
+        h.span.class("wb-drawer__label").children("Mode"),
+        h.div
+          .class("wb-drawer__kinds", "wb-drawer__modes")
+          .attrs({ role: "radiogroup", "aria-label": "Transport mode" })
           .children(
-            h.option.attr("value", NO_MODE).children("Unspecified"),
-            MODES.map((m) =>
-              h.option.key(m.value).attr("value", m.value).children(`${m.emoji} ${m.label}`),
+            MODES.map((m, idx) =>
+              h.label
+                .key(m.value)
+                .class("wb-drawer__kind", "wb-drawer__mode-pill")
+                .attr("data-mode", m.value)
+                .children(
+                  idx === 0
+                    ? h.input
+                        .attrs({
+                          type: "radio",
+                          name: fid("mode"),
+                          value: m.value,
+                        })
+                        .ref(PropertyInputRef.at(PROPERTY_MODE))
+                        .checked(model.mode === m.value)
+                        .on("change", ({ checked }) =>
+                          checked ? DrawerMessage.UpdatedMode({ mode: m.value }) : undefined,
+                        )
+                    : h.input
+                        .attrs({
+                          type: "radio",
+                          name: fid("mode"),
+                          value: m.value,
+                        })
+                        .checked(model.mode === m.value)
+                        .on("change", ({ checked }) =>
+                          checked ? DrawerMessage.UpdatedMode({ mode: m.value }) : undefined,
+                        ),
+                  h.span
+                    .class("wb-drawer__kind-emoji")
+                    .attr("aria-hidden", "true")
+                    .children(renderMonoIcon(modeIconPrimitives(m.value), "14")),
+                  h.span.children(m.label),
+                ),
             ),
           ),
       );
@@ -2166,7 +2253,7 @@ export const DetailsDrawer = Html.component({
       .key(PROPERTY_PARENT)
       .class("wb-drawer__field")
       .children(
-        h.label.class("wb-drawer__label").attr("for", fid("parentId")).children("Parent"),
+        h.label.class("wb-drawer__label").attr("for", fid("parentId")).children("Sub-item of"),
         h.select
           .class("wb-drawer__select")
           .attr("id", fid("parentId"))
@@ -2303,7 +2390,7 @@ export const DetailsDrawer = Html.component({
                                 h.span
                                   .class("wb-drawer__kind-emoji")
                                   .attr("aria-hidden", "true")
-                                  .children(item.emoji),
+                                  .children(renderMonoIcon(kindIconPrimitives(item.value), "14")),
                                 h.span.children(item.label),
                               ),
                           ),
@@ -2365,7 +2452,7 @@ export const DetailsDrawer = Html.component({
                               }),
                             showTime &&
                               textInput("time", "Time", {
-                                placeholder: "e.g. 8:35 AM",
+                                placeholder: "e.g. 14:00",
                                 mono: true,
                               }),
                             showSoftTime && softTimeField,

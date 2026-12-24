@@ -1,19 +1,21 @@
 import { HtmlCommand } from "effect/ui/html";
 import { costInput, parseCostMinor } from "../model.ts";
 import { initialEditableLineText } from "../livingLine.ts";
-import { detectSlashQuery, filterCommands } from "../commands.ts";
 import { normalizeSoftTime, parseMapUrl } from "../recognize.ts";
-import type { Action, Day, Entry } from "../types.ts";
+import type { Action, Day, Entry, Trip } from "../types.ts";
 import {
   allocateId,
   atResultsFor,
   descendantEntriesOf,
+  detectInlineSlashQuery,
   draftOf,
   draftWithSlashRemoved,
+  filterSlashCommands,
   findDay,
   findEntry,
   formatCoords,
   isBucketDay,
+  parseZoneTarget,
   pickedAtResult,
   removeDraft,
   resolvePickedAtOption,
@@ -59,6 +61,7 @@ import {
   DEFAULT_LEG_TITLE,
   DEFAULT_STAY_TITLE,
   ENTRY_SOURCE_PREFIX,
+  LOOSE_COLLAPSE_THRESHOLD,
   EntryRowRef,
   EntryTitleInputRef,
   GAP_ACTION_ADD_LEG,
@@ -97,6 +100,125 @@ import {
   type PendingEntryCommit,
   type PendingPlace,
 } from "./types.ts";
+
+function runInlineSlashCommand(
+  trip: Trip,
+  model: LivingOutlineModel,
+  zone: string,
+  slash: { start: number; end: number },
+  commandId: string,
+): {
+  nextModel: LivingOutlineModel;
+  actions?: Action[];
+  selectId?: string;
+  focusCaptureZone?: string;
+  focusDayId?: string;
+  focusEntryId?: string;
+} {
+  const cleanedModel = draftWithSlashRemoved(model, zone, slash);
+  const cleanedDraft = draftOf(cleanedModel, zone);
+
+  if (commandId === "day") {
+    const target = parseZoneTarget(trip, zone);
+    const currentDayId = target?.dayId;
+    const currentIdx =
+      currentDayId !== undefined ? trip.days.findIndex((day) => day.id === currentDayId) : -1;
+    const nextDay = currentIdx >= 0 ? trip.days[currentIdx + 1] : undefined;
+    const forbidden = usedIds(trip);
+    const id = allocateId(forbidden);
+    const nextNum = trip.days.filter((day) => !isBucketDay(day)).length + 1;
+    const title = `Day ${nextNum}`;
+    const addAction: Action =
+      nextDay !== undefined
+        ? { op: "day.add", day: { id, title }, beforeId: nextDay.id }
+        : { op: "day.add", day: { id, title } };
+    const pendingActions = buildPendingCommitActions(trip, model);
+    return {
+      nextModel: {
+        ...modelAfterPendingFlush(cleanedModel),
+        editingDay: { id, title },
+      },
+      actions: [addAction, ...pendingActions],
+      focusDayId: id,
+    };
+  }
+
+  if (commandId === "options") {
+    const target = parseZoneTarget(trip, zone);
+    if (target !== null && !target.isOption && cleanedDraft.text.trim() === "") {
+      const forbidden = usedIds(trip);
+      const groupId = allocateId(forbidden);
+      const entry: Entry = {
+        id: groupId,
+        kind: GROUP_KIND,
+        title: DEFAULT_GROUP_TITLE,
+      };
+      if (target.dayId !== undefined) {
+        entry.dayId = target.dayId;
+      }
+      if (target.parentId !== undefined) {
+        entry.parentId = target.parentId;
+      }
+      if (target.isIdea === true && target.parentId === undefined) {
+        entry.isIdea = true;
+      }
+      const addAction: Action =
+        target.beforeId !== undefined
+          ? { op: "entry.add", entry, beforeId: target.beforeId }
+          : { op: "entry.add", entry };
+      const pendingActions = buildPendingCommitActions(trip, model);
+      return {
+        nextModel: {
+          ...modelAfterPendingFlush(cleanedModel),
+          popover: InlinePopoverSchema.None(),
+          editingEntry: {
+            id: groupId,
+            title: entry.title,
+            note: "",
+            cursor: entry.title.length,
+          },
+          openOptionGroupId: groupId,
+        },
+        actions: [addAction, ...pendingActions],
+        selectId: groupId,
+        focusEntryId: groupId,
+      };
+    }
+    return {
+      nextModel: setDraft(cleanedModel, zone, { ...cleanedDraft, asGroup: true }),
+      focusCaptureZone: zone,
+    };
+  }
+
+  const kindMap: Record<
+    string,
+    { kind: "visit" | "stay" | "meal" | "leg" | "note"; prefill?: string }
+  > = {
+    visit: { kind: "visit" },
+    stay: { kind: "stay", prefill: "Check-in " },
+    meal: { kind: "meal" },
+    transit: { kind: "leg", prefill: "Train to " },
+    note: { kind: "note" },
+  };
+  const mapping = kindMap[commandId];
+  if (mapping !== undefined) {
+    const nextText =
+      cleanedDraft.text.trim() === "" && mapping.prefill !== undefined
+        ? mapping.prefill
+        : cleanedDraft.text;
+    return {
+      nextModel: setDraft(cleanedModel, zone, {
+        ...cleanedDraft,
+        text: nextText,
+        cursor: nextText.length,
+        captureKind: mapping.kind,
+      }),
+      focusCaptureZone: zone,
+    };
+  }
+
+  return { nextModel: cleanedModel, focusCaptureZone: zone };
+}
 
 export const livingOutlineUpdate = LivingOutlineComponent.update({
   ResetForTrip: ($) => $.set(emptyModel()),
@@ -196,6 +318,16 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       changed = true;
     }
 
+    let popover = model.popover;
+    if (
+      (popover._tag === "Day" && !validDayIds.has(popover.data.dayId)) ||
+      ((popover._tag === "Time" || popover._tag === "Cost") &&
+        !validEntryIds.has(popover.data.entryId))
+    ) {
+      popover = InlinePopoverSchema.None();
+      changed = true;
+    }
+
     let siblingAfterEntryId = model.siblingAfterEntryId;
     if (siblingAfterEntryId !== "" && !validEntryIds.has(siblingAfterEntryId)) {
       siblingAfterEntryId = "";
@@ -221,6 +353,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       confirmDeleteDayId,
       confirmDeleteEntryId,
       openOptionGroupId,
+      popover,
       siblingAfterEntryId,
     });
   },
@@ -282,6 +415,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const flushed = {
       ...modelAfterPendingFlush(nextModel),
       collapsedDayIds: nextModel.collapsedDayIds,
+      popover: InlinePopoverSchema.None(),
     };
     if (scope.kind !== "all" && (scope.kind !== "day" || scope.day.id !== dayId)) {
       let step = $.set(flushed).emit(LivingOutlineEvents.Scope({ id: dayId }));
@@ -370,12 +504,14 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
         ? $.model.collapsedDayIdeaIds.filter((candidate) => candidate !== dayId)
         : $.model.collapsedDayIdeaIds;
     const inboxExpanded = dayId === undefined ? true : $.model.inboxExpanded;
+    const inboxToggled = dayId === undefined ? true : $.model.inboxToggled;
     const scope = resolveScope(trip, $.props.scopeId);
     const nextModel: LivingOutlineModel = {
       ...$.model,
       collapsedDayIds,
       collapsedDayIdeaIds,
       inboxExpanded,
+      inboxToggled,
       pendingRevealId: "",
     };
     if (!isEntryInScope(trip, scope, entry)) {
@@ -425,7 +561,10 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
 
   ClickedScope: ($, { id }) => {
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
-    let step = $.set(modelAfterPendingFlush($.model)).emit(LivingOutlineEvents.Scope({ id }));
+    let step = $.set({
+      ...modelAfterPendingFlush($.model),
+      popover: InlinePopoverSchema.None(),
+    }).emit(LivingOutlineEvents.Scope({ id }));
     if (pendingActions.length > 0) {
       step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
     }
@@ -437,11 +576,26 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     let step = $.set({
       ...modelAfterPendingFlush($.model),
       inboxExpanded: true,
+      inboxToggled: true,
+      popover: InlinePopoverSchema.None(),
     });
     if (pendingActions.length > 0) {
       step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
     }
     return step.run(HtmlCommand.focus(CaptureInputRef.at(INBOX_ZONE), silent));
+  },
+
+  ClickedToggleInbox: ($) => {
+    const inboxCount = $.props.trip.entries.filter(
+      (entry) => entry.dayId === undefined && entry.parentId === undefined,
+    ).length;
+    const defaultExpanded =
+      $.props.trip.days.length === 0 || inboxCount <= LOOSE_COLLAPSE_THRESHOLD;
+    const currentlyExpanded = $.model.inboxToggled ?? defaultExpanded;
+    return $.set({
+      ...$.model,
+      inboxToggled: !currentlyExpanded,
+    });
   },
 
   StartedEditDayTitle: ($, { dayId, title }) => {
@@ -525,6 +679,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     }
     let step = $.set({
       ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
       popover: InlinePopoverSchema.Day({
         data: {
           dayId,
@@ -663,6 +818,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
     return $.set({
       ...modelAfterPendingFlush($.model),
+      popover: InlinePopoverSchema.None(),
       editingEntry: {
         id: groupId,
         title: entry.title,
@@ -698,6 +854,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     let step = $.set({
       ...modelAfterPendingFlush($.model),
       openActionsEntryId: nextOpen,
+      popover: nextOpen !== "" ? InlinePopoverSchema.None() : $.model.popover,
     });
     if (pendingActions.length > 0) {
       step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
@@ -1293,6 +1450,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
     const nextModel = {
       ...modelWithActionsClosed(modelAfterPendingFlush($.model)),
+      popover: InlinePopoverSchema.None(),
       editingEntry: $.model.editingEntry?.id === entry.id ? null : $.model.editingEntry,
     };
     let step = $.set(nextModel)
@@ -1409,6 +1567,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     }
     let step = $.set({
       ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
       popover: InlinePopoverSchema.Time({
         data: {
           entryId,
@@ -1511,6 +1670,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       entry.costMinor !== undefined ? costInput(entry.costMinor, $.props.trip.currency) : "";
     let step = $.set({
       ...modelAfterPendingFlush($.model),
+      openActionsEntryId: "",
       popover: InlinePopoverSchema.Cost({
         data: { entryId, raw, error: "" },
       }),
@@ -1600,9 +1760,9 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const at = $.model.at;
     const atOpen = at !== null && at.source === source;
     const draft = draftOf($.model, zone);
-    const slash = $.model.slashDismissed ? null : detectSlashQuery(draft.text, draft.cursor);
-    const slashCommands =
-      slash !== null ? filterCommands(slash.query, { hasTrip: true, slashOnly: true }) : [];
+    const slash =
+      atOpen || $.model.slashDismissed ? null : detectInlineSlashQuery(draft.text, draft.cursor);
+    const slashCommands = slash !== null ? filterSlashCommands(slash.query) : [];
     const slashOpen = slash !== null && slashCommands.length > 0;
 
     if (key === KEY_ESCAPE) {
@@ -1668,8 +1828,8 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       return $.set({ ...$.model, slashIndex: nextIndex });
     }
 
-    if (key === KEY_ENTER) {
-      if (atOpen) {
+    if (key === KEY_ENTER || (key === KEY_TAB && slashOpen)) {
+      if (atOpen && key === KEY_ENTER) {
         const picked = pickedAtResult($.props.trip, at, source);
         if (picked !== undefined) {
           const outcome = resolvePickedAtOption($.props.trip, $.model, source, picked);
@@ -1703,10 +1863,23 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
             ? $.model.slashIndex
             : 0;
         const picked = slashCommands[activeIndex];
-        const nextModel = draftWithSlashRemoved($.model, zone, slash);
-        return $.set(nextModel)
-          .emit(LivingOutlineEvents.RunCommand({ id: picked.id }))
-          .run(HtmlCommand.focus(CaptureInputRef.at(zone), silent));
+        const outcome = runInlineSlashCommand($.props.trip, $.model, zone, slash, picked.id);
+        let step = $.set(outcome.nextModel);
+        if (outcome.selectId !== undefined) {
+          step = step.emit(LivingOutlineEvents.Select({ id: outcome.selectId }));
+        }
+        if (outcome.actions !== undefined && outcome.actions.length > 0) {
+          step = step.emit(LivingOutlineEvents.Commit({ actions: outcome.actions }));
+        }
+        if (outcome.focusDayId !== undefined) {
+          return step.run(HtmlCommand.focus(DayTitleInputRef.at(outcome.focusDayId), silent));
+        }
+        if (outcome.focusEntryId !== undefined) {
+          return step.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent));
+        }
+        return step.run(
+          HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone ?? zone), silent),
+        );
       }
       const actions = buildCaptureActions($.props.trip, zone, draft);
       if (actions === null) {
@@ -1743,14 +1916,27 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
 
   PickedSlashCommand: ($, { zone, id }) => {
     const draft = draftOf($.model, zone);
-    const slash = detectSlashQuery(draft.text, draft.cursor);
+    const slash = detectInlineSlashQuery(draft.text, draft.cursor);
     if (slash === null) {
       return $.model;
     }
-    const nextModel = draftWithSlashRemoved($.model, zone, slash);
-    return $.set(nextModel)
-      .emit(LivingOutlineEvents.RunCommand({ id }))
-      .run(HtmlCommand.focus(CaptureInputRef.at(zone), silent));
+    const outcome = runInlineSlashCommand($.props.trip, $.model, zone, slash, id);
+    let step = $.set(outcome.nextModel);
+    if (outcome.selectId !== undefined) {
+      step = step.emit(LivingOutlineEvents.Select({ id: outcome.selectId }));
+    }
+    if (outcome.actions !== undefined && outcome.actions.length > 0) {
+      step = step.emit(LivingOutlineEvents.Commit({ actions: outcome.actions }));
+    }
+    if (outcome.focusDayId !== undefined) {
+      return step.run(HtmlCommand.focus(DayTitleInputRef.at(outcome.focusDayId), silent));
+    }
+    if (outcome.focusEntryId !== undefined) {
+      return step.run(HtmlCommand.focus(EntryTitleInputRef.at(outcome.focusEntryId), silent));
+    }
+    return step.run(
+      HtmlCommand.focus(CaptureInputRef.at(outcome.focusCaptureZone ?? zone), silent),
+    );
   },
 
   SubmittedCapture: ($, { zone }) => {
@@ -1798,6 +1984,16 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
         ...draft,
         placeId: "",
         pendingPlace: null,
+      }),
+    );
+  },
+
+  ClearedCaptureKind: ($, { zone }) => {
+    const draft = draftOf($.model, zone);
+    return $.set(
+      setDraft($.model, zone, {
+        ...draft,
+        captureKind: undefined,
       }),
     );
   },
@@ -1995,4 +2191,13 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     }
     return $.set({ ...$.model, at: null });
   },
+
+  ClickedAcceptProposal: ($, { proposalId }) =>
+    $.set($.model).emit(LivingOutlineEvents.AcceptProposal({ proposalId })),
+
+  ClickedTryProposalOnBranch: ($, { proposalId }) =>
+    $.set($.model).emit(LivingOutlineEvents.TryProposalOnBranch({ proposalId })),
+
+  ClickedDismissProposal: ($, { proposalId }) =>
+    $.set($.model).emit(LivingOutlineEvents.DismissProposal({ proposalId })),
 });

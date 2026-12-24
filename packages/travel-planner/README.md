@@ -82,8 +82,14 @@ Every batch targets a specific ID and revision, independent of the displayed
 trip. Costs in the API are integers in currency minor units. Re-read after an
 edit conflict. Undo history persists in IndexedDB as a branching tree (**History**).
 The **Agent** panel accepts JSON batches, translates them into a plain-language
-change list for review, and applies them only after confirmation. Page access
-already grants write access: this is not a remote MCP service.
+change list for review, and applies them only after confirmation. Agents can
+also attach non-destructive inline suggestions via
+`window.waybook.proposeSuggestion(...)` (or the MCP `waybook_propose_batch` tool,
+paired with `waybook_list_proposals` and `waybook_dismiss_proposal`), which
+render as calm dashed suggestion cards directly inside the outline (plus ghost
+`+` map pins for proposed geotagged places) with one-click **Accept**,
+**Try on branch**, and **Dismiss** actions. Page access already grants write
+access: this is not a remote MCP service.
 
 ## Antigravity / Claude Code / OpenCode MCP setup
 

@@ -96,8 +96,24 @@ const DAY_SHORT_SUFFIX = "d";
 const ROUTE_ARROW = " → ";
 const DELTA_SEPARATOR = " · ";
 const MIN_BRANCH_POLYLINE_POINTS = 2;
+const FX_UPDATED_FORMAT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+const CURRENCY_DATALIST_ID = "wb-currency-list";
+const WAYBOOK_MCP_PAIR_COMMAND = "waybook-mcp pair";
+
+function formatFxDate(raw: string): string {
+  const parsed = new Date(raw);
+  if (!Number.isFinite(parsed.valueOf())) {
+    return raw;
+  }
+  return FX_UPDATED_FORMAT.format(parsed);
+}
+
 const SYNC_EXPLANATION =
-  "End-to-end encrypted via a blind relay. The decryption key stays in the #fragment of your invite link and never leaves your devices.";
+  "Share a link to plan together in real time. End-to-end encrypted — only people with the link can read it.";
 const SYNC_SECTION_TITLE = "Share & Live Sync";
 const SYNC_LABEL_SYNCED = "Synced";
 const SYNC_LABEL_SYNCING = "Syncing…";
@@ -250,6 +266,9 @@ export const Message = UiSchema.TaggedEnum({
   Locate: { lat: Schema.Number, lon: Schema.Number },
   Commit: { actions: Actions },
   Save: { actions: Actions },
+  AcceptProposal: { proposalId: Schema.String },
+  TryProposalOnBranch: { proposalId: Schema.String },
+  DismissProposal: { proposalId: Schema.String },
   Maybe: {},
   History: {},
   Checkpoint: { label: Schema.String },
@@ -436,6 +455,19 @@ export const App = Html.component({
 
     const closeBtn = button("Cancel", Message.Close());
     const modal = h.dialog.modal(true).on("cancel", Message.Close());
+    const modalHeader = (title: string) =>
+      h.header
+        .class("wb-dialog-head")
+        .children(
+          h.h2(title),
+          h.button
+            .attr("type", "button")
+            .class("wb-dialog-close")
+            .attr("aria-label", "Close")
+            .attr("title", "Close (Esc)")
+            .on("click", Message.Close())
+            .children(icon("M6 6l12 12M18 6 6 18", 16)),
+        );
 
     const mapEvents = {
       Select: ({ id }: { id: string }) => Message.Select({ id }),
@@ -460,17 +492,26 @@ export const App = Html.component({
               (window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
                 Boolean((navigator as Navigator & { standalone?: boolean })?.standalone)),
           });
-    const storageLabel = storageSafety !== null ? storageSafety.shortLabel : "On device";
+    const storageLabel =
+      storageSafety !== null
+        ? storageSafety.level === "best-effort"
+          ? "Saved on this device"
+          : storageSafety.shortLabel
+        : "Saved on this device";
     const storageTitle =
-      storageSafety !== null ? storageSafety.advice : "Storage durability is unknown";
+      storageSafety !== null
+        ? storageSafety.level === "best-effort"
+          ? "Saved locally in this browser. Works offline — export backups anytime or turn on sharing to sync across devices."
+          : storageSafety.advice
+        : "Saved locally in this browser";
     const storageSummary =
       storageSafety !== null
         ? storageSafety.level === "warn-safari-tab"
           ? `${storageSafety.shortLabel} · add to Home Screen or export`
           : storageSafety.level === "persisted"
             ? storageSafety.shortLabel
-            : "Best-effort storage · export backups"
-        : "Storage durability unknown";
+            : "Saved locally · Works offline · Export backups anytime"
+        : "Saved locally · Works offline";
     const baseCurrency = (s.currency || trip?.currency || "").trim().toUpperCase();
     const availableFxCurrencies = COMMON_CURRENCIES.filter(
       (code) => code !== baseCurrency && !s.fxRows.some((row) => row.code === code),
@@ -567,7 +608,12 @@ export const App = Html.component({
             .attr("aria-keyshortcuts", "Control+K Meta+K")
             .attr("title", "Commands (Ctrl+K / Cmd+K)")
             .on("click", Message.Commands())
-            .children("⌘K"),
+            .children(
+              h.span
+                .class("wb-commands-icon")
+                .children(icon("M21 21l-4.35-4.35M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", 15)),
+              h.span.class("wb-commands-kbd").children("⌘K"),
+            ),
           trip && tool("Undo", "M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2", Message.Undo(), !s.canUndo),
           tool(
             s.dark ? "Switch to light theme" : "Switch to dark theme",
@@ -695,7 +741,7 @@ export const App = Html.component({
                       ),
                     h.button
                       .attr("type", "button")
-                      .class("wb-btn wb-btn--primary")
+                      .class("wb-btn wb-btn--secondary")
                       .disabled(s.busy)
                       .on("click", Message.Example())
                       .children("Open example", icon("M5 12h14m-6-6 6 6-6 6", 15)),
@@ -710,13 +756,15 @@ export const App = Html.component({
               ),
             h.footer
               .class("wb-lib-foot")
-              .children(
-                h.span("Waybook · Living travel notebooks"),
-                h.span(`IndexedDB local · ${storageSummary}`),
-              ),
+              .children(h.span("Waybook · Living travel notebooks"), h.span(storageSummary)),
           )
         : h.main
-            .class("wb-workspace", s.mapOpen && "is-map-open", drawerOpen && "is-drawer-open")
+            .class(
+              "wb-workspace",
+              s.mapOpen && "is-map-open",
+              s.mode === "travel" && "is-travel-mode",
+              drawerOpen && "is-drawer-open",
+            )
             .children(
               h.section
                 .class("wb-doc-pane")
@@ -806,7 +854,7 @@ export const App = Html.component({
                           .class("wb-mobile-map-label")
                           .children(
                             locatedPlaceCount > 0
-                              ? `Open map · ${plural(locatedPlaceCount, "pinned place")}`
+                              ? `Open map · ${plural(locatedPlaceCount, "mapped place")}`
                               : "Open map & place search",
                           ),
                         icon("M5 12h14m-6-6 6 6-6 6", 15),
@@ -871,6 +919,12 @@ export const App = Html.component({
                           Inspect: ({ entry }) => Message.Edit({ entry }),
                           Commit: ({ actions }) => Message.Commit({ actions }),
                           RunCommand: ({ id }) => Message.RunCommand({ id }),
+                          AcceptProposal: ({ proposalId }) =>
+                            Message.AcceptProposal({ proposalId }),
+                          TryProposalOnBranch: ({ proposalId }) =>
+                            Message.TryProposalOnBranch({ proposalId }),
+                          DismissProposal: ({ proposalId }) =>
+                            Message.DismissProposal({ proposalId }),
                         },
                       })
                     : TravelDay(h, {
@@ -1065,20 +1119,8 @@ export const App = Html.component({
                 .class("wb-share-dialog")
                 .attrs({ "data-wb-sync-settings": "" })
                 .children(
-                  h.h2(SYNC_SECTION_TITLE),
+                  modalHeader(SYNC_SECTION_TITLE),
                   h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
-                  h.label.class("wb-sync-relay").children(
-                    h.span(SYNC_RELAY_INPUT_LABEL),
-                    h.input
-                      .attr("type", "text")
-                      .attr("inputmode", "url")
-                      .attr("autocomplete", "off")
-                      .attr("spellcheck", "false")
-                      .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
-                      .attr("disabled", s.busy || s.syncEnabled ? "" : undefined)
-                      .value(s.syncRelayUrl)
-                      .on("input", ({ value }) => Message.SyncRelayUrl({ url: value })),
-                  ),
                   syncSettingsError !== "" &&
                     h.p
                       .class("wb-dialog-hint wb-sync-error")
@@ -1134,13 +1176,28 @@ export const App = Html.component({
                         .disabled(s.busy)
                         .on("click", Message.EnableSync())
                         .children(SYNC_ENABLE_LABEL),
+                  h.details.class("wb-sync-advanced").children(
+                    h.summary("Advanced"),
+                    h.label.class("wb-sync-relay").children(
+                      h.span(SYNC_RELAY_INPUT_LABEL),
+                      h.input
+                        .attr("type", "text")
+                        .attr("inputmode", "url")
+                        .attr("autocomplete", "off")
+                        .attr("spellcheck", "false")
+                        .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
+                        .attr("disabled", s.busy || s.syncEnabled ? "" : undefined)
+                        .value(s.syncRelayUrl)
+                        .on("input", ({ value }) => Message.SyncRelayUrl({ url: value })),
+                    ),
+                  ),
                   s.saved !== "" &&
                     h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
                   h.footer(button("Done", Message.Close())),
                 ),
             s.dialog === "settings" &&
               h.form.on("submit", Message.SaveSettings()).children(
-                h.h2("Trip settings"),
+                modalHeader("Trip settings"),
                 h.label(
                   "Trip name",
                   h.input
@@ -1166,9 +1223,17 @@ export const App = Html.component({
                     "Base currency",
                     h.input
                       .attr("maxlength", "3")
+                      .attr("list", CURRENCY_DATALIST_ID)
                       .attr("placeholder", "e.g. AUD")
                       .value(s.currency)
                       .on("input", ({ value }) => Message.Draft({ key: "currency", value })),
+                    h.datalist
+                      .attr("id", CURRENCY_DATALIST_ID)
+                      .children(
+                        COMMON_CURRENCIES.map((code) =>
+                          h.option.key(code).attr("value", code).children(code),
+                        ),
+                      ),
                   ),
                 ),
                 h.section
@@ -1187,7 +1252,7 @@ export const App = Html.component({
                           .children(
                             s.syncEnabled
                               ? syncStatusDetail
-                              : "Not shared yet — local to this browser.",
+                              : "Saved only on this device until you create a share link.",
                           ),
                       ),
                     h.button
@@ -1207,7 +1272,7 @@ export const App = Html.component({
                       h.div
                         .class("wb-fx-heading")
                         .children(
-                          h.h3("Exchange rates (FX)"),
+                          h.h3("Exchange rates"),
                           h.p
                             .class("wb-dialog-hint")
                             .children(
@@ -1218,6 +1283,12 @@ export const App = Html.component({
                         .attr("type", "button")
                         .class("wb-btn wb-btn--small")
                         .disabled(s.busy || s.fxBusy || s.fxRows.length === 0)
+                        .attr(
+                          "title",
+                          s.fxRows.length === 0
+                            ? "Add a foreign currency below to refresh live rates"
+                            : "Fetch latest exchange rates",
+                        )
                         .on("click", Message.RefreshFx())
                         .children(s.fxBusy ? "Refreshing…" : "Refresh live rates"),
                     ),
@@ -1225,7 +1296,7 @@ export const App = Html.component({
                       ? h.p
                           .class("wb-dialog-hint wb-fx-empty")
                           .children(
-                            "No foreign currencies yet. Add one below or set a cost currency on an entry.",
+                            "Add a currency below (or add a cost in another currency) to enable live rate refreshes.",
                           )
                       : h.div.class("wb-fx-list").children(
                           s.fxRows.map((row) =>
@@ -1260,7 +1331,7 @@ export const App = Html.component({
                                     row.updatedAt !== "" &&
                                       h.span
                                         .class("wb-fx-updated")
-                                        .children(`Updated ${row.updatedAt}`),
+                                        .children(`Updated ${formatFxDate(row.updatedAt)}`),
                                   ),
                               ),
                           ),
@@ -1280,15 +1351,29 @@ export const App = Html.component({
                         ),
                     ),
                   ),
-                trip.source && h.p.class("wb-dialog-hint").children("Source: ", trip.source),
+                trip.source &&
+                  h.p.class("wb-dialog-hint wb-dialog-source").children("Source: ", trip.source),
                 s.saved !== "" &&
                   h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
                 h.div
                   .class("wb-dialog-tools")
                   .children(
-                    button("Export JSON", Message.Export()),
+                    button("Export backup", Message.Export()),
                     button("Duplicate", Message.Duplicate()),
-                    button("Delete trip…", Message.Remove()),
+                  ),
+                h.section
+                  .class("wb-danger-zone")
+                  .attr("aria-label", "Danger zone")
+                  .children(
+                    h.span
+                      .class("wb-danger-zone__label")
+                      .children("Remove this trip from this device"),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-btn wb-btn--small wb-sync-disable")
+                      .disabled(s.busy)
+                      .on("click", Message.Remove())
+                      .children("Delete trip…"),
                   ),
                 h.footer(
                   closeBtn,
@@ -1309,36 +1394,30 @@ export const App = Html.component({
               ),
             s.dialog === "agent" &&
               h.div.class("wb-agent-dialog").children(
-                h.h2("Review agent proposal"),
+                modalHeader("Connect an AI agent"),
                 h.p
                   .class("wb-dialog-intro")
                   .children(
-                    "Inspect proposed changes from an agent using window.waybook or paste a batch below. Nothing is sent to a remote model.",
+                    "Connect Antigravity, Claude Code, or OpenCode using waybook-mcp so your assistant can plan alongside you with full undo history.",
                   ),
-                h.p
-                  .class("wb-dialog-hint")
-                  .children(
-                    "Notes proposed without a day land in Loose thoughts. Run window.waybook.describe() in the browser console to see every available method and action field.",
-                  ),
-                // Surfaces in-tab WebMCP support next to the local MCP and bridge setup.
-                h.section.class("wb-webmcp").children(
-                  h.h3("WebMCP (in-tab browser agents)"),
-                  h.p
-                    .class("wb-dialog-hint")
-                    .attr("role", "status")
-                    .children(
-                      s.webmcpStatus.supported
-                        ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface}. Agents in this browser can edit your open trip directly with zero server.`
-                        : "Not supported by this browser yet (works in Brave Nightly, Chrome/Edge origin trial, and ChatGPT browser). Use local MCP below for OpenCode and Claude Code.",
-                    ),
-                ),
-                h.details.class("wb-agent-connect").children(
-                  h.summary("Connect OpenCode / Claude Code"),
+                h.section.class("wb-agent-connect").children(
+                  h.h3("Quick setup (Antigravity, Claude Code & OpenCode)"),
                   h.p
                     .class("wb-dialog-hint")
                     .children(
-                      "Run these from the nix-config repository root, or replace the path with an absolute path to mcp.ts. The MCP server and bridge share local trip files.",
+                      "Pair your local CLI once to link this trip. All agent edits stay in History and can be undone in one click.",
                     ),
+                  h.div.class("wb-code-block").children(
+                    h.div.class("wb-code-head").children(
+                      h.span.class("wb-code-label").children("Pair waybook-mcp"),
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-btn wb-btn--small")
+                        .on("click", Message.Copy({ text: WAYBOOK_MCP_PAIR_COMMAND }))
+                        .children("Copy"),
+                    ),
+                    h.pre(WAYBOOK_MCP_PAIR_COMMAND),
+                  ),
                   h.div.class("wb-code-block").children(
                     h.div.class("wb-code-head").children(
                       h.span.class("wb-code-label").children("Claude Code MCP command"),
@@ -1361,6 +1440,20 @@ export const App = Html.component({
                     ),
                     h.pre(OPENCODE_JSON_SNIPPET),
                     h.p.class("wb-code-note").children(`Stdio server: ${MCP_STDIO_COMMAND}`),
+                  ),
+                ),
+                h.details.class("wb-agent-raw").children(
+                  h.summary("Manual JSON & developer tools"),
+                  h.section.class("wb-webmcp").children(
+                    h.h3("In-browser tools (WebMCP)"),
+                    h.p
+                      .class("wb-dialog-hint")
+                      .attr("role", "status")
+                      .children(
+                        s.webmcpStatus.supported
+                          ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface}.`
+                          : "Not supported by this browser yet. Use waybook-mcp above for Antigravity, Claude Code, and OpenCode.",
+                      ),
                   ),
                   h.div.class("wb-bridge-panel").children(
                     h.div.class("wb-bridge-status").children(
@@ -1403,57 +1496,59 @@ export const App = Html.component({
                       ),
                       h.pre(BRIDGE_COMMAND),
                     ),
-                    h.p
-                      .class("wb-dialog-hint wb-bridge-note")
-                      .children(
-                        "When connected, agent edits appear here live over SSE and browser edits sync back. IndexedDB remains the offline fallback.",
-                      ),
                   ),
-                ),
-                s.previewItems.length > 0 &&
-                  h.div
-                    .class("wb-agent-preview")
-                    .attr("aria-live", "polite")
+                  h.p
+                    .class("wb-dialog-hint")
                     .children(
-                      h.h3("Proposed changes"),
-                      h.ul(
-                        s.previewItems.map((item) =>
-                          h.li
-                            .key(item.id)
-                            .class(`wb-change wb-change--${item.kind}`)
-                            .children(
-                              h.span.class("wb-change-badge").children(item.kind),
-                              h.span
-                                .class("wb-change-body")
-                                .children(
-                                  h.span.class("wb-change-summary").children(item.summary),
-                                  item.detail &&
-                                    h.span.class("wb-change-detail").children(item.detail),
-                                ),
-                            ),
+                      "Console API: run window.waybook.describe() in DevTools to inspect available methods and action schemas.",
+                    ),
+                  s.previewItems.length > 0 &&
+                    h.div
+                      .class("wb-agent-preview")
+                      .attr("aria-live", "polite")
+                      .children(
+                        h.h3("Proposed changes"),
+                        h.ul(
+                          s.previewItems.map((item) =>
+                            h.li
+                              .key(item.id)
+                              .class(`wb-change wb-change--${item.kind}`)
+                              .children(
+                                h.span.class("wb-change-badge").children(item.kind),
+                                h.span
+                                  .class("wb-change-body")
+                                  .children(
+                                    h.span.class("wb-change-summary").children(item.summary),
+                                    item.detail &&
+                                      h.span.class("wb-change-detail").children(item.detail),
+                                  ),
+                              ),
+                          ),
                         ),
                       ),
-                    ),
-                h.label(
-                  "Proposal JSON",
-                  h.textarea
-                    .attr("rows", "8")
-                    .attr("spellcheck", "false")
-                    .attr("placeholder", "Paste a Waybook batch here…")
-                    .value(s.json)
-                    .on("input", ({ value }) => Message.Draft({ key: "json", value })),
-                ),
-                h.details
-                  .class("wb-agent-raw")
-                  .children(
-                    h.summary("Developer: inspect current trip JSON"),
-                    h.pre(JSON.stringify(trip, null, 2)),
+                  h.label(
+                    "Proposal JSON",
+                    h.textarea
+                      .attr("rows", "8")
+                      .attr("spellcheck", "false")
+                      .attr("placeholder", "Paste a Waybook batch here…")
+                      .value(s.json)
+                      .on("input", ({ value }) => Message.Draft({ key: "json", value })),
                   ),
-                h.footer(
-                  closeBtn,
-                  button("Preview", Message.Preview()),
-                  button("Apply changes", Message.Apply(), true, s.previewItems.length === 0),
+                  h.div
+                    .class("wb-dialog-tools")
+                    .children(
+                      button("Preview", Message.Preview()),
+                      button("Apply changes", Message.Apply(), true, s.previewItems.length === 0),
+                    ),
+                  h.details
+                    .class("wb-agent-raw")
+                    .children(
+                      h.summary("Inspect current trip JSON"),
+                      h.pre(JSON.stringify(trip, null, 2)),
+                    ),
                 ),
+                h.footer(button("Done", Message.Close())),
               ),
             s.dialog !== "share" && errorBanner,
           ),

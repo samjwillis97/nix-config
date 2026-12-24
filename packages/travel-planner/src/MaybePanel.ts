@@ -93,7 +93,6 @@ const MAX_NIGHTS = 4;
 const DEFAULT_NIGHTS = 1;
 const NIGHT_OPTIONS = [1, 2, 3, 4] as const;
 const MINUTES_PER_HOUR = 60;
-const HOURS_ROUNDING_FACTOR = 10;
 const MIN_LAT = -90;
 const MAX_LAT = 90;
 const MIN_LON = -180;
@@ -409,16 +408,18 @@ function formatSignedKm(km: number): string {
 }
 
 function formatUnsignedHours(minutes: number): string {
-  const safeMinutes = Number.isFinite(minutes) ? Math.max(0, minutes) : 0;
-  const hours =
-    Math.round((safeMinutes / MINUTES_PER_HOUR) * HOURS_ROUNDING_FACTOR) / HOURS_ROUNDING_FACTOR;
-  return Number.isInteger(hours) ? `${hours}h` : `${hours.toFixed(1)}h`;
+  const safeMinutes = Math.round(Number.isFinite(minutes) ? Math.max(0, minutes) : 0);
+  const hours = Math.floor(safeMinutes / MINUTES_PER_HOUR);
+  const remainder = safeMinutes % MINUTES_PER_HOUR;
+  if (hours === 0) {
+    return `${remainder}m`;
+  }
+  return remainder === 0 ? `${hours}h` : `${hours}h ${remainder}m`;
 }
 
 function formatSignedTrainHours(minutes: number): string {
-  const safe = Number.isFinite(minutes) ? minutes : 0;
-  const roundedTenths = Math.round((safe / MINUTES_PER_HOUR) * HOURS_ROUNDING_FACTOR) || 0;
-  if (roundedTenths < 0) {
+  const safe = Math.round(Number.isFinite(minutes) ? minutes : 0);
+  if (safe < 0) {
     return `−${formatUnsignedHours(Math.abs(safe))}`;
   }
   return `+${formatUnsignedHours(safe)}`;
@@ -816,7 +817,7 @@ export const MaybePanel = Html.component({
         $.props.trip,
       );
       if (resolved.branchStops.length === 0) {
-        return $.set(resolved);
+        return $.set(resolved).emit(MaybePanelEvents.ClearDetour());
       }
       return $.set(resolved).emit(branchPreviewEvent(resolved));
     },

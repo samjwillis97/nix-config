@@ -165,6 +165,7 @@ async function createTripWithStop(
 
 async function enableSyncFromUi(page: PlaywrightPage, relayUrl: string): Promise<string> {
   await page.getByRole("button", { name: /^Share$/i }).click();
+  await page.locator("dialog[aria-label='share'] summary").click();
   const relayInput = page.getByLabel("Relay URL");
   await relayInput.waitFor({ state: "visible", timeout: 10_000 });
   const currentRelay = await relayInput.inputValue();
@@ -214,6 +215,7 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
 
     // Verify dedicated Share modal opens cleanly with focus outside mega-settings.
     await page.getByRole("button", { name: /^Share$/i }).click();
+    await page.locator("dialog[aria-label='share'] summary").click();
     await page.getByLabel("Relay URL").waitFor({ state: "visible", timeout: 10_000 });
     const inSettingsDialog = await page.evaluate(
       () => document.querySelector("dialog[aria-label='settings']") !== null,
@@ -231,6 +233,76 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     await page.getByRole("button", { name: "History", exact: true }).click();
     await page.waitForTimeout(300);
     await page.keyboard.press("Escape");
+
+    // Verify city-grouped day rail renders on the multi-day Paris → Istanbul example trip.
+    const cityChipCount = await page.locator(".wb-out__city-chip").count();
+    assert.ok(
+      cityChipCount >= 1,
+      `desktop example trip: expected .wb-out__city-chip in city-grouped day rail, found ${cityChipCount}`,
+    );
+
+    // Verify typing "/" in a capture bar opens the inline slash command menu.
+    const firstCapture = page.locator(".wb-out__capture-input").first();
+    await firstCapture.waitFor({ state: "visible", timeout: 10_000 });
+    await firstCapture.click();
+    await firstCapture.fill("/");
+    await page.locator(".wb-out__slash-menu").first().waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("Escape");
+    await firstCapture.fill("");
+
+    // Verify inline agent suggestion card renders in Day 1 and Accept applies the stop.
+    const suggestionTitle = "E2E Montmartre coffee";
+    await page.evaluate(async (stopTitle) => {
+      const trips = await window.waybook.list();
+      const trip = trips[0];
+      if (!trip) {
+        throw new Error("Expected at least one trip open in desktop smoke test");
+      }
+      const day1 = trip.days.find((day) => day.kind !== "bucket");
+      if (!day1) {
+        throw new Error("Expected at least one normal day in example trip");
+      }
+      await window.waybook.proposeSuggestion(trip.id, trip.revision, {
+        authorLabel: "E2E Agent",
+        title: `Add ${stopTitle}`,
+        rationale: "Quiet morning stop before sightseeing.",
+        targetDayId: day1.id,
+        actions: [
+          {
+            op: "entry.add",
+            entry: {
+              id: crypto.randomUUID(),
+              dayId: day1.id,
+              kind: "meal",
+              title: stopTitle,
+            },
+          },
+        ],
+      });
+    }, suggestionTitle);
+
+    const proposalCard = page.locator(".wb-out__section--day .wb-out__proposal").first();
+    await proposalCard.waitFor({ state: "visible", timeout: 10_000 });
+    const insideDay1 = await page.evaluate(() => {
+      const day1 = document.querySelector(".wb-out__section--day");
+      return day1 !== null && day1.querySelector(".wb-out__proposal") !== null;
+    });
+    assert.equal(insideDay1, true, "desktop smoke: proposal card must render inside Day 1");
+    await page
+      .locator(
+        ".wb-out__section--day .wb-out__proposal .wb-out__proposal-actions .wb-out__btn-primary",
+      )
+      .first()
+      .click();
+    await proposalCard.waitFor({ state: "detached", timeout: 10_000 });
+    await page.waitForFunction(
+      (stopTitle) => {
+        const day1 = document.querySelector(".wb-out__section--day");
+        return day1 !== null && (day1.textContent?.includes(stopTitle) ?? false);
+      },
+      suggestionTitle,
+      { timeout: 10_000, polling: 150 },
+    );
 
     // Verify Command Palette opens with Ctrl+K.
     await page.keyboard.press("Control+k");

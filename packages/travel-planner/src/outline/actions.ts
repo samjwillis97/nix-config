@@ -7,7 +7,7 @@ import {
 } from "../model.ts";
 import { initialEditableLineText, reconcileLivingLineEdit } from "../livingLine.ts";
 import { reconcilePlaceIdFromText } from "../mentions.ts";
-import type { ParsedMapUrl, Suggestion } from "../recognize.ts";
+import { inferCaptureKind, type ParsedMapUrl, type Suggestion } from "../recognize.ts";
 import { parseInlineCost } from "../smartTime.ts";
 import type { Action, Day, Entry, Id, Kind, Place, Trip } from "../types.ts";
 import {
@@ -106,16 +106,23 @@ export function buildCaptureActions(
     placeId = reconcilePlaceIdFromText(title, trip.places);
   }
 
-  // Promote to a visit when place, explicit timing, or smart timing is attached; otherwise keep a calm note.
+  // Respect explicit slash-command kind first, then infer stay or transit leg from phrasing.
+  const inferred = inferCaptureKind(title);
   const promotedKind: Kind =
-    placeId !== undefined ||
-    draft.time !== "" ||
-    smart.date !== undefined ||
-    smartTime !== undefined ||
-    draft.durationMin !== null ||
-    smartDurationMin !== undefined
-      ? VISIT_KIND
-      : NOTE_KIND;
+    draft.captureKind !== undefined
+      ? draft.captureKind
+      : inferred !== null
+        ? inferred.kind
+        : placeId !== undefined ||
+            draft.time !== "" ||
+            smart.date !== undefined ||
+            smartTime !== undefined ||
+            draft.durationMin !== null ||
+            smartDurationMin !== undefined
+          ? VISIT_KIND
+          : NOTE_KIND;
+  const resolvedMode =
+    promotedKind === "leg" ? (inferred?.kind === "leg" ? inferred.mode : "train") : undefined;
 
   if (draft.asGroup && !target.isOption) {
     const groupId = allocateId(forbidden);
@@ -141,6 +148,9 @@ export function buildCaptureActions(
       title,
       parentId: groupId,
     };
+    if (resolvedMode !== undefined) {
+      firstOption.mode = resolvedMode;
+    }
     if (target.dayId !== undefined) {
       firstOption.dayId = target.dayId;
     }
@@ -189,6 +199,9 @@ export function buildCaptureActions(
     kind: promotedKind,
     title,
   };
+  if (resolvedMode !== undefined) {
+    entry.mode = resolvedMode;
+  }
   if (target.dayId !== undefined) {
     entry.dayId = target.dayId;
   }
@@ -978,12 +991,17 @@ export function dayMarginalia(trip: Trip, day: Day): { text: string; warnings: s
   const summary = daySummary(trip, day.id);
   let stopCount = 0;
   let noteCount = 0;
+  let ideaCount = 0;
   for (const entry of trip.entries) {
-    if (entry.dayId !== day.id || entry.isIdea === true || !isActiveEntry(trip, entry)) {
+    if (entry.dayId !== day.id || !isActiveEntry(trip, entry)) {
       continue;
     }
-    // Option-group containers are not stops themselves; their active option is counted below.
+    // Option-group containers are not stops, notes, or ideas themselves; their active option is counted below.
     if (entry.kind === GROUP_KIND) {
+      continue;
+    }
+    if (entry.isIdea === true) {
+      ideaCount += 1;
       continue;
     }
     if (entry.kind === NOTE_KIND) {
@@ -997,8 +1015,8 @@ export function dayMarginalia(trip: Trip, day: Day): { text: string; warnings: s
   if (noteCount > 0) {
     parts.push(noteCount === 1 ? "1 note" : `${noteCount} notes`);
   }
-  if (summary.ideaCount > 0) {
-    parts.push(summary.ideaCount === 1 ? "1 idea" : `${summary.ideaCount} ideas`);
+  if (ideaCount > 0) {
+    parts.push(ideaCount === 1 ? "1 idea" : `${ideaCount} ideas`);
   }
   const dur = formatDuration(summary.durationMin);
   if (dur !== "") {

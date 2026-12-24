@@ -34,7 +34,7 @@ export const INLINE_CHIP_SEPARATOR = " · ";
 export const NO_SLASH_INDEX = -1;
 export const SLASH_MENU_LABEL = "Commands";
 export const SLASH_EMPTY_LABEL = "No commands match";
-export { KIND_EMOJI, MODE_EMOJI, SOFT_TIME_OPTIONS } from "../uiShared.ts";
+export { SOFT_TIME_OPTIONS } from "../uiShared.ts";
 const PHOTON_FAILURE_FALLBACK = PHOTON_SEARCH_ERROR;
 export const MAX_ID_ATTEMPTS = 100;
 export const MINUTES_PER_HOUR = 60;
@@ -71,12 +71,6 @@ export type DropZone = (typeof DROP_ZONES)[number];
 export type DropPosition = (typeof DROP_POSITIONS)[number];
 export type IdeaMode = "idea" | "scheduled" | "unchanged";
 
-export const BUCKET_EMOJI = "💡";
-export const INBOX_EMOJI = "📥";
-export const DATE_EMOJI = "📅";
-export const WARNING_EMOJI = "⚠️";
-export const LOCK_EMOJI = "🔒";
-
 export const KEY_ENTER = "Enter";
 export const KEY_ESCAPE = "Escape";
 export const KEY_TAB = "Tab";
@@ -96,8 +90,9 @@ export const ACTION_MARK_BOOKED_LABEL = "Mark booked";
 export const ACTION_UNMARK_BOOKED_LABEL = "Unmark booked";
 export const ACTION_DELETE_LABEL = "Delete";
 export const ACTION_CANCEL_LABEL = "Cancel";
-export const MISSING_FX_RATE_PREFIX = "Missing ";
+export const MISSING_FX_RATE_PREFIX = "Add ";
 export const MISSING_FX_RATE_SUFFIX = " rate";
+export const LOOSE_COLLAPSE_THRESHOLD = 6;
 export const AT_QUERY_CLAUSE_BREAK_PATTERN =
   /(?:\s+(?:at|for|on|by|tomorrow|today|tonight|next)\b|\s+[~≈]|\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b)/i;
 export const GAP_FILTER_ALL = "all";
@@ -215,6 +210,7 @@ const CaptureDraftSchema = Schema.Struct({
   costCurrency: Schema.optional(Schema.String),
   booked: Schema.Boolean,
   asGroup: Schema.Boolean,
+  captureKind: Schema.optional(Schema.Literals(["visit", "stay", "meal", "leg", "note"])),
   dismissed: Schema.Array(Schema.String),
   dismissedTokenKeys: Schema.optional(Schema.Array(Schema.String)),
 });
@@ -283,6 +279,7 @@ const LivingOutlineModelSchema = Schema.Struct({
   collapsedDayIdeaIds: Schema.Array(Schema.String),
   openEmptyIdeaDayIds: Schema.Array(Schema.String),
   inboxExpanded: Schema.Boolean,
+  inboxToggled: Schema.optional(Schema.Boolean),
   editingDay: Schema.NullOr(EditingDaySchema),
   editingEntry: Schema.NullOr(EditingEntrySchema),
   pendingDayCommit: Schema.NullOr(PendingDayCommitSchema),
@@ -316,6 +313,9 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   Inspect: { entry: EntryData },
   Commit: { actions: Actions },
   RunCommand: { id: Schema.String },
+  AcceptProposal: { proposalId: Schema.String },
+  TryProposalOnBranch: { proposalId: Schema.String },
+  DismissProposal: { proposalId: Schema.String },
 });
 
 export const LivingOutlineMessage = UiSchema.TaggedEnum({
@@ -328,6 +328,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClickedToggleDayIdeas: { dayId: Schema.String },
   ClickedScope: { id: Schema.String },
   ClickedOpenInboxCapture: {},
+  ClickedToggleInbox: {},
 
   RevealSelected: { id: Schema.String },
   ScopeChanged: {},
@@ -438,6 +439,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   SubmittedCapture: { zone: Schema.String },
   ToggledCaptureSmartToken: { zone: Schema.String, key: Schema.String },
   ClearedCapturePlace: { zone: Schema.String },
+  ClearedCaptureKind: { zone: Schema.String },
   AppliedCaptureSuggestion: {
     zone: Schema.String,
     kind: Schema.Literals(["time", "softTime", "duration", "cost", "booked", "hedge"]),
@@ -460,6 +462,10 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   },
   FailedPhoton: { query: Schema.String, message: Schema.String },
   ClosedAtMenu: { source: Schema.String },
+
+  ClickedAcceptProposal: { proposalId: Schema.String },
+  ClickedTryProposalOnBranch: { proposalId: Schema.String },
+  ClickedDismissProposal: { proposalId: Schema.String },
 });
 
 export type LivingOutlineMessageValue = typeof LivingOutlineMessage.Type;
@@ -507,6 +513,121 @@ export const CloseActionsOnOutsideClick = Mount.makeStream(
             }
           },
           { capture: true, signal: abort.signal },
+        );
+      }),
+    ),
+);
+
+export const ClosePopoverOnOutsideClick = Mount.makeStream(
+  "LivingOutline.ClosePopoverOnOutsideClick",
+  {},
+  (node: HTMLElement) =>
+    Stream.callback<LivingOutlineMessageValue>((queue) =>
+      Effect.gen(function* () {
+        const doc = node.ownerDocument;
+        const popoverKey = node.dataset.popoverFor ?? "";
+        const abort = new AbortController();
+        yield* Effect.addFinalizer(() => Effect.sync(() => abort.abort()));
+        const isToggleTarget = (target: EventTarget | null): boolean => {
+          if (popoverKey === "" || !(target instanceof Element)) {
+            return false;
+          }
+          return target.closest(`[data-popover-toggle="${popoverKey}"]`) !== null;
+        };
+        const close = () => {
+          Queue.offerUnsafe(queue, LivingOutlineMessage.ClosedPopover());
+        };
+        doc.addEventListener(
+          "pointerdown",
+          (event) => {
+            const target = event.target;
+            if (target instanceof Node && node.contains(target)) {
+              return;
+            }
+            if (isToggleTarget(target)) {
+              return;
+            }
+            close();
+          },
+          { capture: true, signal: abort.signal },
+        );
+        doc.addEventListener(
+          "keydown",
+          (event) => {
+            if (event.key === KEY_ESCAPE) {
+              close();
+            }
+          },
+          { capture: true, signal: abort.signal },
+        );
+        doc.addEventListener(
+          "focusin",
+          (event) => {
+            const target = event.target;
+            if (target instanceof Node && node.contains(target)) {
+              return;
+            }
+            if (isToggleTarget(target)) {
+              return;
+            }
+            close();
+          },
+          { capture: true, signal: abort.signal },
+        );
+      }),
+    ),
+);
+
+// Keeps horizontal jump-strip fade masks and nudge buttons in sync with scroll bounds.
+export const SyncJumpsScroll = Mount.makeStream(
+  "LivingOutline.SyncJumpsScroll",
+  {},
+  (node: HTMLElement) =>
+    Stream.callback<LivingOutlineMessageValue>(() =>
+      Effect.gen(function* () {
+        const scroller = node.querySelector<HTMLElement>(".wb-out__jumps");
+        if (scroller === null) {
+          return;
+        }
+        const prevBtn = node.querySelector<HTMLButtonElement>('[data-jump-nudge="prev"]');
+        const nextBtn = node.querySelector<HTMLButtonElement>('[data-jump-nudge="next"]');
+        const abort = new AbortController();
+        const update = () => {
+          const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+          const canLeft = maxScroll > 2 && scroller.scrollLeft > 2;
+          const canRight = maxScroll > 2 && scroller.scrollLeft < maxScroll - 2;
+          node.dataset.canScrollLeft = canLeft ? "true" : "false";
+          node.dataset.canScrollRight = canRight ? "true" : "false";
+          if (prevBtn !== null) {
+            prevBtn.disabled = !canLeft;
+          }
+          if (nextBtn !== null) {
+            nextBtn.disabled = !canRight;
+          }
+        };
+        const scrollStep = (dir: -1 | 1) => {
+          const amount = Math.max(180, Math.round(scroller.clientWidth * 0.65));
+          scroller.scrollBy({ left: dir * amount, behavior: "smooth" });
+        };
+        scroller.addEventListener("scroll", update, { passive: true, signal: abort.signal });
+        if (prevBtn !== null) {
+          prevBtn.addEventListener("click", () => scrollStep(-1), { signal: abort.signal });
+        }
+        if (nextBtn !== null) {
+          nextBtn.addEventListener("click", () => scrollStep(1), { signal: abort.signal });
+        }
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver === "function") {
+          ro = new ResizeObserver(update);
+          ro.observe(scroller);
+          ro.observe(node);
+        }
+        update();
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            abort.abort();
+            ro?.disconnect();
+          }),
         );
       }),
     ),
@@ -596,6 +717,7 @@ export function emptyModel(): LivingOutlineModel {
     collapsedDayIdeaIds: [],
     openEmptyIdeaDayIds: [],
     inboxExpanded: false,
+    inboxToggled: undefined,
     editingDay: null,
     editingEntry: null,
     pendingDayCommit: null,

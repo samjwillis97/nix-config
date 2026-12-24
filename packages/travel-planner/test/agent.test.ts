@@ -510,7 +510,7 @@ test("apply, undo, checkpoint and forkBranch attribute author and authorLabel", 
   const agentHead = graph.nodes[graph.headId];
   assert.equal(agentHead.author, "agent");
   assert.equal(agentHead.authorLabel, "Waybook MCP");
-  assert.equal(agentHead.label, "trip.edit");
+  assert.equal(agentHead.label, "Rename trip to “Agent edit”");
 
   const userEdit = await configured.apply(
     batchFor(agentEdit, [{ op: "trip.edit", fields: { title: "User edit" } }]),
@@ -719,4 +719,114 @@ test("resolve ranks strong matches first and caps subsequence fallback at 15", a
   assert.equal(found.entries[1].id, "contains-sub");
   // 2 strong matches + top 15 subsequence matches = 17.
   assert.equal(found.entries.length, 17);
+});
+
+test("agent proposeSuggestion, acceptProposal, tryProposalOnBranch, and dismissProposal", async () => {
+  const { agent } = persistentSetup();
+  const created = await agent.create("Proposal trip");
+  const withDay = await agent.apply(
+    batchFor(created, [{ op: "day.add", day: { id: "d1", title: "Day 1" } }]),
+  );
+
+  // Invalid proposal fails immediately without mutating trip revision.
+  await assert.rejects(
+    () =>
+      agent.proposeSuggestion(withDay.id, withDay.revision, {
+        title: "Broken suggestion",
+        actions: [
+          {
+            op: "entry.add",
+            entry: { id: "bad-entry", kind: "visit", title: "Bad", dayId: "no-such-day" },
+          },
+        ],
+      }),
+    /Unknown day/i,
+  );
+  assert.equal((await agent.read(withDay.id)).revision, withDay.revision);
+
+  // Valid suggestion persists card and returns previewChanges.
+  const proposed = await agent.proposeSuggestion(withDay.id, withDay.revision, {
+    id: "prop-accept",
+    authorLabel: "Claude Code",
+    title: "Add Fushimi Inari",
+    rationale: "Early morning avoids crowds",
+    targetDayId: "d1",
+    actions: [
+      {
+        op: "entry.add",
+        entry: {
+          id: "e-inari",
+          kind: "visit",
+          title: "Fushimi Inari",
+          dayId: "d1",
+          time: "07:00",
+        },
+      },
+    ],
+  });
+  assert.equal(proposed.trip.entries.length, 0);
+  assert.equal(proposed.proposal.authorLabel, "Claude Code");
+  assert.equal(proposed.previewChanges.length, 1);
+  assert.match(proposed.previewChanges[0].summary, /Add visit “Fushimi Inari” to Day 1/);
+
+  // acceptProposal applies actions + dismisses atomically in ONE revision attributed to proposal author.
+  const accepted = await agent.acceptProposal(
+    withDay.id,
+    proposed.trip.revision,
+    proposed.proposal.id,
+  );
+  assert.equal(accepted.revision, proposed.trip.revision + 1);
+  assert.equal(accepted.entries.length, 1);
+  assert.equal(accepted.entries[0].title, "Fushimi Inari");
+  assert.equal(accepted.proposals, undefined);
+  const acceptGraph = await agent.getHistoryGraph(withDay.id);
+  const acceptHead = acceptGraph.nodes[acceptGraph.headId];
+  assert.equal(acceptHead.author, "agent");
+  assert.equal(acceptHead.authorLabel, "Claude Code");
+  assert.equal(acceptHead.label, "Add Fushimi Inari");
+
+  // tryProposalOnBranch forks a new branch and leaves main untouched for side-by-side compare.
+  const proposed2 = await agent.proposeSuggestion(withDay.id, accepted.revision, {
+    id: "prop-branch-1234",
+    authorLabel: "OpenCode",
+    title: "Add Uji tea detour",
+    actions: [
+      {
+        op: "entry.add",
+        entry: { id: "e-uji", kind: "visit", title: "Uji tea", dayId: "d1", costMinor: 2500 },
+      },
+    ],
+  });
+  const tried = await agent.tryProposalOnBranch(
+    withDay.id,
+    proposed2.trip.revision,
+    proposed2.proposal.id,
+  );
+  assert.equal(tried.branchName, "proposal-prop-bra");
+  assert.equal(tried.trip.entries.length, 2);
+  assert.equal(tried.trip.proposals, undefined);
+  assert.equal(tried.graph.nodes[tried.baseNodeId].snapshot.entries.length, 1);
+  const diff = await agent.compareBranches(withDay.id, tried.baseNodeId, tried.graph.headId);
+  assert.equal(diff.stopsDelta, 1);
+  assert.equal(diff.plannedDeltaMinor, 2500);
+
+  // dismissProposal removes a suggestion without altering entries.
+  const proposed3 = await agent.proposeSuggestion(withDay.id, tried.trip.revision, {
+    id: "prop-dismiss",
+    authorLabel: "Antigravity",
+    title: "Maybe skip Uji",
+    actions: [{ op: "entry.delete", id: "e-uji" }],
+  });
+  const dismissed = await agent.dismissProposal(
+    withDay.id,
+    proposed3.trip.revision,
+    proposed3.proposal.id,
+    { author: "user", authorLabel: "Sam" },
+  );
+  assert.equal(dismissed.entries.length, 2);
+  assert.equal(dismissed.proposals, undefined);
+
+  const actionOps = agent.describe().actions.map((action) => action.op);
+  assert.ok(actionOps.includes("proposal.add"));
+  assert.ok(actionOps.includes("proposal.dismiss"));
 });
