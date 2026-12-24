@@ -194,6 +194,14 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
   try {
     const page = await context.newPage();
     const consoleLog = trackConsole(page);
+    // Stub OpenFreeMap style responses hermetically so real MapLibre GL mounts without external network.
+    await page.route("https://tiles.openfreemap.org/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ version: 8, sources: {}, layers: [] }),
+      }),
+    );
     await page.goto(server.origin, { waitUntil: "domcontentloaded" });
     await page
       .getByRole("button", { name: "Open example" })
@@ -212,6 +220,68 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
       .first()
       .isVisible();
     assert.ok(mapVisible, "desktop example trip: map container is visible");
+
+    // Verify full-trip overview renders city cluster pills (e.g. Paris, Istanbul)
+    // and clicking the Paris cluster pill zooms in to reveal individual numbered stop markers.
+    await page
+      .locator(".street-cluster-pill")
+      .first()
+      .waitFor({ state: "visible", timeout: 15_000 });
+    const clusterTexts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".street-cluster-pill")).map(
+        (el) => el.textContent?.trim() ?? "",
+      ),
+    );
+    assert.ok(
+      clusterTexts.some((text) => text.includes("Paris")),
+      `desktop example trip: expected Paris cluster pill, got ${JSON.stringify(clusterTexts)}`,
+    );
+    assert.ok(
+      clusterTexts.some((text) => text.includes("Istanbul")),
+      `desktop example trip: expected Istanbul cluster pill, got ${JSON.stringify(clusterTexts)}`,
+    );
+    await page.evaluate(() => {
+      const parisPill = Array.from(document.querySelectorAll(".street-cluster-pill")).find((el) =>
+        el.textContent?.includes("Paris"),
+      );
+      if (!(parisPill instanceof HTMLElement)) {
+        throw new Error("Paris cluster pill not found");
+      }
+      parisPill.click();
+    });
+    await page.waitForFunction(
+      () => {
+        if (document.querySelectorAll(".street-cluster-pill").length > 0) {
+          return false;
+        }
+        const markers = Array.from(document.querySelectorAll(".street-marker"));
+        return markers.some(
+          (el) =>
+            getComputedStyle(el).display !== "none" && /\b\d+\b/.test(el.textContent?.trim() ?? ""),
+        );
+      },
+      undefined,
+      { timeout: 15_000, polling: 100 },
+    );
+
+    // Verify Offline map button in map controls opens Trip settings scrolled to Offline street map
+    // with city/tile estimate and "Download city maps" button.
+    await page.getByRole("button", { name: /^Offline map$/i }).click();
+    await page
+      .locator("[data-wb-offline-map-settings]")
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const offlineSectionText = await page.locator("[data-wb-offline-map-settings]").textContent();
+    assert.ok(
+      offlineSectionText !== null &&
+        /Offline street map/i.test(offlineSectionText) &&
+        /\bcit(?:y|ies)\b/i.test(offlineSectionText) &&
+        /\btiles\b/i.test(offlineSectionText),
+      `Expected Offline street map section with city/tile estimate, got: ${String(offlineSectionText)}`,
+    );
+    await page
+      .getByRole("button", { name: "Download city maps" })
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("Escape");
 
     // Verify dedicated Share modal opens cleanly with focus outside mega-settings.
     await page.getByRole("button", { name: /^Share$/i }).click();

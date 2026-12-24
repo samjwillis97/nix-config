@@ -38,13 +38,21 @@ Dashed lines show visit order; **Directions** opens Google Maps.
 
 The online [MapLibre GL JS](https://maplibre.org/) street map loads vector tiles
 from [OpenFreeMap](https://openfreemap.org/) (`liberty` light style and `dark`
-dark style, © OpenStreetMap contributors). Typing searches saved places locally.
+dark style, © OpenStreetMap contributors). On full-trip overview, nearby stops
+collapse into clickable city cluster pills (e.g. `Paris · 1–3`, `Istanbul · 41–48`)
+that zoom smoothly into street-level numbered markers. As you scroll through
+days on desktop, the map camera gently follows the day you are reading (pausing
+when you pan/zoom, with a **Follow scroll** pill to resume), and hovering an
+outline row highlights its matching pin or city cluster. In **Trip settings →
+Offline street map** (also reachable via **Offline map** in the map controls),
+you can download city street tiles for offline use; the service worker preserves
+downloaded `waybook-tiles:*` caches across updates and serves them offline with
+no auto-caching of unrequested tiles. Typing searches saved places locally.
 Submit a query to search [Photon](https://photon.komoot.io/), then preview a
 result and save an idea to **Loose thoughts** or add a visit directly to a
 chosen day. Only the search terms are sent to Photon. Choose **Offline atlas**
 to remember a local [Natural Earth](https://www.naturalearthdata.com/) overview
-instead. The atlas also works when offline; street vector tiles aren't
-precached.
+instead.
 
 **Open example** loads an editable copy of [Intrepid AMSU](https://www.intrepidtravel.com/au/serbia/express-orient-paris-istanbul-174326)
 with 15 tour days and two additional flight days. The flights are placeholders;

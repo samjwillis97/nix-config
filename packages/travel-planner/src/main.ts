@@ -20,6 +20,12 @@ import { previewDetour, previewRouteBranch } from "./detour.ts";
 import type { RouteBranchInput, RouteBranchStop } from "./detour.ts";
 import { activeOptionOf } from "./model.ts";
 import {
+  clearOfflineCityPack,
+  downloadOfflineCityPack,
+  getOfflineCityPackStatus,
+  MAX_OFFLINE_BYTES,
+} from "./offlineTiles.ts";
+import {
   createSyncManager,
   defaultRelayUrlFromLocation,
   normalizeRelayUrl,
@@ -109,6 +115,8 @@ const SYNC_STATUS_POLL_MS = 750;
 const EMPTY_TRIP_ID = "";
 const SYNC_SETTINGS_FOCUS_SELECTOR = "[data-wb-sync-settings]";
 const SYNC_SETTINGS_FOCUSABLE_SELECTOR = ".wb-sync-link button:not([disabled])";
+const OFFLINE_MAP_SETTINGS_FOCUS_SELECTOR = "[data-wb-offline-map-settings]";
+const OFFLINE_PROGRESS_THROTTLE_MS = 80;
 const BERLIN_DETOUR = {
   name: "Berlin",
   lat: 52.52,
@@ -322,6 +330,8 @@ const initial: State = {
   mapOpen: false,
   mode: initialLocation.mode,
   scopeId: initialLocation.scopeId,
+  scrollDayId: "",
+  hoveredEntryId: "",
   gapFilter: "all",
   trips: [],
   id: initialLocation.id,
@@ -359,6 +369,10 @@ const initial: State = {
   syncError: "",
   syncRelayUrl: "",
   syncShareLink: "",
+  offlineMapStatus: null,
+  offlineMapProgress: null,
+  offlineMapBusy: false,
+  offlineMapError: "",
 };
 
 function run(store: Store) {
@@ -378,6 +392,9 @@ function run(store: Store) {
   let pendingShareJoinTripId: string | null = null;
   let preserveShareHash = false;
   let syncStatusTimer: number | undefined;
+  let offlineMapAbort: AbortController | null = null;
+  let offlineStatusVersion = 0;
+  let lastLoadedOfflineTripId = "";
   const tabId = crypto.randomUUID();
   const revokingTripIds = new Set<string>();
   interface SharedSyncStatus {
@@ -680,6 +697,8 @@ function run(store: Store) {
             id: "",
             selectedId: "",
             scopeId: "",
+            scrollDayId: "",
+            hoveredEntryId: "",
             gapFilter: "all",
             saved: "",
             savedAgentEdit: false,
@@ -689,6 +708,10 @@ function run(store: Store) {
             activeDetourIndex: 0,
             detourCandidate: null,
             routeBranchPreview: null,
+            offlineMapStatus: null,
+            offlineMapProgress: null,
+            offlineMapBusy: false,
+            offlineMapError: "",
           }
         : {
             trips,
@@ -698,8 +721,15 @@ function run(store: Store) {
             lastSavedAt: revisionChanged ? "" : state.lastSavedAt,
           },
     );
-    if (!removed && nextTrip) {
+    if (removed) {
+      cancelOfflineDownload();
+      lastLoadedOfflineTripId = "";
+    } else if (nextTrip) {
       void syncHistoryGraph(nextTrip);
+      if (lastLoadedOfflineTripId !== nextTrip.id) {
+        lastLoadedOfflineTripId = nextTrip.id;
+        void refreshOfflineMapStatus(nextTrip.id);
+      }
     }
     updateSyncStateFromManager();
   }
@@ -1107,6 +1137,8 @@ function run(store: Store) {
       id: link.tripId,
       mode: "plan",
       scopeId: "",
+      scrollDayId: "",
+      hoveredEntryId: "",
       selectedId: "",
       focus: null,
       mapOpen: false,
@@ -1209,6 +1241,9 @@ function run(store: Store) {
       syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
+    if (!state.offlineMapBusy) {
+      void refreshOfflineMapStatus(trip.id);
+    }
   }
 
   async function enableSyncForCurrentTrip(): Promise<void> {
@@ -1571,13 +1606,156 @@ function run(store: Store) {
     }
   }
 
+  function cancelOfflineDownload(): void {
+    if (offlineMapAbort !== null) {
+      offlineMapAbort.abort();
+      offlineMapAbort = null;
+    }
+  }
+
+  async function refreshOfflineMapStatus(tripId: string): Promise<void> {
+    const version = ++offlineStatusVersion;
+    if (tripId === "") {
+      set({
+        offlineMapStatus: null,
+        offlineMapProgress: null,
+        offlineMapError: "",
+      });
+      return;
+    }
+    const status = await getOfflineCityPackStatus(tripId).catch(() => null);
+    if (version !== offlineStatusVersion || state.id !== tripId) {
+      return;
+    }
+    set({ offlineMapStatus: status });
+  }
+
+  function focusOfflineMapSettingsSection(): void {
+    const focusTarget = () => {
+      const section = container.querySelector<HTMLElement>(OFFLINE_MAP_SETTINGS_FOCUS_SELECTOR);
+      section?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(focusTarget));
+  }
+
+  async function downloadOfflineMapForCurrentTrip(): Promise<void> {
+    const trip = current();
+    if (!trip || state.offlineMapBusy) {
+      return;
+    }
+    cancelOfflineDownload();
+    const controller = new AbortController();
+    offlineMapAbort = controller;
+    let lastProgressUpdateAt = 0;
+    let lastPhase = "style";
+    set({
+      offlineMapBusy: true,
+      offlineMapError: "",
+      offlineMapProgress: {
+        phase: "style",
+        completed: 0,
+        total: 0,
+        bytes: 0,
+        maxBytes: MAX_OFFLINE_BYTES,
+        cachedTiles: 0,
+      },
+    });
+    try {
+      const status = await downloadOfflineCityPack(trip, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (offlineMapAbort !== controller || state.id !== trip.id) {
+            return;
+          }
+          const now = Date.now();
+          const phaseChanged = progress.phase !== lastPhase;
+          const isFinal =
+            progress.phase === "done" ||
+            progress.phase === "aborted" ||
+            progress.phase === "capped";
+          if (
+            !phaseChanged &&
+            !isFinal &&
+            now - lastProgressUpdateAt < OFFLINE_PROGRESS_THROTTLE_MS
+          ) {
+            return;
+          }
+          lastPhase = progress.phase;
+          lastProgressUpdateAt = now;
+          set({ offlineMapProgress: progress });
+        },
+      });
+      if (offlineMapAbort === controller) {
+        offlineMapAbort = null;
+      }
+      if (state.id !== trip.id) {
+        return;
+      }
+      if (controller.signal.aborted && status.cachedTiles === 0) {
+        await clearOfflineCityPack(trip.id).catch(() => undefined);
+        set({
+          offlineMapBusy: false,
+          offlineMapProgress: null,
+          offlineMapStatus: null,
+          offlineMapError: "Download cancelled.",
+        });
+        return;
+      }
+      set({
+        offlineMapBusy: false,
+        offlineMapProgress: null,
+        offlineMapStatus: status.cachedTiles > 0 ? status : null,
+        offlineMapError: controller.signal.aborted
+          ? "Download cancelled. Partial tiles kept offline."
+          : status.cachedTiles === 0
+            ? "No tiles could be downloaded right now. Check your connection and try again."
+            : "",
+      });
+    } catch (error) {
+      if (offlineMapAbort === controller) {
+        offlineMapAbort = null;
+      }
+      if (state.id !== trip.id) {
+        return;
+      }
+      set({
+        offlineMapBusy: false,
+        offlineMapProgress: null,
+        offlineMapError:
+          error instanceof Error ? error.message : "Could not download offline street tiles.",
+      });
+    }
+  }
+
+  async function removeOfflineMapForCurrentTrip(): Promise<void> {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    cancelOfflineDownload();
+    await clearOfflineCityPack(trip.id).catch(() => undefined);
+    if (state.id !== trip.id) {
+      return;
+    }
+    set({
+      offlineMapStatus: null,
+      offlineMapProgress: null,
+      offlineMapBusy: false,
+      offlineMapError: "",
+    });
+  }
+
   function open(id: string) {
     preserveShareHash = false;
+    cancelOfflineDownload();
+    lastLoadedOfflineTripId = id;
     set({
       ...closed,
       id,
       selectedId: "",
       scopeId: "",
+      scrollDayId: "",
+      hoveredEntryId: "",
       gapFilter: "all",
       mode: "plan",
       flights: false,
@@ -1591,9 +1769,14 @@ function run(store: Store) {
       activeDetourIndex: 0,
       detourCandidate: null,
       routeBranchPreview: null,
+      offlineMapStatus: null,
+      offlineMapProgress: null,
+      offlineMapBusy: false,
+      offlineMapError: "",
     });
     window.scrollTo(0, 0);
     void syncHistoryGraph(state.trips.find((t) => t.id === id) ?? null);
+    void refreshOfflineMapStatus(id);
     updateSyncStateFromManager();
   }
 
@@ -2394,6 +2577,8 @@ function run(store: Store) {
         set({
           mode: event.mode,
           focus: null,
+          scrollDayId: event.mode === "plan" ? state.scrollDayId : "",
+          hoveredEntryId: "",
           mapOpen: event.mode === "travel" ? false : state.mapOpen,
           dismiss: state.dismiss + 1,
         });
@@ -2402,7 +2587,38 @@ function run(store: Store) {
         set({ gapFilter: event.filter });
         return;
       case "Scope":
-        set({ scopeId: event.id });
+        set({ scopeId: event.id, scrollDayId: "" });
+        return;
+      case "ActiveScrollDay":
+        if (state.scopeId !== "" || state.mode !== "plan" || window.innerWidth <= 800) {
+          return;
+        }
+        if (state.scrollDayId !== event.dayId) {
+          set({ scrollDayId: event.dayId });
+        }
+        return;
+      case "HoverEntry":
+        if (state.hoveredEntryId !== event.entryId) {
+          set({ hoveredEntryId: event.entryId });
+        }
+        return;
+      case "OpenOfflineMapSettings":
+        if (trip) {
+          openSettingsDialog();
+          if (!state.offlineMapBusy) {
+            void refreshOfflineMapStatus(trip.id);
+          }
+          focusOfflineMapSettingsSection();
+        }
+        return;
+      case "DownloadOfflineMap":
+        void downloadOfflineMapForCurrentTrip();
+        return;
+      case "CancelOfflineMap":
+        cancelOfflineDownload();
+        return;
+      case "RemoveOfflineMap":
+        void removeOfflineMapForCurrentTrip();
         return;
       case "MapMode":
         localStorage.setItem("waybook-map", state.street ? "atlas" : "street");
@@ -2799,6 +3015,8 @@ function run(store: Store) {
     set({
       mode: next.mode,
       scopeId: scopeValid ? next.scopeId : "",
+      scrollDayId: "",
+      hoveredEntryId: "",
     });
   }
 

@@ -644,6 +644,14 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         },
         { preventDefault: true },
       )
+      .on("pointerenter", ({ pointerType }) =>
+        pointerType === "touch"
+          ? undefined
+          : LivingOutlineMessage.HoveredEntry({ entryId: entry.id }),
+      )
+      .on("pointerleave", ({ pointerType }) =>
+        pointerType === "touch" ? undefined : LivingOutlineMessage.HoveredEntry({ entryId: "" }),
+      )
       .on("dragenter", () =>
         LivingOutlineMessage.DraggedOverDropTarget({
           zone: DROP_ZONE_ROW,

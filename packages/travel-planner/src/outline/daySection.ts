@@ -389,6 +389,7 @@ export function createSectionRenderers(
         bucket ? "wb-out__section--bucket" : "wb-out__section--day",
         transitDay && "wb-out__section--transit",
       )
+      .attr("data-day-id", bucket ? undefined : day.id)
       .attr("aria-label", day.title)
       .children(
         h.header

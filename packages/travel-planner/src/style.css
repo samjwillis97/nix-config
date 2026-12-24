@@ -734,6 +734,11 @@ select:focus-visible {
   color: var(--wb-action-ink);
 }
 
+.wb-map-controls button.is-saved {
+  border-color: color-mix(in srgb, var(--wb-action) 38%, var(--wb-line));
+  color: var(--wb-action);
+}
+
 /* Context menu & saved toast */
 .pin-menu,
 .wb-map-toast {
@@ -1572,6 +1577,92 @@ select:focus-visible {
 .wb-sync-disable:hover:not(:disabled) {
   border-color: var(--wb-danger);
   background: var(--wb-danger-soft);
+  color: var(--wb-danger);
+}
+
+/* Trip settings offline street map pack */
+.wb-offline-map {
+  margin: 4px 0 14px;
+  padding: 14px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-paper);
+  display: grid;
+  gap: 10px;
+}
+
+.wb-offline-map__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wb-offline-map__heading h3 {
+  margin: 0 0 3px;
+  font: 600 13px/1.2 var(--wb-font-sans);
+  color: var(--wb-ink);
+}
+
+.wb-offline-map__heading .wb-dialog-hint {
+  margin: 0;
+}
+
+.wb-offline-map__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--wb-action) 30%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-action) 10%, var(--wb-elevated));
+  color: var(--wb-action);
+  font: 500 11.5px/1.1 var(--wb-font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-offline-map__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-offline-map__progress-wrap {
+  display: grid;
+  gap: 8px;
+}
+
+.wb-offline-map__bar {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wb-ink) 10%, transparent);
+  overflow: hidden;
+}
+
+.wb-offline-map__bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--wb-action);
+  transition: width 140ms ease;
+}
+
+.wb-offline-map__progress-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-offline-map__status {
+  font: 500 12px/1.2 var(--wb-font-sans);
+  color: var(--wb-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-offline-map__error {
+  margin: 0;
   color: var(--wb-danger);
 }
 

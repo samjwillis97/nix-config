@@ -20,6 +20,7 @@ import { tripDurationSummary } from "./dayLabels.ts";
 import { formatDistance, formatDurationMin } from "./mapsLinks.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
+import { computeTripTilePlan, formatOfflineBytes } from "./offlineTiles.ts";
 import type { UndoGraph } from "./undoTree.ts";
 import type { DetourSlot, RouteBranchPreview } from "./detour.ts";
 
@@ -166,6 +167,24 @@ const SyncConnectionStateSchema = Schema.Literals([
   "error",
 ]);
 
+const OfflinePackStatusSchema = Schema.Struct({
+  tripId: Schema.String,
+  cachedTiles: Schema.Number,
+  totalBytes: Schema.Number,
+  cities: Schema.Number,
+  maxZoom: Schema.Number,
+  updatedAt: Schema.String,
+});
+
+const OfflineTileProgressSchema = Schema.Struct({
+  phase: Schema.Literals(["style", "tiles", "done", "aborted", "capped"]),
+  completed: Schema.Number,
+  total: Schema.Number,
+  bytes: Schema.Number,
+  maxBytes: Schema.Number,
+  cachedTiles: Schema.Number,
+});
+
 // Trip windows already spelling out a day or night count skip the day badge.
 
 const State = Schema.Struct({
@@ -178,6 +197,8 @@ const State = Schema.Struct({
   mapOpen: Schema.Boolean,
   mode: ModeSchema,
   scopeId: Schema.String,
+  scrollDayId: Schema.String,
+  hoveredEntryId: Schema.String,
   gapFilter: GapFilterSchema,
   trips: Schema.Array(TripData),
   id: Schema.String,
@@ -222,6 +243,10 @@ const State = Schema.Struct({
   syncError: Schema.String,
   syncRelayUrl: Schema.String,
   syncShareLink: Schema.String,
+  offlineMapStatus: Schema.NullOr(OfflinePackStatusSchema),
+  offlineMapProgress: Schema.NullOr(OfflineTileProgressSchema),
+  offlineMapBusy: Schema.Boolean,
+  offlineMapError: Schema.String,
 });
 export type State = typeof State.Type;
 
@@ -239,7 +264,13 @@ export const Message = UiSchema.TaggedEnum({
   SetMode: { mode: ModeSchema },
   SetGapFilter: { filter: GapFilterSchema },
   Scope: { id: Schema.String },
+  ActiveScrollDay: { dayId: Schema.String },
+  HoverEntry: { entryId: Schema.String },
   Offline: {},
+  OpenOfflineMapSettings: {},
+  DownloadOfflineMap: {},
+  CancelOfflineMap: {},
+  RemoveOfflineMap: {},
   Clear: {},
   Focus: LocationFields,
   Add: LocationFields,
@@ -984,6 +1015,8 @@ export const App = Html.component({
                             Message.TryProposalOnBranch({ proposalId }),
                           DismissProposal: ({ proposalId }) =>
                             Message.DismissProposal({ proposalId }),
+                          ActiveScrollDay: ({ dayId }) => Message.ActiveScrollDay({ dayId }),
+                          HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
                         },
                       })
                     : TravelDay(h, {
@@ -1011,6 +1044,8 @@ export const App = Html.component({
                           flights: s.flights,
                           selectedId: s.selectedId,
                           scopeId: s.scopeId,
+                          scrollDayId: s.scrollDayId,
+                          hoveredEntryId: s.hoveredEntryId,
                           lat: s.focus?.lat ?? null,
                           lon: s.focus?.lon ?? null,
                           label: s.focus?.name ?? "",
@@ -1074,6 +1109,20 @@ export const App = Html.component({
                       .children(
                         icon("M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17", 15),
                         s.street ? "Offline atlas" : "Street map",
+                      ),
+                    h.button
+                      .attr("type", "button")
+                      .class(
+                        s.offlineMapStatus !== null &&
+                          s.offlineMapStatus.cachedTiles > 0 &&
+                          "is-saved",
+                      )
+                      .attr("title", "Download city street tiles for offline travel")
+                      .on("click", Message.OpenOfflineMapSettings())
+                      .children(
+                        s.offlineMapStatus !== null && s.offlineMapStatus.cachedTiles > 0
+                          ? "Offline ✓"
+                          : "Offline map",
                       ),
                     hasFlights &&
                       h.button
@@ -1321,6 +1370,107 @@ export const App = Html.component({
                       .on("click", Message.SyncSettings())
                       .children(s.syncEnabled ? "Manage sharing…" : "Share trip…"),
                   ),
+                (() => {
+                  const tilePlan = computeTripTilePlan(trip);
+                  const savedPack =
+                    s.offlineMapStatus !== null &&
+                    s.offlineMapStatus.tripId === trip.id &&
+                    s.offlineMapStatus.cachedTiles > 0
+                      ? s.offlineMapStatus
+                      : null;
+                  const progress = s.offlineMapProgress;
+                  const pct =
+                    progress && progress.total > 0
+                      ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
+                      : 0;
+                  const estimateText =
+                    tilePlan.tileCount === 0
+                      ? "Add mapped places to download offline street tiles"
+                      : `${tilePlan.regions.length} ${tilePlan.regions.length === 1 ? "city" : "cities"} · ~${tilePlan.tileCount.toLocaleString()} tiles (~${formatOfflineBytes(tilePlan.estimatedBytes)})`;
+                  const progressText =
+                    progress === null || progress.phase === "style"
+                      ? "Preparing map style…"
+                      : `Downloading tiles… ${progress.completed.toLocaleString()} / ${progress.total.toLocaleString()} · ${formatOfflineBytes(progress.bytes)}`;
+                  return h.section
+                    .class("wb-offline-map")
+                    .attrs({
+                      "aria-label": "Offline street map",
+                      "data-wb-offline-map-settings": "",
+                    })
+                    .children(
+                      h.div
+                        .class("wb-offline-map__head")
+                        .children(
+                          h.div
+                            .class("wb-offline-map__heading")
+                            .children(
+                              h.h3("Offline street map"),
+                              h.p.class("wb-dialog-hint").children(estimateText),
+                            ),
+                          savedPack !== null &&
+                            !s.offlineMapBusy &&
+                            h.span
+                              .class("wb-offline-map__badge")
+                              .children(
+                                `Saved offline · ${savedPack.cachedTiles.toLocaleString()} tiles (${formatOfflineBytes(savedPack.totalBytes)})`,
+                              ),
+                        ),
+                      s.offlineMapBusy
+                        ? h.div.class("wb-offline-map__progress-wrap").children(
+                            h.div
+                              .class("wb-offline-map__bar")
+                              .attrs({
+                                role: "progressbar",
+                                "aria-valuemin": "0",
+                                "aria-valuemax": "100",
+                                "aria-valuenow": String(pct),
+                              })
+                              .children(
+                                h.div
+                                  .class("wb-offline-map__bar-fill")
+                                  .attr("style", `width: ${pct}%`),
+                              ),
+                            h.div
+                              .class("wb-offline-map__progress-row")
+                              .children(
+                                h.span.class("wb-offline-map__status").children(progressText),
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-btn wb-btn--small")
+                                  .on("click", Message.CancelOfflineMap())
+                                  .children("Cancel"),
+                              ),
+                          )
+                        : h.div.class("wb-offline-map__actions").children(
+                            savedPack !== null
+                              ? [
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small")
+                                    .disabled(s.busy || tilePlan.tileCount === 0)
+                                    .on("click", Message.DownloadOfflineMap())
+                                    .children("Update"),
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small wb-sync-disable")
+                                    .disabled(s.busy)
+                                    .on("click", Message.RemoveOfflineMap())
+                                    .children("Remove"),
+                                ]
+                              : h.button
+                                  .attr("type", "button")
+                                  .class("wb-btn wb-btn--small")
+                                  .disabled(s.busy || tilePlan.tileCount === 0)
+                                  .on("click", Message.DownloadOfflineMap())
+                                  .children("Download city maps"),
+                          ),
+                      s.offlineMapError !== "" &&
+                        h.p
+                          .class("wb-dialog-hint wb-offline-map__error")
+                          .attr("role", "status")
+                          .children(s.offlineMapError),
+                    );
+                })(),
                 h.section
                   .class("wb-fx")
                   .attrs({

@@ -370,6 +370,8 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   AcceptProposal: { proposalId: Schema.String },
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
+  ActiveScrollDay: { dayId: Schema.String },
+  HoverEntry: { entryId: Schema.String },
 });
 
 export const LivingOutlineMessage = UiSchema.TaggedEnum({
@@ -537,6 +539,8 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
     mode: Schema.optional(Schema.Literals(["auto", "stay-options", "flight-options"])),
     groupId: Schema.optional(Schema.String),
   },
+  ActiveScrollDayChanged: { dayId: Schema.String },
+  HoveredEntry: { entryId: Schema.String },
 });
 
 export type LivingOutlineMessageValue = typeof LivingOutlineMessage.Type;
@@ -998,6 +1002,100 @@ export const PointerDragController = Mount.makeStream(
           Effect.sync(() => {
             cleanup();
             abort.abort();
+          }),
+        );
+      }),
+    ),
+);
+
+const SCROLL_DAY_DEBOUNCE_MS = 160;
+const SCROLL_DAY_DESKTOP_MIN_WIDTH = 800;
+
+const ScrollDayObserverArgs = Schema.Struct({
+  scopeId: Schema.String,
+});
+
+// Tracks which day section the user is reading inside .wb-out__scroll after an actual scroll gesture.
+// Never emits on initial mount so trips open on the full overview with city clusters.
+export const ScrollDayObserver = Mount.makeStream(
+  "LivingOutline.ScrollDayObserver",
+  { args: ScrollDayObserverArgs },
+  (scroller: HTMLElement, initialArgs, changes) =>
+    Stream.callback<LivingOutlineMessageValue>((queue) =>
+      Effect.gen(function* () {
+        const win = scroller.ownerDocument.defaultView;
+        if (win === null) {
+          return;
+        }
+        const abort = new AbortController();
+        let currentScopeId = initialArgs.scopeId;
+        let lastEmittedDayId = "";
+        let timerId: number | null = null;
+
+        const clearTimer = () => {
+          if (timerId !== null) {
+            win.clearTimeout(timerId);
+            timerId = null;
+          }
+        };
+
+        const resolveVisibleDayId = (): string => {
+          const sections = Array.from(scroller.querySelectorAll<HTMLElement>("[data-day-id]"));
+          if (sections.length === 0) {
+            return "";
+          }
+          const scrollerRect = scroller.getBoundingClientRect();
+          const readingLine = scrollerRect.top + Math.min(scrollerRect.height * 0.28, 180);
+          let fallbackAbove = "";
+          for (const section of sections) {
+            const dayId = section.dataset.dayId ?? "";
+            if (dayId === "") {
+              continue;
+            }
+            const rect = section.getBoundingClientRect();
+            if (rect.top <= readingLine && rect.bottom > readingLine) {
+              return dayId;
+            }
+            if (rect.top <= readingLine) {
+              fallbackAbove = dayId;
+            }
+          }
+          return fallbackAbove !== "" ? fallbackAbove : (sections[0]?.dataset.dayId ?? "");
+        };
+
+        const onScroll = () => {
+          if (currentScopeId !== "" || win.innerWidth <= SCROLL_DAY_DESKTOP_MIN_WIDTH) {
+            clearTimer();
+            return;
+          }
+          clearTimer();
+          timerId = win.setTimeout(() => {
+            timerId = null;
+            if (currentScopeId !== "" || win.innerWidth <= SCROLL_DAY_DESKTOP_MIN_WIDTH) {
+              return;
+            }
+            const dayId = resolveVisibleDayId();
+            if (dayId !== "" && dayId !== lastEmittedDayId) {
+              lastEmittedDayId = dayId;
+              Queue.offerUnsafe(queue, LivingOutlineMessage.ActiveScrollDayChanged({ dayId }));
+            }
+          }, SCROLL_DAY_DEBOUNCE_MS);
+        };
+
+        scroller.addEventListener("scroll", onScroll, { passive: true, signal: abort.signal });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            clearTimer();
+            abort.abort();
+          }),
+        );
+        yield* Stream.runForEach(changes, (nextArgs) =>
+          Effect.sync(() => {
+            if (nextArgs.scopeId !== currentScopeId) {
+              currentScopeId = nextArgs.scopeId;
+              lastEmittedDayId = "";
+              clearTimer();
+            }
           }),
         );
       }),

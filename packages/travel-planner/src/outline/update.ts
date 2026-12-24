@@ -2416,4 +2416,10 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
 
   ClickedOpenQuickImport: ($, payload) =>
     $.set($.model).emit(LivingOutlineEvents.OpenQuickImport(payload)),
+
+  ActiveScrollDayChanged: ($, { dayId }) =>
+    $.set($.model).emit(LivingOutlineEvents.ActiveScrollDay({ dayId })),
+
+  HoveredEntry: ($, { entryId }) =>
+    $.set($.model).emit(LivingOutlineEvents.HoverEntry({ entryId })),
 });
