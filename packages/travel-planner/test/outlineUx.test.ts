@@ -29,6 +29,7 @@ import {
   computeAutoScrollDelta,
   resolvePointerDropTarget,
   sameDropTarget,
+  shouldIgnorePointerDrag,
 } from "../src/outline/pointerDrag.ts";
 import { emptyDraft, emptyModel, type LivingOutlineModel } from "../src/outline/types.ts";
 
@@ -355,6 +356,13 @@ test("resolvePointerDropTarget prioritizes rows, groups, ideas, days, and loose 
     ),
     false,
   );
+});
+
+test("shouldIgnorePointerDrag skips touch pointers so vertical scrolling is never hijacked", () => {
+  assert.equal(shouldIgnorePointerDrag({ pointerType: "touch" }), true);
+  assert.equal(shouldIgnorePointerDrag({ pointerType: "mouse" }), false);
+  assert.equal(shouldIgnorePointerDrag({ pointerType: "pen" }), false);
+  assert.equal(shouldIgnorePointerDrag({}), false);
 });
 
 test("computeAutoScrollDelta scrolls smoothly near container edges and stays idle in middle", () => {
