@@ -11,6 +11,7 @@ import {
   computeAutoScrollDelta,
   resolvePointerDropTarget,
   sameDropTarget,
+  shouldIgnorePointerDrag,
   type PointerDropTarget,
 } from "./pointerDrag.ts";
 
@@ -899,7 +900,11 @@ export const PointerDragController = Mount.makeStream(
         };
 
         const onPointerDown = (event: PointerEvent) => {
-          if (event.button !== 0 || !(event.target instanceof Element)) {
+          if (
+            shouldIgnorePointerDrag(event) ||
+            event.button !== 0 ||
+            !(event.target instanceof Element)
+          ) {
             return;
           }
           const grip = event.target.closest<HTMLElement>("[data-drag-entry-id]");

@@ -1,5 +1,5 @@
 import type { Day, DayKind, Entry, Mode, Trip } from "./types.ts";
-import { isActiveEntry } from "./model.ts";
+import { dayDate, isActiveEntry } from "./model.ts";
 
 const BUCKET_DAY_KIND: DayKind = "bucket";
 const ENTRY_KIND_LEG = "leg";
@@ -233,4 +233,29 @@ export function tripDurationSummary(trip: Trip): {
       ? `${dayPart}${LABEL_SEPARATOR}${transitDays} ${TRANSIT_SUMMARY_UNIT}`
       : dayPart;
   return { days, nights, transitDays, label };
+}
+
+function localTodayIsoDate(): string {
+  const now = new Date();
+  const year = String(now.getFullYear()).padStart(4, "0");
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Picks the smart default day for execution & quick capture: today's matching
+ * date when scheduled, otherwise the first non-transit scheduled day.
+ */
+export function defaultDayId(trip: Trip, todayIso: string = localTodayIsoDate()): string {
+  const days = trip.days.filter((day) => day.kind !== BUCKET_DAY_KIND);
+  if (days.length === 0) {
+    return "";
+  }
+  const matching = days.find((day) => dayDate(trip, day.id) === todayIso);
+  if (matching) {
+    return matching.id;
+  }
+  const firstRegular = days.find((day) => !isTransitDay(trip, day));
+  return firstRegular ? firstRegular.id : days[0]!.id;
 }

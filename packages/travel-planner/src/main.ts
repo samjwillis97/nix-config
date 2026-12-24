@@ -2,6 +2,7 @@
 import "../../design-system/foundations/typography.css";
 import "./tokens.css";
 import "./style.css";
+import "./mobile.css";
 import { Effect } from "effect";
 import { BrowserHost } from "effect/ui/html";
 import { App, Message, type Event, type State } from "./App.ts";
@@ -32,6 +33,7 @@ import {
   type SyncEngineEvent,
 } from "./syncEngine.ts";
 import { parseShareLink } from "./syncCrypto.ts";
+import { defaultMobileTab } from "./mobile/types.ts";
 import type { Day, Entry, FxRate, Mode as TransportMode, Trip, Batch, Action } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 
@@ -139,6 +141,14 @@ type BridgeWritePayload = { ok?: boolean };
 
 function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function localTodayIso(): string {
+  const now = new Date();
+  const year = String(now.getFullYear()).padStart(4, "0");
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function formatRateInput(rate: number): string {
@@ -329,6 +339,10 @@ const initial: State = {
   street: navigator.onLine && localStorage.getItem("waybook-map") !== "atlas",
   mapOpen: false,
   mode: initialLocation.mode,
+  mobileTab: initialLocation.mode === "travel" ? "today" : "plan",
+  mobileOverflowOpen: false,
+  mobileCaptureMode: null,
+  mobileMapCardId: "",
   scopeId: initialLocation.scopeId,
   scrollDayId: "",
   hoveredEntryId: "",
@@ -395,6 +409,7 @@ function run(store: Store) {
   let offlineMapAbort: AbortController | null = null;
   let offlineStatusVersion = 0;
   let lastLoadedOfflineTripId = "";
+  let initializedMobileTabTripId = "";
   const tabId = crypto.randomUUID();
   const revokingTripIds = new Set<string>();
   interface SharedSyncStatus {
@@ -724,7 +739,19 @@ function run(store: Store) {
     if (removed) {
       cancelOfflineDownload();
       lastLoadedOfflineTripId = "";
+      initializedMobileTabTripId = "";
     } else if (nextTrip) {
+      if (initializedMobileTabTripId !== nextTrip.id) {
+        initializedMobileTabTripId = nextTrip.id;
+        if (state.mode !== "travel") {
+          const nextMobileTab = defaultMobileTab(nextTrip, localTodayIso());
+          set(
+            nextMobileTab === "today" && window.innerWidth <= 800
+              ? { mobileTab: nextMobileTab, mode: "travel" }
+              : { mobileTab: nextMobileTab },
+          );
+        }
+      }
       void syncHistoryGraph(nextTrip);
       if (lastLoadedOfflineTripId !== nextTrip.id) {
         lastLoadedOfflineTripId = nextTrip.id;
@@ -1749,6 +1776,11 @@ function run(store: Store) {
     preserveShareHash = false;
     cancelOfflineDownload();
     lastLoadedOfflineTripId = id;
+    const targetTrip = state.trips.find((t) => t.id === id);
+    const nextMobileTab = targetTrip ? defaultMobileTab(targetTrip, localTodayIso()) : "plan";
+    initializedMobileTabTripId = targetTrip ? id : "";
+    const nextMode: Mode =
+      nextMobileTab === "today" && window.innerWidth <= 800 ? "travel" : "plan";
     set({
       ...closed,
       id,
@@ -1757,7 +1789,11 @@ function run(store: Store) {
       scrollDayId: "",
       hoveredEntryId: "",
       gapFilter: "all",
-      mode: "plan",
+      mode: nextMode,
+      mobileTab: nextMobileTab,
+      mobileOverflowOpen: false,
+      mobileCaptureMode: null,
+      mobileMapCardId: "",
       flights: false,
       focus: null,
       mapOpen: false,
@@ -1775,7 +1811,7 @@ function run(store: Store) {
       offlineMapError: "",
     });
     window.scrollTo(0, 0);
-    void syncHistoryGraph(state.trips.find((t) => t.id === id) ?? null);
+    void syncHistoryGraph(targetTrip ?? null);
     void refreshOfflineMapStatus(id);
     updateSyncStateFromManager();
   }
@@ -2544,6 +2580,68 @@ function run(store: Store) {
     toggleCommandPalette();
   }
 
+  async function submitMobileCaptureAdd(actions: readonly Action[]) {
+    const trip = current();
+    if (!trip || actions.length === 0) {
+      return;
+    }
+    const notice = bookedOptionSwapNotice(trip, actions) || "Added to trip";
+    await api.apply({
+      tripId: trip.id,
+      revision: trip.revision,
+      actions: [...actions],
+    });
+    set({ mobileCaptureMode: null });
+    await refresh();
+    markSaved();
+    notify(notice);
+  }
+
+  async function submitMobileCapturePaste(text: string, targetDayId: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const parsed = parsePastedItinerary(text, trip, {
+      ...(targetDayId !== "" ? { targetDayId } : {}),
+      mode: "auto",
+    });
+    if (parsed.actions.length === 0) {
+      throw new Error(
+        parsed.warnings[0] ?? "Paste at least one itinerary item, booking, or map link.",
+      );
+    }
+    await api.proposeSuggestion(trip.id, trip.revision, {
+      authorLabel: QUICK_IMPORT_AUTHOR,
+      title: parsed.title,
+      rationale: parsed.rationale,
+      ...(parsed.targetDayId !== undefined ? { targetDayId: parsed.targetDayId } : {}),
+      actions: parsed.actions,
+    });
+    set({ mobileCaptureMode: null });
+    await refresh();
+    await syncHistoryGraph();
+    markSaved();
+    notify(`Created suggestion card: “${parsed.title}”`);
+  }
+
+  function scrollOutlineToDay(dayId: string) {
+    if (dayId === "") {
+      return;
+    }
+    const attempt = (triesLeft: number) => {
+      const target = container.querySelector<HTMLElement>(`[data-day-id="${CSS.escape(dayId)}"]`);
+      if (target !== null) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      if (triesLeft > 0) {
+        window.requestAnimationFrame(() => attempt(triesLeft - 1));
+      }
+    };
+    window.requestAnimationFrame(() => attempt(6));
+  }
+
   function receive(event: Event) {
     const trip = current();
     if (event._tag === "Select") {
@@ -2570,12 +2668,19 @@ function run(store: Store) {
           focus: event,
           selectedId: "",
           mapOpen: window.innerWidth <= 800 ? true : state.mapOpen,
+          mobileTab: window.innerWidth <= 800 ? "map" : state.mobileTab,
         });
         return;
       case "SetMode":
         closeMapPopups();
         set({
           mode: event.mode,
+          mobileTab:
+            window.innerWidth <= 800
+              ? event.mode === "travel"
+                ? "today"
+                : "plan"
+              : state.mobileTab,
           focus: null,
           scrollDayId: event.mode === "plan" ? state.scrollDayId : "",
           hoveredEntryId: "",
@@ -2583,6 +2688,176 @@ function run(store: Store) {
           dismiss: state.dismiss + 1,
         });
         return;
+      case "MobileTab": {
+        closeMapPopups();
+        const nextMode: Mode =
+          event.tab === "today" ? "travel" : event.tab === "plan" ? "plan" : state.mode;
+        set({
+          mobileTab: event.tab,
+          mode: nextMode,
+          mobileOverflowOpen: false,
+          mobileCaptureMode: null,
+          mapOpen: event.tab === "map",
+          focus: event.tab === "map" ? state.focus : null,
+          hoveredEntryId: "",
+          dismiss: state.dismiss + 1,
+        });
+        return;
+      }
+      case "MobileToggleOverflow":
+        set({ mobileOverflowOpen: event.open });
+        return;
+      case "MobileOverflowAction": {
+        set({ mobileOverflowOpen: false });
+        switch (event.action) {
+          case "maybe":
+            openMaybePanel();
+            return;
+          case "import":
+            openPasteImportDialog();
+            return;
+          case "share":
+            if (trip) {
+              openShareDialog();
+            }
+            return;
+          case "gaps":
+            set({
+              gapFilter: state.gapFilter === "gaps" ? "all" : "gaps",
+              mobileTab: "plan",
+              mode: "plan",
+              mapOpen: false,
+            });
+            return;
+          case "unbooked":
+            set({
+              gapFilter: state.gapFilter === "unbooked" ? "all" : "unbooked",
+              mobileTab: "plan",
+              mode: "plan",
+              mapOpen: false,
+            });
+            return;
+          case "offline":
+            if (trip) {
+              openSettingsDialog();
+              if (!state.offlineMapBusy) {
+                void refreshOfflineMapStatus(trip.id);
+              }
+              focusOfflineMapSettingsSection();
+            }
+            return;
+          case "history":
+            openHistoryPanel();
+            return;
+          case "theme":
+            set({ dark: !state.dark });
+            return;
+          case "settings":
+            if (trip) {
+              openSettingsDialog();
+            }
+            return;
+        }
+      }
+      case "MobileOpenCapture":
+        set({ mobileCaptureMode: event.mode, mobileOverflowOpen: false });
+        return;
+      case "MobileCloseCapture":
+        set({ mobileCaptureMode: null });
+        return;
+      case "MobileCaptureAdd":
+        runAction(() => submitMobileCaptureAdd(event.actions));
+        return;
+      case "MobileCapturePaste":
+        runAction(() => submitMobileCapturePaste(event.text, event.targetDayId));
+        return;
+      case "MobileSelectMapCard":
+        if (event.kind === "cluster") {
+          set({
+            mobileMapCardId: event.cardId,
+            ...(event.dayId !== "" ? { scopeId: event.dayId, scrollDayId: "" } : {}),
+            focus: null,
+          });
+          return;
+        }
+        set({
+          mobileMapCardId: event.cardId,
+          ...(event.entryId !== ""
+            ? {
+                selectedId: event.entryId,
+                focus: null,
+                flights:
+                  state.flights ||
+                  trip?.entries.find((e) => e.id === event.entryId)?.mode === "flight",
+              }
+            : {}),
+        });
+        return;
+      case "MobileOpenMapCard":
+        if (event.kind === "cluster") {
+          closeMapPopups();
+          set({
+            mobileMapCardId: event.cardId,
+            mobileTab: "plan",
+            mode: "plan",
+            mapOpen: false,
+            scopeId: "",
+            scrollDayId: "",
+          });
+          scrollOutlineToDay(event.dayId);
+          return;
+        }
+        if (trip && event.entryId !== "") {
+          const entry = trip.entries.find((item) => item.id === event.entryId);
+          if (entry !== undefined) {
+            captureDialogFocus();
+            set({
+              ...closed,
+              selectedId: entry.id,
+              dialog: "editor",
+              entry,
+              draftTrip: trip,
+            });
+          }
+        }
+        return;
+      case "MobileInspectProposalOnMap": {
+        const proposal = trip?.proposals?.find((item) => item.id === event.proposalId);
+        const targetDayValid =
+          proposal?.targetDayId !== undefined &&
+          Boolean(trip?.days.some((day) => day.id === proposal.targetDayId));
+        closeMapPopups();
+        set({
+          mobileTab: "map",
+          mapOpen: true,
+          mobileOverflowOpen: false,
+          scopeId:
+            targetDayValid && proposal?.targetDayId !== undefined ? proposal.targetDayId : "",
+          scrollDayId: "",
+          selectedId: "",
+          focus: null,
+        });
+        return;
+      }
+      case "MobileOpenSyncFromAgent": {
+        if (!trip) {
+          return;
+        }
+        const savedRelay = syncManager.getConfig(trip.id)?.relayUrl ?? "";
+        const fallbackRelay =
+          savedRelay !== ""
+            ? savedRelay
+            : state.syncRelayUrl !== ""
+              ? state.syncRelayUrl
+              : defaultRelayUrlFromLocation(window.location);
+        if (normalizeRelayUrl(fallbackRelay) !== "") {
+          set({ syncRelayUrl: fallbackRelay });
+          runAction(() => enableSyncForCurrentTrip());
+          return;
+        }
+        openShareDialog();
+        return;
+      }
       case "SetGapFilter":
         set({ gapFilter: event.filter });
         return;
@@ -2631,12 +2906,13 @@ function run(store: Store) {
         return;
       case "SwitchPane": {
         if (!state.mapOpen) {
-          set({ mapOpen: true });
+          set({ mapOpen: true, mobileTab: window.innerWidth <= 800 ? "map" : state.mobileTab });
           return;
         }
         closeMapPopups();
         set({
           mapOpen: false,
+          mobileTab: window.innerWidth <= 800 ? "plan" : state.mobileTab,
           selectedId: "",
           focus: null,
           dismiss: state.dismiss + 1,
@@ -3083,7 +3359,7 @@ function run(store: Store) {
           }
           const target = event.target;
           if (target instanceof Element && target.closest(".wb-out__mention") !== null) {
-            set({ mapOpen: true });
+            set({ mapOpen: true, mobileTab: "map" });
           }
         });
         window.addEventListener("online", () => {

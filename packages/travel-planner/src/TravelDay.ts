@@ -2,6 +2,8 @@ import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { dayDate, daySummary, formatCost, isActiveEntry, resolveEntryCost } from "./model.ts";
+import { defaultDayId } from "./dayLabels.ts";
+export { defaultDayId };
 import { formatMoney } from "./fx.ts";
 import { computeLegTiming, type FlightDurationInfo } from "./timezones.ts";
 import { appleLegUrl, googleLegUrl } from "./mapsLinks.ts";
@@ -41,6 +43,8 @@ const APPLE_DRIVE_TRAVELMODE = "&dirflg=d";
 const APPLE_TRANSIT_TRAVELMODE = "&dirflg=r";
 const DAY_CHIP_REF_NAME = "TravelDay.dayChip";
 const IMPROMPTU_INPUT_REF_NAME = "TravelDay.impromptuInput";
+const TAXI_CLOSE_REF_NAME = "TravelDay.taxiClose";
+const COORD_DECIMALS = 5;
 const LATER_SECTION_LABEL = "Later on this day";
 const NOTHING_ELSE_LABEL = "Nothing else scheduled for this day";
 const DONE_SECTION_LABEL = "Done";
@@ -82,6 +86,7 @@ const CopyNoticeSchema = Schema.Struct({
 const TravelDayModelSchema = Schema.Struct({
   activeDayId: Schema.String,
   impromptuTitle: Schema.String,
+  taxiEntryId: Schema.NullOr(Schema.String),
   copied: Schema.NullOr(CopyNoticeSchema),
   copyFailed: Schema.NullOr(CopyNoticeSchema),
   nextCopyToken: Schema.Number,
@@ -91,6 +96,7 @@ type TravelDayModel = typeof TravelDayModelSchema.Type;
 const TravelDayProps = Schema.Struct({
   trip: TripData,
   selectedId: Schema.String,
+  offlineReady: Schema.optional(Schema.Boolean),
 });
 
 const TravelDayEvents = UiSchema.TaggedEnum({
@@ -125,12 +131,15 @@ const TravelDayMessage = UiSchema.TaggedEnum({
     token: Schema.Number,
   },
   ClearedCopyNotice: { token: Schema.Number },
+  ClickedOpenTaxiCard: { entryId: Schema.String },
+  ClickedCloseTaxiCard: {},
   UpdatedImpromptuTitle: { value: Schema.String },
   SubmittedImpromptu: {},
 });
 
 const DayChipRef = Html.ref(DAY_CHIP_REF_NAME, "button");
 const ImpromptuInputRef = Html.ref(IMPROMPTU_INPUT_REF_NAME, "input");
+const TaxiCloseRef = Html.ref(TAXI_CLOSE_REF_NAME, "button");
 const silent = () => Component.noop;
 
 // Effect Command writing text to the browser clipboard with explicit failure feedback.
@@ -198,16 +207,6 @@ function freshId(trip: Trip): Id {
 
 function scheduledDaysOf(trip: Trip): Day[] {
   return trip.days.filter((day) => day.kind !== "bucket");
-}
-
-function defaultDayId(trip: Trip): string {
-  const days = scheduledDaysOf(trip);
-  if (days.length === 0) {
-    return NO_DAY_ID;
-  }
-  const today = localTodayIso();
-  const matching = days.find((day) => dayDate(trip, day.id) === today);
-  return matching ? matching.id : days[0].id;
 }
 
 function resolveActiveDayId(trip: Trip, currentDayId: string): string {
@@ -459,6 +458,22 @@ function hasCoordinates(place: Place | undefined): place is Place & { lat: numbe
   );
 }
 
+function taxiCardPlace(targetPlace: Place | undefined): Place | undefined {
+  if (targetPlace === undefined) {
+    return undefined;
+  }
+  const hasName = targetPlace.name.trim() !== "";
+  const hasAddress = (targetPlace.address ?? "").trim() !== "";
+  return hasName || hasAddress ? targetPlace : undefined;
+}
+
+function formatCoordinates(place: Place): string {
+  if (!hasCoordinates(place)) {
+    return "";
+  }
+  return `${place.lat.toFixed(COORD_DECIMALS)}, ${place.lon.toFixed(COORD_DECIMALS)}`;
+}
+
 function placeQuery(place: Place): string {
   const address = (place.address ?? "").trim();
   if (address !== "") {
@@ -656,6 +671,7 @@ const TravelDayDefinition = Html.component({
   init: ($): TravelDayModel => ({
     activeDayId: defaultDayId($.props.trip),
     impromptuTitle: "",
+    taxiEntryId: null,
     copied: null,
     copyFailed: null,
     nextCopyToken: 1,
@@ -674,6 +690,7 @@ const TravelDayDefinition = Html.component({
         return $.set({
           activeDayId: defaultDayId($.props.trip),
           impromptuTitle: "",
+          taxiEntryId: null,
           copied: null,
           copyFailed: null,
           nextCopyToken: $.model.nextCopyToken + 1,
@@ -686,13 +703,13 @@ const TravelDayDefinition = Html.component({
       if (nextDayId === $.model.activeDayId) {
         return $.model;
       }
-      return $.set({ ...$.model, activeDayId: nextDayId });
+      return $.set({ ...$.model, activeDayId: nextDayId, taxiEntryId: null });
     },
     PickedDay: ($, { id }) => {
       if (id === $.model.activeDayId) {
         return $.model;
       }
-      return $.set({ ...$.model, activeDayId: id }).run(
+      return $.set({ ...$.model, activeDayId: id, taxiEntryId: null }).run(
         HtmlCommand.scrollIntoView(DayChipRef.at(id), silent, {
           block: "nearest",
           inline: "center",
@@ -771,6 +788,10 @@ const TravelDayDefinition = Html.component({
         copyFailed: clearFailed ? null : $.model.copyFailed,
       });
     },
+    ClickedOpenTaxiCard: ($, { entryId }) =>
+      $.set({ ...$.model, taxiEntryId: entryId }).run(HtmlCommand.focus(TaxiCloseRef, silent)),
+    ClickedCloseTaxiCard: ($) =>
+      $.model.taxiEntryId === null ? $.model : $.set({ ...$.model, taxiEntryId: null }),
     UpdatedImpromptuTitle: ($, { value }) => $.set({ ...$.model, impromptuTitle: value }),
     SubmittedImpromptu: ($) => {
       const title = $.model.impromptuTitle.trim();
@@ -919,6 +940,27 @@ const TravelDayDefinition = Html.component({
           }),
         );
 
+    const taxiIcon = () =>
+      h.svg
+        .attrs({
+          width: "14",
+          height: "14",
+          viewBox: "0 0 16 16",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "1.5",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "aria-hidden": "true",
+        })
+        .children(
+          h.path.attrs({
+            d: "M6.2 2.8h3.6M2.8 7.5l1.3-2.6c.2-.5.7-.8 1.2-.8h5.4c.5 0 1 .3 1.2.8l1.3 2.6M2.2 7.5h11.6c.4 0 .7.3.7.7v3.2c0 .4-.3.7-.7.7H2.2c-.4 0-.7-.3-.7-.7V8.2c0-.4.3-.7.7-.7ZM3.2 12.1v1.4M12.8 12.1v1.4",
+          }),
+          h.circle.attrs({ cx: "4.6", cy: "9.8", r: "0.7" }),
+          h.circle.attrs({ cx: "11.4", cy: "9.8", r: "0.7" }),
+        );
+
     const plusIcon = () =>
       h.svg
         .attrs({
@@ -1058,9 +1100,19 @@ const TravelDayDefinition = Html.component({
         h.div
           .class("td-day-head__titles")
           .children(
-            h.h2
-              .class("td-day-head__title")
-              .children(dayTitleLabel(activeDay, Math.max(0, activeDayIndex))),
+            h.div
+              .class("td-day-head__title-row")
+              .children(
+                h.h2
+                  .class("td-day-head__title")
+                  .children(dayTitleLabel(activeDay, Math.max(0, activeDayIndex))),
+                h.props.offlineReady === true
+                  ? h.span
+                      .class("td-offline-badge")
+                      .attr("role", "status")
+                      .children(checkIcon(), h.span.children("Offline ready"))
+                  : null,
+              ),
             h.p
               .class("td-day-head__date")
               .children(
@@ -1105,7 +1157,10 @@ const TravelDayDefinition = Html.component({
         const appleUrl = appleRouteUrl(route);
         const address = (targetPlace?.address ?? "").trim();
         const heading = placeHeading(upNext, place, toPlace);
+        const refText = referenceValue(upNext);
         const copyAddrState = copyState(model, upNext.id, "address");
+        const copyRefState = copyState(model, upNext.id, "ref");
+        const taxiPlace = taxiCardPlace(targetPlace);
         return h.section
           .class("td-upnext", selectedId === upNext.id && "is-selected")
           .attr("aria-label", "Up next stop")
@@ -1159,6 +1214,13 @@ const TravelDayDefinition = Html.component({
                     .attr("rel", "noopener noreferrer")
                     .children(h.span.children("Apple Maps"))
                 : null,
+              taxiPlace !== undefined
+                ? h.button
+                    .attr("type", "button")
+                    .class("td-action-btn", "td-taxi-btn")
+                    .on("click", TravelDayMessage.ClickedOpenTaxiCard({ entryId: upNext.id }))
+                    .children(taxiIcon(), h.span.children("Taxi"))
+                : null,
               address !== ""
                 ? h.button
                     .attr("type", "button")
@@ -1180,6 +1242,33 @@ const TravelDayDefinition = Html.component({
                       h.span.children(copyLabel(model, upNext.id, "address", "Copy")),
                     )
                 : null,
+              refText !== ""
+                ? h.button
+                    .attr("type", "button")
+                    .class(
+                      "td-action-btn",
+                      "td-action-btn--mono",
+                      copyRefState === "copied" && "is-copied",
+                      copyRefState === "failed" && "is-failed",
+                    )
+                    .on(
+                      "click",
+                      TravelDayMessage.ClickedCopy({
+                        entryId: upNext.id,
+                        kind: "ref",
+                        text: refText,
+                      }),
+                    )
+                    .children(
+                      copyIcon(),
+                      h.span.children(copyLabel(model, upNext.id, "ref", "Copy ref")),
+                    )
+                : null,
+              h.button
+                .attr("type", "button")
+                .class("td-details-btn", "td-upnext__details")
+                .on("click", TravelDayMessage.ClickedInspectEntry({ entry: upNext }))
+                .children("Details"),
             ),
           );
       }
@@ -1280,7 +1369,7 @@ const TravelDayDefinition = Html.component({
                 : null,
               appleUrl !== undefined
                 ? h.a
-                    .class("td-action-btn td-action-btn--place")
+                    .class("td-action-btn td-action-btn--place td-action-btn--apple")
                     .attr("href", appleUrl)
                     .attr("target", "_blank")
                     .attr("rel", "noopener noreferrer")
@@ -1405,6 +1494,91 @@ const TravelDayDefinition = Html.component({
           .children("Add"),
       );
 
+    // High-contrast full-screen offline Taxi Address Card for handing to a driver.
+    const taxiOverlay = (() => {
+      if (model.taxiEntryId === null) {
+        return null;
+      }
+      const taxiEntry = entries.find((entry) => entry.id === model.taxiEntryId);
+      if (taxiEntry === undefined) {
+        return null;
+      }
+      const { targetPlace } = resolvePlaces(placeById, taxiEntry);
+      const place = taxiCardPlace(targetPlace);
+      if (place === undefined) {
+        return null;
+      }
+      const placeName = place.name.trim();
+      const address = (place.address ?? "").trim();
+      const coords = formatCoordinates(place);
+      const taxiCopyState = copyState(model, taxiEntry.id, "address");
+      return h.div
+        .class("td-taxi-overlay")
+        .attrs({
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-label": "Taxi address card",
+        })
+        .on("keydown", ({ key }) =>
+          key === "Escape" ? TravelDayMessage.ClickedCloseTaxiCard() : undefined,
+        )
+        .children(
+          h.header
+            .class("td-taxi-overlay__head")
+            .children(
+              h.div
+                .class("td-taxi-overlay__badge")
+                .children(taxiIcon(), h.span.children("Show to driver")),
+              h.button
+                .ref(TaxiCloseRef)
+                .attr("type", "button")
+                .class("td-taxi-overlay__close")
+                .on("click", TravelDayMessage.ClickedCloseTaxiCard())
+                .children("Close"),
+            ),
+          h.div
+            .class("td-taxi-overlay__body")
+            .children(
+              placeName !== "" ? h.p.class("td-taxi-overlay__place").children(placeName) : null,
+              address !== "" ? h.p.class("td-taxi-overlay__address").children(address) : null,
+              taxiEntry.title.trim() !== "" &&
+                taxiEntry.title.trim().toLowerCase() !== placeName.toLowerCase()
+                ? h.p.class("td-taxi-overlay__subtitle").children(taxiEntry.title)
+                : null,
+              coords !== "" ? h.p.class("td-taxi-overlay__coords").children(coords) : null,
+            ),
+          h.footer.class("td-taxi-overlay__foot").children(
+            address !== ""
+              ? h.button
+                  .attr("type", "button")
+                  .class(
+                    "td-taxi-overlay__btn",
+                    "td-taxi-overlay__btn--secondary",
+                    taxiCopyState === "copied" && "is-copied",
+                    taxiCopyState === "failed" && "is-failed",
+                  )
+                  .on(
+                    "click",
+                    TravelDayMessage.ClickedCopy({
+                      entryId: taxiEntry.id,
+                      kind: "address",
+                      text: address,
+                    }),
+                  )
+                  .children(
+                    copyIcon(),
+                    h.span.children(copyLabel(model, taxiEntry.id, "address", "Copy address")),
+                  )
+              : null,
+            h.button
+              .attr("type", "button")
+              .class("td-taxi-overlay__btn", "td-taxi-overlay__btn--primary")
+              .on("click", TravelDayMessage.ClickedCloseTaxiCard())
+              .children("Done"),
+          ),
+        );
+    })();
+
     return h.section
       .class("td-shell")
       .attr("aria-label", "Travel day execution view")
@@ -1414,6 +1588,7 @@ const TravelDayDefinition = Html.component({
         pinnedUpNext,
         h.div.class("td-scroll").children(timeline),
         impromptuBar,
+        taxiOverlay,
       );
   },
 });

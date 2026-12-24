@@ -2,6 +2,10 @@ export const POINTER_DRAG_THRESHOLD_PX = 4;
 const AUTO_SCROLL_EDGE_PX = 56;
 const AUTO_SCROLL_MAX_SPEED_PX = 14;
 
+export function shouldIgnorePointerDrag(event: { readonly pointerType?: string }): boolean {
+  return event.pointerType === "touch";
+}
+
 type PointerDropZone = "row" | "day" | "dayIdeas" | "loose" | "group";
 type PointerDropPosition = "before" | "after" | "on";
 

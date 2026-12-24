@@ -95,11 +95,18 @@ function rectOverlapArea(a: PlacedRect, b: PlacedRect, gap: number): number {
   return overlapW * overlapH;
 }
 
+export interface ClusterHorizontalBounds {
+  readonly minX: number;
+  readonly maxX: number;
+}
+
 // Deterministic, pan-invariant screen-space offset layout keeping overview cluster pills
 // legible next to their true geographic coordinates without ever clamping off-screen cities.
+// When compact mobile callers supply horizontalBounds, in-view anchors prefer non-clipping offsets.
 export function layoutOverviewClusterOffsets(
   items: readonly ClusterLayoutItem[],
   gap: number = CLUSTER_COLLISION_GAP,
+  horizontalBounds?: ClusterHorizontalBounds,
 ): ClusterLayoutOffset[] {
   if (items.length === 0) {
     return [];
@@ -116,8 +123,13 @@ export function layoutOverviewClusterOffsets(
     const height = Math.max(0, item.height);
     const halfW = width / 2;
     const halfH = height / 2;
+    const constrainHorizontally =
+      horizontalBounds !== undefined &&
+      item.x >= horizontalBounds.minX &&
+      item.x <= horizontalBounds.maxX;
     let bestDx = 0;
     let bestDy = 0;
+    let bestClip = Number.POSITIVE_INFINITY;
     let bestOverlap = Number.POSITIVE_INFINITY;
     let bestDistSq = Number.POSITIVE_INFINITY;
     let bestRect: PlacedRect = {
@@ -138,20 +150,40 @@ export function layoutOverviewClusterOffsets(
       for (const other of placed) {
         overlap += rectOverlapArea(rect, other, gap);
       }
-      if (overlap === 0) {
+      const clip = constrainHorizontally
+        ? Math.max(0, horizontalBounds.minX - (item.x + dx - halfW)) +
+          Math.max(0, item.x + dx + halfW - horizontalBounds.maxX)
+        : 0;
+      if (overlap === 0 && clip === 0) {
         bestDx = dx;
         bestDy = dy;
+        bestClip = 0;
         bestOverlap = 0;
         bestRect = rect;
         break;
       }
       const distSq = dx * dx + dy * dy;
+      const betterClipState =
+        constrainHorizontally && ((clip === 0 && bestClip > 0) || (clip > 0 && bestClip === 0));
+      if (constrainHorizontally && betterClipState) {
+        if (clip === 0 && bestClip > 0) {
+          bestDx = dx;
+          bestDy = dy;
+          bestClip = clip;
+          bestOverlap = overlap;
+          bestDistSq = distSq;
+          bestRect = rect;
+        }
+        continue;
+      }
       if (
         overlap < bestOverlap - 1e-6 ||
-        (Math.abs(overlap - bestOverlap) <= 1e-6 && distSq < bestDistSq)
+        (Math.abs(overlap - bestOverlap) <= 1e-6 &&
+          (clip < bestClip - 1e-6 || (Math.abs(clip - bestClip) <= 1e-6 && distSq < bestDistSq)))
       ) {
         bestDx = dx;
         bestDy = dy;
+        bestClip = clip;
         bestOverlap = overlap;
         bestDistSq = distSq;
         bestRect = rect;

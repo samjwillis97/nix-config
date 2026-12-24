@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { LivingOutline } from "./LivingOutline.ts";
-import { TravelDay } from "./TravelDay.ts";
+import { TravelDay, defaultDayId } from "./TravelDay.ts";
 import { DetailsDrawer } from "./DetailsDrawer.ts";
 import { HistoryPanel } from "./HistoryPanel.ts";
 import { MaybePanel } from "./MaybePanel.ts";
@@ -13,14 +13,26 @@ import { PlaceSearch } from "./Search.ts";
 import { TripData, EntryData, Actions } from "./ui.ts";
 import { formatCost, isActiveEntry, tripBudget } from "./model.ts";
 import { describeStorageSafety } from "./storageStatus.ts";
-import { mapTrip } from "./geo.ts";
+import { buildMapProjection, mapTrip } from "./geo.ts";
 import { COMMON_CURRENCIES } from "./fx.ts";
 import { timelineGaps } from "./gaps.ts";
-import { tripDurationSummary } from "./dayLabels.ts";
+import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import { formatDistance, formatDurationMin } from "./mapsLinks.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
 import { computeTripTilePlan, formatOfflineBytes } from "./offlineTiles.ts";
+import { buildOverviewCityClusters } from "./street/clusters.ts";
+import {
+  renderMobileBottomNav,
+  renderMobileCaptureFab,
+  renderMobileOverflowSheet,
+  renderMobileTopBar,
+  resolveMobileSyncTone,
+} from "./mobile/MobileChrome.ts";
+import { renderMobileAgentTab } from "./mobile/MobileAgentTab.ts";
+import { renderMobileMapCarousel } from "./mobile/MobileMapCarousel.ts";
+import { QuickCaptureSheet } from "./mobile/QuickCaptureSheet.ts";
+import { buildMobileMapCards, type MobileMapCard } from "./mobile/types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 import type { DetourSlot, RouteBranchPreview } from "./detour.ts";
 
@@ -158,6 +170,26 @@ const ChangeItemSchema = Schema.Struct({
 });
 
 const ModeSchema = Schema.Literals(["plan", "travel"]);
+const MobileTabSchema = Schema.Literals(["today", "plan", "map", "agent"]);
+const QuickCaptureModeSchema = Schema.Literals(["add", "paste"]);
+const MobileOverflowActionSchema = Schema.Literals([
+  "maybe",
+  "import",
+  "share",
+  "gaps",
+  "unbooked",
+  "offline",
+  "history",
+  "theme",
+  "settings",
+]);
+const MobileMapCardEventFields = {
+  cardId: Schema.String,
+  kind: Schema.Literals(["cluster", "stop"]),
+  entryId: Schema.String,
+  clusterId: Schema.String,
+  dayId: Schema.String,
+};
 const GapFilterSchema = Schema.Literals(["all", "gaps", "unbooked"]);
 const SyncConnectionStateSchema = Schema.Literals([
   "local",
@@ -196,6 +228,10 @@ const State = Schema.Struct({
   street: Schema.Boolean,
   mapOpen: Schema.Boolean,
   mode: ModeSchema,
+  mobileTab: MobileTabSchema,
+  mobileOverflowOpen: Schema.Boolean,
+  mobileCaptureMode: Schema.NullOr(QuickCaptureModeSchema),
+  mobileMapCardId: Schema.String,
   scopeId: Schema.String,
   scrollDayId: Schema.String,
   hoveredEntryId: Schema.String,
@@ -262,6 +298,17 @@ export const Message = UiSchema.TaggedEnum({
   MapMode: {},
   SwitchPane: {},
   SetMode: { mode: ModeSchema },
+  MobileTab: { tab: MobileTabSchema },
+  MobileToggleOverflow: { open: Schema.Boolean },
+  MobileOverflowAction: { action: MobileOverflowActionSchema },
+  MobileOpenCapture: { mode: QuickCaptureModeSchema },
+  MobileCloseCapture: {},
+  MobileCaptureAdd: { actions: Actions, dayId: Schema.String },
+  MobileCapturePaste: { text: Schema.String, targetDayId: Schema.String },
+  MobileSelectMapCard: MobileMapCardEventFields,
+  MobileOpenMapCard: MobileMapCardEventFields,
+  MobileInspectProposalOnMap: { proposalId: Schema.String },
+  MobileOpenSyncFromAgent: {},
   SetGapFilter: { filter: GapFilterSchema },
   Scope: { id: Schema.String },
   ActiveScrollDay: { dayId: Schema.String },
@@ -395,6 +442,40 @@ export const App = Html.component({
     const hasFlights =
       Boolean(trip) && (mapped !== trip || trip!.entries.some((e) => e.mode === "flight"));
     const drawerOpen = Boolean(s.entry && s.draftTrip && s.dialog === "editor");
+    const offlineReady = Boolean(
+      trip &&
+      s.offlineMapStatus !== null &&
+      s.offlineMapStatus.tripId === trip.id &&
+      s.offlineMapStatus.cachedTiles > 0,
+    );
+    const proposalCount = trip?.proposals?.length ?? 0;
+    const canUndoAgent = Boolean(
+      s.historyGraph && Object.values(s.historyGraph.nodes).some((node) => node.author === "agent"),
+    );
+    const mobileMapCards: MobileMapCard[] =
+      trip && mapped && s.mobileTab === "map"
+        ? (() => {
+            const projection = buildMapProjection(mapped, {
+              scopeId: s.scopeId,
+              showFlights: s.flights,
+            });
+            const dayLabels = computeDayLabels(trip);
+            const clusters =
+              s.scopeId === "" ? buildOverviewCityClusters(trip, projection.pins, dayLabels) : [];
+            return buildMobileMapCards(trip, s.scopeId, clusters, projection.pins);
+          })()
+        : [];
+    const activeMobileMapCardId =
+      mobileMapCards.length === 0
+        ? ""
+        : mobileMapCards.some((card) => card.id === s.mobileMapCardId)
+          ? s.mobileMapCardId
+          : (mobileMapCards[0]?.id ?? "");
+    const captureInitialDayId = trip
+      ? trip.days.some((day) => day.id === s.scopeId)
+        ? s.scopeId
+        : defaultDayId(trip)
+      : "";
     const tripDurationLabel = trip ? tripDurationSummary(trip).label : "";
     const allGaps = trip ? timelineGaps(trip) : [];
     const gapsActive = s.gapFilter === "gaps";
@@ -573,1372 +654,1522 @@ export const App = Html.component({
       (code) => code !== baseCurrency && !s.fxRows.some((row) => row.code === code),
     );
 
-    return h.div.class("wb-shell").children(
-      h.header.class("wb-header", trip && "has-trip").children(
-        h.div
-          .class("wb-header-left")
-          .children(
-            h.button
-              .attr("type", "button")
-              .class("wb-wordmark")
-              .on("click", Message.Library())
-              .children(h.span.class("wb-mark").attr("aria-hidden", "true"), h.span("Waybook")),
+    return h.div
+      .class("wb-shell", trip && "wb-shell--trip", trip && `is-m-tab-${s.mobileTab}`)
+      .children(
+        h.header.class("wb-header", trip && "has-trip").children(
+          h.div
+            .class("wb-header-left")
+            .children(
+              h.button
+                .attr("type", "button")
+                .class("wb-wordmark")
+                .on("click", Message.Library())
+                .children(h.span.class("wb-mark").attr("aria-hidden", "true"), h.span("Waybook")),
+              trip &&
+                h.button
+                  .attr("type", "button")
+                  .class("wb-crumb")
+                  .attr("aria-label", "Back to trips")
+                  .attr("title", "Back to trips")
+                  .on("click", Message.Library())
+                  .children(
+                    icon("M15 6l-6 6 6 6", 14),
+                    h.span.class("wb-crumb-label").children("Trips"),
+                  ),
+            ),
+          trip &&
+            h.nav
+              .class("wb-mode-switch")
+              .attr("aria-label", "Workspace mode")
+              .children(
+                h.button
+                  .attr("type", "button")
+                  .class("wb-mode-btn", s.mode === "plan" && "is-active")
+                  .attr("aria-pressed", s.mode === "plan" ? "true" : "false")
+                  .on("click", Message.SetMode({ mode: "plan" }))
+                  .children("Plan"),
+                h.button
+                  .attr("type", "button")
+                  .class("wb-mode-btn", s.mode === "travel" && "is-active")
+                  .attr("aria-pressed", s.mode === "travel" ? "true" : "false")
+                  .on("click", Message.SetMode({ mode: "travel" }))
+                  .children("Travel day"),
+              ),
+          h.div.class("wb-header-right").children(
+            h.span
+              .class("wb-status", s.bridgeConnected && "is-bridge-live")
+              .attr("role", "status")
+              .attr(
+                "title",
+                s.bridgeConnected
+                  ? `Connected to local agent bridge at ${BRIDGE_ORIGIN_LABEL}`
+                  : storageTitle,
+              )
+              .children(
+                s.bridgeConnected
+                  ? "Bridge live"
+                  : s.busy
+                    ? "Saving…"
+                    : s.lastSavedAt !== ""
+                      ? s.lastSavedAt
+                      : storageLabel,
+              ),
+            trip &&
+              s.syncEnabled &&
+              h.button
+                .attr("type", "button")
+                .class("wb-sync-pill", `is-${s.syncState}`)
+                .attr("aria-label", `Live sync: ${syncStatusLabel}. Open ${SYNC_SECTION_TITLE}`)
+                .attr(
+                  "title",
+                  s.syncError !== ""
+                    ? `Live sync error: ${s.syncError}`
+                    : `Live sync: ${syncStatusLabel}`,
+                )
+                .on("click", Message.SyncSettings())
+                .children(
+                  h.span.class("wb-sync-dot").attr("aria-hidden", "true"),
+                  h.span.class("wb-sync-label").children(syncStatusLabel),
+                ),
             trip &&
               h.button
                 .attr("type", "button")
-                .class("wb-crumb")
-                .attr("aria-label", "Back to trips")
-                .attr("title", "Back to trips")
-                .on("click", Message.Library())
+                .class("wb-history-btn")
+                .attr("aria-label", "History")
+                .attr("title", "History, branches and checkpoints")
+                .on("click", Message.History())
+                .children(icon("M3 12a9 9 0 1 0 2.6-6.4M3 4v5h5m4 0v4l3 2", 15), h.span("History")),
+            h.button
+              .attr("type", "button")
+              .class("wb-commands-btn")
+              .attr("aria-label", "Commands")
+              .attr("aria-keyshortcuts", "Control+K Meta+K")
+              .attr("title", "Commands (Ctrl+K / Cmd+K)")
+              .on("click", Message.Commands())
+              .children(
+                h.span
+                  .class("wb-commands-icon")
+                  .children(icon("M21 21l-4.35-4.35M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", 15)),
+                h.span.class("wb-commands-kbd").children("⌘K"),
+              ),
+            trip &&
+              tool("Undo", "M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2", Message.Undo(), !s.canUndo),
+            tool(
+              s.dark ? "Switch to light theme" : "Switch to dark theme",
+              s.dark
+                ? "M12 3v2m0 14v2m9-9h-2M5 12H3m15.36-6.36-1.41 1.41M7.05 16.95l-1.41 1.41m12.72 0-1.41-1.41M7.05 7.05 5.64 5.64M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"
+                : "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z",
+              Message.Theme(),
+            ),
+            trip &&
+              h.button
+                .attr("type", "button")
+                .class("wb-agent-btn")
+                .on("click", Message.Agent())
                 .children(
-                  icon("M15 6l-6 6 6 6", 14),
-                  h.span.class("wb-crumb-label").children("Trips"),
+                  icon(
+                    "m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3ZM19 2v6m-3-3h6",
+                    15,
+                  ),
+                  h.span("Agent"),
                 ),
           ),
-        trip &&
-          h.nav
-            .class("wb-mode-switch")
-            .attr("aria-label", "Workspace mode")
-            .children(
-              h.button
-                .attr("type", "button")
-                .class("wb-mode-btn", s.mode === "plan" && "is-active")
-                .attr("aria-pressed", s.mode === "plan" ? "true" : "false")
-                .on("click", Message.SetMode({ mode: "plan" }))
-                .children("Plan"),
-              h.button
-                .attr("type", "button")
-                .class("wb-mode-btn", s.mode === "travel" && "is-active")
-                .attr("aria-pressed", s.mode === "travel" ? "true" : "false")
-                .on("click", Message.SetMode({ mode: "travel" }))
-                .children("Travel day"),
-            ),
-        h.div.class("wb-header-right").children(
-          h.span
-            .class("wb-status", s.bridgeConnected && "is-bridge-live")
-            .attr("role", "status")
-            .attr(
-              "title",
-              s.bridgeConnected
-                ? `Connected to local agent bridge at ${BRIDGE_ORIGIN_LABEL}`
-                : storageTitle,
-            )
-            .children(
-              s.bridgeConnected
-                ? "Bridge live"
-                : s.busy
-                  ? "Saving…"
-                  : s.lastSavedAt !== ""
-                    ? s.lastSavedAt
-                    : storageLabel,
-            ),
-          trip &&
-            s.syncEnabled &&
-            h.button
-              .attr("type", "button")
-              .class("wb-sync-pill", `is-${s.syncState}`)
-              .attr("aria-label", `Live sync: ${syncStatusLabel}. Open ${SYNC_SECTION_TITLE}`)
-              .attr(
-                "title",
-                s.syncError !== ""
-                  ? `Live sync error: ${s.syncError}`
-                  : `Live sync: ${syncStatusLabel}`,
-              )
-              .on("click", Message.SyncSettings())
-              .children(
-                h.span.class("wb-sync-dot").attr("aria-hidden", "true"),
-                h.span.class("wb-sync-label").children(syncStatusLabel),
-              ),
-          trip &&
-            h.button
-              .attr("type", "button")
-              .class("wb-history-btn")
-              .attr("aria-label", "History")
-              .attr("title", "History, branches and checkpoints")
-              .on("click", Message.History())
-              .children(icon("M3 12a9 9 0 1 0 2.6-6.4M3 4v5h5m4 0v4l3 2", 15), h.span("History")),
-          h.button
-            .attr("type", "button")
-            .class("wb-commands-btn")
-            .attr("aria-label", "Commands")
-            .attr("aria-keyshortcuts", "Control+K Meta+K")
-            .attr("title", "Commands (Ctrl+K / Cmd+K)")
-            .on("click", Message.Commands())
-            .children(
-              h.span
-                .class("wb-commands-icon")
-                .children(icon("M21 21l-4.35-4.35M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", 15)),
-              h.span.class("wb-commands-kbd").children("⌘K"),
-            ),
-          trip && tool("Undo", "M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2", Message.Undo(), !s.canUndo),
-          tool(
-            s.dark ? "Switch to light theme" : "Switch to dark theme",
-            s.dark
-              ? "M12 3v2m0 14v2m9-9h-2M5 12H3m15.36-6.36-1.41 1.41M7.05 16.95l-1.41 1.41m12.72 0-1.41-1.41M7.05 7.05 5.64 5.64M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"
-              : "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z",
-            Message.Theme(),
-          ),
-          trip &&
-            h.button
-              .attr("type", "button")
-              .class("wb-agent-btn")
-              .on("click", Message.Agent())
-              .children(
-                icon("m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3ZM19 2v6m-3-3h6", 15),
-                h.span("Agent"),
-              ),
         ),
-      ),
-      (!s.dialog || (s.dialog === "history" && s.historyGraph === null)) && errorBanner,
-      !trip
-        ? h.main.class("wb-library").children(
-            h.header
-              .class("wb-lib-head")
-              .children(
-                h.div
-                  .class("wb-lib-intro")
-                  .children(
-                    h.span.class("wb-eyebrow").children("FIELD NOTES · LOCAL"),
-                    h.h1.class("wb-lib-title").children("Your trips"),
-                    h.p
-                      .class("wb-lib-lede")
-                      .children(
-                        "Living trip outlines paired with an interactive atlas. Private to this browser and usable offline.",
-                      ),
-                  ),
-                h.div
-                  .class("wb-lib-actions")
-                  .children(
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-btn")
-                      .disabled(s.busy)
-                      .on("click", Message.Import())
-                      .children(
-                        icon(
-                          "M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
-                          15,
-                        ),
-                        "Import",
-                      ),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-btn wb-btn--primary")
-                      .disabled(s.busy)
-                      .on("click", Message.Create())
-                      .children(icon("M12 5v14M5 12h14", 15), "New trip"),
-                  ),
-              ),
-            s.trips.length > 0 &&
-              h.section
-                .class("wb-trip-list")
-                .attr("aria-label", "Saved trips")
-                .children(
-                  s.trips.map((t) => {
-                    const budget = tripBudget(t);
-                    const total = budget.bookedMinor + budget.plannedMinor;
-                    const durationLabel = tripDurationSummary(t).label;
-                    const bookedCount = t.entries.filter(
-                      (entry) => entry.booked === true && isActiveEntry(t, entry),
-                    ).length;
-                    const windowLabel = (t.window ?? "").trim();
-                    const cleanWindow = windowLabel.replace(/\s*[·•]\s*\d+-day tour\b/i, "").trim();
-                    const meta = [
-                      cleanWindow || t.startDate,
-                      durationLabel,
-                      plural(t.places.length, "place"),
-                      bookedCount > 0 ? `${bookedCount} booked` : "",
-                      total > 0 ? formatCost(t, total) : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ");
-                    return h.button
-                      .key(t.id)
-                      .attr("type", "button")
-                      .class("wb-trip-row")
-                      .on("click", Message.Open({ id: t.id }))
-                      .children(
-                        h.span.class("wb-trip-row-dot").attr("aria-hidden", "true"),
-                        h.span
-                          .class("wb-trip-row-body")
-                          .children(
-                            h.strong.class("wb-trip-row-title").children(t.title),
-                            h.span.class("wb-trip-row-meta").children(meta),
-                          ),
-                        h.span
-                          .class("wb-trip-row-arrow")
-                          .children(icon("M5 12h14m-6-6 6 6-6 6", 16)),
-                      );
-                  }),
-                ),
-            h.section
-              .class("wb-sample")
-              .children(
-                h.div
-                  .class("wb-sample-copy")
-                  .children(
-                    h.div
-                      .class("wb-sample-kicker")
-                      .children(
-                        h.span.class("wb-sample-pill").children("Example trip"),
-                        h.span.class("wb-sample-meta").children("15 days · 2 transit · 115 places"),
-                      ),
-                    h.h2
-                      .class("wb-sample-title")
-                      .children(
-                        "Paris ",
-                        h.span.class("wb-sample-arrow").children("→"),
-                        " Istanbul",
-                      ),
-                    h.p
-                      .class("wb-sample-desc")
-                      .children(
-                        "Explore an editable 15-day rail tour plus 2 optional Sydney flight days.",
-                      ),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-btn wb-btn--secondary")
-                      .disabled(s.busy)
-                      .on("click", Message.Example())
-                      .children("Open example", icon("M5 12h14m-6-6 6 6-6 6", 15)),
-                  ),
-                h.figure
-                  .class("wb-sample-cover")
-                  .children(
-                    h.img
-                      .attr("src", "./atlas-cover.svg")
-                      .attr("alt", "Topographic route preview from Paris to Istanbul"),
-                  ),
-              ),
-            h.footer
-              .class("wb-lib-foot")
-              .children(h.span("Waybook · Living travel notebooks"), h.span(storageSummary)),
-          )
-        : h.main
-            .class(
-              "wb-workspace",
-              s.mapOpen && "is-map-open",
-              s.mode === "travel" && "is-travel-mode",
-              drawerOpen && "is-drawer-open",
-            )
-            .children(
-              h.section
-                .class("wb-doc-pane")
-                .attr("aria-label", "Trip document")
-                .children(
-                  s.mapOpen &&
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-sheet-grip")
-                      .attr("aria-label", "Expand document")
-                      .attr("title", "Expand document")
-                      .on("click", Message.SwitchPane())
-                      .children(h.span.class("wb-sheet-grip-bar")),
-                  h.header.class("wb-trip-mast").children(
-                    h.div.class("wb-trip-mast-main").children(
-                      s.editingTitle
-                        ? h.input
-                            .class("wb-trip-title-input")
-                            .attr("type", "text")
-                            .attr("aria-label", "Trip name")
-                            .attr("autocomplete", "off")
-                            .value(s.titleDraft)
-                            .on("input", ({ value }) => Message.TitleDraft({ value }))
-                            .on("blur", Message.CommitTitleEdit())
-                            .on("keydown", (payload) => {
-                              if (payload.composing) {
-                                return undefined;
-                              }
-                              if (payload.key === "Enter") {
-                                return Message.CommitTitleEdit();
-                              }
-                              if (payload.key === "Escape") {
-                                return Message.CancelTitleEdit();
-                              }
-                              return undefined;
-                            })
-                        : h.h1
-                            .class("wb-trip-title is-editable")
-                            .attr("title", "Click to rename trip")
-                            .on("click", Message.StartTitleEdit())
-                            .children(trip.title),
-                      tripDurationLabel !== "" &&
-                        h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
-                    ),
-                    h.div.class("wb-trip-mast-tools").children(
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-maybe-btn")
-                        .attr(
-                          "title",
-                          "Preview a maybe city as a ghost detour without changing your trip",
-                        )
-                        .disabled(s.busy)
-                        .on("click", Message.Maybe())
-                        .children("Try a city"),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-share-btn")
-                        .attr(
-                          "title",
-                          "Paste a rough itinerary, booking confirmation, or Google Maps links",
-                        )
-                        .disabled(s.busy)
-                        .on("click", Message.OpenPasteImport())
-                        .children("Import"),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-share-btn")
-                        .attr("title", `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`)
-                        .disabled(s.busy)
-                        .on("click", Message.SyncSettings())
-                        .children("Share"),
-                      warnGapCount > 0 &&
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-gaps-chip", gapsActive && "is-active")
-                          .attr("aria-pressed", gapsActive ? "true" : "false")
-                          .attr(
-                            "title",
-                            `Review ${plural(warnGapCount, "plan gap")} (missing stay, transport, or clash)`,
-                          )
-                          .on(
-                            "click",
-                            Message.SetGapFilter({
-                              filter: gapsActive ? "all" : "gaps",
-                            }),
-                          )
-                          .children(`${warnGapCount} ${warnGapCount === 1 ? "gap" : "gaps"}`),
-                      unbookedCount > 0 &&
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-unbooked-chip", unbookedActive && "is-active")
-                          .attr("aria-pressed", unbookedActive ? "true" : "false")
-                          .attr(
-                            "title",
-                            `${plural(unbookedCount, "item")} penciled in but not booked yet`,
-                          )
-                          .on(
-                            "click",
-                            Message.SetGapFilter({
-                              filter: unbookedActive ? "all" : "unbooked",
-                            }),
-                          )
-                          .children(`${unbookedCount} unbooked`),
-                      tool(
-                        "Trip settings",
-                        "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
-                        Message.Settings(),
-                      ),
-                    ),
-                  ),
-                  !s.mapOpen &&
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-mobile-map-ribbon")
-                      .on("click", Message.SwitchPane())
-                      .children(
-                        h.span.class("wb-mobile-map-dot").attr("aria-hidden", "true"),
-                        h.span
-                          .class("wb-mobile-map-label")
-                          .children(
-                            locatedPlaceCount > 0
-                              ? `Open map · ${plural(locatedPlaceCount, "mapped place")}`
-                              : "Open map & place search",
-                          ),
-                        icon("M5 12h14m-6-6 6 6-6 6", 15),
-                      ),
-                  showBranchBanner &&
-                    s.historyGraph !== null &&
-                    mainBranchNodeId !== undefined &&
-                    h.div
-                      .class("wb-branch-banner")
-                      .attr("role", "status")
-                      .children(
-                        h.span
-                          .class("wb-branch-banner__text")
-                          .children(
-                            `Exploring ${activeBranchName} · Original ${s.historyGraph.mainBranch} plan is safe`,
-                          ),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-branch-banner__back")
-                          .disabled(s.busy)
-                          .on("click", Message.SwitchBranch({ nodeId: mainBranchNodeId }))
-                          .children(`Back to ${s.historyGraph.mainBranch}`),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-branch-banner__history")
-                          .disabled(s.busy)
-                          .on("click", Message.History())
-                          .children("History"),
-                      ),
-                  s.gapFilter !== "all" &&
-                    h.div
-                      .class("wb-gap-filter")
-                      .attr("role", "status")
-                      .children(
-                        h.span
-                          .class("wb-gap-filter__label")
-                          .children(
-                            s.gapFilter === "gaps" ? "Showing gaps only" : "Showing unbooked only",
-                          ),
-                        h.span
-                          .class("wb-gap-filter__dot")
-                          .attr("aria-hidden", "true")
-                          .children(" · "),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-gap-filter__clear")
-                          .on("click", Message.SetGapFilter({ filter: "all" }))
-                          .children("Clear"),
-                      ),
-                  s.mode === "plan"
-                    ? LivingOutline(h, {
-                        key: trip.id,
-                        props: {
-                          trip,
-                          selectedId: s.selectedId,
-                          scopeId: s.scopeId,
-                          gapFilter: s.gapFilter,
-                        },
-                        onEmit: {
-                          Select: ({ id }) => Message.Select({ id }),
-                          Scope: ({ id }) => Message.Scope({ id }),
-                          Inspect: ({ entry }) => Message.Edit({ entry }),
-                          Commit: ({ actions }) => Message.Commit({ actions }),
-                          RunCommand: ({ id }) => Message.RunCommand({ id }),
-                          OpenQuickImport: (payload) => Message.OpenQuickImport(payload),
-                          AcceptProposal: ({ proposalId }) =>
-                            Message.AcceptProposal({ proposalId }),
-                          TryProposalOnBranch: ({ proposalId }) =>
-                            Message.TryProposalOnBranch({ proposalId }),
-                          DismissProposal: ({ proposalId }) =>
-                            Message.DismissProposal({ proposalId }),
-                          ActiveScrollDay: ({ dayId }) => Message.ActiveScrollDay({ dayId }),
-                          HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
-                        },
-                      })
-                    : TravelDay(h, {
-                        key: `${trip.id}:travel`,
-                        props: {
-                          trip,
-                          selectedId: s.selectedId,
-                        },
-                        onEmit: {
-                          Select: ({ id }) => Message.Select({ id }),
-                          Inspect: ({ entry }) => Message.Edit({ entry }),
-                          Commit: ({ actions }) => Message.Commit({ actions }),
-                        },
-                      }),
-                ),
-              h.section
-                .class("wb-map-pane")
-                .attr("aria-label", "Trip map")
-                .children(
-                  s.street
-                    ? StreetMap(h, {
-                        key: trip.id,
-                        props: {
-                          trip: mapped!,
-                          flights: s.flights,
-                          selectedId: s.selectedId,
-                          scopeId: s.scopeId,
-                          scrollDayId: s.scrollDayId,
-                          hoveredEntryId: s.hoveredEntryId,
-                          lat: s.focus?.lat ?? null,
-                          lon: s.focus?.lon ?? null,
-                          label: s.focus?.name ?? "",
-                          detour: detourPreview,
-                        },
-                        onEmit: {
-                          ...mapEvents,
-                          Offline: () => Message.Offline(),
-                        },
-                      })
-                    : JourneyMap(h, {
-                        key: trip.id,
-                        props: {
-                          trip: mapped!,
-                          flights: s.flights,
-                          selectedId: s.selectedId,
-                          scopeId: s.scopeId,
-                          detour: detourPreview,
-                        },
-                        onEmit: mapEvents,
-                      }),
-                  h.div.class("wb-map-search").children(
-                    PlaceSearch(h, {
-                      key: trip.id,
-                      props: {
-                        trip,
-                        dismiss: s.dismiss,
-                        online: s.online,
-                        busy: s.busy,
-                        scopeId: s.scopeId,
-                      },
-                      onEmit: {
-                        QuickSave: ({ lat, lon, name, address, dayId }) =>
-                          Message.QuickSave({ lat, lon, name, address, dayId }),
-                        Focus: ({ lat, lon, name, address }) =>
-                          Message.Focus({ lat, lon, name, address }),
-                        Add: ({ lat, lon, name, address }) =>
-                          Message.Add({ lat, lon, name, address }),
-                        Clear: () => Message.Clear(),
-                      },
-                    }),
-                  ),
-                  s.saved !== "" &&
-                    h.div
-                      .class("wb-map-toast", s.savedAgentEdit && "is-agent-edit")
-                      .attr("role", "status")
-                      .children(
-                        h.span(s.saved),
-                        s.savedAgentEdit
-                          ? button("Undo", Message.UndoLastAgent())
-                          : s.canUndo && button("Undo", Message.Undo()),
-                      ),
-                  h.div.class("wb-map-controls", !s.street && "is-atlas").children(
-                    h.button
-                      .attr("type", "button")
-                      .attr(
-                        "title",
-                        "Switch between live street tiles and offline Natural Earth atlas",
-                      )
-                      .on("click", Message.MapMode())
-                      .children(
-                        icon("M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17", 15),
-                        s.street ? "Offline atlas" : "Street map",
-                      ),
-                    h.button
-                      .attr("type", "button")
-                      .class(
-                        s.offlineMapStatus !== null &&
-                          s.offlineMapStatus.cachedTiles > 0 &&
-                          "is-saved",
-                      )
-                      .attr("title", "Download city street tiles for offline travel")
-                      .on("click", Message.OpenOfflineMapSettings())
-                      .children(
-                        s.offlineMapStatus !== null && s.offlineMapStatus.cachedTiles > 0
-                          ? "Offline ✓"
-                          : "Offline map",
-                      ),
-                    hasFlights &&
-                      h.button
-                        .attr("type", "button")
-                        .attr("aria-pressed", s.flights ? "true" : "false")
-                        .on("click", Message.Flights())
-                        .children(s.flights ? "Hide flights" : "Show flights"),
-                  ),
-                ),
-              drawerOpen &&
-                s.entry &&
-                s.draftTrip &&
-                DetailsDrawer(h, {
-                  key: s.entry.id,
-                  props: {
-                    trip: s.draftTrip,
-                    entry: s.entry,
-                    busy: s.busy,
-                    error: s.error,
-                  },
-                  onEmit: {
-                    Save: ({ actions }) => Message.Save({ actions }),
-                    Close: () => Message.Close(),
-                  },
-                }),
-              s.dialog === "maybe" &&
-                MaybePanel(h, {
-                  key: `${trip.id}:maybe`,
-                  props: {
-                    trip,
-                    graph: s.historyGraph,
-                    activeDetourSlots: [...s.detourSlots],
-                    activeDetourIndex: s.activeDetourIndex,
-                    candidate: s.detourCandidate,
-                    routeBranchPreview: s.routeBranchPreview,
-                    busy: s.busy,
-                    error: s.error,
-                  },
-                  onEmit: {
-                    Close: () => Message.Close(),
-                    PreviewDetour: ({ name, lat, lon, nights }) =>
-                      Message.DetourCandidate({ name, lat, lon, nights }),
-                    SelectDetourSlot: ({ index }) => Message.DetourSlot({ index }),
-                    ClearDetour: () => Message.ClearDetour(),
-                    ApplyDetourAsBranch: ({ name, lat, lon, nights, afterDayId }) =>
-                      Message.ApplyDetourAsBranch({
-                        name,
-                        lat,
-                        lon,
-                        nights,
-                        afterDayId,
-                      }),
-                    PreviewRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
-                      Message.PreviewRouteBranch({
-                        mode,
-                        stops,
-                        fromDayId,
-                        rejoinDayId,
-                      }),
-                    ApplyRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
-                      Message.ApplyRouteBranch({
-                        mode,
-                        stops,
-                        fromDayId,
-                        rejoinDayId,
-                      }),
-                    SwitchBranch: ({ nodeId }) => Message.SwitchBranch({ nodeId }),
-                    OpenHistory: () => Message.History(),
-                  },
-                }),
-              s.dialog === "history" &&
-                s.historyGraph !== null &&
-                HistoryPanel(h, {
-                  key: trip.id,
-                  props: {
-                    trip,
-                    graph: s.historyGraph,
-                    busy: s.busy,
-                    error: s.error,
-                  },
-                  onEmit: {
-                    Close: () => Message.Close(),
-                    Checkpoint: ({ label }) => Message.Checkpoint({ label }),
-                    Fork: ({ name, fromNodeId }) => Message.Fork({ name, fromNodeId }),
-                    Checkout: ({ nodeId }) => Message.Checkout({ nodeId }),
-                    UndoLastAgent: () => Message.UndoLastAgent(),
-                  },
-                }),
-            ),
-      s.dialog !== "" &&
-        s.dialog !== "editor" &&
-        s.dialog !== "history" &&
-        s.dialog !== "maybe" &&
-        s.dialog !== "commands" &&
         trip &&
-        modal
-          .class("wb-dialog")
-          .attr("aria-label", s.dialog)
-          .children(
-            s.dialog === "share" &&
-              h.div
-                .class("wb-share-dialog")
-                .attrs({ "data-wb-sync-settings": "" })
+          renderMobileTopBar(h, {
+            title: trip.title,
+            syncTone: resolveMobileSyncTone(
+              s.syncEnabled,
+              s.syncState,
+              s.syncPendingCount,
+              s.syncPeerCount,
+            ),
+            ...(s.syncEnabled ? { syncLabel: syncStatusLabel } : {}),
+            onBack: Message.Library(),
+            onOpenOverview: Message.MobileToggleOverflow({ open: true }),
+            onOpenOverflow: Message.MobileToggleOverflow({ open: true }),
+            onOpenSync: Message.SyncSettings(),
+          }),
+        (!s.dialog || (s.dialog === "history" && s.historyGraph === null)) && errorBanner,
+        !trip
+          ? h.main.class("wb-library").children(
+              h.header
+                .class("wb-lib-head")
                 .children(
-                  modalHeader(SYNC_SECTION_TITLE),
-                  h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
-                  syncSettingsError !== "" &&
-                    h.p
-                      .class("wb-dialog-hint wb-sync-error")
-                      .attr("role", "alert")
-                      .children(syncSettingsError),
-                  s.syncEnabled
-                    ? h.div.class("wb-sync-active").children(
-                        h.p
-                          .class("wb-sync-status-line")
-                          .attr("role", "status")
-                          .children(syncStatusDetail),
-                        h.div.class("wb-sync-link").children(
-                          h.input
-                            .attr("type", "text")
-                            .attr("readonly", "")
-                            .attr("aria-label", SYNC_INVITE_LINK_LABEL)
-                            .attr("spellcheck", "false")
-                            .value(s.syncShareLink),
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-btn wb-btn--primary wb-btn--small")
-                            .disabled(s.busy || s.syncShareLink === "")
-                            .on("click", Message.Copy({ text: s.syncShareLink }))
-                            .children(SYNC_COPY_LINK_LABEL),
+                  h.div
+                    .class("wb-lib-intro")
+                    .children(
+                      h.span.class("wb-eyebrow").children("FIELD NOTES · LOCAL"),
+                      h.h1.class("wb-lib-title").children("Your trips"),
+                      h.p
+                        .class("wb-lib-lede")
+                        .children(
+                          "Living trip outlines paired with an interactive atlas. Private to this browser and usable offline.",
                         ),
-                        h.div
-                          .class("wb-sync-actions")
-                          .children(
-                            h.button
-                              .attr("type", "button")
-                              .class("wb-btn wb-btn--small")
-                              .disabled(s.busy)
-                              .on("click", Message.RotateSyncLink())
-                              .children(SYNC_ROTATE_LINK_LABEL),
-                            h.button
-                              .attr("type", "button")
-                              .class("wb-btn wb-btn--small")
-                              .disabled(s.busy)
-                              .on("click", Message.DisableSync())
-                              .children(SYNC_LEAVE_LABEL),
-                            h.button
-                              .attr("type", "button")
-                              .class("wb-btn wb-btn--small wb-sync-disable")
-                              .disabled(s.busy)
-                              .on("click", Message.StopSharingForEveryone())
-                              .children(SYNC_STOP_SHARING_LABEL),
+                    ),
+                  h.div
+                    .class("wb-lib-actions")
+                    .children(
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-btn")
+                        .disabled(s.busy)
+                        .on("click", Message.Import())
+                        .children(
+                          icon(
+                            "M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
+                            15,
                           ),
-                        h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
-                      )
-                    : h.button
+                          "Import",
+                        ),
+                      h.button
                         .attr("type", "button")
                         .class("wb-btn wb-btn--primary")
                         .disabled(s.busy)
-                        .on("click", Message.EnableSync())
-                        .children(SYNC_ENABLE_LABEL),
-                  h.details.class("wb-sync-advanced").children(
-                    h.summary("Advanced"),
-                    h.label.class("wb-sync-relay").children(
-                      h.span(SYNC_RELAY_INPUT_LABEL),
-                      h.input
-                        .attr("type", "text")
-                        .attr("inputmode", "url")
-                        .attr("autocomplete", "off")
-                        .attr("spellcheck", "false")
-                        .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
-                        .attr("disabled", s.busy || s.syncEnabled ? "" : undefined)
-                        .value(s.syncRelayUrl)
-                        .on("input", ({ value }) => Message.SyncRelayUrl({ url: value })),
+                        .on("click", Message.Create())
+                        .children(icon("M12 5v14M5 12h14", 15), "New trip"),
                     ),
-                  ),
-                  s.saved !== "" &&
-                    h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
-                  h.footer(button("Done", Message.Close())),
                 ),
-            s.dialog === "settings" &&
-              h.form.on("submit", Message.SaveSettings()).children(
-                modalHeader("Trip settings"),
-                h.label(
-                  "Trip name",
-                  h.input
-                    .value(s.title)
-                    .on("input", ({ value }) => Message.Draft({ key: "title", value })),
-                ),
-                h.label(
-                  "Fuzzy timeframe (optional)",
-                  h.input
-                    .attr("placeholder", "e.g. Late Oct · ~5 days")
-                    .value(s.window)
-                    .on("input", ({ value }) => Message.Draft({ key: "window", value })),
-                ),
-                h.div.class("wb-dialog-row").children(
-                  h.label(
-                    "Start date (optional)",
-                    h.input
-                      .attr("type", "date")
-                      .value(s.startDate)
-                      .on("input", ({ value }) => Message.Draft({ key: "startDate", value })),
-                  ),
-                  h.label(
-                    "Base currency",
-                    h.input
-                      .attr("maxlength", "3")
-                      .attr("list", CURRENCY_DATALIST_ID)
-                      .attr("placeholder", "e.g. AUD")
-                      .value(s.currency)
-                      .on("input", ({ value }) => Message.Draft({ key: "currency", value })),
-                    h.datalist
-                      .attr("id", CURRENCY_DATALIST_ID)
-                      .children(
-                        COMMON_CURRENCIES.map((code) =>
-                          h.option.key(code).attr("value", code).children(code),
-                        ),
-                      ),
-                  ),
-                ),
+              s.trips.length > 0 &&
                 h.section
-                  .class("wb-sync")
-                  .attrs({
-                    "aria-label": SYNC_SECTION_TITLE,
-                    "data-wb-sync-settings": "",
-                  })
+                  .class("wb-trip-list")
+                  .attr("aria-label", "Saved trips")
                   .children(
-                    h.div
-                      .class("wb-sync-heading")
-                      .children(
-                        h.h3(SYNC_SECTION_TITLE),
-                        h.p
-                          .class("wb-dialog-hint")
-                          .children(
-                            s.syncEnabled
-                              ? syncStatusDetail
-                              : "Saved only on this device until you create a share link.",
-                          ),
-                      ),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-btn wb-btn--small")
-                      .disabled(s.busy)
-                      .on("click", Message.SyncSettings())
-                      .children(s.syncEnabled ? "Manage sharing…" : "Share trip…"),
+                    s.trips.map((t) => {
+                      const budget = tripBudget(t);
+                      const total = budget.bookedMinor + budget.plannedMinor;
+                      const durationLabel = tripDurationSummary(t).label;
+                      const bookedCount = t.entries.filter(
+                        (entry) => entry.booked === true && isActiveEntry(t, entry),
+                      ).length;
+                      const windowLabel = (t.window ?? "").trim();
+                      const cleanWindow = windowLabel
+                        .replace(/\s*[·•]\s*\d+-day tour\b/i, "")
+                        .trim();
+                      const meta = [
+                        cleanWindow || t.startDate,
+                        durationLabel,
+                        plural(t.places.length, "place"),
+                        bookedCount > 0 ? `${bookedCount} booked` : "",
+                        total > 0 ? formatCost(t, total) : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return h.button
+                        .key(t.id)
+                        .attr("type", "button")
+                        .class("wb-trip-row")
+                        .on("click", Message.Open({ id: t.id }))
+                        .children(
+                          h.span.class("wb-trip-row-dot").attr("aria-hidden", "true"),
+                          h.span
+                            .class("wb-trip-row-body")
+                            .children(
+                              h.strong.class("wb-trip-row-title").children(t.title),
+                              h.span.class("wb-trip-row-meta").children(meta),
+                            ),
+                          h.span
+                            .class("wb-trip-row-arrow")
+                            .children(icon("M5 12h14m-6-6 6 6-6 6", 16)),
+                        );
+                    }),
                   ),
-                (() => {
-                  const tilePlan = computeTripTilePlan(trip);
-                  const savedPack =
-                    s.offlineMapStatus !== null &&
-                    s.offlineMapStatus.tripId === trip.id &&
-                    s.offlineMapStatus.cachedTiles > 0
-                      ? s.offlineMapStatus
-                      : null;
-                  const progress = s.offlineMapProgress;
-                  const pct =
-                    progress && progress.total > 0
-                      ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
-                      : 0;
-                  const estimateText =
-                    tilePlan.tileCount === 0
-                      ? "Add mapped places to download offline street tiles"
-                      : `${tilePlan.regions.length} ${tilePlan.regions.length === 1 ? "city" : "cities"} · ~${tilePlan.tileCount.toLocaleString()} tiles (~${formatOfflineBytes(tilePlan.estimatedBytes)})`;
-                  const progressText =
-                    progress === null || progress.phase === "style"
-                      ? "Preparing map style…"
-                      : `Downloading tiles… ${progress.completed.toLocaleString()} / ${progress.total.toLocaleString()} · ${formatOfflineBytes(progress.bytes)}`;
-                  return h.section
-                    .class("wb-offline-map")
-                    .attrs({
-                      "aria-label": "Offline street map",
-                      "data-wb-offline-map-settings": "",
-                    })
+              h.section
+                .class("wb-sample")
+                .children(
+                  h.div
+                    .class("wb-sample-copy")
                     .children(
                       h.div
-                        .class("wb-offline-map__head")
+                        .class("wb-sample-kicker")
                         .children(
-                          h.div
-                            .class("wb-offline-map__heading")
-                            .children(
-                              h.h3("Offline street map"),
-                              h.p.class("wb-dialog-hint").children(estimateText),
-                            ),
-                          savedPack !== null &&
-                            !s.offlineMapBusy &&
-                            h.span
-                              .class("wb-offline-map__badge")
-                              .children(
-                                `Saved offline · ${savedPack.cachedTiles.toLocaleString()} tiles (${formatOfflineBytes(savedPack.totalBytes)})`,
-                              ),
+                          h.span.class("wb-sample-pill").children("Example trip"),
+                          h.span
+                            .class("wb-sample-meta")
+                            .children("15 days · 2 transit · 115 places"),
                         ),
-                      s.offlineMapBusy
-                        ? h.div.class("wb-offline-map__progress-wrap").children(
-                            h.div
-                              .class("wb-offline-map__bar")
-                              .attrs({
-                                role: "progressbar",
-                                "aria-valuemin": "0",
-                                "aria-valuemax": "100",
-                                "aria-valuenow": String(pct),
-                              })
-                              .children(
-                                h.div
-                                  .class("wb-offline-map__bar-fill")
-                                  .attr("style", `width: ${pct}%`),
-                              ),
-                            h.div
-                              .class("wb-offline-map__progress-row")
-                              .children(
-                                h.span.class("wb-offline-map__status").children(progressText),
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--small")
-                                  .on("click", Message.CancelOfflineMap())
-                                  .children("Cancel"),
-                              ),
-                          )
-                        : h.div.class("wb-offline-map__actions").children(
-                            savedPack !== null
-                              ? [
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small")
-                                    .disabled(s.busy || tilePlan.tileCount === 0)
-                                    .on("click", Message.DownloadOfflineMap())
-                                    .children("Update"),
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small wb-sync-disable")
-                                    .disabled(s.busy)
-                                    .on("click", Message.RemoveOfflineMap())
-                                    .children("Remove"),
-                                ]
-                              : h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--small")
-                                  .disabled(s.busy || tilePlan.tileCount === 0)
-                                  .on("click", Message.DownloadOfflineMap())
-                                  .children("Download city maps"),
-                          ),
-                      s.offlineMapError !== "" &&
-                        h.p
-                          .class("wb-dialog-hint wb-offline-map__error")
-                          .attr("role", "status")
-                          .children(s.offlineMapError),
-                    );
-                })(),
-                h.section
-                  .class("wb-fx")
-                  .attrs({
-                    "aria-label": "Exchange rates",
-                  })
-                  .children(
-                    h.div.class("wb-fx-head").children(
-                      h.div
-                        .class("wb-fx-heading")
+                      h.h2
+                        .class("wb-sample-title")
                         .children(
-                          h.h3("Exchange rates"),
-                          h.p
-                            .class("wb-dialog-hint")
-                            .children(
-                              `1 unit of a foreign currency = rate in ${baseCurrency || "the base currency"}. Used for costs without a fixed rate.`,
-                            ),
+                          "Paris ",
+                          h.span.class("wb-sample-arrow").children("→"),
+                          " Istanbul",
+                        ),
+                      h.p
+                        .class("wb-sample-desc")
+                        .children(
+                          "Explore an editable 15-day rail tour plus 2 optional Sydney flight days.",
                         ),
                       h.button
                         .attr("type", "button")
-                        .class("wb-btn wb-btn--small")
-                        .disabled(s.busy || s.fxBusy || s.fxRows.length === 0)
-                        .attr(
-                          "title",
-                          s.fxRows.length === 0
-                            ? "Add a foreign currency below to refresh live rates"
-                            : "Fetch latest exchange rates",
-                        )
-                        .on("click", Message.RefreshFx())
-                        .children(s.fxBusy ? "Refreshing…" : "Refresh live rates"),
+                        .class("wb-btn wb-btn--secondary")
+                        .disabled(s.busy)
+                        .on("click", Message.Example())
+                        .children("Open example", icon("M5 12h14m-6-6 6 6-6 6", 15)),
                     ),
-                    s.fxRows.length === 0
-                      ? h.p
-                          .class("wb-dialog-hint wb-fx-empty")
-                          .children(
-                            "Add a currency below (or add a cost in another currency) to enable live rate refreshes.",
+                  h.figure
+                    .class("wb-sample-cover")
+                    .children(
+                      h.img
+                        .attr("src", "./atlas-cover.svg")
+                        .attr("alt", "Topographic route preview from Paris to Istanbul"),
+                    ),
+                ),
+              h.footer
+                .class("wb-lib-foot")
+                .children(h.span("Waybook · Living travel notebooks"), h.span(storageSummary)),
+            )
+          : h.main
+              .class(
+                "wb-workspace",
+                s.mapOpen && "is-map-open",
+                s.mode === "travel" && "is-travel-mode",
+                drawerOpen && "is-drawer-open",
+              )
+              .children(
+                h.section
+                  .class("wb-doc-pane")
+                  .attr("aria-label", "Trip document")
+                  .children(
+                    s.mapOpen &&
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-sheet-grip")
+                        .attr("aria-label", "Expand document")
+                        .attr("title", "Expand document")
+                        .on("click", Message.SwitchPane())
+                        .children(h.span.class("wb-sheet-grip-bar")),
+                    h.header.class("wb-trip-mast").children(
+                      h.div.class("wb-trip-mast-main").children(
+                        s.editingTitle
+                          ? h.input
+                              .class("wb-trip-title-input")
+                              .attr("type", "text")
+                              .attr("aria-label", "Trip name")
+                              .attr("autocomplete", "off")
+                              .value(s.titleDraft)
+                              .on("input", ({ value }) => Message.TitleDraft({ value }))
+                              .on("blur", Message.CommitTitleEdit())
+                              .on("keydown", (payload) => {
+                                if (payload.composing) {
+                                  return undefined;
+                                }
+                                if (payload.key === "Enter") {
+                                  return Message.CommitTitleEdit();
+                                }
+                                if (payload.key === "Escape") {
+                                  return Message.CancelTitleEdit();
+                                }
+                                return undefined;
+                              })
+                          : h.h1
+                              .class("wb-trip-title is-editable")
+                              .attr("title", "Click to rename trip")
+                              .on("click", Message.StartTitleEdit())
+                              .children(trip.title),
+                        tripDurationLabel !== "" &&
+                          h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
+                      ),
+                      h.div.class("wb-trip-mast-tools").children(
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-maybe-btn")
+                          .attr(
+                            "title",
+                            "Preview a maybe city as a ghost detour without changing your trip",
                           )
-                      : h.div.class("wb-fx-list").children(
-                          s.fxRows.map((row) =>
-                            h.div
-                              .key(row.code)
-                              .class("wb-fx-row")
-                              .children(
-                                h.label.class("wb-fx-rate").children(
-                                  h.span.class("wb-fx-code").children(`1 ${row.code} =`),
-                                  h.input
-                                    .attr("type", "text")
-                                    .attr("inputmode", "decimal")
-                                    .attr("autocomplete", "off")
-                                    .attr("spellcheck", "false")
-                                    .attr(
-                                      "aria-label",
-                                      `Rate for 1 ${row.code} in ${baseCurrency || "base currency"}`,
-                                    )
-                                    .value(row.value)
-                                    .on("input", ({ value }) =>
-                                      Message.FxRate({ code: row.code, value }),
-                                    ),
-                                  h.span.class("wb-fx-base").children(baseCurrency || "base"),
-                                ),
-                                h.div
-                                  .class("wb-fx-meta")
-                                  .children(
-                                    h.span
-                                      .class("wb-fx-pill", `wb-fx-pill--${row.source}`)
-                                      .children(FX_SOURCE_LABELS[row.source] ?? row.source),
-                                    row.used && h.span.class("wb-fx-used").children("Used in trip"),
-                                    row.updatedAt !== "" &&
-                                      h.span
-                                        .class("wb-fx-updated")
-                                        .children(`Updated ${formatFxDate(row.updatedAt)}`),
-                                  ),
-                              ),
+                          .disabled(s.busy)
+                          .on("click", Message.Maybe())
+                          .children("Try a city"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-share-btn")
+                          .attr(
+                            "title",
+                            "Paste a rough itinerary, booking confirmation, or Google Maps links",
+                          )
+                          .disabled(s.busy)
+                          .on("click", Message.OpenPasteImport())
+                          .children("Import"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-share-btn")
+                          .attr("title", `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`)
+                          .disabled(s.busy)
+                          .on("click", Message.SyncSettings())
+                          .children("Share"),
+                        warnGapCount > 0 &&
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-gaps-chip", gapsActive && "is-active")
+                            .attr("aria-pressed", gapsActive ? "true" : "false")
+                            .attr(
+                              "title",
+                              `Review ${plural(warnGapCount, "plan gap")} (missing stay, transport, or clash)`,
+                            )
+                            .on(
+                              "click",
+                              Message.SetGapFilter({
+                                filter: gapsActive ? "all" : "gaps",
+                              }),
+                            )
+                            .children(`${warnGapCount} ${warnGapCount === 1 ? "gap" : "gaps"}`),
+                        unbookedCount > 0 &&
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-unbooked-chip", unbookedActive && "is-active")
+                            .attr("aria-pressed", unbookedActive ? "true" : "false")
+                            .attr(
+                              "title",
+                              `${plural(unbookedCount, "item")} penciled in but not booked yet`,
+                            )
+                            .on(
+                              "click",
+                              Message.SetGapFilter({
+                                filter: unbookedActive ? "all" : "unbooked",
+                              }),
+                            )
+                            .children(`${unbookedCount} unbooked`),
+                        tool(
+                          "Trip settings",
+                          "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+                          Message.Settings(),
+                        ),
+                      ),
+                    ),
+                    !s.mapOpen &&
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-mobile-map-ribbon")
+                        .on("click", Message.SwitchPane())
+                        .children(
+                          h.span.class("wb-mobile-map-dot").attr("aria-hidden", "true"),
+                          h.span
+                            .class("wb-mobile-map-label")
+                            .children(
+                              locatedPlaceCount > 0
+                                ? `Open map · ${plural(locatedPlaceCount, "mapped place")}`
+                                : "Open map & place search",
+                            ),
+                          icon("M5 12h14m-6-6 6 6-6 6", 15),
+                        ),
+                    showBranchBanner &&
+                      s.historyGraph !== null &&
+                      mainBranchNodeId !== undefined &&
+                      h.div
+                        .class("wb-branch-banner")
+                        .attr("role", "status")
+                        .children(
+                          h.span
+                            .class("wb-branch-banner__text")
+                            .children(
+                              `Exploring ${activeBranchName} · Original ${s.historyGraph.mainBranch} plan is safe`,
+                            ),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-branch-banner__back")
+                            .disabled(s.busy)
+                            .on("click", Message.SwitchBranch({ nodeId: mainBranchNodeId }))
+                            .children(`Back to ${s.historyGraph.mainBranch}`),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-branch-banner__history")
+                            .disabled(s.busy)
+                            .on("click", Message.History())
+                            .children("History"),
+                        ),
+                    s.gapFilter !== "all" &&
+                      h.div
+                        .class("wb-gap-filter")
+                        .attr("role", "status")
+                        .children(
+                          h.span
+                            .class("wb-gap-filter__label")
+                            .children(
+                              s.gapFilter === "gaps"
+                                ? "Showing gaps only"
+                                : "Showing unbooked only",
+                            ),
+                          h.span
+                            .class("wb-gap-filter__dot")
+                            .attr("aria-hidden", "true")
+                            .children(" · "),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-gap-filter__clear")
+                            .on("click", Message.SetGapFilter({ filter: "all" }))
+                            .children("Clear"),
+                        ),
+                    s.mode === "plan" &&
+                      proposalCount > 0 &&
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-m-proposal-banner wb-mobile-only")
+                        .on("click", Message.MobileTab({ tab: "agent" }))
+                        .children(
+                          h.span.class("wb-m-proposal-banner__dot").attr("aria-hidden", "true"),
+                          h.span.children(
+                            `${proposalCount} agent ${proposalCount === 1 ? "suggestion" : "suggestions"} · Review →`,
                           ),
                         ),
-                    h.label.class("wb-fx-add").children(
-                      h.span("Add currency"),
-                      h.select
-                        .value("")
-                        .on("change", ({ value }) =>
-                          value === "" ? undefined : Message.FxAdd({ code: value }),
-                        )
+                    s.mode === "plan"
+                      ? LivingOutline(h, {
+                          key: trip.id,
+                          props: {
+                            trip,
+                            selectedId: s.selectedId,
+                            scopeId: s.scopeId,
+                            gapFilter: s.gapFilter,
+                          },
+                          onEmit: {
+                            Select: ({ id }) => Message.Select({ id }),
+                            Scope: ({ id }) => Message.Scope({ id }),
+                            Inspect: ({ entry }) => Message.Edit({ entry }),
+                            Commit: ({ actions }) => Message.Commit({ actions }),
+                            RunCommand: ({ id }) => Message.RunCommand({ id }),
+                            OpenQuickImport: (payload) => Message.OpenQuickImport(payload),
+                            AcceptProposal: ({ proposalId }) =>
+                              Message.AcceptProposal({ proposalId }),
+                            TryProposalOnBranch: ({ proposalId }) =>
+                              Message.TryProposalOnBranch({ proposalId }),
+                            DismissProposal: ({ proposalId }) =>
+                              Message.DismissProposal({ proposalId }),
+                            ActiveScrollDay: ({ dayId }) => Message.ActiveScrollDay({ dayId }),
+                            HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
+                          },
+                        })
+                      : TravelDay(h, {
+                          key: `${trip.id}:travel`,
+                          props: {
+                            trip,
+                            selectedId: s.selectedId,
+                            offlineReady,
+                          },
+                          onEmit: {
+                            Select: ({ id }) => Message.Select({ id }),
+                            Inspect: ({ entry }) => Message.Edit({ entry }),
+                            Commit: ({ actions }) => Message.Commit({ actions }),
+                          },
+                        }),
+                  ),
+                h.section
+                  .class("wb-map-pane", mobileMapCards.length > 0 && "has-m-carousel")
+                  .attr("aria-label", "Trip map")
+                  .children(
+                    s.street
+                      ? StreetMap(h, {
+                          key: trip.id,
+                          props: {
+                            trip: mapped!,
+                            flights: s.flights,
+                            selectedId: s.selectedId,
+                            scopeId: s.scopeId,
+                            scrollDayId: s.scrollDayId,
+                            hoveredEntryId: s.hoveredEntryId,
+                            lat: s.focus?.lat ?? null,
+                            lon: s.focus?.lon ?? null,
+                            label: s.focus?.name ?? "",
+                            detour: detourPreview,
+                          },
+                          onEmit: {
+                            ...mapEvents,
+                            Offline: () => Message.Offline(),
+                          },
+                        })
+                      : JourneyMap(h, {
+                          key: trip.id,
+                          props: {
+                            trip: mapped!,
+                            flights: s.flights,
+                            selectedId: s.selectedId,
+                            scopeId: s.scopeId,
+                            detour: detourPreview,
+                          },
+                          onEmit: mapEvents,
+                        }),
+                    h.div.class("wb-map-search").children(
+                      PlaceSearch(h, {
+                        key: trip.id,
+                        props: {
+                          trip,
+                          dismiss: s.dismiss,
+                          online: s.online,
+                          busy: s.busy,
+                          scopeId: s.scopeId,
+                        },
+                        onEmit: {
+                          QuickSave: ({ lat, lon, name, address, dayId }) =>
+                            Message.QuickSave({ lat, lon, name, address, dayId }),
+                          Focus: ({ lat, lon, name, address }) =>
+                            Message.Focus({ lat, lon, name, address }),
+                          Add: ({ lat, lon, name, address }) =>
+                            Message.Add({ lat, lon, name, address }),
+                          Clear: () => Message.Clear(),
+                        },
+                      }),
+                    ),
+                    s.saved !== "" &&
+                      h.div
+                        .class("wb-map-toast", s.savedAgentEdit && "is-agent-edit")
+                        .attr("role", "status")
                         .children(
-                          h.option.attr("value", "").children("Choose currency…"),
-                          availableFxCurrencies.map((code) =>
+                          h.span(s.saved),
+                          s.savedAgentEdit
+                            ? button("Undo", Message.UndoLastAgent())
+                            : s.canUndo && button("Undo", Message.Undo()),
+                        ),
+                    h.div.class("wb-map-controls", !s.street && "is-atlas").children(
+                      s.mobileTab === "map" &&
+                        s.scopeId !== "" &&
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-mobile-only")
+                          .attr("title", "Show all cities")
+                          .on("click", Message.Scope({ id: "" }))
+                          .children("← All cities"),
+                      h.button
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          "Switch between live street tiles and offline Natural Earth atlas",
+                        )
+                        .on("click", Message.MapMode())
+                        .children(
+                          icon("M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17", 15),
+                          s.street ? "Offline atlas" : "Street map",
+                        ),
+                      h.button
+                        .attr("type", "button")
+                        .class(
+                          s.offlineMapStatus !== null &&
+                            s.offlineMapStatus.cachedTiles > 0 &&
+                            "is-saved",
+                        )
+                        .attr("title", "Download city street tiles for offline travel")
+                        .on("click", Message.OpenOfflineMapSettings())
+                        .children(
+                          s.offlineMapStatus !== null && s.offlineMapStatus.cachedTiles > 0
+                            ? "Offline ✓"
+                            : "Offline map",
+                        ),
+                      hasFlights &&
+                        h.button
+                          .attr("type", "button")
+                          .attr("aria-pressed", s.flights ? "true" : "false")
+                          .on("click", Message.Flights())
+                          .children(s.flights ? "Hide flights" : "Show flights"),
+                    ),
+                    s.mobileTab === "map" &&
+                      renderMobileMapCarousel(h, {
+                        cards: mobileMapCards,
+                        activeCardId: activeMobileMapCardId,
+                        onSelectCard: (card) =>
+                          Message.MobileSelectMapCard({
+                            cardId: card.id,
+                            kind: card.kind,
+                            entryId: card.entryId ?? "",
+                            clusterId: card.clusterId ?? "",
+                            dayId: card.dayId ?? "",
+                          }),
+                        onOpenCard: (card) =>
+                          Message.MobileOpenMapCard({
+                            cardId: card.id,
+                            kind: card.kind,
+                            entryId: card.entryId ?? "",
+                            clusterId: card.clusterId ?? "",
+                            dayId: card.dayId ?? "",
+                          }),
+                      }),
+                  ),
+                drawerOpen &&
+                  s.entry &&
+                  s.draftTrip &&
+                  DetailsDrawer(h, {
+                    key: s.entry.id,
+                    props: {
+                      trip: s.draftTrip,
+                      entry: s.entry,
+                      busy: s.busy,
+                      error: s.error,
+                    },
+                    onEmit: {
+                      Save: ({ actions }) => Message.Save({ actions }),
+                      Close: () => Message.Close(),
+                    },
+                  }),
+                s.dialog === "maybe" &&
+                  MaybePanel(h, {
+                    key: `${trip.id}:maybe`,
+                    props: {
+                      trip,
+                      graph: s.historyGraph,
+                      activeDetourSlots: [...s.detourSlots],
+                      activeDetourIndex: s.activeDetourIndex,
+                      candidate: s.detourCandidate,
+                      routeBranchPreview: s.routeBranchPreview,
+                      busy: s.busy,
+                      error: s.error,
+                    },
+                    onEmit: {
+                      Close: () => Message.Close(),
+                      PreviewDetour: ({ name, lat, lon, nights }) =>
+                        Message.DetourCandidate({ name, lat, lon, nights }),
+                      SelectDetourSlot: ({ index }) => Message.DetourSlot({ index }),
+                      ClearDetour: () => Message.ClearDetour(),
+                      ApplyDetourAsBranch: ({ name, lat, lon, nights, afterDayId }) =>
+                        Message.ApplyDetourAsBranch({
+                          name,
+                          lat,
+                          lon,
+                          nights,
+                          afterDayId,
+                        }),
+                      PreviewRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
+                        Message.PreviewRouteBranch({
+                          mode,
+                          stops,
+                          fromDayId,
+                          rejoinDayId,
+                        }),
+                      ApplyRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
+                        Message.ApplyRouteBranch({
+                          mode,
+                          stops,
+                          fromDayId,
+                          rejoinDayId,
+                        }),
+                      SwitchBranch: ({ nodeId }) => Message.SwitchBranch({ nodeId }),
+                      OpenHistory: () => Message.History(),
+                    },
+                  }),
+                s.dialog === "history" &&
+                  s.historyGraph !== null &&
+                  HistoryPanel(h, {
+                    key: trip.id,
+                    props: {
+                      trip,
+                      graph: s.historyGraph,
+                      busy: s.busy,
+                      error: s.error,
+                    },
+                    onEmit: {
+                      Close: () => Message.Close(),
+                      Checkpoint: ({ label }) => Message.Checkpoint({ label }),
+                      Fork: ({ name, fromNodeId }) => Message.Fork({ name, fromNodeId }),
+                      Checkout: ({ nodeId }) => Message.Checkout({ nodeId }),
+                      UndoLastAgent: () => Message.UndoLastAgent(),
+                    },
+                  }),
+              ),
+        trip &&
+          s.mobileTab === "agent" &&
+          renderMobileAgentTab(h, {
+            trip,
+            syncEnabled: s.syncEnabled,
+            syncState: s.syncState,
+            syncPeerCount: s.syncPeerCount,
+            syncPendingCount: s.syncPendingCount,
+            syncShareLink: s.syncShareLink,
+            syncError: s.syncError,
+            canUndoAgent,
+            busy: s.busy,
+            ...(s.saved !== "" ? { savedMessage: s.saved } : {}),
+            onEnableSync: Message.MobileOpenSyncFromAgent(),
+            onCopyShareLink: (link) => Message.Copy({ text: link }),
+            onOpenSyncSettings: Message.SyncSettings(),
+            onUndoLastAgent: Message.UndoLastAgent(),
+            onAcceptProposal: (proposalId) => Message.AcceptProposal({ proposalId }),
+            onInspectProposalOnMap: (proposalId) =>
+              Message.MobileInspectProposalOnMap({ proposalId }),
+            onBranchProposal: (proposalId) => Message.TryProposalOnBranch({ proposalId }),
+            onDismissProposal: (proposalId) => Message.DismissProposal({ proposalId }),
+            onOpenPasteCapture: Message.MobileOpenCapture({ mode: "paste" }),
+            onCopyCliCommand: (command) => Message.Copy({ text: command }),
+          }),
+        trip &&
+          s.mobileTab === "plan" &&
+          !drawerOpen &&
+          s.mobileCaptureMode === null &&
+          !s.mobileOverflowOpen &&
+          renderMobileCaptureFab(h, {
+            onPress: Message.MobileOpenCapture({ mode: "add" }),
+            label: "Quick capture",
+          }),
+        trip &&
+          renderMobileBottomNav(h, {
+            activeTab: s.mobileTab,
+            proposalCount,
+            onSelectTab: (tab) => Message.MobileTab({ tab }),
+          }),
+        trip &&
+          s.mobileOverflowOpen &&
+          renderMobileOverflowSheet(h, {
+            trip,
+            warnGapCount,
+            unbookedCount,
+            dark: s.dark,
+            offlineMapSaved: offlineReady,
+            canUndo: s.canUndo,
+            busy: s.busy,
+            syncEnabled: s.syncEnabled,
+            syncLabel: syncStatusLabel,
+            onClose: Message.MobileToggleOverflow({ open: false }),
+            onMaybe: Message.MobileOverflowAction({ action: "maybe" }),
+            onImport: Message.MobileOverflowAction({ action: "import" }),
+            onShare: Message.MobileOverflowAction({ action: "share" }),
+            onFilterGaps: Message.MobileOverflowAction({ action: "gaps" }),
+            onFilterUnbooked: Message.MobileOverflowAction({ action: "unbooked" }),
+            onOfflineMap: Message.MobileOverflowAction({ action: "offline" }),
+            onHistory: Message.MobileOverflowAction({ action: "history" }),
+            onToggleTheme: Message.MobileOverflowAction({ action: "theme" }),
+            onSettings: Message.MobileOverflowAction({ action: "settings" }),
+          }),
+        trip &&
+          s.mobileCaptureMode !== null &&
+          QuickCaptureSheet(h, {
+            key: `${trip.id}:capture:${s.mobileCaptureMode}`,
+            props: {
+              trip,
+              initialMode: s.mobileCaptureMode,
+              ...(captureInitialDayId !== "" ? { initialDayId: captureInitialDayId } : {}),
+              busy: s.busy,
+            },
+            onEmit: {
+              AddActions: ({ actions, dayId }) => Message.MobileCaptureAdd({ actions, dayId }),
+              SubmitPaste: ({ text, targetDayId }) =>
+                Message.MobileCapturePaste({ text, targetDayId }),
+              Close: () => Message.MobileCloseCapture(),
+            },
+          }),
+        s.dialog !== "" &&
+          s.dialog !== "editor" &&
+          s.dialog !== "history" &&
+          s.dialog !== "maybe" &&
+          s.dialog !== "commands" &&
+          trip &&
+          modal
+            .class("wb-dialog")
+            .attr("aria-label", s.dialog)
+            .children(
+              s.dialog === "share" &&
+                h.div
+                  .class("wb-share-dialog")
+                  .attrs({ "data-wb-sync-settings": "" })
+                  .children(
+                    modalHeader(SYNC_SECTION_TITLE),
+                    h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
+                    syncSettingsError !== "" &&
+                      h.p
+                        .class("wb-dialog-hint wb-sync-error")
+                        .attr("role", "alert")
+                        .children(syncSettingsError),
+                    s.syncEnabled
+                      ? h.div.class("wb-sync-active").children(
+                          h.p
+                            .class("wb-sync-status-line")
+                            .attr("role", "status")
+                            .children(syncStatusDetail),
+                          h.div.class("wb-sync-link").children(
+                            h.input
+                              .attr("type", "text")
+                              .attr("readonly", "")
+                              .attr("aria-label", SYNC_INVITE_LINK_LABEL)
+                              .attr("spellcheck", "false")
+                              .value(s.syncShareLink),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-btn wb-btn--primary wb-btn--small")
+                              .disabled(s.busy || s.syncShareLink === "")
+                              .on("click", Message.Copy({ text: s.syncShareLink }))
+                              .children(SYNC_COPY_LINK_LABEL),
+                          ),
+                          h.div
+                            .class("wb-sync-actions")
+                            .children(
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-btn wb-btn--small")
+                                .disabled(s.busy)
+                                .on("click", Message.RotateSyncLink())
+                                .children(SYNC_ROTATE_LINK_LABEL),
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-btn wb-btn--small")
+                                .disabled(s.busy)
+                                .on("click", Message.DisableSync())
+                                .children(SYNC_LEAVE_LABEL),
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-btn wb-btn--small wb-sync-disable")
+                                .disabled(s.busy)
+                                .on("click", Message.StopSharingForEveryone())
+                                .children(SYNC_STOP_SHARING_LABEL),
+                            ),
+                          h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
+                        )
+                      : h.button
+                          .attr("type", "button")
+                          .class("wb-btn wb-btn--primary")
+                          .disabled(s.busy)
+                          .on("click", Message.EnableSync())
+                          .children(SYNC_ENABLE_LABEL),
+                    h.details.class("wb-sync-advanced").children(
+                      h.summary("Advanced"),
+                      h.label.class("wb-sync-relay").children(
+                        h.span(SYNC_RELAY_INPUT_LABEL),
+                        h.input
+                          .attr("type", "text")
+                          .attr("inputmode", "url")
+                          .attr("autocomplete", "off")
+                          .attr("spellcheck", "false")
+                          .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
+                          .attr("disabled", s.busy || s.syncEnabled ? "" : undefined)
+                          .value(s.syncRelayUrl)
+                          .on("input", ({ value }) => Message.SyncRelayUrl({ url: value })),
+                      ),
+                    ),
+                    s.saved !== "" &&
+                      h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
+                    h.footer(button("Done", Message.Close())),
+                  ),
+              s.dialog === "settings" &&
+                h.form.on("submit", Message.SaveSettings()).children(
+                  modalHeader("Trip settings"),
+                  h.label(
+                    "Trip name",
+                    h.input
+                      .value(s.title)
+                      .on("input", ({ value }) => Message.Draft({ key: "title", value })),
+                  ),
+                  h.label(
+                    "Fuzzy timeframe (optional)",
+                    h.input
+                      .attr("placeholder", "e.g. Late Oct · ~5 days")
+                      .value(s.window)
+                      .on("input", ({ value }) => Message.Draft({ key: "window", value })),
+                  ),
+                  h.div.class("wb-dialog-row").children(
+                    h.label(
+                      "Start date (optional)",
+                      h.input
+                        .attr("type", "date")
+                        .value(s.startDate)
+                        .on("input", ({ value }) => Message.Draft({ key: "startDate", value })),
+                    ),
+                    h.label(
+                      "Base currency",
+                      h.input
+                        .attr("maxlength", "3")
+                        .attr("list", CURRENCY_DATALIST_ID)
+                        .attr("placeholder", "e.g. AUD")
+                        .value(s.currency)
+                        .on("input", ({ value }) => Message.Draft({ key: "currency", value })),
+                      h.datalist
+                        .attr("id", CURRENCY_DATALIST_ID)
+                        .children(
+                          COMMON_CURRENCIES.map((code) =>
                             h.option.key(code).attr("value", code).children(code),
                           ),
                         ),
                     ),
                   ),
-                trip.source &&
-                  h.p.class("wb-dialog-hint wb-dialog-source").children("Source: ", trip.source),
-                s.saved !== "" &&
-                  h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
-                h.div
-                  .class("wb-dialog-tools")
-                  .children(
-                    button("Export backup", Message.Export()),
-                    button("Duplicate", Message.Duplicate()),
-                  ),
-                h.section
-                  .class("wb-danger-zone")
-                  .attr("aria-label", "Danger zone")
-                  .children(
-                    h.span
-                      .class("wb-danger-zone__label")
-                      .children("Remove this trip from this device"),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-btn wb-btn--small wb-sync-disable")
-                      .disabled(s.busy)
-                      .on("click", Message.Remove())
-                      .children("Delete trip…"),
-                  ),
-                h.footer(
-                  closeBtn,
-                  h.button
-                    .class("wb-btn wb-btn--primary")
-                    .attr("type", "submit")
-                    .disabled(s.busy)
-                    .children("Save settings"),
-                ),
-              ),
-            s.dialog === "paste-import" &&
-              (() => {
-                const activeGroup =
-                  s.quickImportGroupId !== ""
-                    ? trip.entries.find(
-                        (candidate) =>
-                          candidate.id === s.quickImportGroupId && candidate.kind === "group",
-                      )
-                    : undefined;
-                const pasteOptions = {
-                  ...(s.pasteTargetDayId !== "" ? { targetDayId: s.pasteTargetDayId } : {}),
-                  mode: s.quickImportMode,
-                  ...(activeGroup !== undefined ? { targetGroupId: activeGroup.id } : {}),
-                };
-                const pastePreview = parsePastedItinerary(s.pasteText, trip, pasteOptions);
-                const modeChoices: ReadonlyArray<{ id: PasteImportMode; label: string }> = [
-                  { id: "auto", label: "Auto" },
-                  { id: "stay-options", label: "Stay options" },
-                  { id: "flight-options", label: "Flight options" },
-                ];
-                const pastePlaceholder =
-                  s.quickImportMode === "stay-options"
-                    ? "Paste Booking.com, Airbnb, or Google Hotels links or text…"
-                    : s.quickImportMode === "flight-options"
-                      ? "Paste a Google Flights itinerary or flight snippet…"
-                      : "Paste a rough itinerary, booking confirmation, or Google Maps links…";
-                const pasteTip =
-                  s.quickImportMode === "stay-options"
-                    ? "Tip: paste one or more Booking.com, Airbnb, Google Hotels, or hotel blurbs to compare options."
-                    : s.quickImportMode === "flight-options"
-                      ? "Tip: paste flight snippets with airline/codes (e.g. SYD → CDG, AF168, $1,200) to compare options."
-                      : "Tip: include Day 1 headings, times (9am), durations (2h), costs (€12), flight codes (AF168), or Google/Apple Maps links.";
-                const entryCount = pastePreview.actions.filter(
-                  (action) => action.op === "entry.add",
-                ).length;
-                const dayCount = pastePreview.actions.filter(
-                  (action) => action.op === "day.add",
-                ).length;
-                const placeCount = pastePreview.actions.filter(
-                  (action) => action.op === "place.add",
-                ).length;
-                const badgeParts: string[] = [];
-                if (dayCount > 0) {
-                  badgeParts.push(plural(dayCount, "day"));
-                }
-                if (entryCount > 0) {
-                  badgeParts.push(plural(entryCount, "item"));
-                }
-                if (placeCount > 0) {
-                  badgeParts.push(plural(placeCount, "place"));
-                }
-                return h.form
-                  .class("wb-paste-dialog")
-                  .on("submit", Message.SubmitPasteImport())
-                  .children(
-                    modalHeader("Quick import"),
-                    h.p
-                      .class("wb-dialog-hint")
-                      .children(
-                        "Creates a reviewable suggestion card in your outline so nothing changes until you accept.",
-                      ),
-                    h.div
-                      .class("wb-paste-modes")
-                      .attr("role", "group")
-                      .attr("aria-label", "Import mode")
-                      .children(
-                        modeChoices.map((choice) => {
-                          const active = s.quickImportMode === choice.id;
-                          return h.button
-                            .key(`qimode:${choice.id}`)
-                            .attr("type", "button")
-                            .class("wb-paste-mode", active && "is-active")
-                            .attr("aria-pressed", active ? "true" : "false")
-                            .on("click", Message.QuickImportMode({ mode: choice.id }))
-                            .children(choice.label);
-                        }),
-                      ),
-                    activeGroup !== undefined &&
+                  h.section
+                    .class("wb-sync")
+                    .attrs({
+                      "aria-label": SYNC_SECTION_TITLE,
+                      "data-wb-sync-settings": "",
+                    })
+                    .children(
                       h.div
-                        .class("wb-paste-group-pill")
+                        .class("wb-sync-heading")
                         .children(
-                          h.span.children(`Adding to “${activeGroup.title}”`),
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-paste-group-pill__clear")
-                            .attr("aria-label", `Stop adding to ${activeGroup.title}`)
-                            .on("click", Message.ClearQuickImportGroup())
-                            .children("×"),
-                        ),
-                    trip.days.length > 0 &&
-                      activeGroup === undefined &&
-                      h.label.class("wb-paste-day").children(
-                        h.span("Target day (optional)"),
-                        h.select
-                          .value(s.pasteTargetDayId)
-                          .on("change", ({ value }) => Message.PasteTargetDay({ dayId: value }))
-                          .children(
-                            h.option.attr("value", "").children("Auto-detect / trip-wide"),
-                            trip.days.map((day) =>
-                              h.option
-                                .key(day.id)
-                                .attr("value", day.id)
-                                .children(
-                                  day.kind === "bucket" ? `${day.title} (ideas)` : day.title,
-                                ),
+                          h.h3(SYNC_SECTION_TITLE),
+                          h.p
+                            .class("wb-dialog-hint")
+                            .children(
+                              s.syncEnabled
+                                ? syncStatusDetail
+                                : "Saved only on this device until you create a share link.",
                             ),
-                          ),
-                      ),
-                    h.label.class("wb-paste-field").children(
-                      h.span("Text to import"),
-                      h.textarea
-                        .class("wb-paste-textarea")
-                        .attr("rows", "7")
-                        .attr("placeholder", pastePlaceholder)
-                        .value(s.pasteText)
-                        .on("input", ({ value }) => Message.PasteText({ value })),
+                        ),
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-btn wb-btn--small")
+                        .disabled(s.busy)
+                        .on("click", Message.SyncSettings())
+                        .children(s.syncEnabled ? "Manage sharing…" : "Share trip…"),
                     ),
-                    pastePreview.actions.length > 0
-                      ? h.section
-                          .class("wb-paste-preview")
-                          .attr("aria-live", "polite")
+                  (() => {
+                    const tilePlan = computeTripTilePlan(trip);
+                    const savedPack =
+                      s.offlineMapStatus !== null &&
+                      s.offlineMapStatus.tripId === trip.id &&
+                      s.offlineMapStatus.cachedTiles > 0
+                        ? s.offlineMapStatus
+                        : null;
+                    const progress = s.offlineMapProgress;
+                    const pct =
+                      progress && progress.total > 0
+                        ? Math.min(100, Math.round((progress.completed / progress.total) * 100))
+                        : 0;
+                    const estimateText =
+                      tilePlan.tileCount === 0
+                        ? "Add mapped places to download offline street tiles"
+                        : `${tilePlan.regions.length} ${tilePlan.regions.length === 1 ? "city" : "cities"} · ~${tilePlan.tileCount.toLocaleString()} tiles (~${formatOfflineBytes(tilePlan.estimatedBytes)})`;
+                    const progressText =
+                      progress === null || progress.phase === "style"
+                        ? "Preparing map style…"
+                        : `Downloading tiles… ${progress.completed.toLocaleString()} / ${progress.total.toLocaleString()} · ${formatOfflineBytes(progress.bytes)}`;
+                    return h.section
+                      .class("wb-offline-map")
+                      .attrs({
+                        "aria-label": "Offline street map",
+                        "data-wb-offline-map-settings": "",
+                      })
+                      .children(
+                        h.div
+                          .class("wb-offline-map__head")
                           .children(
                             h.div
-                              .class("wb-paste-preview__head")
+                              .class("wb-offline-map__heading")
                               .children(
-                                h.strong
-                                  .class("wb-paste-preview__title")
-                                  .children(pastePreview.title),
-                                badgeParts.length > 0 &&
-                                  h.span
-                                    .class("wb-paste-preview__badge")
-                                    .children(badgeParts.join(" · ")),
+                                h.h3("Offline street map"),
+                                h.p.class("wb-dialog-hint").children(estimateText),
                               ),
-                            pastePreview.summaryLines.length > 0 &&
-                              h.ul
-                                .class("wb-paste-preview__list")
+                            savedPack !== null &&
+                              !s.offlineMapBusy &&
+                              h.span
+                                .class("wb-offline-map__badge")
                                 .children(
-                                  pastePreview.summaryLines.map((line, index) =>
-                                    h.li.key(`${index}:${line}`).children(line),
-                                  ),
+                                  `Saved offline · ${savedPack.cachedTiles.toLocaleString()} tiles (${formatOfflineBytes(savedPack.totalBytes)})`,
                                 ),
-                            pastePreview.warnings.length > 0 &&
-                              h.ul
-                                .class("wb-paste-preview__warnings")
+                          ),
+                        s.offlineMapBusy
+                          ? h.div.class("wb-offline-map__progress-wrap").children(
+                              h.div
+                                .class("wb-offline-map__bar")
+                                .attrs({
+                                  role: "progressbar",
+                                  "aria-valuemin": "0",
+                                  "aria-valuemax": "100",
+                                  "aria-valuenow": String(pct),
+                                })
                                 .children(
-                                  pastePreview.warnings.map((warning, index) =>
-                                    h.li.key(`${index}:${warning}`).children(warning),
-                                  ),
+                                  h.div
+                                    .class("wb-offline-map__bar-fill")
+                                    .attr("style", `width: ${pct}%`),
                                 ),
-                          )
-                      : pastePreview.warnings.length > 0
-                        ? h.p
-                            .class("wb-paste-empty is-warning")
+                              h.div
+                                .class("wb-offline-map__progress-row")
+                                .children(
+                                  h.span.class("wb-offline-map__status").children(progressText),
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small")
+                                    .on("click", Message.CancelOfflineMap())
+                                    .children("Cancel"),
+                                ),
+                            )
+                          : h.div.class("wb-offline-map__actions").children(
+                              savedPack !== null
+                                ? [
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small")
+                                      .disabled(s.busy || tilePlan.tileCount === 0)
+                                      .on("click", Message.DownloadOfflineMap())
+                                      .children("Update"),
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small wb-sync-disable")
+                                      .disabled(s.busy)
+                                      .on("click", Message.RemoveOfflineMap())
+                                      .children("Remove"),
+                                  ]
+                                : h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small")
+                                    .disabled(s.busy || tilePlan.tileCount === 0)
+                                    .on("click", Message.DownloadOfflineMap())
+                                    .children("Download city maps"),
+                            ),
+                        s.offlineMapError !== "" &&
+                          h.p
+                            .class("wb-dialog-hint wb-offline-map__error")
                             .attr("role", "status")
-                            .children(pastePreview.warnings[0])
-                        : h.p.class("wb-paste-empty").children(pasteTip),
-                    h.footer(
-                      closeBtn,
-                      h.button
-                        .class("wb-btn wb-btn--primary")
-                        .attr("type", "submit")
-                        .disabled(s.busy || pastePreview.actions.length === 0)
-                        .children("Create suggestion card"),
-                    ),
-                  );
-              })(),
-            s.dialog === "delete" &&
-              h.div(
-                h.h2("Delete trip?"),
-                h.p
-                  .class("wb-dialog-intro")
-                  .children(`Remove “${trip.title}” from this browser? This cannot be undone.`),
-                h.footer(closeBtn, button("Delete trip", Message.ConfirmRemove(), true)),
-              ),
-            s.dialog === "agent" &&
-              h.div.class("wb-agent-dialog").children(
-                modalHeader("Connect an AI agent"),
-                h.p
-                  .class("wb-dialog-intro")
-                  .children(
-                    "Connect Antigravity, Claude Code, or OpenCode using waybook-mcp so your assistant can plan alongside you with full undo history.",
-                  ),
-                h.section.class("wb-agent-connect").children(
-                  h.h3("Quick setup (Antigravity, Claude Code & OpenCode)"),
-                  h.p
-                    .class("wb-dialog-hint")
+                            .children(s.offlineMapError),
+                      );
+                  })(),
+                  h.section
+                    .class("wb-fx")
+                    .attrs({
+                      "aria-label": "Exchange rates",
+                    })
                     .children(
-                      "Pair your local CLI once to link this trip. All agent edits stay in History and can be undone in one click.",
-                    ),
-                  h.div.class("wb-code-block").children(
-                    h.div.class("wb-code-head").children(
-                      h.span.class("wb-code-label").children("Pair waybook-mcp"),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-btn wb-btn--small")
-                        .on("click", Message.Copy({ text: WAYBOOK_MCP_PAIR_COMMAND }))
-                        .children("Copy"),
-                    ),
-                    h.pre(WAYBOOK_MCP_PAIR_COMMAND),
-                  ),
-                  h.div.class("wb-code-block").children(
-                    h.div.class("wb-code-head").children(
-                      h.span.class("wb-code-label").children("Claude Code MCP command"),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-btn wb-btn--small")
-                        .on("click", Message.Copy({ text: CLAUDE_MCP_COMMAND }))
-                        .children("Copy"),
-                    ),
-                    h.pre(CLAUDE_MCP_COMMAND),
-                  ),
-                  h.div.class("wb-code-block").children(
-                    h.div.class("wb-code-head").children(
-                      h.span.class("wb-code-label").children("opencode.json snippet"),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-btn wb-btn--small")
-                        .on("click", Message.Copy({ text: OPENCODE_JSON_SNIPPET }))
-                        .children("Copy"),
-                    ),
-                    h.pre(OPENCODE_JSON_SNIPPET),
-                    h.p.class("wb-code-note").children(`Stdio server: ${MCP_STDIO_COMMAND}`),
-                  ),
-                ),
-                h.details.class("wb-agent-raw").children(
-                  h.summary("Manual JSON & developer tools"),
-                  h.section.class("wb-webmcp").children(
-                    h.h3("In-browser tools (WebMCP)"),
-                    h.p
-                      .class("wb-dialog-hint")
-                      .attr("role", "status")
-                      .children(
-                        s.webmcpStatus.supported
-                          ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface}.`
-                          : "Not supported by this browser yet. Use waybook-mcp above for Antigravity, Claude Code, and OpenCode.",
-                      ),
-                  ),
-                  h.div.class("wb-bridge-panel").children(
-                    h.div.class("wb-bridge-status").children(
-                      h.span
-                        .class("wb-bridge-dot", s.bridgeConnected && "is-live")
-                        .attr("aria-hidden", "true"),
-                      h.span
-                        .class("wb-bridge-status-label")
-                        .attr("role", "status")
-                        .children(
-                          s.bridgeConnected
-                            ? `Bridge live · ${BRIDGE_ORIGIN_LABEL}`
-                            : s.bridgeError !== ""
-                              ? s.bridgeError
-                              : "Bridge offline",
-                        ),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-btn wb-btn--small")
-                        .disabled(s.bridgeBusy)
-                        .on("click", Message.ToggleBridge())
-                        .children(
-                          s.bridgeBusy
-                            ? "Checking…"
-                            : s.bridgeConnected
-                              ? "Disconnect"
-                              : "Connect local bridge",
-                        ),
-                    ),
-                    h.div.class("wb-code-block").children(
-                      h.div.class("wb-code-head").children(
-                        h.span
-                          .class("wb-code-label")
-                          .children("Live sync bridge (in packages/travel-planner)"),
+                      h.div.class("wb-fx-head").children(
+                        h.div
+                          .class("wb-fx-heading")
+                          .children(
+                            h.h3("Exchange rates"),
+                            h.p
+                              .class("wb-dialog-hint")
+                              .children(
+                                `1 unit of a foreign currency = rate in ${baseCurrency || "the base currency"}. Used for costs without a fixed rate.`,
+                              ),
+                          ),
                         h.button
                           .attr("type", "button")
                           .class("wb-btn wb-btn--small")
-                          .on("click", Message.Copy({ text: BRIDGE_COMMAND }))
-                          .children("Copy"),
+                          .disabled(s.busy || s.fxBusy || s.fxRows.length === 0)
+                          .attr(
+                            "title",
+                            s.fxRows.length === 0
+                              ? "Add a foreign currency below to refresh live rates"
+                              : "Fetch latest exchange rates",
+                          )
+                          .on("click", Message.RefreshFx())
+                          .children(s.fxBusy ? "Refreshing…" : "Refresh live rates"),
                       ),
-                      h.pre(BRIDGE_COMMAND),
-                    ),
-                  ),
-                  h.p
-                    .class("wb-dialog-hint")
-                    .children(
-                      "Console API: run window.waybook.describe() in DevTools to inspect available methods and action schemas.",
-                    ),
-                  s.previewItems.length > 0 &&
-                    h.div
-                      .class("wb-agent-preview")
-                      .attr("aria-live", "polite")
-                      .children(
-                        h.h3("Proposed changes"),
-                        h.ul(
-                          s.previewItems.map((item) =>
-                            h.li
-                              .key(item.id)
-                              .class(`wb-change wb-change--${item.kind}`)
-                              .children(
-                                h.span.class("wb-change-badge").children(item.kind),
-                                h.span
-                                  .class("wb-change-body")
-                                  .children(
-                                    h.span.class("wb-change-summary").children(item.summary),
-                                    item.detail &&
-                                      h.span.class("wb-change-detail").children(item.detail),
+                      s.fxRows.length === 0
+                        ? h.p
+                            .class("wb-dialog-hint wb-fx-empty")
+                            .children(
+                              "Add a currency below (or add a cost in another currency) to enable live rate refreshes.",
+                            )
+                        : h.div.class("wb-fx-list").children(
+                            s.fxRows.map((row) =>
+                              h.div
+                                .key(row.code)
+                                .class("wb-fx-row")
+                                .children(
+                                  h.label.class("wb-fx-rate").children(
+                                    h.span.class("wb-fx-code").children(`1 ${row.code} =`),
+                                    h.input
+                                      .attr("type", "text")
+                                      .attr("inputmode", "decimal")
+                                      .attr("autocomplete", "off")
+                                      .attr("spellcheck", "false")
+                                      .attr(
+                                        "aria-label",
+                                        `Rate for 1 ${row.code} in ${baseCurrency || "base currency"}`,
+                                      )
+                                      .value(row.value)
+                                      .on("input", ({ value }) =>
+                                        Message.FxRate({ code: row.code, value }),
+                                      ),
+                                    h.span.class("wb-fx-base").children(baseCurrency || "base"),
                                   ),
-                              ),
+                                  h.div
+                                    .class("wb-fx-meta")
+                                    .children(
+                                      h.span
+                                        .class("wb-fx-pill", `wb-fx-pill--${row.source}`)
+                                        .children(FX_SOURCE_LABELS[row.source] ?? row.source),
+                                      row.used &&
+                                        h.span.class("wb-fx-used").children("Used in trip"),
+                                      row.updatedAt !== "" &&
+                                        h.span
+                                          .class("wb-fx-updated")
+                                          .children(`Updated ${formatFxDate(row.updatedAt)}`),
+                                    ),
+                                ),
+                            ),
                           ),
-                        ),
+                      h.label.class("wb-fx-add").children(
+                        h.span("Add currency"),
+                        h.select
+                          .value("")
+                          .on("change", ({ value }) =>
+                            value === "" ? undefined : Message.FxAdd({ code: value }),
+                          )
+                          .children(
+                            h.option.attr("value", "").children("Choose currency…"),
+                            availableFxCurrencies.map((code) =>
+                              h.option.key(code).attr("value", code).children(code),
+                            ),
+                          ),
                       ),
-                  h.label(
-                    "Proposal JSON",
-                    h.textarea
-                      .attr("rows", "8")
-                      .attr("spellcheck", "false")
-                      .attr("placeholder", "Paste a Waybook batch here…")
-                      .value(s.json)
-                      .on("input", ({ value }) => Message.Draft({ key: "json", value })),
-                  ),
+                    ),
+                  trip.source &&
+                    h.p.class("wb-dialog-hint wb-dialog-source").children("Source: ", trip.source),
+                  s.saved !== "" &&
+                    h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
                   h.div
                     .class("wb-dialog-tools")
                     .children(
-                      button("Preview", Message.Preview()),
-                      button("Apply changes", Message.Apply(), true, s.previewItems.length === 0),
+                      button("Export backup", Message.Export()),
+                      button("Duplicate", Message.Duplicate()),
                     ),
-                  h.details
-                    .class("wb-agent-raw")
+                  h.section
+                    .class("wb-danger-zone")
+                    .attr("aria-label", "Danger zone")
                     .children(
-                      h.summary("Inspect current trip JSON"),
-                      h.pre(JSON.stringify(trip, null, 2)),
+                      h.span
+                        .class("wb-danger-zone__label")
+                        .children("Remove this trip from this device"),
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-btn wb-btn--small wb-sync-disable")
+                        .disabled(s.busy)
+                        .on("click", Message.Remove())
+                        .children("Delete trip…"),
                     ),
+                  h.footer(
+                    closeBtn,
+                    h.button
+                      .class("wb-btn wb-btn--primary")
+                      .attr("type", "submit")
+                      .disabled(s.busy)
+                      .children("Save settings"),
+                  ),
                 ),
-                h.footer(button("Done", Message.Close())),
-              ),
-            s.dialog !== "share" && errorBanner,
-          ),
-      s.dialog === "commands" &&
-        CommandPalette(h, {
-          key: "commands",
-          props: {
-            hasTrip: Boolean(trip),
-            hasFlights,
-          },
-          onEmit: {
-            Run: ({ id }) => Message.RunCommand({ id }),
-            Close: () => Message.CloseCommands(),
-          },
-        }),
-    );
+              s.dialog === "paste-import" &&
+                (() => {
+                  const activeGroup =
+                    s.quickImportGroupId !== ""
+                      ? trip.entries.find(
+                          (candidate) =>
+                            candidate.id === s.quickImportGroupId && candidate.kind === "group",
+                        )
+                      : undefined;
+                  const pasteOptions = {
+                    ...(s.pasteTargetDayId !== "" ? { targetDayId: s.pasteTargetDayId } : {}),
+                    mode: s.quickImportMode,
+                    ...(activeGroup !== undefined ? { targetGroupId: activeGroup.id } : {}),
+                  };
+                  const pastePreview = parsePastedItinerary(s.pasteText, trip, pasteOptions);
+                  const modeChoices: ReadonlyArray<{ id: PasteImportMode; label: string }> = [
+                    { id: "auto", label: "Auto" },
+                    { id: "stay-options", label: "Stay options" },
+                    { id: "flight-options", label: "Flight options" },
+                  ];
+                  const pastePlaceholder =
+                    s.quickImportMode === "stay-options"
+                      ? "Paste Booking.com, Airbnb, or Google Hotels links or text…"
+                      : s.quickImportMode === "flight-options"
+                        ? "Paste a Google Flights itinerary or flight snippet…"
+                        : "Paste a rough itinerary, booking confirmation, or Google Maps links…";
+                  const pasteTip =
+                    s.quickImportMode === "stay-options"
+                      ? "Tip: paste one or more Booking.com, Airbnb, Google Hotels, or hotel blurbs to compare options."
+                      : s.quickImportMode === "flight-options"
+                        ? "Tip: paste flight snippets with airline/codes (e.g. SYD → CDG, AF168, $1,200) to compare options."
+                        : "Tip: include Day 1 headings, times (9am), durations (2h), costs (€12), flight codes (AF168), or Google/Apple Maps links.";
+                  const entryCount = pastePreview.actions.filter(
+                    (action) => action.op === "entry.add",
+                  ).length;
+                  const dayCount = pastePreview.actions.filter(
+                    (action) => action.op === "day.add",
+                  ).length;
+                  const placeCount = pastePreview.actions.filter(
+                    (action) => action.op === "place.add",
+                  ).length;
+                  const badgeParts: string[] = [];
+                  if (dayCount > 0) {
+                    badgeParts.push(plural(dayCount, "day"));
+                  }
+                  if (entryCount > 0) {
+                    badgeParts.push(plural(entryCount, "item"));
+                  }
+                  if (placeCount > 0) {
+                    badgeParts.push(plural(placeCount, "place"));
+                  }
+                  return h.form
+                    .class("wb-paste-dialog")
+                    .on("submit", Message.SubmitPasteImport())
+                    .children(
+                      modalHeader("Quick import"),
+                      h.p
+                        .class("wb-dialog-hint")
+                        .children(
+                          "Creates a reviewable suggestion card in your outline so nothing changes until you accept.",
+                        ),
+                      h.div
+                        .class("wb-paste-modes")
+                        .attr("role", "group")
+                        .attr("aria-label", "Import mode")
+                        .children(
+                          modeChoices.map((choice) => {
+                            const active = s.quickImportMode === choice.id;
+                            return h.button
+                              .key(`qimode:${choice.id}`)
+                              .attr("type", "button")
+                              .class("wb-paste-mode", active && "is-active")
+                              .attr("aria-pressed", active ? "true" : "false")
+                              .on("click", Message.QuickImportMode({ mode: choice.id }))
+                              .children(choice.label);
+                          }),
+                        ),
+                      activeGroup !== undefined &&
+                        h.div
+                          .class("wb-paste-group-pill")
+                          .children(
+                            h.span.children(`Adding to “${activeGroup.title}”`),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-paste-group-pill__clear")
+                              .attr("aria-label", `Stop adding to ${activeGroup.title}`)
+                              .on("click", Message.ClearQuickImportGroup())
+                              .children("×"),
+                          ),
+                      trip.days.length > 0 &&
+                        activeGroup === undefined &&
+                        h.label.class("wb-paste-day").children(
+                          h.span("Target day (optional)"),
+                          h.select
+                            .value(s.pasteTargetDayId)
+                            .on("change", ({ value }) => Message.PasteTargetDay({ dayId: value }))
+                            .children(
+                              h.option.attr("value", "").children("Auto-detect / trip-wide"),
+                              trip.days.map((day) =>
+                                h.option
+                                  .key(day.id)
+                                  .attr("value", day.id)
+                                  .children(
+                                    day.kind === "bucket" ? `${day.title} (ideas)` : day.title,
+                                  ),
+                              ),
+                            ),
+                        ),
+                      h.label.class("wb-paste-field").children(
+                        h.span("Text to import"),
+                        h.textarea
+                          .class("wb-paste-textarea")
+                          .attr("rows", "7")
+                          .attr("placeholder", pastePlaceholder)
+                          .value(s.pasteText)
+                          .on("input", ({ value }) => Message.PasteText({ value })),
+                      ),
+                      pastePreview.actions.length > 0
+                        ? h.section
+                            .class("wb-paste-preview")
+                            .attr("aria-live", "polite")
+                            .children(
+                              h.div
+                                .class("wb-paste-preview__head")
+                                .children(
+                                  h.strong
+                                    .class("wb-paste-preview__title")
+                                    .children(pastePreview.title),
+                                  badgeParts.length > 0 &&
+                                    h.span
+                                      .class("wb-paste-preview__badge")
+                                      .children(badgeParts.join(" · ")),
+                                ),
+                              pastePreview.summaryLines.length > 0 &&
+                                h.ul
+                                  .class("wb-paste-preview__list")
+                                  .children(
+                                    pastePreview.summaryLines.map((line, index) =>
+                                      h.li.key(`${index}:${line}`).children(line),
+                                    ),
+                                  ),
+                              pastePreview.warnings.length > 0 &&
+                                h.ul
+                                  .class("wb-paste-preview__warnings")
+                                  .children(
+                                    pastePreview.warnings.map((warning, index) =>
+                                      h.li.key(`${index}:${warning}`).children(warning),
+                                    ),
+                                  ),
+                            )
+                        : pastePreview.warnings.length > 0
+                          ? h.p
+                              .class("wb-paste-empty is-warning")
+                              .attr("role", "status")
+                              .children(pastePreview.warnings[0])
+                          : h.p.class("wb-paste-empty").children(pasteTip),
+                      h.footer(
+                        closeBtn,
+                        h.button
+                          .class("wb-btn wb-btn--primary")
+                          .attr("type", "submit")
+                          .disabled(s.busy || pastePreview.actions.length === 0)
+                          .children("Create suggestion card"),
+                      ),
+                    );
+                })(),
+              s.dialog === "delete" &&
+                h.div(
+                  h.h2("Delete trip?"),
+                  h.p
+                    .class("wb-dialog-intro")
+                    .children(`Remove “${trip.title}” from this browser? This cannot be undone.`),
+                  h.footer(closeBtn, button("Delete trip", Message.ConfirmRemove(), true)),
+                ),
+              s.dialog === "agent" &&
+                h.div.class("wb-agent-dialog").children(
+                  modalHeader("Connect an AI agent"),
+                  h.p
+                    .class("wb-dialog-intro")
+                    .children(
+                      "Connect Antigravity, Claude Code, or OpenCode using waybook-mcp so your assistant can plan alongside you with full undo history.",
+                    ),
+                  h.section.class("wb-agent-connect").children(
+                    h.h3("Quick setup (Antigravity, Claude Code & OpenCode)"),
+                    h.p
+                      .class("wb-dialog-hint")
+                      .children(
+                        "Pair your local CLI once to link this trip. All agent edits stay in History and can be undone in one click.",
+                      ),
+                    h.div.class("wb-code-block").children(
+                      h.div.class("wb-code-head").children(
+                        h.span.class("wb-code-label").children("Pair waybook-mcp"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-btn wb-btn--small")
+                          .on("click", Message.Copy({ text: WAYBOOK_MCP_PAIR_COMMAND }))
+                          .children("Copy"),
+                      ),
+                      h.pre(WAYBOOK_MCP_PAIR_COMMAND),
+                    ),
+                    h.div.class("wb-code-block").children(
+                      h.div.class("wb-code-head").children(
+                        h.span.class("wb-code-label").children("Claude Code MCP command"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-btn wb-btn--small")
+                          .on("click", Message.Copy({ text: CLAUDE_MCP_COMMAND }))
+                          .children("Copy"),
+                      ),
+                      h.pre(CLAUDE_MCP_COMMAND),
+                    ),
+                    h.div.class("wb-code-block").children(
+                      h.div.class("wb-code-head").children(
+                        h.span.class("wb-code-label").children("opencode.json snippet"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-btn wb-btn--small")
+                          .on("click", Message.Copy({ text: OPENCODE_JSON_SNIPPET }))
+                          .children("Copy"),
+                      ),
+                      h.pre(OPENCODE_JSON_SNIPPET),
+                      h.p.class("wb-code-note").children(`Stdio server: ${MCP_STDIO_COMMAND}`),
+                    ),
+                  ),
+                  h.details.class("wb-agent-raw").children(
+                    h.summary("Manual JSON & developer tools"),
+                    h.section.class("wb-webmcp").children(
+                      h.h3("In-browser tools (WebMCP)"),
+                      h.p
+                        .class("wb-dialog-hint")
+                        .attr("role", "status")
+                        .children(
+                          s.webmcpStatus.supported
+                            ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface}.`
+                            : "Not supported by this browser yet. Use waybook-mcp above for Antigravity, Claude Code, and OpenCode.",
+                        ),
+                    ),
+                    h.div.class("wb-bridge-panel").children(
+                      h.div.class("wb-bridge-status").children(
+                        h.span
+                          .class("wb-bridge-dot", s.bridgeConnected && "is-live")
+                          .attr("aria-hidden", "true"),
+                        h.span
+                          .class("wb-bridge-status-label")
+                          .attr("role", "status")
+                          .children(
+                            s.bridgeConnected
+                              ? `Bridge live · ${BRIDGE_ORIGIN_LABEL}`
+                              : s.bridgeError !== ""
+                                ? s.bridgeError
+                                : "Bridge offline",
+                          ),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-btn wb-btn--small")
+                          .disabled(s.bridgeBusy)
+                          .on("click", Message.ToggleBridge())
+                          .children(
+                            s.bridgeBusy
+                              ? "Checking…"
+                              : s.bridgeConnected
+                                ? "Disconnect"
+                                : "Connect local bridge",
+                          ),
+                      ),
+                      h.div.class("wb-code-block").children(
+                        h.div.class("wb-code-head").children(
+                          h.span
+                            .class("wb-code-label")
+                            .children("Live sync bridge (in packages/travel-planner)"),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .on("click", Message.Copy({ text: BRIDGE_COMMAND }))
+                            .children("Copy"),
+                        ),
+                        h.pre(BRIDGE_COMMAND),
+                      ),
+                    ),
+                    h.p
+                      .class("wb-dialog-hint")
+                      .children(
+                        "Console API: run window.waybook.describe() in DevTools to inspect available methods and action schemas.",
+                      ),
+                    s.previewItems.length > 0 &&
+                      h.div
+                        .class("wb-agent-preview")
+                        .attr("aria-live", "polite")
+                        .children(
+                          h.h3("Proposed changes"),
+                          h.ul(
+                            s.previewItems.map((item) =>
+                              h.li
+                                .key(item.id)
+                                .class(`wb-change wb-change--${item.kind}`)
+                                .children(
+                                  h.span.class("wb-change-badge").children(item.kind),
+                                  h.span
+                                    .class("wb-change-body")
+                                    .children(
+                                      h.span.class("wb-change-summary").children(item.summary),
+                                      item.detail &&
+                                        h.span.class("wb-change-detail").children(item.detail),
+                                    ),
+                                ),
+                            ),
+                          ),
+                        ),
+                    h.label(
+                      "Proposal JSON",
+                      h.textarea
+                        .attr("rows", "8")
+                        .attr("spellcheck", "false")
+                        .attr("placeholder", "Paste a Waybook batch here…")
+                        .value(s.json)
+                        .on("input", ({ value }) => Message.Draft({ key: "json", value })),
+                    ),
+                    h.div
+                      .class("wb-dialog-tools")
+                      .children(
+                        button("Preview", Message.Preview()),
+                        button("Apply changes", Message.Apply(), true, s.previewItems.length === 0),
+                      ),
+                    h.details
+                      .class("wb-agent-raw")
+                      .children(
+                        h.summary("Inspect current trip JSON"),
+                        h.pre(JSON.stringify(trip, null, 2)),
+                      ),
+                  ),
+                  h.footer(button("Done", Message.Close())),
+                ),
+              s.dialog !== "share" && errorBanner,
+            ),
+        s.dialog === "commands" &&
+          CommandPalette(h, {
+            key: "commands",
+            props: {
+              hasTrip: Boolean(trip),
+              hasFlights,
+            },
+            onEmit: {
+              Run: ({ id }) => Message.RunCommand({ id }),
+              Close: () => Message.CloseCommands(),
+            },
+          }),
+      );
   },
 });

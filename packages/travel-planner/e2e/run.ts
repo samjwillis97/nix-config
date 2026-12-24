@@ -541,6 +541,14 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
   try {
     const page = await context.newPage();
     const consoleLog = trackConsole(page);
+    // Stub OpenFreeMap style responses hermetically so real MapLibre GL mounts without external network.
+    await page.route("https://tiles.openfreemap.org/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ version: 8, sources: {}, layers: [] }),
+      }),
+    );
     await page.goto(server.origin, { waitUntil: "domcontentloaded" });
     await page
       .getByRole("button", { name: "Open example" })
@@ -548,29 +556,131 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
     await checkNoHorizontalOverflow(page, "mobile landing");
 
     await page.getByRole("button", { name: "Open example" }).click();
-    await page
-      .getByRole("button", { name: /^Share$/i })
-      .waitFor({ state: "visible", timeout: 15_000 });
-    await checkNoHorizontalOverflow(page, "mobile example trip");
 
-    const titleBox = await page.locator("h1").first().boundingBox();
+    // Verify lean mobile top bar + 4-tab bottom navigation bar.
+    await page.locator(".wb-m-topbar").waitFor({ state: "visible", timeout: 15_000 });
+    await page.locator(".wb-m-nav").waitFor({ state: "visible", timeout: 15_000 });
+    const tabLabels = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".wb-m-nav__label")).map(
+        (el) => el.textContent?.trim() ?? "",
+      ),
+    );
+    assert.deepEqual(
+      tabLabels,
+      ["Today", "Plan", "Map", "Agent"],
+      `mobile bottom nav should render 4 tabs, got ${JSON.stringify(tabLabels)}`,
+    );
+    const titleBtnBox = await page.locator(".wb-m-topbar__title-btn").first().boundingBox();
     assert.ok(
-      titleBox !== null && titleBox.width >= 120,
-      `mobile trip title width is crushed: ${titleBox ? Math.round(titleBox.width) : "null"}px (<120px)`,
+      titleBtnBox !== null && titleBtnBox.width >= 120,
+      `mobile trip title button width is crushed: ${titleBtnBox ? Math.round(titleBtnBox.width) : "null"}px (<120px)`,
     );
+    const titleTruncated = await page.evaluate(() => {
+      const el = document.querySelector(".wb-m-topbar__title");
+      return el !== null && el.scrollWidth > el.clientWidth + 1;
+    });
+    assert.equal(titleTruncated, false, "mobile trip title should not truncate on example trip");
+    await checkNoHorizontalOverflow(page, "mobile plan tab");
 
-    // Switching to Travel day must collapse the mobile map sheet so UP NEXT has full room.
-    await page.getByRole("button", { name: "Travel day" }).click();
-    await page.waitForTimeout(250);
-    const mapSheetOpen = await page.evaluate(
-      () => document.querySelector(".wb-workspace.is-map-open") !== null,
+    // Undated Paris → Istanbul defaults to Plan tab with clean day outline + + FAB -> QuickCaptureSheet.
+    const planActive = await page.evaluate(
+      () => document.querySelector(".wb-shell--trip.is-m-tab-plan") !== null,
     );
+    assert.equal(planActive, true, "undated example trip should default to Plan tab on mobile");
+    await page
+      .locator(".wb-out__section--day")
+      .first()
+      .waitFor({ state: "visible", timeout: 10_000 });
+    await page.getByRole("button", { name: "Quick capture" }).click();
+    await page.locator(".wb-m-sheet--capture").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".wb-m-sheet--capture button[aria-label='Close']").click();
+    await page.locator(".wb-m-sheet--capture").waitFor({ state: "detached", timeout: 5_000 });
+
+    // Switch to Today tab -> Day 1 · Paris default, UP NEXT, Taxi overlay, and visible .td-impromptu bar.
+    await page.getByRole("button", { name: /^Today$/i }).click();
+    await page.locator(".td-shell").waitFor({ state: "visible", timeout: 10_000 });
+    const dayHeadText = await page.locator(".td-day-head").textContent();
+    assert.ok(
+      dayHeadText !== null && /Day 1/i.test(dayHeadText) && /Paris/i.test(dayHeadText),
+      `mobile Today tab should default to Day 1 · Paris, got: ${String(dayHeadText)}`,
+    );
+    await page.locator(".td-upnext").waitFor({ state: "visible", timeout: 5_000 });
+    const impromptuBox = await page.locator(".td-impromptu").boundingBox();
+    const navBox = await page.locator(".wb-m-nav").boundingBox();
+    assert.ok(
+      impromptuBox !== null &&
+        navBox !== null &&
+        impromptuBox.y >= 0 &&
+        impromptuBox.y + impromptuBox.height <= navBox.y + 1,
+      `mobile Today: .td-impromptu must sit visibly above bottom nav (impromptu=${JSON.stringify(impromptuBox)}, nav=${JSON.stringify(navBox)})`,
+    );
+    const fabCountOnToday = await page.getByRole("button", { name: "Quick capture" }).count();
     assert.equal(
-      mapSheetOpen,
-      false,
-      "mobile Travel day: map sheet should collapse when switching to Travel day",
+      fabCountOnToday,
+      0,
+      "mobile Today: + FAB should be hidden because .td-impromptu is pinned",
     );
-    await checkNoHorizontalOverflow(page, "mobile travel day");
+    const taxiBtn = page.getByRole("button", { name: /Taxi/i }).first();
+    await taxiBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await taxiBtn.click();
+    await page.locator(".td-taxi-overlay").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".td-taxi-overlay__close").click();
+    await page.locator(".td-taxi-overlay").waitFor({ state: "detached", timeout: 5_000 });
+    await checkNoHorizontalOverflow(page, "mobile today tab");
+
+    // Switch to Map tab -> full-height map + bottom carousel cleanly without collisions.
+    await page.getByRole("button", { name: /^Map$/i }).click();
+    await page.locator(".wb-m-carousel").waitFor({ state: "visible", timeout: 15_000 });
+    const mapBox = await page.locator(".wb-map-pane").boundingBox();
+    assert.ok(
+      mapBox !== null && mapBox.height >= 500,
+      `mobile Map tab should render full-height map pane, got ${JSON.stringify(mapBox)}`,
+    );
+    const mapOverlaps = await page.evaluate(() => {
+      const boxes: Array<[string, DOMRect]> = [];
+      for (const [label, sel] of [
+        ["search", ".wb-map-search"],
+        ["controls", ".wb-map-controls"],
+        ["actions", ".street-map__actions"],
+        ["attribution", ".street-map__attribution"],
+        ["carousel", ".wb-m-carousel"],
+        ["nav", ".wb-m-nav"],
+      ] as const) {
+        const el = document.querySelector(sel);
+        if (el instanceof HTMLElement && el.getBoundingClientRect().height > 0) {
+          boxes.push([label, el.getBoundingClientRect()]);
+        }
+      }
+      const overlaps: string[] = [];
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const [aName, a] = boxes[i]!;
+          const [bName, b] = boxes[j]!;
+          const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ix > 2 && iy > 2) {
+            overlaps.push(`${aName} <-> ${bName} (${Math.round(ix)}x${Math.round(iy)}px)`);
+          }
+        }
+      }
+      return overlaps;
+    });
+    assert.deepEqual(
+      mapOverlaps,
+      [],
+      `mobile Map tab control collisions: ${mapOverlaps.join(", ")}`,
+    );
+    await checkNoHorizontalOverflow(page, "mobile map tab");
+
+    // Switch to Agent tab -> Share & Live Sync, proposals, quick paste CTA.
+    await page.getByRole("button", { name: /^Agent$/i }).click();
+    await page.locator(".wb-m-agent").waitFor({ state: "visible", timeout: 10_000 });
+    const agentText = await page.locator(".wb-m-agent").textContent();
+    assert.ok(
+      agentText !== null && /Share & Live Sync/i.test(agentText),
+      `mobile Agent tab should show Share & Live Sync, got: ${String(agentText)}`,
+    );
+    await checkNoHorizontalOverflow(page, "mobile agent tab");
 
     assert.equal(
       consoleLog.unexpected.length,

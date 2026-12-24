@@ -2367,6 +2367,7 @@ export const DetailsDrawer = Html.component({
               : undefined,
           )
           .children(
+            h.div.class("wb-drawer__grabber").attr("aria-hidden", "true"),
             h.header
               .class("wb-drawer__head")
               .children(
