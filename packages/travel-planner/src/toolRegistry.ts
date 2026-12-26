@@ -5,10 +5,18 @@ import { createAgent } from "./agent.ts";
 import type { Agent, MutationMeta } from "./agent.ts";
 import { resolveFlightEndpoint } from "./airports.ts";
 import { describeChanges, summarizeChanges } from "./changes.ts";
+import { detectTripCountries, findCountryGuide } from "./countryGuide.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import type { DayDisplayLabel } from "./dayLabels.ts";
 import { formatBranchLabel, previewDetour, previewRouteBranch } from "./detour.ts";
 import type { BranchMode, DetourCandidate, RouteBranchInput, RouteBranchStop } from "./detour.ts";
+import {
+  countGpxWaypoints,
+  countIcsEvents,
+  exportTripToGpx,
+  exportTripToIcs,
+  sanitizeExportFilename,
+} from "./exportFormats.ts";
 import { convertMinor, formatMoney } from "./fx.ts";
 import { checkDraftClashes, timelineGaps } from "./gaps.ts";
 import type { GapKind, TimelineGap } from "./gaps.ts";
@@ -1698,6 +1706,51 @@ const TOOLS: WaybookToolDefinition[] = [
     },
   },
   {
+    name: "waybook_export_ics",
+    description:
+      "Export a trip's scheduled, dated stops as an RFC 5545 calendar (.ics) string with event count and filename.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to export as .ics calendar." },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_export_gpx",
+    description:
+      "Export a trip's mapped stops and daily routes as a GPX 1.1 (.gpx) XML string with waypoint count and filename.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to export as .gpx route." },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_get_country_guide",
+    description:
+      "Return offline emergency numbers, plugs, tap water safety, tipping, transit notes, and essential phrases for a trip's detected countries or a specific country lookup.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: {
+          type: "string",
+          description: "Optional trip ID to detect route countries in itinerary order.",
+        },
+        country: {
+          type: "string",
+          description: "Optional ISO alpha-2 code or country name (e.g. 'FR', 'Japan').",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "waybook_import_trip",
     description: "Import a Waybook backup JSON string as a new trip with fresh IDs.",
     inputSchema: {
@@ -2041,6 +2094,9 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_preview_batch",
   "waybook_list_proposals",
   "waybook_export_trip",
+  "waybook_export_ics",
+  "waybook_export_gpx",
+  "waybook_get_country_guide",
   "waybook_get_gaps",
   "waybook_check_draft_clashes",
   "waybook_preview_detour",
@@ -3257,6 +3313,55 @@ async function handleExportTrip(api: WaybookToolApi, args: unknown): Promise<unk
   return { tripId, json };
 }
 
+async function handleExportIcs(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  return {
+    tripId,
+    filename: sanitizeExportFilename(trip.title, "ics"),
+    eventCount: countIcsEvents(trip),
+    ics: exportTripToIcs(trip),
+  };
+}
+
+async function handleExportGpx(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  return {
+    tripId,
+    filename: sanitizeExportFilename(trip.title, "gpx"),
+    waypointCount: countGpxWaypoints(trip),
+    gpx: exportTripToGpx(trip),
+  };
+}
+
+async function handleGetCountryGuide(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = optionalString(record, "tripId");
+  const countryQuery = optionalString(record, "country");
+  if (tripId === undefined && countryQuery === undefined) {
+    throw new Error("Provide tripId, country, or both.");
+  }
+  const countries =
+    tripId !== undefined ? detectTripCountries(await createAgent(api.store).read(tripId)) : [];
+  if (countryQuery !== undefined) {
+    const matched = findCountryGuide(countryQuery);
+    return {
+      ...(tripId !== undefined ? { tripId } : {}),
+      country: matched ?? null,
+      countries: matched !== undefined ? [matched] : countries,
+    };
+  }
+  return {
+    ...(tripId !== undefined ? { tripId } : {}),
+    countries,
+  };
+}
+
 async function handleImportTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const json = requireString(record, "json");
@@ -3594,6 +3699,9 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_dismiss_proposal: handleDismissProposal,
   waybook_undo: handleUndo,
   waybook_export_trip: handleExportTrip,
+  waybook_export_ics: handleExportIcs,
+  waybook_export_gpx: handleExportGpx,
+  waybook_get_country_guide: handleGetCountryGuide,
   waybook_import_trip: handleImportTrip,
   waybook_get_gaps: handleGetGaps,
   waybook_check_draft_clashes: handleCheckDraftClashes,

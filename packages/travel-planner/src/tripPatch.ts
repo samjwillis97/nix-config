@@ -7,7 +7,7 @@ import { validateTrip } from "./model.ts";
 import type { Entry, Trip, TripProposal } from "./types.ts";
 
 const COLLECTIONS = ["days", "entries", "places"] as const;
-const TRIP_FIELDS = ["title", "currency", "startDate", "source", "window"] as const;
+const TRIP_FIELDS = ["title", "currency", "startDate", "source", "window", "fieldCard"] as const;
 const ID_FIELD = "id";
 
 type Collection = (typeof COLLECTIONS)[number];

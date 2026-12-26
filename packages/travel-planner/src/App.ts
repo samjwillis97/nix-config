@@ -35,6 +35,14 @@ import { QuickCaptureSheet } from "./mobile/QuickCaptureSheet.ts";
 import { buildMobileMapCards, type MobileMapCard } from "./mobile/types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 import type { DetourSlot, RouteBranchPreview } from "./detour.ts";
+import { buildFieldCardDisplay, detectTripCountries } from "./countryGuide.ts";
+import {
+  renderExportSection,
+  renderFieldCardFullscreenOverlay,
+  renderFieldGuideModal,
+  renderPrintDossier,
+  renderTicketViewerModal,
+} from "./bundleAViews.ts";
 
 const LocationFields = {
   lat: Schema.Number,
@@ -179,6 +187,8 @@ const MobileOverflowActionSchema = Schema.Literals([
   "gaps",
   "unbooked",
   "offline",
+  "export",
+  "field-guide",
   "history",
   "theme",
   "settings",
@@ -216,6 +226,43 @@ const OfflineTileProgressSchema = Schema.Struct({
   maxBytes: Schema.Number,
   cachedTiles: Schema.Number,
 });
+
+const AttachmentCountSchema = Schema.Struct({
+  entryId: Schema.String,
+  count: Schema.Number,
+});
+
+const VaultAttachmentMetaSchema = Schema.Struct({
+  id: Schema.String,
+  tripId: Schema.String,
+  entryId: Schema.String,
+  name: Schema.String,
+  mimeType: Schema.String,
+  sizeBytes: Schema.Number,
+  addedAt: Schema.String,
+});
+
+const TicketAttachmentViewSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  mimeType: Schema.String,
+  sizeBytes: Schema.Number,
+  objectUrl: Schema.String,
+  previewable: Schema.Boolean,
+});
+
+const TicketModalSchema = Schema.Struct({
+  entryId: Schema.String,
+  title: Schema.String,
+  subtitle: Schema.String,
+  refText: Schema.String,
+  sourceUrl: Schema.String,
+  qrMode: Schema.Literals(["ref", "url"]),
+  attachments: Schema.Array(TicketAttachmentViewSchema),
+});
+
+const FieldGuideTabSchema = Schema.Literals(["countries", "card"]);
+const FieldCardCategorySchema = Schema.Literals(["allergy", "dietary", "medical", "emergency"]);
 
 // Trip windows already spelling out a day or night count skip the day badge.
 
@@ -281,6 +328,18 @@ const State = Schema.Struct({
   syncShareLink: Schema.String,
   offlineMapStatus: Schema.NullOr(OfflinePackStatusSchema),
   offlineMapProgress: Schema.NullOr(OfflineTileProgressSchema),
+  attachmentCounts: Schema.Array(AttachmentCountSchema),
+  drawerAttachments: Schema.Array(VaultAttachmentMetaSchema),
+  vaultBusy: Schema.Boolean,
+  vaultError: Schema.String,
+  ticketModal: Schema.NullOr(TicketModalSchema),
+  fieldGuideTab: FieldGuideTabSchema,
+  fieldGuideCountryCode: Schema.String,
+  fieldGuideSearch: Schema.String,
+  fieldCardDraftCategory: FieldCardCategorySchema,
+  fieldCardDraftHeadline: Schema.String,
+  fieldCardDraftDetail: Schema.String,
+  fieldCardFullscreen: Schema.Boolean,
   offlineMapBusy: Schema.Boolean,
   offlineMapError: Schema.String,
 });
@@ -293,6 +352,28 @@ export const Message = UiSchema.TaggedEnum({
   Example: {},
   Import: {},
   Export: {},
+  ExportIcs: {},
+  ExportGpx: {},
+  PrintDossier: {},
+  OpenFieldGuide: { tab: Schema.optional(FieldGuideTabSchema) },
+  FieldGuideTab: { tab: FieldGuideTabSchema },
+  FieldGuideCountry: { code: Schema.String },
+  FieldGuideSearch: { value: Schema.String },
+  FieldCardApplyPreset: { presetId: Schema.String },
+  FieldCardCategory: { category: FieldCardCategorySchema },
+  FieldCardHeadline: { value: Schema.String },
+  FieldCardDetail: { value: Schema.String },
+  SaveFieldCard: {},
+  ClearFieldCard: {},
+  ShowFieldCardFullscreen: {},
+  CloseFieldCardFullscreen: {},
+  OpenTicket: { entryId: Schema.String },
+  OpenTicketFromDrawer: { refText: Schema.String, sourceUrl: Schema.String },
+  SwitchTicketQrMode: { mode: Schema.Literals(["ref", "url"]) },
+  CloseTicket: {},
+  AttachVaultFile: {},
+  OpenVaultAttachment: { id: Schema.String },
+  RemoveVaultAttachment: { id: Schema.String },
   Duplicate: {},
   Flights: {},
   MapMode: {},
@@ -1145,11 +1226,14 @@ export const App = Html.component({
                             trip,
                             selectedId: s.selectedId,
                             offlineReady,
+                            attachmentCounts: s.attachmentCounts,
                           },
                           onEmit: {
                             Select: ({ id }) => Message.Select({ id }),
                             Inspect: ({ entry }) => Message.Edit({ entry }),
                             Commit: ({ actions }) => Message.Commit({ actions }),
+                            OpenTicket: ({ entryId }) => Message.OpenTicket({ entryId }),
+                            OpenFieldGuide: () => Message.OpenFieldGuide({ tab: "countries" }),
                           },
                         }),
                   ),
@@ -1292,10 +1376,18 @@ export const App = Html.component({
                       entry: s.entry,
                       busy: s.busy,
                       error: s.error,
+                      attachments: s.drawerAttachments,
+                      vaultBusy: s.vaultBusy,
+                      vaultError: s.vaultError,
                     },
                     onEmit: {
                       Save: ({ actions }) => Message.Save({ actions }),
                       Close: () => Message.Close(),
+                      OpenTicket: ({ refText, sourceUrl }) =>
+                        Message.OpenTicketFromDrawer({ refText, sourceUrl }),
+                      AttachVaultFile: () => Message.AttachVaultFile(),
+                      OpenVaultAttachment: ({ id }) => Message.OpenVaultAttachment({ id }),
+                      RemoveVaultAttachment: ({ id }) => Message.RemoveVaultAttachment({ id }),
                     },
                   }),
                 s.dialog === "maybe" &&
@@ -1421,6 +1513,8 @@ export const App = Html.component({
             onFilterGaps: Message.MobileOverflowAction({ action: "gaps" }),
             onFilterUnbooked: Message.MobileOverflowAction({ action: "unbooked" }),
             onOfflineMap: Message.MobileOverflowAction({ action: "offline" }),
+            onExportPrint: Message.MobileOverflowAction({ action: "export" }),
+            onFieldGuide: Message.MobileOverflowAction({ action: "field-guide" }),
             onHistory: Message.MobileOverflowAction({ action: "history" }),
             onToggleTheme: Message.MobileOverflowAction({ action: "theme" }),
             onSettings: Message.MobileOverflowAction({ action: "settings" }),
@@ -1447,6 +1541,7 @@ export const App = Html.component({
           s.dialog !== "history" &&
           s.dialog !== "maybe" &&
           s.dialog !== "commands" &&
+          s.dialog !== "field-guide" &&
           trip &&
           modal
             .class("wb-dialog")
@@ -1795,12 +1890,16 @@ export const App = Html.component({
                     h.p.class("wb-dialog-hint wb-dialog-source").children("Source: ", trip.source),
                   s.saved !== "" &&
                     h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
+                  renderExportSection(h, trip, s.busy, {
+                    onExportIcs: Message.ExportIcs(),
+                    onExportGpx: Message.ExportGpx(),
+                    onPrintDossier: Message.PrintDossier(),
+                    onExportJson: Message.Export(),
+                    onOpenFieldGuide: Message.OpenFieldGuide({ tab: "countries" }),
+                  }),
                   h.div
                     .class("wb-dialog-tools")
-                    .children(
-                      button("Export backup", Message.Export()),
-                      button("Duplicate", Message.Duplicate()),
-                    ),
+                    .children(button("Duplicate trip", Message.Duplicate())),
                   h.section
                     .class("wb-danger-zone")
                     .attr("aria-label", "Danger zone")
@@ -2158,6 +2257,62 @@ export const App = Html.component({
                 ),
               s.dialog !== "share" && errorBanner,
             ),
+        trip && renderPrintDossier(h, trip),
+        trip &&
+          s.dialog === "field-guide" &&
+          renderFieldGuideModal(h, {
+            trip,
+            tab: s.fieldGuideTab,
+            selectedCountryCode: s.fieldGuideCountryCode,
+            countrySearch: s.fieldGuideSearch,
+            draftCategory: s.fieldCardDraftCategory,
+            draftHeadline: s.fieldCardDraftHeadline,
+            draftDetail: s.fieldCardDraftDetail,
+            busy: s.busy,
+            savedMessage: s.saved,
+            onClose: Message.Close(),
+            onSelectTab: (tab) => Message.FieldGuideTab({ tab }),
+            onSelectCountry: (code) => Message.FieldGuideCountry({ code }),
+            onSearchCountry: (value) => Message.FieldGuideSearch({ value }),
+            onApplyPreset: (presetId) => Message.FieldCardApplyPreset({ presetId }),
+            onChangeCategory: (category) => Message.FieldCardCategory({ category }),
+            onChangeHeadline: (value) => Message.FieldCardHeadline({ value }),
+            onChangeDetail: (value) => Message.FieldCardDetail({ value }),
+            onSaveCard: Message.SaveFieldCard(),
+            onClearCard: Message.ClearFieldCard(),
+            onShowFullscreenCard: Message.ShowFieldCardFullscreen(),
+          }),
+        s.ticketModal !== null &&
+          renderTicketViewerModal(h, s.ticketModal, {
+            onClose: Message.CloseTicket(),
+            onCopy: (text) => Message.Copy({ text }),
+            onSwitchQrMode: (mode) => Message.SwitchTicketQrMode({ mode }),
+            onRemoveAttachment: (id) => Message.RemoveVaultAttachment({ id }),
+          }),
+        trip &&
+          s.fieldCardFullscreen &&
+          (() => {
+            const headline =
+              s.fieldCardDraftHeadline.trim() !== ""
+                ? s.fieldCardDraftHeadline.trim()
+                : (trip.fieldCard?.headline ?? "");
+            const detail =
+              s.fieldCardDraftHeadline.trim() !== ""
+                ? s.fieldCardDraftDetail.trim()
+                : (trip.fieldCard?.detail ?? "");
+            const category =
+              s.fieldCardDraftHeadline.trim() !== ""
+                ? s.fieldCardDraftCategory
+                : (trip.fieldCard?.category ?? "medical");
+            const display = buildFieldCardDisplay(
+              { category, headline, ...(detail !== "" ? { detail } : {}) },
+              detectTripCountries(trip),
+            );
+            return renderFieldCardFullscreenOverlay(h, display, {
+              onClose: Message.CloseFieldCardFullscreen(),
+              onCopy: (text) => Message.Copy({ text }),
+            });
+          })(),
         s.dialog === "commands" &&
           CommandPalette(h, {
             key: "commands",

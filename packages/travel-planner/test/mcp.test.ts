@@ -2671,3 +2671,92 @@ test("waybook_propose_places dedupes places, defaults isIdea, and enriches searc
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+// Bundle A MCP tools export .ics/.gpx and serve offline country guides read-only.
+test("bundle A read-only MCP tools export ics/gpx and return country guides", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    const listResponse = (await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      },
+      api,
+    )) as {
+      result: {
+        tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }>;
+      };
+    };
+    const tools = listResponse.result.tools;
+    assert.equal(tools.length, 42);
+    for (const name of ["waybook_export_ics", "waybook_export_gpx", "waybook_get_country_guide"]) {
+      const def = tools.find((tool) => tool.name === name);
+      assert.ok(def, `missing tool ${name}`);
+      assert.equal(def.annotations?.readOnlyHint, true, `${name} should be read-only`);
+    }
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", {
+        title: "Paris to Istanbul",
+        currency: "EUR",
+        startDate: "2027-05-01",
+      }),
+      "waybook_create_trip",
+    );
+    toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          { op: "trip.edit", fields: { startDate: "2027-05-01" } },
+          { op: "day.add", day: { id: "d1", title: "Paris", date: "2027-05-01" } },
+          { op: "place.add", place: { id: "p1", name: "Louvre", lat: 48.8606, lon: 2.3376 } },
+          {
+            op: "entry.add",
+            entry: {
+              id: "e1",
+              kind: "visit",
+              title: "Louvre",
+              dayId: "d1",
+              placeId: "p1",
+              time: "10:00",
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch",
+    );
+
+    const icsRes = toolData<{ filename: string; eventCount: number; ics: string }>(
+      await callTool(api, "waybook_export_ics", { tripId: created.trip.id }),
+      "waybook_export_ics",
+    );
+    assert.equal(icsRes.filename, "paris-to-istanbul.ics");
+    assert.equal(icsRes.eventCount, 1);
+    assert.match(icsRes.ics, /BEGIN:VCALENDAR/);
+
+    const gpxRes = toolData<{ filename: string; waypointCount: number; gpx: string }>(
+      await callTool(api, "waybook_export_gpx", { tripId: created.trip.id }),
+      "waybook_export_gpx",
+    );
+    assert.equal(gpxRes.filename, "paris-to-istanbul.gpx");
+    assert.equal(gpxRes.waypointCount, 1);
+    assert.match(gpxRes.gpx, /<gpx /);
+
+    const guideTrip = toolData<{ countries: Array<{ code: string }> }>(
+      await callTool(api, "waybook_get_country_guide", { tripId: created.trip.id }),
+      "waybook_get_country_guide trip",
+    );
+    assert.ok(guideTrip.countries.some((c) => c.code === "FR"));
+
+    const guideLookup = toolData<{ country: { code: string; name: string } | null }>(
+      await callTool(api, "waybook_get_country_guide", { country: "Japan" }),
+      "waybook_get_country_guide lookup",
+    );
+    assert.equal(guideLookup.country?.code, "JP");
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

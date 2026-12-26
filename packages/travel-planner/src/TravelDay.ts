@@ -93,16 +93,24 @@ const TravelDayModelSchema = Schema.Struct({
 });
 type TravelDayModel = typeof TravelDayModelSchema.Type;
 
+const AttachmentCountSchema = Schema.Struct({
+  entryId: Schema.String,
+  count: Schema.Number,
+});
+
 const TravelDayProps = Schema.Struct({
   trip: TripData,
   selectedId: Schema.String,
   offlineReady: Schema.optional(Schema.Boolean),
+  attachmentCounts: Schema.optional(Schema.Array(AttachmentCountSchema)),
 });
 
 const TravelDayEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Inspect: { entry: EntryData },
   Commit: { actions: Actions },
+  OpenTicket: { entryId: Schema.String },
+  OpenFieldGuide: {},
 });
 
 const TravelDayMessage = UiSchema.TaggedEnum({
@@ -133,6 +141,8 @@ const TravelDayMessage = UiSchema.TaggedEnum({
   ClearedCopyNotice: { token: Schema.Number },
   ClickedOpenTaxiCard: { entryId: Schema.String },
   ClickedCloseTaxiCard: {},
+  ClickedOpenTicket: { entryId: Schema.String },
+  ClickedOpenFieldGuide: {},
   UpdatedImpromptuTitle: { value: Schema.String },
   SubmittedImpromptu: {},
 });
@@ -792,6 +802,8 @@ const TravelDayDefinition = Html.component({
       $.set({ ...$.model, taxiEntryId: entryId }).run(HtmlCommand.focus(TaxiCloseRef, silent)),
     ClickedCloseTaxiCard: ($) =>
       $.model.taxiEntryId === null ? $.model : $.set({ ...$.model, taxiEntryId: null }),
+    ClickedOpenTicket: ($, { entryId }) => $.emit(TravelDayEvents.OpenTicket({ entryId })),
+    ClickedOpenFieldGuide: ($) => $.emit(TravelDayEvents.OpenFieldGuide()),
     UpdatedImpromptuTitle: ($, { value }) => $.set({ ...$.model, impromptuTitle: value }),
     SubmittedImpromptu: ($) => {
       const title = $.model.impromptuTitle.trim();
@@ -1059,6 +1071,10 @@ const TravelDayDefinition = Html.component({
     const placeById = new Map<Id, Place>(trip.places.map((place) => [place.id, place]));
     const entryRoutes = buildEntryRoutes(entries, placeById);
     const upNext = entries.find((entry) => entry.done !== true);
+    const attachmentCountById = new Map<string, number>();
+    for (const row of h.props.attachmentCounts ?? []) {
+      attachmentCountById.set(row.entryId, row.count);
+    }
 
     // Day picker bar listing only scheduled days.
     const dayPicker = h.nav
@@ -1112,6 +1128,11 @@ const TravelDayDefinition = Html.component({
                       .attr("role", "status")
                       .children(checkIcon(), h.span.children("Offline ready"))
                   : null,
+                h.button
+                  .attr("type", "button")
+                  .class("td-guide-btn")
+                  .on("click", TravelDayMessage.ClickedOpenFieldGuide())
+                  .children("Field guide"),
               ),
             h.p
               .class("td-day-head__date")
@@ -1161,6 +1182,8 @@ const TravelDayDefinition = Html.component({
         const copyAddrState = copyState(model, upNext.id, "address");
         const copyRefState = copyState(model, upNext.id, "ref");
         const taxiPlace = taxiCardPlace(targetPlace);
+        const upNextAttachmentCount = attachmentCountById.get(upNext.id) ?? 0;
+        const showUpNextTicket = refText !== "" || upNextAttachmentCount > 0;
         return h.section
           .class("td-upnext", selectedId === upNext.id && "is-selected")
           .attr("aria-label", "Up next stop")
@@ -1264,6 +1287,17 @@ const TravelDayDefinition = Html.component({
                       h.span.children(copyLabel(model, upNext.id, "ref", "Copy ref")),
                     )
                 : null,
+              showUpNextTicket
+                ? h.button
+                    .attr("type", "button")
+                    .class("td-action-btn", "td-ticket-btn")
+                    .on("click", TravelDayMessage.ClickedOpenTicket({ entryId: upNext.id }))
+                    .children(
+                      h.span.children(
+                        upNextAttachmentCount > 0 ? `Ticket (${upNextAttachmentCount})` : "QR",
+                      ),
+                    )
+                : null,
               h.button
                 .attr("type", "button")
                 .class("td-details-btn", "td-upnext__details")
@@ -1303,6 +1337,8 @@ const TravelDayDefinition = Html.component({
       const refState = copyState(model, entry.id, "ref");
       const costLabel = entryCostLabel(trip, entry);
       const missingRate = entryCostMissingRate(trip, entry);
+      const stopAttachmentCount = attachmentCountById.get(entry.id) ?? 0;
+      const showStopTicket = refText !== "" || stopAttachmentCount > 0;
 
       return h.article
         .key(entry.id)
@@ -1415,6 +1451,17 @@ const TravelDayDefinition = Html.component({
                     .children(
                       copyIcon(),
                       h.span.children(copyLabel(model, entry.id, "ref", "Copy ref")),
+                    )
+                : null,
+              showStopTicket
+                ? h.button
+                    .attr("type", "button")
+                    .class("td-action-btn", "td-ticket-btn")
+                    .on("click", TravelDayMessage.ClickedOpenTicket({ entryId: entry.id }))
+                    .children(
+                      h.span.children(
+                        stopAttachmentCount > 0 ? `Ticket (${stopAttachmentCount})` : "QR",
+                      ),
                     )
                 : null,
               h.button

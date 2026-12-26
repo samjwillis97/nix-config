@@ -46,6 +46,8 @@ export interface MobileOverflowSheetProps<Msg> {
   onFilterGaps: Msg;
   onFilterUnbooked: Msg;
   onOfflineMap: Msg;
+  onExportPrint: Msg;
+  onFieldGuide: Msg;
   onHistory: Msg;
   onToggleTheme: Msg;
   onSettings: Msg;
@@ -381,6 +383,26 @@ export function renderMobileOverflowSheet<Msg, Props>(
               ["M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z", "M9 3v15M15 6v15"],
               props.onOfflineMap,
               props.offlineMapSaved ? "Saved" : "Download",
+            ),
+            actionRow(
+              "export",
+              "Print / Export",
+              [
+                "M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2",
+                "M6 14h12v7H6z",
+              ],
+              props.onExportPrint,
+              "ICS · GPX · PDF",
+            ),
+            actionRow(
+              "field-guide",
+              "Country & Field Cards",
+              [
+                "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z",
+                "M3 12h18M12 3c2.5 2.7 4 5.8 4 9s-1.5 6.3-4 9c-2.5-2.7-4-5.8-4-9s1.5-6.3 4-9Z",
+              ],
+              props.onFieldGuide,
+              "Offline",
             ),
             actionRow(
               "history",

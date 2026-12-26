@@ -1,3 +1,5 @@
+import type { FieldCardCategory } from "./countryGuide.ts";
+
 export type Id = string;
 export type Mode = "walk" | "cycle" | "drive" | "train" | "flight" | "ferry" | "bus" | "other";
 export type Kind = "note" | "visit" | "stay" | "leg" | "meal" | "group";
@@ -66,6 +68,12 @@ export interface TripProposal {
   actions: Action[];
 }
 
+export interface TripFieldCard {
+  category: FieldCardCategory;
+  headline: string;
+  detail?: string;
+}
+
 // Array order defines sibling order. An absent dayId means the notebook.
 export interface Trip {
   id: Id;
@@ -76,6 +84,7 @@ export interface Trip {
   source?: string;
   window?: string;
   fxRates?: Record<string, FxRate>;
+  fieldCard?: TripFieldCard;
   proposals?: TripProposal[];
   days: Day[];
   entries: Entry[];
@@ -86,7 +95,10 @@ export type Action =
   | {
       op: "trip.edit";
       fields: Partial<
-        Pick<Trip, "title" | "currency" | "startDate" | "source" | "window" | "fxRates">
+        Pick<
+          Trip,
+          "title" | "currency" | "startDate" | "source" | "window" | "fxRates" | "fieldCard"
+        >
       >;
     }
   | { op: "day.add"; day: Day; beforeId?: Id }
