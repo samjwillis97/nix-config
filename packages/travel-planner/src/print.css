@@ -28,9 +28,20 @@
     -webkit-print-color-adjust: exact;
   }
 
-  /* Hide interactive shell, maps, mobile navigation, dialogs, and controls. */
+  /* Keep .wb-shell as an unstyled block host so its child .wb-print-dossier stays visible. */
   .wb-shell,
-  .wb-shell--trip,
+  .wb-shell--trip {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  /* Hide interactive shell chrome, maps, mobile navigation, dialogs, and controls. */
+  .wb-shell > :not(.wb-print-dossier),
   .wb-header,
   .wb-doc-pane,
   .wb-map-pane,
@@ -39,6 +50,8 @@
   .wb-map-toast,
   .wb-drawer,
   .wb-dialog,
+  .wb-bundle-overlay,
+  .wb-fieldcard-fullscreen,
   .wb-m-topbar,
   .wb-m-nav,
   .wb-m-bottom-nav,

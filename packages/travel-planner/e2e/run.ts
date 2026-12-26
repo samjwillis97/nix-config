@@ -307,6 +307,42 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     assert.equal(dossierCheck.present, true, "Expected .wb-print-dossier in DOM");
     assert.equal(dossierCheck.display, "none", "Expected .wb-print-dossier hidden on screen");
 
+    await page.emulateMedia({ media: "print" });
+    const printCheck = await page.evaluate(() => {
+      const dossier = document.querySelector(".wb-print-dossier");
+      const shell = document.querySelector(".wb-shell");
+      const header = document.querySelector(".wb-header");
+      const workspace = document.querySelector(".wb-workspace");
+      return {
+        dossierHeight: dossier ? dossier.getBoundingClientRect().height : 0,
+        dossierDisplay: dossier ? getComputedStyle(dossier).display : "",
+        shellDisplay: shell ? getComputedStyle(shell).display : "",
+        headerDisplay: header ? getComputedStyle(header).display : "",
+        workspaceDisplay: workspace ? getComputedStyle(workspace).display : "",
+      };
+    });
+    await page.emulateMedia({ media: "screen" });
+    assert.equal(
+      printCheck.dossierDisplay,
+      "block",
+      "Expected .wb-print-dossier display:block under print media",
+    );
+    assert.ok(
+      printCheck.dossierHeight > 100,
+      `Expected .wb-print-dossier height > 100 under print media, got ${printCheck.dossierHeight}`,
+    );
+    assert.notEqual(
+      printCheck.shellDisplay,
+      "none",
+      "Expected .wb-shell visible under print media so .wb-print-dossier renders",
+    );
+    assert.equal(printCheck.headerDisplay, "none", "Expected .wb-header hidden under print media");
+    assert.equal(
+      printCheck.workspaceDisplay,
+      "none",
+      "Expected .wb-workspace hidden under print media",
+    );
+
     await page
       .locator("[data-wb-export-section] button")
       .first()
@@ -741,6 +777,24 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
     await page
       .locator("[data-wb-field-card-fullscreen]")
       .waitFor({ state: "visible", timeout: 5_000 });
+    const cardFooterCheck = await page.evaluate(() => {
+      const overlay = document.querySelector(".wb-fieldcard-fullscreen");
+      const foot = document.querySelector(".wb-fieldcard-fullscreen__foot");
+      if (!(overlay instanceof HTMLElement) || !(foot instanceof HTMLElement)) {
+        return null;
+      }
+      const footRect = foot.getBoundingClientRect();
+      return {
+        overflow: getComputedStyle(overlay).overflowY,
+        footBottom: footRect.bottom,
+        viewportHeight: window.innerHeight,
+      };
+    });
+    assert.ok(cardFooterCheck !== null, "Expected fullscreen field card and footer");
+    assert.ok(
+      cardFooterCheck.footBottom <= cardFooterCheck.viewportHeight + 1,
+      `Expected fullscreen field card footer pinned within viewport (${JSON.stringify(cardFooterCheck)})`,
+    );
     await checkNoHorizontalOverflow(page, "mobile field card fullscreen");
     await page.locator("[data-wb-field-card-fullscreen] .wb-fieldcard-btn--primary").click();
     await page.locator("[data-wb-field-guide] .wb-bundle-overlay__foot button").click();
