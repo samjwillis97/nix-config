@@ -227,7 +227,13 @@ export function renderReadinessModal<Msg, Props>(
   const reality = runPreFlightRealityCheck(props.trip, { todayIso: props.todayIso });
   const errorCount = reality.issues.filter((issue) => issue.severity === "error").length;
 
-  const tabButton = (id: ReadinessTab, label: string, count?: number, isAlert = false) =>
+  const tabButton = (
+    id: ReadinessTab,
+    label: string,
+    shortLabel: string,
+    count?: number,
+    isAlert = false,
+  ) =>
     h.button
       .key(`rd-tab:${id}`)
       .attr("type", "button")
@@ -236,7 +242,8 @@ export function renderReadinessModal<Msg, Props>(
       .class("wb-rd-tab", props.tab === id && "is-active")
       .on("click", props.onSelectTab(id))
       .children(
-        label,
+        h.span.class("wb-rd-tab-label-full").children(label),
+        h.span.class("wb-rd-tab-label-short").children(shortLabel),
         count !== undefined && count > 0
           ? h.span.class("wb-rd-tab-badge", isAlert && "is-alert").children(String(count))
           : null,
@@ -450,10 +457,16 @@ export function renderReadinessModal<Msg, Props>(
           .attr("role", "tablist")
           .attr("aria-label", "Readiness sections")
           .children(
-            tabButton("radar", "Booking radar", radar.length, urgentRadarCount > 0),
-            tabButton("prep", "Pre-trip", prepItems.length),
-            tabButton("packing", "Packing", packingItems.length),
-            tabButton("reality", "Reality check", errorCount > 0 ? errorCount : undefined, true),
+            tabButton("radar", "Booking radar", "Radar", radar.length, urgentRadarCount > 0),
+            tabButton("prep", "Pre-trip", "Prep", prepItems.length),
+            tabButton("packing", "Packing", "Packing", packingItems.length),
+            tabButton(
+              "reality",
+              "Reality check",
+              "Checks",
+              errorCount > 0 ? errorCount : undefined,
+              true,
+            ),
           ),
         props.savedMessage !== ""
           ? h.p.class("wb-rd-status").attr("role", "status").children(props.savedMessage)

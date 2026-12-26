@@ -144,3 +144,41 @@ test("dayDaylight returns null for undated and bucket days and computes daylight
   assert.equal(info!.timeZoneUsed, "Europe/Paris");
   assertCloseMinutes(info!.sunriseMin, 5 * 60 + 47, 4, "Day 1 Paris sunrise");
 });
+
+test("dayDaylight infers nearest airport IANA timezone when entry.zone is omitted", () => {
+  const parisNoZone: Trip = {
+    id: "trip-paris-inferred",
+    revision: 1,
+    title: "Paris June",
+    currency: "EUR",
+    startDate: "2026-06-15",
+    days: [{ id: "d1", title: "Day 1 · Paris" }],
+    places: [{ id: "p1", name: "Louvre", lat: 48.8606, lon: 2.3376 }],
+    entries: [{ id: "e1", kind: "visit", title: "Louvre", dayId: "d1", placeId: "p1" }],
+  };
+
+  const info = dayDaylight(parisNoZone, parisNoZone.days[0]);
+  const expected = computeDaylight(48.8606, 2.3376, "2026-06-15", "Europe/Paris");
+  assert.notEqual(info, null);
+  assert.notEqual(expected, null);
+  assert.equal(info!.timeZoneUsed, "Europe/Paris");
+  assert.equal(info!.sunriseLabel, expected!.sunriseLabel);
+  assert.equal(info!.sunsetLabel, expected!.sunsetLabel);
+  assertCloseMinutes(info!.sunriseMin, 5 * 60 + 46, 2, "Inferred Paris CEST sunrise");
+  assertCloseMinutes(info!.sunsetMin, 21 * 60 + 56, 2, "Inferred Paris CEST sunset");
+
+  // Mid-ocean (>600 km from any bundled airport) falls back to longitude-derived UTC offset.
+  const midOcean: Trip = {
+    id: "trip-ocean",
+    revision: 1,
+    title: "Open ocean",
+    currency: "USD",
+    startDate: "2026-06-15",
+    days: [{ id: "d1", title: "Day 1 · At sea" }],
+    places: [{ id: "p1", name: "Atlantic", lat: 30.0, lon: -45.0 }],
+    entries: [{ id: "e1", kind: "visit", title: "Deck", dayId: "d1", placeId: "p1" }],
+  };
+  const oceanInfo = dayDaylight(midOcean, midOcean.days[0]);
+  assert.notEqual(oceanInfo, null);
+  assert.equal(oceanInfo!.timeZoneUsed, "UTC-3");
+});

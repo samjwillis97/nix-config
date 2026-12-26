@@ -8,10 +8,10 @@ const EXACT_DP_LIMIT = 12;
 const DEFAULT_MIN_SAVED_KM = 0.15;
 const EPSILON = 1e-9;
 
-const WALK_MAX_KM = 4;
 const WALK_SPEED_KMH = 5;
-const TRANSIT_MAX_KM = 15;
-const TRANSIT_SPEED_KMH = 20;
+const TRANSIT_OVERHEAD_MIN = 14;
+const TRANSIT_SPEED_KMH = 22;
+const DRIVE_OVERHEAD_MIN = 25;
 const DRIVE_SPEED_KMH = 55;
 const MINUTES_PER_HOUR = 60;
 
@@ -123,17 +123,15 @@ function isPinnedAnchor(entry: Entry, coords: EntryCoords | null): boolean {
   return false;
 }
 
-function estimateSegmentMinutes(km: number): number {
+/** Continuous, strictly increasing mode-aware segment travel time in minutes. */
+export function estimateSegmentMinutes(km: number): number {
   if (!Number.isFinite(km) || km <= 0) {
     return 0;
   }
-  if (km <= WALK_MAX_KM) {
-    return (km / WALK_SPEED_KMH) * MINUTES_PER_HOUR;
-  }
-  if (km <= TRANSIT_MAX_KM) {
-    return (km / TRANSIT_SPEED_KMH) * MINUTES_PER_HOUR;
-  }
-  return (km / DRIVE_SPEED_KMH) * MINUTES_PER_HOUR;
+  const walkMin = (km / WALK_SPEED_KMH) * MINUTES_PER_HOUR;
+  const cityTransitMin = TRANSIT_OVERHEAD_MIN + (km / TRANSIT_SPEED_KMH) * MINUTES_PER_HOUR;
+  const driveMin = DRIVE_OVERHEAD_MIN + (km / DRIVE_SPEED_KMH) * MINUTES_PER_HOUR;
+  return Math.min(walkMin, cityTransitMin, driveMin);
 }
 
 function roundKm(km: number): number {

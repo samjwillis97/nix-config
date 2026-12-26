@@ -360,6 +360,7 @@ const closed = {
   previewItems: [] as State["previewItems"],
   fxRows: [] as State["fxRows"],
   fxBusy: false,
+  readinessStatus: "",
 };
 
 const initial: State = {
@@ -434,6 +435,7 @@ const initial: State = {
   fieldCardFullscreen: false,
   readinessTab: "radar",
   readinessDraftText: "",
+  readinessStatus: "",
 };
 
 function run(store: Store) {
@@ -586,6 +588,7 @@ function run(store: Store) {
       mobileOverflowOpen: false,
       readinessTab: tab,
       readinessDraftText: "",
+      readinessStatus: "",
     });
   }
 
@@ -610,7 +613,7 @@ function run(store: Store) {
     clearDraft = false,
   ): Promise<void> {
     if (actions.length === 0) {
-      notify(notice);
+      set({ readinessStatus: notice });
       return;
     }
     set({ busy: true, error: "" });
@@ -620,12 +623,17 @@ function run(store: Store) {
       set({
         busy: false,
         trips: state.trips.map((item) => (item.id === updated.id ? updated : item)),
+        readinessStatus: notice,
         ...(clearDraft ? { readinessDraftText: "" } : {}),
       });
       await syncHistoryGraph(updated);
       notify(notice);
     } catch (err) {
-      set({ busy: false, error: err instanceof Error ? err.message : String(err) });
+      set({
+        busy: false,
+        readinessStatus: "",
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -3499,7 +3507,7 @@ function run(store: Store) {
         openReadinessDialog(event.tab ?? "radar");
         return;
       case "ReadinessTab":
-        set({ readinessTab: event.tab, readinessDraftText: "" });
+        set({ readinessTab: event.tab, readinessDraftText: "", readinessStatus: "" });
         return;
       case "ReadinessDraft":
         set({ readinessDraftText: event.value });
@@ -3585,13 +3593,15 @@ function run(store: Store) {
         const radar = computeBookingRadar(trip, localTodayIso());
         const datedCount = radar.filter((item) => item.dueDate !== undefined).length;
         if (datedCount === 0) {
-          notify("No dated booking deadlines to export");
+          set({ readinessStatus: "No dated booking deadlines to export" });
           return;
         }
         const ics = exportBookingRadarToIcs(trip, radar);
         const filename = sanitizeExportFilename(`${trip.title} booking radar`, "ics");
         downloadTextFile(filename, ics, "text/calendar;charset=utf-8");
-        notify(`Exported ${datedCount} booking alarm${datedCount === 1 ? "" : "s"}`);
+        const exportNotice = `Exported ${datedCount} booking alarm${datedCount === 1 ? "" : "s"}`;
+        set({ readinessStatus: exportNotice });
+        notify(exportNotice);
         return;
       }
       case "ReadinessJumpToEntry": {

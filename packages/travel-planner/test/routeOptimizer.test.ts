@@ -1,7 +1,11 @@
 // Tests exact Held-Karp optimization, pinned anchors, 2-opt fallback and proposal generation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildRouteOptimizationProposal, optimizeDayRoute } from "../src/routeOptimizer.ts";
+import {
+  buildRouteOptimizationProposal,
+  estimateSegmentMinutes,
+  optimizeDayRoute,
+} from "../src/routeOptimizer.ts";
 import { propose } from "../src/model.ts";
 import { distanceKm } from "../src/mapsLinks.ts";
 import type { Entry, Place, Trip } from "../src/types.ts";
@@ -262,4 +266,43 @@ test("skips inactive choice group options and idea entries", () => {
 
   // Only 1 non-idea flexible stop -> null.
   assert.equal(optimizeDayRoute(makeTrip(places, entries), "d1"), null);
+});
+
+test("estimateSegmentMinutes is continuous and strictly increasing across mode thresholds", () => {
+  assert.equal(estimateSegmentMinutes(0), 0);
+  assert.equal(estimateSegmentMinutes(-2), 0);
+  assert.ok(
+    estimateSegmentMinutes(4.1) > estimateSegmentMinutes(3.9),
+    `expected 4.1 km (${estimateSegmentMinutes(4.1)}) > 3.9 km (${estimateSegmentMinutes(3.9)})`,
+  );
+  const samples = [0.2, 0.8, 1.5, 1.52, 2.5, 3.9, 4.0, 4.1, 6.7, 6.8, 10, 15, 25];
+  for (let i = 1; i < samples.length; i += 1) {
+    const prev = samples[i - 1];
+    const curr = samples[i];
+    assert.ok(
+      estimateSegmentMinutes(curr) > estimateSegmentMinutes(prev),
+      `expected estimate(${curr}) > estimate(${prev})`,
+    );
+  }
+});
+
+test("a ~3 km Paris zigzag optimization always reports meaningful positive minutes saved", () => {
+  // Mirrors the real-Chrome QA case where a >4 km hop previously flipped to 20 km/h and yielded 0 min.
+  const places: Place[] = [
+    { id: "p-stay", name: "Marais Hotel", lat: 48.8566, lon: 2.3522 },
+    { id: "p-eiffel", name: "Eiffel Tower", lat: 48.8584, lon: 2.2945 },
+    { id: "p-bastille", name: "Bastille", lat: 48.8532, lon: 2.3692 },
+    { id: "p-louvre", name: "Louvre Museum", lat: 48.8606, lon: 2.3376 },
+  ];
+  const entries: Entry[] = [
+    { id: "e-stay", kind: "stay", title: "Marais Hotel", dayId: "d1", placeId: "p-stay" },
+    { id: "e-eiffel", kind: "visit", title: "Eiffel Tower", dayId: "d1", placeId: "p-eiffel" },
+    { id: "e-bastille", kind: "visit", title: "Bastille", dayId: "d1", placeId: "p-bastille" },
+    { id: "e-louvre", kind: "visit", title: "Louvre Museum", dayId: "d1", placeId: "p-louvre" },
+  ];
+
+  const opt = optimizeDayRoute(makeTrip(places, entries), "d1");
+  assert.notEqual(opt, null);
+  assert.ok(opt!.savedKm >= 2, `expected >= 2 km saved, got ${opt!.savedKm} km`);
+  assert.ok(opt!.savedMin >= 8, `expected >= 8 min saved, got ${opt!.savedMin} min`);
 });

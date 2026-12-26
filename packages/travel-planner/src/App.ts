@@ -354,6 +354,7 @@ const State = Schema.Struct({
   fieldCardFullscreen: Schema.Boolean,
   readinessTab: ReadinessTabSchema,
   readinessDraftText: Schema.String,
+  readinessStatus: Schema.String,
   offlineMapBusy: Schema.Boolean,
   offlineMapError: Schema.String,
 });
@@ -2321,7 +2322,7 @@ export const App = Html.component({
             tab: s.readinessTab,
             draftText: s.readinessDraftText,
             busy: s.busy,
-            savedMessage: s.saved,
+            savedMessage: s.readinessStatus,
             onClose: Message.Close(),
             onSelectTab: (tab) => Message.ReadinessTab({ tab }),
             onDraftChange: (value) => Message.ReadinessDraft({ value }),

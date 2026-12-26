@@ -1,6 +1,7 @@
 // Zero-API astronomical sunrise, sunset and evening golden hour calculations (NOAA solar equations).
 import type { Day, Entry, Place, Trip } from "./types.ts";
 import { dayDate, isActiveEntry } from "./model.ts";
+import { lookupNearestAirportZone } from "./airports.ts";
 import { localToUtcMs, zoneOffsetMinutes } from "./timezones.ts";
 
 const MS_PER_DAY = 86_400_000;
@@ -364,5 +365,6 @@ export function dayDaylight(trip: Trip, day: Day): DaylightInfo | null {
   if (coord === null) {
     return null;
   }
-  return computeDaylight(coord.lat, coord.lon, dateIso, timeZone);
+  const resolvedZone = timeZone ?? lookupNearestAirportZone(coord.lat, coord.lon);
+  return computeDaylight(coord.lat, coord.lon, dateIso, resolvedZone);
 }
