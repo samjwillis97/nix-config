@@ -17,7 +17,11 @@ export type CommandId =
   | "try-amsterdam"
   | "save-checkpoint"
   | "open-settings"
+  | "open-field-guide"
   | "open-agent"
+  | "export-ics"
+  | "export-gpx"
+  | "print-dossier"
   | "export-json"
   | "toggle-theme"
   | "toggle-map-mode"
@@ -220,6 +224,28 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     requiresTrip: true,
   },
   {
+    id: "open-field-guide",
+    title: "Country & safety guide",
+    subtitle: "Offline emergency numbers, plugs, phrases, and allergy card",
+    group: "Trip",
+    emoji: "🛡️",
+    keywords: [
+      "country",
+      "guide",
+      "emergency",
+      "safety",
+      "allergy",
+      "dietary",
+      "medical",
+      "card",
+      "plugs",
+      "water",
+      "phrases",
+      "offline",
+    ],
+    requiresTrip: true,
+  },
+  {
     id: "open-agent",
     title: "Open agent panel",
     subtitle: "Review JSON batches and agent tools",
@@ -227,6 +253,33 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
     emoji: "✨",
     keywords: ["agent", "json", "api", "automation", "batch", "tools", "mcp"],
     shortcut: "Ctrl+J",
+    requiresTrip: true,
+  },
+  {
+    id: "export-ics",
+    title: "Export calendar (.ics)",
+    subtitle: "Download scheduled stops as an RFC 5545 calendar file",
+    group: "Trip",
+    emoji: "📅",
+    keywords: ["export", "ics", "calendar", "apple calendar", "google calendar", "download"],
+    requiresTrip: true,
+  },
+  {
+    id: "export-gpx",
+    title: "Export map route (.gpx)",
+    subtitle: "Download waypoints and routes for Organic Maps or GPX apps",
+    group: "Trip",
+    emoji: "🗺️",
+    keywords: ["export", "gpx", "map", "organic maps", "offline", "waypoints", "route"],
+    requiresTrip: true,
+  },
+  {
+    id: "print-dossier",
+    title: "Print / Save PDF dossier",
+    subtitle: "Print an offline itinerary, confirmations, and emergency sheet",
+    group: "Trip",
+    emoji: "🖨️",
+    keywords: ["print", "pdf", "dossier", "offline", "backup", "paper", "export"],
     requiresTrip: true,
   },
   {

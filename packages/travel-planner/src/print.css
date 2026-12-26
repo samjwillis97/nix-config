@@ -362,4 +362,51 @@
     color: #555555;
     break-inside: avoid;
   }
+
+  .wb-print-country-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6pt;
+  }
+
+  .wb-print-country-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5pt;
+    padding: 5pt 7pt;
+    border: 0.75pt solid #bbbbbb;
+    border-radius: 3pt;
+    background: #fafafa;
+    break-inside: avoid;
+  }
+
+  .wb-print-country-name {
+    font-size: 8.5pt;
+    color: #111111;
+  }
+
+  .wb-print-country-line {
+    font-size: 7.5pt;
+    color: #333333;
+  }
+
+  .wb-print-field-card {
+    padding: 7pt 9pt;
+    border: 1pt solid #111111;
+    border-radius: 3pt;
+    background: #fafafa;
+  }
+
+  .wb-print-field-card__headline {
+    margin: 0;
+    font-size: 11pt;
+    font-weight: 700;
+    color: #111111;
+  }
+
+  .wb-print-field-card__detail {
+    margin: 2pt 0 0;
+    font-size: 8.5pt;
+    color: #333333;
+  }
 }

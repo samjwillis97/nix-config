@@ -281,6 +281,52 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     await page
       .getByRole("button", { name: "Download city maps" })
       .waitFor({ state: "visible", timeout: 5_000 });
+
+    // Bundle A desktop check: Export & Offline Backup section + .wb-print-dossier + Field Guide.
+    const exportSection = page.locator("[data-wb-export-section]");
+    await exportSection.waitFor({ state: "visible", timeout: 5_000 });
+    const exportText = (await exportSection.textContent()) ?? "";
+    for (const label of [
+      "Calendar (.ics)",
+      "Map / Organic Maps (.gpx)",
+      "Print / Save PDF",
+      "Backup JSON",
+    ]) {
+      assert.ok(
+        exportText.includes(label),
+        `Expected export button "${label}", got: ${exportText}`,
+      );
+    }
+    const dossierCheck = await page.evaluate(() => {
+      const node = document.querySelector(".wb-print-dossier");
+      if (!(node instanceof HTMLElement)) {
+        return { present: false, display: "" };
+      }
+      return { present: true, display: getComputedStyle(node).display };
+    });
+    assert.equal(dossierCheck.present, true, "Expected .wb-print-dossier in DOM");
+    assert.equal(dossierCheck.display, "none", "Expected .wb-print-dossier hidden on screen");
+
+    await page
+      .locator("[data-wb-export-section] button")
+      .first()
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll("[data-wb-export-section] button")).find(
+        (el) => /Field guide/i.test(el.textContent ?? ""),
+      );
+      if (!(btn instanceof HTMLElement)) {
+        throw new Error("Field guide button not found inside export section");
+      }
+      btn.click();
+    });
+    const fieldGuide = page.locator("[data-wb-field-guide]");
+    await fieldGuide.waitFor({ state: "visible", timeout: 5_000 });
+    const guideText = (await fieldGuide.textContent()) ?? "";
+    assert.ok(
+      guideText.includes("France") && guideText.includes("Turkey"),
+      `Expected France and Turkey in Field Guide for exampleTrip(), got: ${guideText}`,
+    );
     await page.keyboard.press("Escape");
 
     // Verify dedicated Share modal opens cleanly with focus outside mega-settings.
@@ -681,6 +727,66 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
       `mobile Agent tab should show Share & Live Sync, got: ${String(agentText)}`,
     );
     await checkNoHorizontalOverflow(page, "mobile agent tab");
+
+    // Bundle A mobile check: Overflow -> Country & Field Cards -> Safety card fullscreen.
+    await page.getByRole("button", { name: "Trip tools and settings" }).click();
+    await page.locator(".wb-m-sheet").waitFor({ state: "visible", timeout: 5_000 });
+    await page.getByRole("button", { name: /Country & Field Cards/i }).click();
+    const mGuide = page.locator("[data-wb-field-guide]");
+    await mGuide.waitFor({ state: "visible", timeout: 5_000 });
+    await checkNoHorizontalOverflow(page, "mobile field guide countries");
+    await page.locator("[data-wb-field-guide] [role='tab']").nth(1).click();
+    await page.locator("[data-wb-field-guide] .wb-guide-presets .wb-guide-chip").first().click();
+    await page.getByRole("button", { name: "Show full-screen card" }).click();
+    await page
+      .locator("[data-wb-field-card-fullscreen]")
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await checkNoHorizontalOverflow(page, "mobile field card fullscreen");
+    await page.locator("[data-wb-field-card-fullscreen] .wb-fieldcard-btn--primary").click();
+    await page.locator("[data-wb-field-guide] .wb-bundle-overlay__foot button").click();
+
+    // Verify Today tab Ticket / QR viewer opens cleanly with a rendered QR image.
+    await page.getByRole("button", { name: /^Today$/i }).click();
+    await page.locator(".td-shell").waitFor({ state: "visible", timeout: 10_000 });
+    await page.evaluate(async () => {
+      const [trip] = await window.waybook.list();
+      if (!trip) {
+        throw new Error("Expected trip in mobile smoke test");
+      }
+      const scheduledDays = trip.days.filter((d) => d.kind !== "bucket");
+      const firstDay = scheduledDays[0];
+      if (!firstDay) {
+        throw new Error("Expected scheduled day in mobile smoke test");
+      }
+      const actions = trip.entries
+        .filter((e) => e.dayId === firstDay.id && e.kind !== "group")
+        .map((e) => ({ op: "entry.edit" as const, id: e.id, fields: { number: "WB-QR-42" } }));
+      if (actions.length === 0) {
+        throw new Error("Expected stop in first scheduled day");
+      }
+      await window.waybook.apply({
+        tripId: trip.id,
+        revision: trip.revision,
+        actions,
+      });
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".wb-m-nav").waitFor({ state: "visible", timeout: 15_000 });
+    await page.getByRole("button", { name: /^Today$/i }).click();
+    await page.locator(".td-shell").waitFor({ state: "visible", timeout: 10_000 });
+    await page.locator(".td-day-chip").first().click();
+    const qrBtn = page.locator(".td-ticket-btn").first();
+    await qrBtn.waitFor({ state: "visible", timeout: 10_000 });
+    await qrBtn.click();
+    const ticketOverlay = page.locator("[data-wb-ticket-overlay]");
+    await ticketOverlay.waitFor({ state: "visible", timeout: 5_000 });
+    const qrLoaded = await page.evaluate(() => {
+      const img = document.querySelector("[data-wb-ticket-overlay] .wb-qr-img");
+      return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+    });
+    assert.equal(qrLoaded, true, "Expected offline QR SVG image to render in ticket viewer");
+    await checkNoHorizontalOverflow(page, "mobile ticket qr overlay");
+    await page.locator("[data-wb-ticket-overlay] .wb-bundle-overlay__foot button").click();
 
     assert.equal(
       consoleLog.unexpected.length,

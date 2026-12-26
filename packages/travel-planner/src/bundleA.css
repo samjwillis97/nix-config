@@ -1,0 +1,864 @@
+/* Calm Notion Canvas styles for Bundle A: Export suite, Offline Ticket/QR viewer,
+   Country Cheat-Sheet modal, and high-contrast Dietary/Allergy field cards. */
+
+.wb-bundle-svg {
+  flex: 0 0 auto;
+}
+
+.wb-bundle-eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--wb-text-muted);
+}
+
+.wb-bundle-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--wb-text-muted);
+}
+
+/* Trip settings Export & Offline Backup section */
+.wb-export-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: var(--wb-surface-subtle, var(--wb-canvas-2));
+}
+
+.wb-export-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-export-section__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-export-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wb-export-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 11px;
+  border: 1px solid var(--wb-border);
+  border-radius: 7px;
+  background: var(--wb-surface, var(--wb-canvas));
+  color: var(--wb-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.wb-export-btn:hover:not(:disabled) {
+  border-color: var(--wb-text-muted);
+}
+
+.wb-export-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.wb-export-btn__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--wb-text-muted);
+}
+
+.wb-export-btn__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wb-export-btn__title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.wb-export-btn__detail {
+  font-size: 11px;
+  color: var(--wb-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Shared Bundle A modal overlay */
+.wb-bundle-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 15, 15, 0.48);
+  backdrop-filter: blur(2px);
+}
+
+.wb-bundle-overlay__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(88vh, 780px);
+  border: 1px solid var(--wb-border);
+  border-radius: 12px;
+  background: var(--wb-surface, var(--wb-canvas));
+  color: var(--wb-text);
+  overflow: hidden;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+}
+
+.wb-bundle-overlay__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--wb-border);
+}
+
+.wb-bundle-overlay__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb-bundle-overlay__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.wb-bundle-overlay__subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--wb-text-muted);
+}
+
+.wb-bundle-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-text-muted);
+  cursor: pointer;
+}
+
+.wb-bundle-close:hover {
+  background: var(--wb-surface-subtle, var(--wb-canvas-2));
+  color: var(--wb-text);
+}
+
+.wb-bundle-overlay__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--wb-border);
+}
+
+.wb-guide-tabs,
+.wb-ticket-mode-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 18px 0;
+}
+
+.wb-ticket-mode-tabs {
+  padding: 0;
+  justify-content: center;
+}
+
+.wb-bundle-tab {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--wb-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--wb-text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wb-bundle-tab.is-active {
+  border-color: var(--wb-text);
+  background: var(--wb-text);
+  color: var(--wb-surface, var(--wb-canvas));
+}
+
+/* Ticket / QR Viewer */
+.wb-ticket-body,
+.wb-guide-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 18px 18px;
+  overflow-y: auto;
+}
+
+.wb-ticket-qr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--wb-border);
+  border-radius: 10px;
+  background: var(--wb-surface-subtle, var(--wb-canvas-2));
+}
+
+.wb-ticket-qr-frame {
+  display: inline-flex;
+  padding: 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+}
+
+.wb-qr-img {
+  display: block;
+  width: min(224px, 60vw);
+  height: auto;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.wb-ticket-ref-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: center;
+}
+
+.wb-ticket-ref-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--wb-text-muted);
+}
+
+.wb-ticket-ref-code {
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  background: var(--wb-surface, var(--wb-canvas));
+  font-family: var(--wb-font-mono, ui-monospace, monospace);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  word-break: break-all;
+}
+
+.wb-ticket-vault__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.wb-ticket-vault__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wb-ticket-vault__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-ticket-att {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: var(--wb-surface-subtle, var(--wb-canvas-2));
+}
+
+.wb-ticket-att__img {
+  width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.wb-ticket-att__meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-ticket-att__name {
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-ticket-att__size {
+  font-family: var(--wb-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--wb-text-muted);
+  white-space: nowrap;
+}
+
+.wb-ticket-att__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Country Cheat-Sheet & Safety Card tab */
+.wb-guide-countries,
+.wb-guide-card-tab,
+.wb-guide-detected,
+.wb-guide-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-guide-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--wb-text-muted);
+}
+
+.wb-guide-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-guide-chip {
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 999px;
+  background: var(--wb-surface-subtle, var(--wb-canvas-2));
+  color: var(--wb-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wb-guide-chip.is-active {
+  border-color: var(--wb-text);
+  background: var(--wb-text);
+  color: var(--wb-surface, var(--wb-canvas));
+}
+
+.wb-guide-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--wb-text-muted);
+}
+
+.wb-guide-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  background: var(--wb-surface, var(--wb-canvas));
+  color: var(--wb-text);
+  font: inherit;
+  font-size: 14px;
+  box-sizing: border-box;
+}
+
+.wb-guide-textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.wb-country-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: var(--wb-surface-subtle, var(--wb-canvas-2));
+}
+
+.wb-country-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-country-card__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.wb-country-card__meta {
+  font-family: var(--wb-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--wb-text-muted);
+}
+
+.wb-country-emergency {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-emergency-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 6px;
+}
+
+.wb-emergency-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  background: var(--wb-surface, var(--wb-canvas));
+}
+
+.wb-emergency-cell.is-unified {
+  border-color: var(--wb-text);
+}
+
+.wb-emergency-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--wb-text-muted);
+}
+
+.wb-emergency-num {
+  font-family: var(--wb-font-mono, ui-monospace, monospace);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-country-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.wb-country-fact {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.wb-country-fact dt {
+  font-weight: 600;
+  color: var(--wb-text-muted);
+}
+
+.wb-country-fact dd {
+  margin: 0;
+  color: var(--wb-text);
+}
+
+.wb-water-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wb-water-badge.is-avoid {
+  border-color: var(--wb-text);
+  background: var(--wb-text);
+  color: var(--wb-surface, var(--wb-canvas));
+}
+
+.wb-country-phrases {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-phrase-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-phrase-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--wb-surface, var(--wb-canvas));
+  font-size: 12.5px;
+}
+
+.wb-phrase-meaning {
+  color: var(--wb-text-muted);
+}
+
+.wb-phrase-local-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.wb-phrase-local {
+  font-weight: 600;
+}
+
+.wb-phrase-phonetic {
+  font-size: 11px;
+  color: var(--wb-text-muted);
+}
+
+.wb-guide-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Full-screen high-contrast Dietary / Allergy / Medical Field Card */
+.wb-fieldcard-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+  background: var(--wb-surface, var(--wb-canvas));
+  color: var(--wb-text);
+  overflow-y: auto;
+}
+
+.wb-fieldcard-fullscreen__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wb-fieldcard-badge {
+  display: inline-block;
+  padding: 5px 10px;
+  border: 1.5px solid var(--wb-text);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.wb-fieldcard-close {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wb-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wb-fieldcard-fullscreen__body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 680px;
+  width: 100%;
+  margin: auto;
+}
+
+.wb-fieldcard-headline {
+  margin: 0;
+  font-size: clamp(28px, 6vw, 44px);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+
+.wb-fieldcard-detail {
+  margin: 0;
+  font-size: clamp(18px, 3.2vw, 24px);
+  line-height: 1.4;
+  color: var(--wb-text-muted);
+}
+
+.wb-fieldcard-meta p {
+  margin: 4px 0;
+  font-size: 15px;
+}
+
+.wb-fieldcard-countries {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--wb-border);
+}
+
+.wb-fieldcard-country-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-fieldcard-country-head {
+  font-size: 14px;
+}
+
+.wb-fieldcard-num {
+  font-family: var(--wb-font-mono, ui-monospace, monospace);
+}
+
+.wb-fieldcard-phrase {
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.wb-fieldcard-phonetic {
+  font-size: 13px;
+  color: var(--wb-text-muted);
+}
+
+.wb-fieldcard-fullscreen__foot {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
+.wb-fieldcard-btn {
+  min-height: 44px;
+  padding: 10px 18px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wb-fieldcard-btn--primary {
+  background: var(--wb-text);
+  border-color: var(--wb-text);
+  color: var(--wb-surface, var(--wb-canvas));
+}
+
+.wb-fieldcard-btn--secondary {
+  background: transparent;
+  color: var(--wb-text);
+}
+
+/* DetailsDrawer Offline tickets & QR section */
+.wb-drawer-vault {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.wb-drawer-vault__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-drawer-vault__caption {
+  font-size: 11px;
+  color: var(--wb-text-muted);
+}
+
+.wb-drawer-vault__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wb-drawer-vault__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-drawer-vault__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  background: var(--wb-surface-subtle, var(--wb-canvas-2));
+}
+
+.wb-drawer-vault__meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wb-drawer-vault__name {
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-drawer-vault__size {
+  font-family: var(--wb-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--wb-text-muted);
+}
+
+.wb-drawer-vault__item-actions {
+  display: flex;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.wb-drawer-vault__error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--wb-danger, #c62828);
+}
+
+/* TravelDay subtle Field Guide button */
+.td-guide-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--wb-text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.td-guide-btn:hover {
+  border-color: var(--wb-text-muted);
+  color: var(--wb-text);
+}
+
+@media (max-width: 760px) {
+  .wb-export-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .wb-bundle-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .wb-bundle-overlay__panel {
+    width: 100%;
+    max-height: 92dvh;
+    border-radius: 16px 16px 0 0;
+  }
+
+  .wb-bundle-close,
+  .wb-bundle-tab,
+  .wb-guide-chip,
+  .td-guide-btn {
+    min-height: 44px;
+  }
+
+  .wb-guide-input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .wb-country-fact {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .wb-fieldcard-fullscreen__foot {
+    flex-direction: column-reverse;
+  }
+
+  .wb-fieldcard-btn {
+    width: 100%;
+  }
+}

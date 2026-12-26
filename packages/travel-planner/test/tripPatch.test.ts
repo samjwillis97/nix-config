@@ -193,3 +193,33 @@ test("proposals merge per proposal ID and clear dangling targetDayId on day dele
   const cleared = applyPatch(onlyP1Dismissed, diffTrips(onlyP1Dismissed, base));
   assert.equal(cleared.proposals, undefined);
 });
+
+// Field cards round-trip, update, and clear cleanly through diffTrips and applyPatch.
+test("fieldCard syncs and clears through trip patches", () => {
+  const base = tripWith([]);
+  const withCard: Trip = {
+    ...base,
+    fieldCard: {
+      category: "allergy",
+      headline: "Severe peanut allergy",
+      detail: "No peanuts or peanut oil.",
+    },
+  };
+  const addedPatch = diffTrips(base, withCard);
+  assert.equal(isEmptyPatch(addedPatch), false);
+  const applied = applyPatch(base, addedPatch);
+  assert.deepEqual(applied.fieldCard, withCard.fieldCard);
+
+  const edited: Trip = {
+    ...withCard,
+    fieldCard: {
+      category: "dietary",
+      headline: "Gluten-free / Celiac",
+    },
+  };
+  const afterEdit = applyPatch(applied, diffTrips(applied, edited));
+  assert.deepEqual(afterEdit.fieldCard, edited.fieldCard);
+
+  const cleared = applyPatch(afterEdit, diffTrips(afterEdit, base));
+  assert.equal(cleared.fieldCard, undefined);
+});

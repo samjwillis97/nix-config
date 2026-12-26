@@ -3,6 +3,8 @@ import "../../design-system/foundations/typography.css";
 import "./tokens.css";
 import "./style.css";
 import "./mobile.css";
+import "./bundleA.css";
+import "./print.css";
 import { Effect } from "effect";
 import { BrowserHost } from "effect/ui/html";
 import { App, Message, type Event, type State } from "./App.ts";
@@ -34,6 +36,23 @@ import {
 } from "./syncEngine.ts";
 import { parseShareLink } from "./syncCrypto.ts";
 import { defaultMobileTab } from "./mobile/types.ts";
+import {
+  countGpxWaypoints,
+  countIcsEvents,
+  exportTripToGpx,
+  exportTripToIcs,
+  sanitizeExportFilename,
+} from "./exportFormats.ts";
+import { detectTripCountries, FIELD_CARD_PRESETS } from "./countryGuide.ts";
+import {
+  deleteTripVaultAttachments,
+  deleteVaultAttachment,
+  getVaultAttachment,
+  isPreviewableImageMime,
+  listEntryAttachments,
+  listTripAttachmentCounts,
+  saveVaultAttachment,
+} from "./vault.ts";
 import type { Day, Entry, FxRate, Mode as TransportMode, Trip, Batch, Action } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 
@@ -118,6 +137,7 @@ const EMPTY_TRIP_ID = "";
 const SYNC_SETTINGS_FOCUS_SELECTOR = "[data-wb-sync-settings]";
 const SYNC_SETTINGS_FOCUSABLE_SELECTOR = ".wb-sync-link button:not([disabled])";
 const OFFLINE_MAP_SETTINGS_FOCUS_SELECTOR = "[data-wb-offline-map-settings]";
+const EXPORT_SETTINGS_FOCUS_SELECTOR = "[data-wb-export-section]";
 const OFFLINE_PROGRESS_THROTTLE_MS = 80;
 const BERLIN_DETOUR = {
   name: "Berlin",
@@ -387,6 +407,18 @@ const initial: State = {
   offlineMapProgress: null,
   offlineMapBusy: false,
   offlineMapError: "",
+  attachmentCounts: [],
+  drawerAttachments: [],
+  vaultBusy: false,
+  vaultError: "",
+  ticketModal: null,
+  fieldGuideTab: "countries",
+  fieldGuideCountryCode: "",
+  fieldGuideSearch: "",
+  fieldCardDraftCategory: "allergy",
+  fieldCardDraftHeadline: "",
+  fieldCardDraftDetail: "",
+  fieldCardFullscreen: false,
 };
 
 function run(store: Store) {
@@ -408,6 +440,209 @@ function run(store: Store) {
   let syncStatusTimer: number | undefined;
   let offlineMapAbort: AbortController | null = null;
   let offlineStatusVersion = 0;
+  let vaultVersion = 0;
+  const vaultFileInput = document.createElement("input");
+  vaultFileInput.type = "file";
+  vaultFileInput.accept = "application/pdf,image/*";
+  vaultFileInput.multiple = true;
+  vaultFileInput.style.display = "none";
+
+  function downloadTextFile(filename: string, content: string, mimeType: string): void {
+    const blob = new Blob([content], { type: mimeType });
+    const link = document.createElement("a");
+    link.download = filename;
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  function revokeTicketObjectUrls(modal: State["ticketModal"]): void {
+    if (modal === null) {
+      return;
+    }
+    for (const att of modal.attachments) {
+      URL.revokeObjectURL(att.objectUrl);
+    }
+  }
+
+  function closeTicketModal(): void {
+    if (state.ticketModal === null) {
+      return;
+    }
+    revokeTicketObjectUrls(state.ticketModal);
+    set({ ticketModal: null });
+  }
+
+  async function refreshTripAttachmentCounts(tripId: string): Promise<void> {
+    if (tripId === "") {
+      set({ attachmentCounts: [] });
+      return;
+    }
+    const version = ++vaultVersion;
+    const map = await listTripAttachmentCounts(tripId).catch(() => new Map<string, number>());
+    if (state.id !== tripId || version !== vaultVersion) {
+      return;
+    }
+    const rows = Array.from(map.entries()).map(([entryId, count]) => ({ entryId, count }));
+    set({ attachmentCounts: rows });
+  }
+
+  async function refreshDrawerAttachments(tripId: string, entryId: string): Promise<void> {
+    const items = await listEntryAttachments(tripId, entryId).catch(() => []);
+    if (state.id !== tripId || state.entry?.id !== entryId) {
+      return;
+    }
+    set({ drawerAttachments: items, vaultError: "" });
+  }
+
+  async function openTicketModal(
+    trip: Trip,
+    entryId: string,
+    refOverride?: string,
+    urlOverride?: string,
+  ): Promise<void> {
+    const entry = trip.entries.find((e) => e.id === entryId);
+    const title = entry?.title ?? state.entry?.title ?? "Ticket";
+    const place = entry?.placeId ? trip.places.find((p) => p.id === entry.placeId) : undefined;
+    const subtitle = [entry?.date, entry?.time, place?.name].filter(Boolean).join(" · ");
+    const refText = (refOverride ?? entry?.number ?? "").trim();
+    const sourceUrl = (urlOverride ?? entry?.source ?? "").trim();
+    const metas =
+      entry !== undefined ? await listEntryAttachments(trip.id, entry.id).catch(() => []) : [];
+    const attachments: Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+      objectUrl: string;
+      previewable: boolean;
+    }> = [];
+    for (const meta of metas) {
+      const record = await getVaultAttachment(meta.id).catch(() => null);
+      if (!record) {
+        continue;
+      }
+      attachments.push({
+        id: record.id,
+        name: record.name,
+        mimeType: record.mimeType,
+        sizeBytes: record.sizeBytes,
+        objectUrl: URL.createObjectURL(record.blob),
+        previewable: isPreviewableImageMime(record.mimeType),
+      });
+    }
+    if (state.id !== trip.id) {
+      for (const att of attachments) {
+        URL.revokeObjectURL(att.objectUrl);
+      }
+      return;
+    }
+    revokeTicketObjectUrls(state.ticketModal);
+    set({
+      ticketModal: {
+        entryId,
+        title,
+        subtitle,
+        refText,
+        sourceUrl,
+        qrMode: refText !== "" ? "ref" : "url",
+        attachments,
+      },
+    });
+  }
+
+  function focusExportSettingsSection(): void {
+    const focusTarget = () => {
+      const section = container.querySelector<HTMLElement>(EXPORT_SETTINGS_FOCUS_SELECTOR);
+      section?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(focusTarget));
+  }
+
+  function openFieldGuideDialog(tab: "countries" | "card" = "countries"): void {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    const detected = detectTripCountries(trip);
+    const savedCard = trip.fieldCard;
+    set({
+      ...closed,
+      dialog: "field-guide",
+      mobileOverflowOpen: false,
+      fieldGuideTab: tab,
+      fieldGuideCountryCode: detected[0]?.code ?? "",
+      fieldGuideSearch: "",
+      fieldCardDraftCategory: savedCard?.category ?? "allergy",
+      fieldCardDraftHeadline: savedCard?.headline ?? "",
+      fieldCardDraftDetail: savedCard?.detail ?? "",
+      fieldCardFullscreen: false,
+    });
+  }
+
+  async function saveFieldCardChange(
+    trip: Trip,
+    card: Trip["fieldCard"] | null,
+    notice: string,
+  ): Promise<void> {
+    set({ busy: true, error: "" });
+    try {
+      const fields: Record<string, unknown> = {
+        fieldCard: card === null ? undefined : card,
+      };
+      await api.apply({
+        tripId: trip.id,
+        revision: trip.revision,
+        actions: [
+          { op: "trip.edit", fields: fields as Extract<Action, { op: "trip.edit" }>["fields"] },
+        ],
+      });
+      await refresh();
+      notify(notice);
+    } catch (error) {
+      fail(error);
+    } finally {
+      set({ busy: false });
+    }
+  }
+
+  vaultFileInput.onchange = async () => {
+    const files = Array.from(vaultFileInput.files ?? []);
+    vaultFileInput.value = "";
+    const trip = current();
+    const entry = state.entry;
+    if (files.length === 0 || !trip || !entry) {
+      return;
+    }
+    set({ vaultBusy: true, vaultError: "" });
+    try {
+      let lastError = "";
+      let savedCount = 0;
+      for (const f of files) {
+        try {
+          await saveVaultAttachment(trip.id, entry.id, {
+            name: f.name,
+            type: f.type,
+            size: f.size,
+            blob: f,
+          });
+          savedCount += 1;
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      await refreshDrawerAttachments(trip.id, entry.id);
+      await refreshTripAttachmentCounts(trip.id);
+      if (lastError !== "") {
+        set({ vaultError: lastError });
+      } else if (savedCount > 0) {
+        notify(`Saved ${savedCount} offline ${savedCount === 1 ? "file" : "files"} on this device`);
+      }
+    } finally {
+      set({ vaultBusy: false });
+    }
+  };
   let lastLoadedOfflineTripId = "";
   let initializedMobileTabTripId = "";
   const tabId = crypto.randomUUID();
@@ -1775,6 +2010,7 @@ function run(store: Store) {
   function open(id: string) {
     preserveShareHash = false;
     cancelOfflineDownload();
+    revokeTicketObjectUrls(state.ticketModal);
     lastLoadedOfflineTripId = id;
     const targetTrip = state.trips.find((t) => t.id === id);
     const nextMobileTab = targetTrip ? defaultMobileTab(targetTrip, localTodayIso()) : "plan";
@@ -1809,10 +2045,17 @@ function run(store: Store) {
       offlineMapProgress: null,
       offlineMapBusy: false,
       offlineMapError: "",
+      attachmentCounts: [],
+      drawerAttachments: [],
+      vaultBusy: false,
+      vaultError: "",
+      ticketModal: null,
+      fieldCardFullscreen: false,
     });
     window.scrollTo(0, 0);
     void syncHistoryGraph(targetTrip ?? null);
     void refreshOfflineMapStatus(id);
+    void refreshTripAttachmentCounts(id);
     updateSyncStateFromManager();
   }
 
@@ -1864,6 +2107,7 @@ function run(store: Store) {
       case "Duplicate":
         return add(await api.duplicate(trip.id));
       case "ConfirmRemove":
+        await deleteTripVaultAttachments(draft.id).catch(() => undefined);
         await api.remove(draft.id, draft.revision);
         open("");
         break;
@@ -1874,16 +2118,35 @@ function run(store: Store) {
         await undoLastAgentEdit();
         return;
       case "Export": {
-        const filename = `${trip.title}.json`;
-        const blob = new Blob([await api.exportTrip(trip.id)], {
-          type: "application/json",
-        });
-        const link = document.createElement("a");
-        link.download = filename;
-        link.href = URL.createObjectURL(blob);
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        const filename = sanitizeExportFilename(trip.title, "json");
+        downloadTextFile(filename, await api.exportTrip(trip.id), "application/json");
         notify(`Exported ${filename}`);
+        return;
+      }
+      case "ExportIcs": {
+        const count = countIcsEvents(trip);
+        if (count === 0) {
+          notify("No scheduled dated events to export yet.");
+          return;
+        }
+        const filename = sanitizeExportFilename(trip.title, "ics");
+        downloadTextFile(filename, exportTripToIcs(trip), "text/calendar;charset=utf-8");
+        notify(`Exported ${filename} (${count} events)`);
+        return;
+      }
+      case "ExportGpx": {
+        const count = countGpxWaypoints(trip);
+        if (count === 0) {
+          notify("No mapped places to export yet.");
+          return;
+        }
+        const filename = sanitizeExportFilename(trip.title, "gpx");
+        downloadTextFile(filename, exportTripToGpx(trip), "application/gpx+xml;charset=utf-8");
+        notify(`Exported ${filename} (${count} waypoints)`);
+        return;
+      }
+      case "PrintDossier": {
+        window.print();
         return;
       }
       case "Preview": {
@@ -2529,8 +2792,20 @@ function run(store: Store) {
       case "open-settings":
         receive(Message.Settings());
         return;
+      case "open-field-guide":
+        openFieldGuideDialog("countries");
+        return;
       case "open-agent":
         receive(Message.Agent());
+        return;
+      case "export-ics":
+        receive(Message.ExportIcs());
+        return;
+      case "export-gpx":
+        receive(Message.ExportGpx());
+        return;
+      case "print-dossier":
+        receive(Message.PrintDossier());
         return;
       case "export-json":
         receive(Message.Export());
@@ -2572,6 +2847,24 @@ function run(store: Store) {
   function handleGlobalKeydown(event: KeyboardEvent) {
     if (event.altKey || event.isComposing) {
       return;
+    }
+    if (event.key === "Escape") {
+      if (state.fieldCardFullscreen) {
+        event.preventDefault();
+        set({ fieldCardFullscreen: false });
+        return;
+      }
+      if (state.ticketModal !== null) {
+        event.preventDefault();
+        closeTicketModal();
+        return;
+      }
+      if (state.dialog === "field-guide") {
+        event.preventDefault();
+        set(closed);
+        restoreDialogFocus();
+        return;
+      }
     }
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== COMMAND_PALETTE_KEY) {
       return;
@@ -2745,6 +3038,15 @@ function run(store: Store) {
               }
               focusOfflineMapSettingsSection();
             }
+            return;
+          case "export":
+            if (trip) {
+              openSettingsDialog();
+              focusExportSettingsSection();
+            }
+            return;
+          case "field-guide":
+            openFieldGuideDialog("countries");
             return;
           case "history":
             openHistoryPanel();
@@ -3210,6 +3512,134 @@ function run(store: Store) {
           });
         }
         return;
+      case "OpenFieldGuide":
+        openFieldGuideDialog(event.tab ?? "countries");
+        return;
+      case "FieldGuideTab":
+        set({ fieldGuideTab: event.tab });
+        return;
+      case "FieldGuideCountry":
+        set({ fieldGuideCountryCode: event.code });
+        return;
+      case "FieldGuideSearch":
+        set({ fieldGuideSearch: event.value });
+        return;
+      case "FieldCardApplyPreset": {
+        const preset = FIELD_CARD_PRESETS.find((item) => item.id === event.presetId);
+        if (preset) {
+          set({
+            fieldCardDraftCategory: preset.category,
+            fieldCardDraftHeadline: preset.headline,
+            fieldCardDraftDetail: preset.detail,
+          });
+        }
+        return;
+      }
+      case "FieldCardCategory":
+        set({ fieldCardDraftCategory: event.category });
+        return;
+      case "FieldCardHeadline":
+        set({ fieldCardDraftHeadline: event.value });
+        return;
+      case "FieldCardDetail":
+        set({ fieldCardDraftDetail: event.value });
+        return;
+      case "SaveFieldCard": {
+        if (!trip) {
+          return;
+        }
+        const headline = state.fieldCardDraftHeadline.trim();
+        if (headline === "") {
+          return;
+        }
+        const detail = state.fieldCardDraftDetail.trim();
+        const card = {
+          category: state.fieldCardDraftCategory,
+          headline,
+          ...(detail !== "" ? { detail } : {}),
+        };
+        void saveFieldCardChange(trip, card, "Saved safety card");
+        return;
+      }
+      case "ClearFieldCard": {
+        if (!trip) {
+          return;
+        }
+        set({
+          fieldCardDraftHeadline: "",
+          fieldCardDraftDetail: "",
+        });
+        void saveFieldCardChange(trip, null, "Cleared safety card");
+        return;
+      }
+      case "ShowFieldCardFullscreen":
+        set({ fieldCardFullscreen: true });
+        return;
+      case "CloseFieldCardFullscreen":
+        set({ fieldCardFullscreen: false });
+        return;
+      case "OpenTicket":
+        if (trip) {
+          void openTicketModal(trip, event.entryId);
+        }
+        return;
+      case "OpenTicketFromDrawer":
+        if (trip && state.entry) {
+          void openTicketModal(trip, state.entry.id, event.refText, event.sourceUrl);
+        }
+        return;
+      case "SwitchTicketQrMode":
+        if (state.ticketModal) {
+          set({ ticketModal: { ...state.ticketModal, qrMode: event.mode } });
+        }
+        return;
+      case "CloseTicket":
+        closeTicketModal();
+        return;
+      case "AttachVaultFile":
+        vaultFileInput.click();
+        return;
+      case "OpenVaultAttachment": {
+        void (async () => {
+          const record = await getVaultAttachment(event.id).catch(() => null);
+          if (!record) {
+            return;
+          }
+          const url = URL.createObjectURL(record.blob);
+          window.open(url, "_blank", "noopener,noreferrer");
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        })();
+        return;
+      }
+      case "RemoveVaultAttachment": {
+        if (!trip) {
+          return;
+        }
+        const entryId = state.entry?.id ?? state.ticketModal?.entryId;
+        set({ vaultBusy: true, vaultError: "" });
+        void (async () => {
+          try {
+            await deleteVaultAttachment(event.id);
+            if (state.entry) {
+              await refreshDrawerAttachments(trip.id, state.entry.id);
+            }
+            await refreshTripAttachmentCounts(trip.id);
+            if (state.ticketModal && entryId !== undefined) {
+              await openTicketModal(
+                trip,
+                state.ticketModal.entryId,
+                state.ticketModal.refText,
+                state.ticketModal.sourceUrl,
+              );
+            }
+          } catch (error) {
+            set({ vaultError: error instanceof Error ? error.message : String(error) });
+          } finally {
+            set({ vaultBusy: false });
+          }
+        })();
+        return;
+      }
       case "Edit":
         if (trip) {
           captureDialogFocus();
@@ -3218,7 +3648,10 @@ function run(store: Store) {
             dialog: "editor",
             entry: event.entry,
             draftTrip: trip,
+            drawerAttachments: [],
+            vaultError: "",
           });
+          void refreshDrawerAttachments(trip.id, event.entry.id);
         }
         return;
       case "Add":
@@ -3323,6 +3756,7 @@ function run(store: Store) {
   });
   set({ webmcpStatus: webmcp.status });
   window.addEventListener("beforeunload", () => {
+    revokeTicketObjectUrls(state.ticketModal);
     webmcp.unregister();
     if (isSyncLeader) {
       postSyncChannel({ type: "leader-bye", leaderId: tabId });

@@ -2,18 +2,18 @@
 import type { Trip } from "./types.ts";
 import { isTransitDay } from "./dayLabels.ts";
 
-export type TapWaterSafety = "safe" | "caution" | "avoid";
-export type DrivingSide = "right" | "left";
+type TapWaterSafety = "safe" | "caution" | "avoid";
+type DrivingSide = "right" | "left";
 export type FieldCardCategory = "allergy" | "dietary" | "medical" | "emergency";
 
-export interface CountryEmergency {
+interface CountryEmergency {
   unified?: string;
   police: string;
   ambulance: string;
   fire: string;
 }
 
-export interface CountryPhrase {
+interface CountryPhrase {
   meaning: string;
   local: string;
   phonetic?: string;
@@ -56,7 +56,7 @@ export interface FieldCardInput {
   category?: FieldCardCategory;
 }
 
-export interface FieldCardCountryLine {
+interface FieldCardCountryLine {
   code: string;
   name: string;
   emergencyUnified?: string;

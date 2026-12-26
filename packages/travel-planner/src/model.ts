@@ -10,6 +10,7 @@ import type {
   Mode,
   Place,
   Trip,
+  TripFieldCard,
   TripProposal,
 } from "./types.ts";
 import { convertMinor, currencyDigits, formatMoney } from "./fx.ts";
@@ -50,6 +51,9 @@ const DAY_KIND_SET = new Set<string>(DAY_KINDS);
 const KIND_SET = new Set<string>(KINDS);
 const MODE_SET = new Set<string>(MODES);
 const FXRATE_KEYS = ["rate", "source", "updatedAt"] as const;
+const FIELD_CARD_CATEGORIES = ["allergy", "dietary", "medical", "emergency"] as const;
+const FIELD_CARD_CATEGORY_SET = new Set<string>(FIELD_CARD_CATEGORIES);
+const FIELD_CARD_KEYS = ["category", "headline", "detail"] as const;
 
 const TRIP_KEYS = [
   "id",
@@ -60,6 +64,7 @@ const TRIP_KEYS = [
   "source",
   "window",
   "fxRates",
+  "fieldCard",
   "proposals",
   "days",
   "entries",
@@ -130,7 +135,15 @@ const ENTRY_EDIT_KEYS = [
   "durationMin",
   "softTime",
 ] as const;
-const TRIP_EDIT_KEYS = ["title", "currency", "startDate", "source", "window", "fxRates"] as const;
+const TRIP_EDIT_KEYS = [
+  "title",
+  "currency",
+  "startDate",
+  "source",
+  "window",
+  "fxRates",
+  "fieldCard",
+] as const;
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -754,6 +767,27 @@ function validateProposal(raw: unknown, path: string): TripProposal {
   return proposal;
 }
 
+function readFieldCardOption(value: unknown, path: string): TripFieldCard | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const record = assertObject(value, path, FIELD_CARD_KEYS);
+  assertRequired(record, ["category", "headline"], path);
+  if (typeof record.category !== "string" || !FIELD_CARD_CATEGORY_SET.has(record.category)) {
+    throw new Error(`${path}.category must be one of: ${FIELD_CARD_CATEGORIES.join(", ")}`);
+  }
+  const headline = readRequiredString(record.headline, `${path}.headline`).trim();
+  const detail = readOptionalString(record.detail, `${path}.detail`)?.trim();
+  const card: TripFieldCard = {
+    category: record.category as TripFieldCard["category"],
+    headline,
+  };
+  if (detail !== undefined && detail !== "") {
+    card.detail = detail;
+  }
+  return card;
+}
+
 export function validateTrip(input: unknown): Trip {
   const record = assertObject(input, "trip", TRIP_KEYS);
   assertRequired(
@@ -784,6 +818,7 @@ export function validateTrip(input: unknown): Trip {
   const source = readOptionalString(record.source, "trip.source");
   const window = readOptionalString(record.window, "trip.window");
   const fxRates = readFxRatesOption(record.fxRates, "trip.fxRates");
+  const fieldCard = readFieldCardOption(record.fieldCard, "trip.fieldCard");
   if (startDate !== undefined) {
     trip.startDate = startDate;
   }
@@ -795,6 +830,9 @@ export function validateTrip(input: unknown): Trip {
   }
   if (fxRates !== undefined) {
     trip.fxRates = fxRates;
+  }
+  if (fieldCard !== undefined) {
+    trip.fieldCard = fieldCard;
   }
   if (record.proposals !== undefined && record.proposals !== null) {
     if (!Array.isArray(record.proposals)) {
@@ -1044,6 +1082,9 @@ export function duplicateTrip(trip: Trip): Trip {
     }
     copy.fxRates = copyRates;
   }
+  if (source.fieldCard !== undefined) {
+    copy.fieldCard = { ...source.fieldCard };
+  }
   return validateTrip(copy);
 }
 
@@ -1194,6 +1235,14 @@ function editTrip(trip: Trip, fields: unknown, path: string): void {
       }
       case "fxRates": {
         applyOptionalOrDelete(trip, "fxRates", readFxRatesOption(value, `${path}.fields.fxRates`));
+        break;
+      }
+      case "fieldCard": {
+        applyOptionalOrDelete(
+          trip,
+          "fieldCard",
+          readFieldCardOption(value, `${path}.fields.fieldCard`),
+        );
         break;
       }
       default: {

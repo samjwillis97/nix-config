@@ -31,7 +31,7 @@ export interface ExportTimestampOptions {
   generatedAtIso?: string;
 }
 
-export interface PrintDossierBudget {
+interface PrintDossierBudget {
   currency: string;
   bookedMinor: number;
   plannedMinor: number;
@@ -43,7 +43,7 @@ export interface PrintDossierBudget {
   unconvertedCount: number;
 }
 
-export interface PrintDossierConfirmation {
+interface PrintDossierConfirmation {
   entryId: string;
   title: string;
   kind: Kind;
@@ -64,7 +64,7 @@ export interface PrintDossierConfirmation {
   note?: string;
 }
 
-export interface PrintDossierStop {
+interface PrintDossierStop {
   entryId: string;
   number?: number;
   kind: Kind;
@@ -90,7 +90,7 @@ export interface PrintDossierStop {
   source?: string;
 }
 
-export interface PrintDossierDay {
+interface PrintDossierDay {
   dayId: string;
   shortLabel: string;
   chipLabel: string;
