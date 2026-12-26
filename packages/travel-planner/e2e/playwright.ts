@@ -54,6 +54,7 @@ export interface PlaywrightPage {
     options?: { timeout?: number; polling?: number },
   ): Promise<unknown>;
   evaluate<T, Arg = undefined>(fn: (arg: Arg) => T, arg?: Arg): Promise<T>;
+  emulateMedia(options: { media?: "screen" | "print" | null }): Promise<void>;
   locator(selector: string): PlaywrightLocator;
   getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): PlaywrightLocator;
   getByLabel(text: string | RegExp, options?: { exact?: boolean }): PlaywrightLocator;

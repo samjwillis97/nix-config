@@ -24,6 +24,7 @@ import {
   SOFT_TIME_CHOICES,
 } from "./uiShared.ts";
 import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "./outline/icons.ts";
+import { formatVaultBytes, MAX_VAULT_FILES_PER_ENTRY } from "./vault.ts";
 import "./drawer.css";
 
 // Sentinel values keep inbox, unset, and unsaved place states unambiguous.
@@ -331,13 +332,31 @@ const DrawerMessage = UiSchema.TaggedEnum({
   ClickedDelete: {},
   CancelledDelete: {},
   ConfirmedDelete: {},
+  ClickedShowQr: {},
+  ClickedAttachFile: {},
+  ClickedOpenAttachment: { id: Schema.String },
+  ClickedRemoveAttachment: { id: Schema.String },
   SubmittedForm: {},
   ResetFromProps: {},
+});
+
+const VaultAttachmentMetaSchema = Schema.Struct({
+  id: Schema.String,
+  tripId: Schema.String,
+  entryId: Schema.String,
+  name: Schema.String,
+  mimeType: Schema.String,
+  sizeBytes: Schema.Number,
+  addedAt: Schema.String,
 });
 
 const DetailsDrawerEvents = UiSchema.TaggedEnum({
   Save: { actions: Actions },
   Close: {},
+  OpenTicket: { refText: Schema.String, sourceUrl: Schema.String },
+  AttachVaultFile: {},
+  OpenVaultAttachment: { id: Schema.String },
+  RemoveVaultAttachment: { id: Schema.String },
 });
 
 // Explicit Photon search command; never fires on keystroke.
@@ -1330,6 +1349,9 @@ export const DetailsDrawer = Html.component({
     entry: EntryData,
     busy: Schema.Boolean,
     error: Schema.String,
+    attachments: Schema.optional(Schema.Array(VaultAttachmentMetaSchema)),
+    vaultBusy: Schema.optional(Schema.Boolean),
+    vaultError: Schema.optional(Schema.String),
   }),
   model: DrawerModelSchema,
   message: DrawerMessage,
@@ -1561,6 +1583,17 @@ export const DetailsDrawer = Html.component({
     },
     ClickedDelete: ($) => ($.props.busy ? $.model : $.evolve({ confirmingDelete: true })),
     CancelledDelete: ($) => $.evolve({ confirmingDelete: false }),
+    ClickedShowQr: ($) =>
+      $.emit(
+        DetailsDrawerEvents.OpenTicket({
+          refText: $.model.number.trim(),
+          sourceUrl: $.model.source.trim(),
+        }),
+      ),
+    ClickedAttachFile: ($) => $.emit(DetailsDrawerEvents.AttachVaultFile()),
+    ClickedOpenAttachment: ($, { id }) => $.emit(DetailsDrawerEvents.OpenVaultAttachment({ id })),
+    ClickedRemoveAttachment: ($, { id }) =>
+      $.emit(DetailsDrawerEvents.RemoveVaultAttachment({ id })),
     ConfirmedDelete: ($) => {
       if ($.props.busy || !$.props.trip.entries.some((e) => e.id === $.props.entry.id)) {
         return $.model;
@@ -2597,6 +2630,94 @@ export const DetailsDrawer = Html.component({
                           }),
                         showNote && noteField,
                       ),
+                  (() => {
+                    const attachments = h.props.attachments ?? [];
+                    const vaultBusy = h.props.vaultBusy === true;
+                    const vaultError = h.props.vaultError ?? "";
+                    const hasQrValue = model.number.trim() !== "" || model.source.trim() !== "";
+                    const atLimit = attachments.length >= MAX_VAULT_FILES_PER_ENTRY;
+                    return h.div
+                      .key("offline-vault")
+                      .class("wb-drawer__section wb-drawer-vault")
+                      .children(
+                        h.div
+                          .class("wb-drawer-vault__head")
+                          .children(
+                            h.p.class("wb-drawer__section-label").children("Offline tickets & QR"),
+                            h.span
+                              .class("wb-drawer-vault__caption")
+                              .children("Stored offline on this device"),
+                          ),
+                        h.div.class("wb-drawer-vault__actions").children(
+                          hasQrValue &&
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-drawer__btn")
+                              .on("click", DrawerMessage.ClickedShowQr())
+                              .children("Show QR"),
+                          isExisting &&
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-drawer__btn")
+                              .disabled(vaultBusy || atLimit)
+                              .on("click", DrawerMessage.ClickedAttachFile())
+                              .children(
+                                vaultBusy
+                                  ? "Attaching…"
+                                  : atLimit
+                                    ? `Limit reached (${MAX_VAULT_FILES_PER_ENTRY})`
+                                    : "Attach PDF or image",
+                              ),
+                        ),
+                        !isExisting &&
+                          h.p
+                            .class("wb-drawer-vault__caption")
+                            .children("Save this stop first to attach offline PDFs or images."),
+                        vaultError !== "" &&
+                          h.p
+                            .class("wb-drawer-vault__error")
+                            .attr("role", "alert")
+                            .children(vaultError),
+                        attachments.length > 0 &&
+                          h.ul.class("wb-drawer-vault__list").children(
+                            attachments.map((att) =>
+                              h.li
+                                .key(`dv:${att.id}`)
+                                .class("wb-drawer-vault__item")
+                                .children(
+                                  h.div
+                                    .class("wb-drawer-vault__meta")
+                                    .children(
+                                      h.span.class("wb-drawer-vault__name").children(att.name),
+                                      h.span
+                                        .class("wb-drawer-vault__size")
+                                        .children(formatVaultBytes(att.sizeBytes)),
+                                    ),
+                                  h.div.class("wb-drawer-vault__item-actions").children(
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-drawer__btn")
+                                      .disabled(vaultBusy)
+                                      .on(
+                                        "click",
+                                        DrawerMessage.ClickedOpenAttachment({ id: att.id }),
+                                      )
+                                      .children("Open"),
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-drawer__text-btn wb-drawer__text-btn--danger")
+                                      .disabled(vaultBusy)
+                                      .on(
+                                        "click",
+                                        DrawerMessage.ClickedRemoveAttachment({ id: att.id }),
+                                      )
+                                      .children("Remove"),
+                                  ),
+                                ),
+                            ),
+                          ),
+                      );
+                  })(),
                   addPropertyBar,
                   timezoneDatalist,
                 ),
