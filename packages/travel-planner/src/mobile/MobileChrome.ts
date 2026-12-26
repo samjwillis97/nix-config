@@ -48,6 +48,8 @@ export interface MobileOverflowSheetProps<Msg> {
   onOfflineMap: Msg;
   onExportPrint: Msg;
   onFieldGuide: Msg;
+  onReadiness: Msg;
+  readinessUrgentCount: number;
   onHistory: Msg;
   onToggleTheme: Msg;
   onSettings: Msg;
@@ -393,6 +395,17 @@ export function renderMobileOverflowSheet<Msg, Props>(
               ],
               props.onExportPrint,
               "ICS · GPX · PDF",
+            ),
+            actionRow(
+              "readiness",
+              "Prep & packing",
+              [
+                "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2",
+                "M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2",
+                "m9 14 2 2 4-4",
+              ],
+              props.onReadiness,
+              props.readinessUrgentCount > 0 ? `${props.readinessUrgentCount} due` : "Radar · List",
             ),
             actionRow(
               "field-guide",

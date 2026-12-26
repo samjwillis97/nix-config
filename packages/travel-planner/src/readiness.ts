@@ -2,7 +2,7 @@
 import { detectTripCountries } from "./countryGuide.ts";
 import { isTransitDay } from "./dayLabels.ts";
 import { dayDate, isActiveEntry } from "./model.ts";
-import type { Entry, Place, Trip } from "./types.ts";
+import type { ChecklistItem, Entry, Place, Trip } from "./types.ts";
 
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MS_PER_DAY = 86_400_000;
@@ -24,28 +24,9 @@ const MAX_BOTTOMS = 5;
 const MAX_UNDERWEAR = 10;
 const MAX_SOCKS = 8;
 
-export type ChecklistCategory = "booking" | "prep" | "packing";
-
-export interface ReadinessChecklistItem {
-  id: string;
-  text: string;
-  category: ChecklistCategory;
-  done: boolean;
-  dueDate?: string;
-  entryId?: string;
-  url?: string;
-  quantity?: number;
-  note?: string;
-}
-
 export type RadarUrgency = "overdue" | "urgent" | "soon" | "upcoming" | "undated";
 
-export type BookingRadarKind =
-  | "book-by"
-  | "cancel-by"
-  | "landmark-window"
-  | "unbooked-core"
-  | "checkin";
+type BookingRadarKind = "book-by" | "cancel-by" | "landmark-window" | "unbooked-core" | "checkin";
 
 export interface BookingRadarItem {
   id: string;
@@ -634,7 +615,7 @@ export function computeBookingRadar(
 }
 
 // Generates a deterministic pre-trip readiness checklist scaled against trip start date.
-export function generatePrepChecklist(trip: Trip, todayIso?: string): ReadinessChecklistItem[] {
+export function generatePrepChecklist(trip: Trip, todayIso?: string): ChecklistItem[] {
   const startDate = resolveTripStartDate(trip);
   const todayValid = isValidIsoDate(todayIso) ? todayIso : undefined;
   const countries = detectTripCountries(trip);
@@ -643,43 +624,43 @@ export function generatePrepChecklist(trip: Trip, todayIso?: string): ReadinessC
 
   const specs: Array<{ id: string; text: string; offsetDays: number; note?: string }> = [
     {
-      id: "prep:passport",
+      id: "prep-passport",
       text: "Check passport validity (6-month rule)",
       offsetDays: 90,
       note: "Ensure at least 6 months validity beyond return date and blank pages.",
     },
     {
-      id: "prep:visa",
+      id: "prep-visa",
       text: "Check visa & entry requirements",
       offsetDays: 60,
       note: countrySuffix !== undefined ? `Verify entry rules for: ${countrySuffix}.` : undefined,
     },
     {
-      id: "prep:insurance",
+      id: "prep-insurance",
       text: "Buy travel & medical insurance",
       offsetDays: 30,
       note: "Cover medical evacuation, cancellations, and transit delays.",
     },
     {
-      id: "prep:esim",
+      id: "prep-esim",
       text: "Set up eSIM or roaming plan",
       offsetDays: 14,
       note: countrySuffix !== undefined ? `Confirm coverage across: ${countrySuffix}.` : undefined,
     },
     {
-      id: "prep:bank",
+      id: "prep-bank",
       text: "Notify bank & card issuers of travel dates",
       offsetDays: 7,
       note: "Carry a backup debit/credit card with no foreign transaction fees.",
     },
     {
-      id: "prep:maps",
+      id: "prep-maps",
       text: "Download offline city street maps",
       offsetDays: 3,
       note: "Cache routes and saved stops before leaving reliable Wi-Fi.",
     },
     {
-      id: "prep:dossier",
+      id: "prep-dossier",
       text: "Print or save offline PDF backup dossier",
       offsetDays: 2,
       note: "Keep booking references, addresses, and emergency numbers accessible offline.",
@@ -689,7 +670,14 @@ export function generatePrepChecklist(trip: Trip, todayIso?: string): ReadinessC
   return specs.map((spec) => {
     const dueDate =
       startDate !== undefined ? subtractDaysIso(startDate, spec.offsetDays) : undefined;
-    const item: ReadinessChecklistItem = {
+    const item: {
+      id: string;
+      text: string;
+      category: ChecklistItem["category"];
+      done: boolean;
+      dueDate?: string;
+      note?: string;
+    } = {
       id: spec.id,
       text: spec.text,
       category: "prep",
@@ -741,7 +729,7 @@ function summarizePlugAdapters(plugSpecs: readonly string[]): string | undefined
 }
 
 // Generates a night-scaled packing checklist tailored to detected route countries.
-export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
+export function generatePackingChecklist(trip: Trip): ChecklistItem[] {
   const regularDayCount = trip.days.filter(
     (day) => day.kind !== "bucket" && !isTransitDay(trip, day),
   ).length;
@@ -749,9 +737,9 @@ export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
   const countries = detectTripCountries(trip);
   const laundryNote = nights > 7 ? "Plan a mid-trip laundry stop." : undefined;
 
-  const items: ReadinessChecklistItem[] = [
+  const items: ChecklistItem[] = [
     {
-      id: "pack:tops",
+      id: "pack-tops",
       text: "Tops / shirts",
       category: "packing",
       done: false,
@@ -759,14 +747,14 @@ export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
       ...(laundryNote !== undefined ? { note: laundryNote } : {}),
     },
     {
-      id: "pack:bottoms",
+      id: "pack-bottoms",
       text: "Bottoms / trousers / shorts",
       category: "packing",
       done: false,
       quantity: Math.min(Math.ceil(nights / 3) + 1, MAX_BOTTOMS),
     },
     {
-      id: "pack:underwear",
+      id: "pack-underwear",
       text: "Underwear",
       category: "packing",
       done: false,
@@ -774,7 +762,7 @@ export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
       ...(laundryNote !== undefined ? { note: laundryNote } : {}),
     },
     {
-      id: "pack:socks",
+      id: "pack-socks",
       text: "Socks (pairs)",
       category: "packing",
       done: false,
@@ -782,14 +770,14 @@ export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
       ...(laundryNote !== undefined ? { note: laundryNote } : {}),
     },
     {
-      id: "pack:sleepwear",
+      id: "pack-sleepwear",
       text: "Sleepwear",
       category: "packing",
       done: false,
       quantity: 1,
     },
     {
-      id: "pack:layers",
+      id: "pack-layers",
       text: "Warm layer / sweater",
       category: "packing",
       done: false,
@@ -800,7 +788,7 @@ export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
   const plugSummary = summarizePlugAdapters(countries.map((country) => country.plugs));
   if (plugSummary !== undefined) {
     items.push({
-      id: "pack:adapter",
+      id: "pack-adapter",
       text: `Power adapter (${plugSummary})`,
       category: "packing",
       done: false,
@@ -812,7 +800,7 @@ export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
   const waterRiskCountries = countries.filter((country) => country.tapWater !== "safe");
   if (waterRiskCountries.length > 0) {
     items.push({
-      id: "pack:water-filter",
+      id: "pack-water-filter",
       text: "Water filter / bottled-water plan",
       category: "packing",
       done: false,
@@ -822,42 +810,42 @@ export function generatePackingChecklist(trip: Trip): ReadinessChecklistItem[] {
 
   items.push(
     {
-      id: "pack:passport",
+      id: "pack-passport",
       text: "Passport & travel documents",
       category: "packing",
       done: false,
       quantity: 1,
     },
     {
-      id: "pack:charger",
+      id: "pack-charger",
       text: "Phone charger & power bank",
       category: "packing",
       done: false,
       quantity: 1,
     },
     {
-      id: "pack:shoes",
+      id: "pack-shoes",
       text: "Comfortable walking shoes",
       category: "packing",
       done: false,
       quantity: 1,
     },
     {
-      id: "pack:rain-layer",
+      id: "pack-rain-layer",
       text: "Compact rain layer",
       category: "packing",
       done: false,
       quantity: 1,
     },
     {
-      id: "pack:toiletries",
+      id: "pack-toiletries",
       text: "Toiletries & essential medications",
       category: "packing",
       done: false,
       quantity: 1,
     },
     {
-      id: "pack:water-bottle",
+      id: "pack-water-bottle",
       text: "Reusable water bottle",
       category: "packing",
       done: false,

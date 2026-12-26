@@ -1,14 +1,14 @@
 import type { Entry, Place, Trip } from "./types.ts";
 import { dayDate, isActiveEntry } from "./model.ts";
 
-export type RealityIssueKind =
+type RealityIssueKind =
   | "closed-day"
   | "unverified-venue"
   | "stale-verification"
   | "deadline-urgent"
   | "deadline-overdue";
 
-export type RealitySeverity = "error" | "warn" | "info";
+type RealitySeverity = "error" | "warn" | "info";
 
 export interface RealityIssue {
   id: string;
@@ -27,7 +27,7 @@ export interface RealityCheckOptions {
   staleDays?: number;
 }
 
-export interface RealityCheckSummary {
+interface RealityCheckSummary {
   closedDays: number;
   deadlines: number;
   unverified: number;

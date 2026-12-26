@@ -227,14 +227,14 @@ test("generatePrepChecklist scales due dates relative to trip startDate", () => 
   const items = generatePrepChecklist(trip, "2026-05-15");
   const byId = new Map(items.map((item) => [item.id, item]));
 
-  assert.equal(byId.get("prep:passport")?.dueDate, "2026-04-02"); // 2026-07-01 - 90d
-  assert.ok(byId.get("prep:passport")?.note?.includes("passed"));
-  assert.equal(byId.get("prep:visa")?.dueDate, "2026-05-02");
-  assert.equal(byId.get("prep:insurance")?.dueDate, "2026-06-01");
-  assert.equal(byId.get("prep:esim")?.dueDate, "2026-06-17");
-  assert.equal(byId.get("prep:bank")?.dueDate, "2026-06-24");
-  assert.equal(byId.get("prep:maps")?.dueDate, "2026-06-28");
-  assert.equal(byId.get("prep:dossier")?.dueDate, "2026-06-29");
+  assert.equal(byId.get("prep-passport")?.dueDate, "2026-04-02"); // 2026-07-01 - 90d
+  assert.ok(byId.get("prep-passport")?.note?.includes("passed"));
+  assert.equal(byId.get("prep-visa")?.dueDate, "2026-05-02");
+  assert.equal(byId.get("prep-insurance")?.dueDate, "2026-06-01");
+  assert.equal(byId.get("prep-esim")?.dueDate, "2026-06-17");
+  assert.equal(byId.get("prep-bank")?.dueDate, "2026-06-24");
+  assert.equal(byId.get("prep-maps")?.dueDate, "2026-06-28");
+  assert.equal(byId.get("prep-dossier")?.dueDate, "2026-06-29");
   assert.ok(items.every((item) => item.category === "prep" && item.done === false));
 
   const undated = generatePrepChecklist(exampleTrip());
@@ -247,28 +247,28 @@ test("generatePackingChecklist scales quantities and detects route plugs & water
   const byId = new Map(packing.map((item) => [item.id, item]));
 
   // 15 non-bucket non-transit days -> clamped caps
-  assert.equal(byId.get("pack:tops")?.quantity, 8);
-  assert.equal(byId.get("pack:underwear")?.quantity, 10);
-  assert.equal(byId.get("pack:socks")?.quantity, 8);
-  assert.equal(byId.get("pack:bottoms")?.quantity, 5);
-  assert.ok(byId.get("pack:tops")?.note?.includes("laundry"));
+  assert.equal(byId.get("pack-tops")?.quantity, 8);
+  assert.equal(byId.get("pack-underwear")?.quantity, 10);
+  assert.equal(byId.get("pack-socks")?.quantity, 8);
+  assert.equal(byId.get("pack-bottoms")?.quantity, 5);
+  assert.ok(byId.get("pack-tops")?.note?.includes("laundry"));
 
-  const adapter = byId.get("pack:adapter");
+  const adapter = byId.get("pack-adapter");
   assert.ok(adapter);
   assert.equal(adapter.text, "Power adapter (Type C / E / F · 230V)");
   assert.ok(adapter.note?.includes("France"));
   assert.ok(adapter.note?.includes("Turkey"));
 
-  const water = byId.get("pack:water-filter");
+  const water = byId.get("pack-water-filter");
   assert.ok(water);
   assert.ok(water.note?.includes("Turkey"));
 
-  assert.ok(byId.has("pack:passport"));
-  assert.ok(byId.has("pack:charger"));
-  assert.ok(byId.has("pack:shoes"));
-  assert.ok(byId.has("pack:rain-layer"));
-  assert.ok(byId.has("pack:toiletries"));
-  assert.ok(byId.has("pack:water-bottle"));
+  assert.ok(byId.has("pack-passport"));
+  assert.ok(byId.has("pack-charger"));
+  assert.ok(byId.has("pack-shoes"));
+  assert.ok(byId.has("pack-rain-layer"));
+  assert.ok(byId.has("pack-toiletries"));
+  assert.ok(byId.has("pack-water-bottle"));
 
   // Short 2-day trip scales down
   const shortTrip: Trip = {
@@ -284,10 +284,10 @@ test("generatePackingChecklist scales quantities and detects route plugs & water
     entries: [],
   };
   const shortPacking = new Map(generatePackingChecklist(shortTrip).map((item) => [item.id, item]));
-  assert.equal(shortPacking.get("pack:tops")?.quantity, 3);
-  assert.equal(shortPacking.get("pack:underwear")?.quantity, 4);
-  assert.equal(shortPacking.get("pack:socks")?.quantity, 3);
-  assert.equal(shortPacking.get("pack:water-filter"), undefined);
+  assert.equal(shortPacking.get("pack-tops")?.quantity, 3);
+  assert.equal(shortPacking.get("pack-underwear")?.quantity, 4);
+  assert.equal(shortPacking.get("pack-socks")?.quantity, 3);
+  assert.equal(shortPacking.get("pack-water-filter"), undefined);
 });
 
 test("exportBookingRadarToIcs emits valid folded RFC 5545 VCALENDAR with VALARMs and official URLs", () => {

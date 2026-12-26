@@ -169,6 +169,16 @@ const SPARK_ICON_PRIMITIVES: readonly IconPrimitive[] = [
   { tag: "path", attrs: { d: "M12.7 2.2v1.8M11.8 3.1h1.8" } },
 ];
 
+const SUN_ICON_PRIMITIVES: readonly IconPrimitive[] = [
+  { tag: "circle", attrs: { cx: "8", cy: "8", r: "2.8" } },
+  {
+    tag: "path",
+    attrs: {
+      d: "M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1",
+    },
+  },
+];
+
 export function kindIconPrimitives(kind: Kind): readonly IconPrimitive[] {
   return KIND_ICON_PRIMITIVES[kind];
 }
@@ -186,6 +196,7 @@ export function entryIconPrimitives(entry: Pick<Entry, "kind" | "mode">): readon
 
 export const calendarIconPrimitives = CALENDAR_ICON_PRIMITIVES;
 export const alertIconPrimitives = ALERT_ICON_PRIMITIVES;
+export const sunIconPrimitives = SUN_ICON_PRIMITIVES;
 
 function renderPrimitives(h: H, primitives: readonly IconPrimitive[]) {
   return primitives.map((item) => {
@@ -283,6 +294,9 @@ export const renderLockIcon = (h: H, size = "11", className = "wb-out__icon--loc
 
 export const renderSparkIcon = (h: H, size = "13", className = "wb-out__icon--spark") =>
   iconSvg(h, size, className, ...renderPrimitives(h, SPARK_ICON_PRIMITIVES));
+
+export const renderSunIcon = (h: H, size = "11", className = "wb-out__icon--sun") =>
+  iconSvg(h, size, className, ...renderPrimitives(h, SUN_ICON_PRIMITIVES));
 
 export const renderSplitIcon = (h: H, size = "12", className = "wb-out__icon--split") =>
   kindIconSvg(h, KIND_ICON_PRIMITIVES.group, size, `wb-out__icon ${className}`);

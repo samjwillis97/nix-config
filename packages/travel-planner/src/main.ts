@@ -4,6 +4,7 @@ import "./tokens.css";
 import "./style.css";
 import "./mobile.css";
 import "./bundleA.css";
+import "./bundleB.css";
 import "./print.css";
 import { Effect } from "effect";
 import { BrowserHost } from "effect/ui/html";
@@ -44,6 +45,18 @@ import {
   sanitizeExportFilename,
 } from "./exportFormats.ts";
 import { detectTripCountries, FIELD_CARD_PRESETS } from "./countryGuide.ts";
+import {
+  computeBookingRadar,
+  exportBookingRadarToIcs,
+  generatePackingChecklist,
+  generatePrepChecklist,
+} from "./readiness.ts";
+import {
+  buildRouteOptimizationProposal,
+  canOptimizeDay,
+  optimizeDayRoute,
+} from "./routeOptimizer.ts";
+import type { ChecklistItem } from "./types.ts";
 import {
   deleteTripVaultAttachments,
   deleteVaultAttachment,
@@ -419,6 +432,8 @@ const initial: State = {
   fieldCardDraftHeadline: "",
   fieldCardDraftDetail: "",
   fieldCardFullscreen: false,
+  readinessTab: "radar",
+  readinessDraftText: "",
 };
 
 function run(store: Store) {
@@ -557,6 +572,98 @@ function run(store: Store) {
       section?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     };
     requestAnimationFrame(() => requestAnimationFrame(focusTarget));
+  }
+
+  function openReadinessDialog(tab: "radar" | "prep" | "packing" | "reality" = "radar"): void {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    set({
+      ...closed,
+      dialog: "readiness",
+      mobileOverflowOpen: false,
+      readinessTab: tab,
+      readinessDraftText: "",
+    });
+  }
+
+  function mergeMissingChecklistItems(
+    existing: readonly ChecklistItem[],
+    generated: readonly ChecklistItem[],
+  ): ChecklistItem[] {
+    const seenIds = new Set(existing.map((item) => item.id));
+    const seenKeys = new Set(
+      existing.map((item) => `${item.category}:${item.text.trim().toLowerCase()}`),
+    );
+    return generated.filter((item) => {
+      const key = `${item.category}:${item.text.trim().toLowerCase()}`;
+      return !seenIds.has(item.id) && !seenKeys.has(key);
+    });
+  }
+
+  async function applyChecklistBatch(
+    trip: Trip,
+    actions: Action[],
+    notice: string,
+    clearDraft = false,
+  ): Promise<void> {
+    if (actions.length === 0) {
+      notify(notice);
+      return;
+    }
+    set({ busy: true, error: "" });
+    try {
+      await api.apply({ tripId: trip.id, revision: trip.revision, actions });
+      const updated = await api.read(trip.id);
+      set({
+        busy: false,
+        trips: state.trips.map((item) => (item.id === updated.id ? updated : item)),
+        ...(clearDraft ? { readinessDraftText: "" } : {}),
+      });
+      await syncHistoryGraph(updated);
+      notify(notice);
+    } catch (err) {
+      set({ busy: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async function handleOptimizeDayRoute(dayId: string): Promise<void> {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const opt = optimizeDayRoute(trip, dayId);
+    if (opt === null) {
+      notify("Day order is already optimal");
+      return;
+    }
+    const proposal = buildRouteOptimizationProposal(opt);
+    set({ busy: true, error: "" });
+    try {
+      await api.apply({
+        tripId: trip.id,
+        revision: trip.revision,
+        actions: [{ op: "proposal.add", proposal }],
+      });
+      const updated = await api.read(trip.id);
+      const isMobile =
+        typeof window !== "undefined" && window.matchMedia?.("(max-width: 720px)")?.matches;
+      set({
+        busy: false,
+        trips: state.trips.map((item) => (item.id === updated.id ? updated : item)),
+        ...(isMobile ? { mobileTab: "agent" as const } : {}),
+      });
+      await syncHistoryGraph(updated);
+      notify(`Suggested order for ${opt.dayTitle} — review below`);
+      requestAnimationFrame(() => {
+        const el = container.querySelector<HTMLElement>(`[data-proposal-id="${proposal.id}"]`);
+        el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      });
+    } catch (err) {
+      set({ busy: false, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   function openFieldGuideDialog(tab: "countries" | "card" = "countries"): void {
@@ -2795,6 +2902,30 @@ function run(store: Store) {
       case "open-field-guide":
         openFieldGuideDialog("countries");
         return;
+      case "open-readiness":
+        openReadinessDialog("radar");
+        return;
+      case "optimize-route": {
+        const trip = current();
+        if (!trip) {
+          return;
+        }
+        const preferredIds = [state.scopeId, state.scrollDayId].filter((id) => id !== "");
+        const preferredDay = preferredIds.find((id) => canOptimizeDay(trip, id));
+        const firstOptimal = trip.days.find(
+          (day) => day.kind !== "bucket" && optimizeDayRoute(trip, day.id) !== null,
+        )?.id;
+        const firstEligible = trip.days.find(
+          (day) => day.kind !== "bucket" && canOptimizeDay(trip, day.id),
+        )?.id;
+        const targetDayId = preferredDay ?? firstOptimal ?? firstEligible;
+        if (!targetDayId) {
+          notify("No day has two flexible mapped stops to reorder");
+          return;
+        }
+        void handleOptimizeDayRoute(targetDayId);
+        return;
+      }
       case "open-agent":
         receive(Message.Agent());
         return;
@@ -2859,7 +2990,7 @@ function run(store: Store) {
         closeTicketModal();
         return;
       }
-      if (state.dialog === "field-guide") {
+      if (state.dialog === "field-guide" || state.dialog === "readiness") {
         event.preventDefault();
         set(closed);
         restoreDialogFocus();
@@ -3044,6 +3175,9 @@ function run(store: Store) {
               openSettingsDialog();
               focusExportSettingsSection();
             }
+            return;
+          case "readiness":
+            openReadinessDialog("radar");
             return;
           case "field-guide":
             openFieldGuideDialog("countries");
@@ -3358,6 +3492,125 @@ function run(store: Store) {
       case "DismissProposal":
         runAction(() => dismissProposalById(event.proposalId));
         return;
+      case "OptimizeRoute":
+        void handleOptimizeDayRoute(event.dayId);
+        return;
+      case "OpenReadiness":
+        openReadinessDialog(event.tab ?? "radar");
+        return;
+      case "ReadinessTab":
+        set({ readinessTab: event.tab, readinessDraftText: "" });
+        return;
+      case "ReadinessDraft":
+        set({ readinessDraftText: event.value });
+        return;
+      case "ReadinessAddItem": {
+        if (!trip) {
+          return;
+        }
+        const text = state.readinessDraftText.trim();
+        if (text === "") {
+          return;
+        }
+        const item: ChecklistItem = {
+          id: crypto.randomUUID(),
+          text,
+          category: event.category,
+          done: false,
+        };
+        void applyChecklistBatch(
+          trip,
+          [{ op: "checklist.add", item }],
+          event.category === "packing" ? "Added to packing list" : "Added prep task",
+          true,
+        );
+        return;
+      }
+      case "ReadinessToggleItem": {
+        if (!trip) {
+          return;
+        }
+        void applyChecklistBatch(
+          trip,
+          [{ op: "checklist.edit", id: event.id, fields: { done: event.done } }],
+          event.done ? "Marked done" : "Marked open",
+        );
+        return;
+      }
+      case "ReadinessDeleteItem": {
+        if (!trip) {
+          return;
+        }
+        void applyChecklistBatch(trip, [{ op: "checklist.delete", id: event.id }], "Removed item");
+        return;
+      }
+      case "ReadinessGeneratePrep": {
+        if (!trip) {
+          return;
+        }
+        const missing = mergeMissingChecklistItems(
+          trip.checklist ?? [],
+          generatePrepChecklist(trip, localTodayIso()),
+        );
+        void applyChecklistBatch(
+          trip,
+          missing.map((item) => ({ op: "checklist.add" as const, item })),
+          missing.length > 0
+            ? `Added ${missing.length} starter prep ${missing.length === 1 ? "task" : "tasks"}`
+            : "Starter prep checklist already added",
+        );
+        return;
+      }
+      case "ReadinessGeneratePacking": {
+        if (!trip) {
+          return;
+        }
+        const missing = mergeMissingChecklistItems(
+          trip.checklist ?? [],
+          generatePackingChecklist(trip),
+        );
+        void applyChecklistBatch(
+          trip,
+          missing.map((item) => ({ op: "checklist.add" as const, item })),
+          missing.length > 0
+            ? `Added ${missing.length} packing ${missing.length === 1 ? "item" : "items"}`
+            : "Starter packing list already added",
+        );
+        return;
+      }
+      case "ReadinessExportIcs": {
+        if (!trip) {
+          return;
+        }
+        const radar = computeBookingRadar(trip, localTodayIso());
+        const datedCount = radar.filter((item) => item.dueDate !== undefined).length;
+        if (datedCount === 0) {
+          notify("No dated booking deadlines to export");
+          return;
+        }
+        const ics = exportBookingRadarToIcs(trip, radar);
+        const filename = sanitizeExportFilename(`${trip.title} booking radar`, "ics");
+        downloadTextFile(filename, ics, "text/calendar;charset=utf-8");
+        notify(`Exported ${datedCount} booking alarm${datedCount === 1 ? "" : "s"}`);
+        return;
+      }
+      case "ReadinessJumpToEntry": {
+        if (!trip) {
+          return;
+        }
+        const target = trip.entries.find((item) => item.id === event.entryId);
+        if (!target) {
+          return;
+        }
+        set({
+          ...closed,
+          selectedId: target.id,
+          dialog: "editor",
+          entry: target,
+          draftTrip: trip,
+        });
+        return;
+      }
       case "ApplyDetourAsBranch":
         runAction(() =>
           applyDetourAsBranch({

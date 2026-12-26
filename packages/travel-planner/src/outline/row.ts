@@ -1,7 +1,9 @@
 import { buildLiveHighlightRuns, buildLivingLineDisplay } from "../livingLine.ts";
 import { activeOptionOf } from "../model.ts";
 import { tokenizeMentions } from "../mentions.ts";
+import { getEntryClosedDayWarning } from "../realityCheck.ts";
 import { normalizeSoftTime, parseMapUrl } from "../recognize.ts";
+import { closedDayBadgeLabel } from "../uiShared.ts";
 import type { SmartToken } from "../smartTime.ts";
 import { computeLegTiming } from "../timezones.ts";
 import {
@@ -241,6 +243,8 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         : "";
     const actionsOpen = model.openActionsEntryId === entry.id;
     const entryClashes = entry.isIdea === true ? entryClashesFor(trip, entry) : [];
+    const closedDayWarning = getEntryClosedDayWarning(trip, entry);
+    const closedDayLabel = closedDayWarning !== null ? closedDayBadgeLabel(closedDayWarning) : "";
     const siblings = reorderableSiblingsOf(trip, entry);
     const siblingIndex = siblings.findIndex((item) => item.id === entry.id);
     const canMoveUp = siblingIndex > 0;
@@ -265,6 +269,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
       (entry.costMinor !== undefined && inlineCost === null) ||
       (options?.delta !== undefined && options.delta !== null) ||
       entry.booked === true ||
+      closedDayWarning !== null ||
       entryClashes.length > 0;
     const children = childrenOf(trip, entry.id).filter(entryMatchesGapFilter);
 
@@ -875,6 +880,13 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                         }),
                       )
                       .children("Booked")
+                  : null,
+                closedDayWarning !== null
+                  ? h.span
+                      .class("wb-out__closed-badge")
+                      .attr("role", "note")
+                      .attr("title", closedDayWarning)
+                      .children(renderAlertIcon(h, "11", "wb-out__icon--warn"), closedDayLabel)
                   : null,
                 entryClashes.map((clash, idx) =>
                   h.span

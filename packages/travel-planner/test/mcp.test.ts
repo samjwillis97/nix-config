@@ -2690,7 +2690,7 @@ test("bundle A read-only MCP tools export ics/gpx and return country guides", as
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 42);
+    assert.equal(tools.length, 45);
     for (const name of ["waybook_export_ics", "waybook_export_gpx", "waybook_get_country_guide"]) {
       const def = tools.find((tool) => tool.name === name);
       assert.ok(def, `missing tool ${name}`);
@@ -2756,6 +2756,198 @@ test("bundle A read-only MCP tools export ics/gpx and return country guides", as
       "waybook_get_country_guide lookup",
     );
     assert.equal(guideLookup.country?.code, "JP");
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// Bundle B MCP tools: route optimization proposal, readiness radar/daylight, and reality check.
+test("bundle B MCP tools optimize day routes, return readiness, and run reality checks", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    const listResponse = (await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list",
+      },
+      api,
+    )) as {
+      result: {
+        tools: Array<{
+          name: string;
+          annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+        }>;
+      };
+    };
+    const tools = listResponse.result.tools;
+    assert.equal(tools.length, 45);
+
+    const optTool = tools.find((tool) => tool.name === "waybook_optimize_day_route");
+    assert.ok(optTool);
+    assert.equal(optTool.annotations?.readOnlyHint, false);
+    assert.equal(optTool.annotations?.destructiveHint, false);
+
+    for (const name of ["waybook_get_readiness", "waybook_reality_check"]) {
+      const def = tools.find((tool) => tool.name === name);
+      assert.ok(def, `missing tool ${name}`);
+      assert.equal(def.annotations?.readOnlyHint, true, `${name} should be read-only`);
+    }
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", {
+        title: "Paris Zigzag",
+        currency: "EUR",
+        startDate: "2027-05-03",
+      }),
+      "waybook_create_trip",
+    );
+    toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          { op: "trip.edit", fields: { startDate: "2027-05-03" } },
+          { op: "day.add", day: { id: "d1", title: "Day 1", date: "2027-05-03" } }, // Monday
+          {
+            op: "place.add",
+            place: {
+              id: "p-stay",
+              name: "Marais Hotel",
+              lat: 48.8566,
+              lon: 2.3522,
+            },
+          },
+          {
+            op: "place.add",
+            place: {
+              id: "p-eiffel",
+              name: "Eiffel Tower",
+              lat: 48.8584,
+              lon: 2.2945,
+            },
+          },
+          {
+            op: "place.add",
+            place: {
+              id: "p-louvre",
+              name: "Louvre Museum",
+              lat: 48.8606,
+              lon: 2.3376,
+              closedDays: [1],
+            },
+          },
+          {
+            op: "place.add",
+            place: {
+              id: "p-bastille",
+              name: "Bastille",
+              lat: 48.8531,
+              lon: 2.3692,
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "e-stay",
+              kind: "stay",
+              title: "Marais Hotel",
+              dayId: "d1",
+              placeId: "p-stay",
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "e-eiffel",
+              kind: "visit",
+              title: "Eiffel Tower",
+              dayId: "d1",
+              placeId: "p-eiffel",
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "e-bastille",
+              kind: "visit",
+              title: "Bastille",
+              dayId: "d1",
+              placeId: "p-bastille",
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "e-louvre",
+              kind: "visit",
+              title: "Louvre Museum",
+              dayId: "d1",
+              placeId: "p-louvre",
+            },
+          },
+          {
+            op: "checklist.add",
+            item: {
+              id: "chk-1",
+              text: "Passport",
+              category: "packing",
+              done: false,
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch",
+    );
+
+    const optRes = toolData<{
+      optimized: boolean;
+      proposed: boolean;
+      proposalId?: string;
+      savedKm: number;
+    }>(
+      await callTool(api, "waybook_optimize_day_route", {
+        tripId: created.trip.id,
+        dayId: "d1",
+        propose: true,
+      }),
+      "waybook_optimize_day_route",
+    );
+    assert.equal(optRes.optimized, true);
+    assert.equal(optRes.proposed, true);
+    assert.ok(optRes.proposalId);
+    assert.ok(optRes.savedKm > 0);
+
+    const readinessRes = toolData<{
+      bookingRadar: Array<{ title: string }>;
+      checklist: Array<{ id: string }>;
+      daylightByDay: Array<{ dayId: string; daylight: { sunriseLabel: string } }>;
+    }>(
+      await callTool(api, "waybook_get_readiness", {
+        tripId: created.trip.id,
+        todayIso: "2027-04-01",
+      }),
+      "waybook_get_readiness",
+    );
+    assert.ok(readinessRes.bookingRadar.some((item) => item.title.includes("Louvre")));
+    assert.equal(readinessRes.checklist.length, 1);
+    assert.equal(readinessRes.daylightByDay.length, 1);
+    assert.match(readinessRes.daylightByDay[0].daylight.sunriseLabel, /^\d{2}:\d{2}$/);
+
+    const realityRes = toolData<{
+      summary: { closedDays: number; unverified: number };
+      issues: Array<{ kind: string }>;
+    }>(
+      await callTool(api, "waybook_reality_check", {
+        tripId: created.trip.id,
+        todayIso: "2027-04-01",
+      }),
+      "waybook_reality_check",
+    );
+    assert.equal(realityRes.summary.closedDays, 1);
+    assert.ok(realityRes.issues.some((issue) => issue.kind === "closed-day"));
+    assert.ok(realityRes.summary.unverified >= 2);
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }

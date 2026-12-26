@@ -39,6 +39,10 @@ import {
 } from "./photon.ts";
 import type { PhotonBias, PhotonFetch } from "./photon.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
+import { computeBookingRadar } from "./readiness.ts";
+import { runPreFlightRealityCheck } from "./realityCheck.ts";
+import { buildRouteOptimizationProposal, optimizeDayRoute } from "./routeOptimizer.ts";
+import { dayDaylight } from "./sunlight.ts";
 import { createUndoGraph, listUndoTimeline } from "./undoTree.ts";
 import type { UndoGraph, UndoNode } from "./undoTree.ts";
 import type { Action, Batch, Entry, Kind, Place, Trip } from "./types.ts";
@@ -1751,6 +1755,75 @@ const TOOLS: WaybookToolDefinition[] = [
     },
   },
   {
+    name: "waybook_optimize_day_route",
+    description:
+      "Optimize the order of flexible mapped stops on a day around timed, booked, stay, and transit anchors using Held-Karp exact DP (with 2-opt fallback). By default creates a reviewable TripProposal.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID containing the day." },
+        dayId: { type: "string", description: "Scheduled day ID to optimize." },
+        propose: {
+          type: "boolean",
+          description: "When true (default), append a reviewable TripProposal when savings exist.",
+        },
+        revision: {
+          type: "number",
+          description: "Optional expected trip revision for optimistic concurrency when proposing.",
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+      },
+      required: ["tripId", "dayId"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    consequentialHint: false,
+    destructiveHint: false,
+  },
+  {
+    name: "waybook_get_readiness",
+    description:
+      "Return a trip's booking-window radar (official landmark release windows, book-by/cancel-by deadlines, check-ins), pre-trip/packing checklist, and sunrise/sunset daylight window for each dated day.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to inspect." },
+        todayIso: {
+          type: "string",
+          description: "Optional YYYY-MM-DD reference date (defaults to UTC today).",
+        },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+    readOnlyHint: true,
+  },
+  {
+    name: "waybook_reality_check",
+    description:
+      "Audit active scheduled stops for closed-day conflicts, urgent/overdue booking or cancellation deadlines, and unverified/stale venue opening hours so an agent can verify and emit sourced proposals.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to audit." },
+        todayIso: {
+          type: "string",
+          description: "Optional YYYY-MM-DD reference date (defaults to UTC today).",
+        },
+        staleDays: {
+          type: "number",
+          description: "Optional max age in days before verifiedAt is flagged stale (default 90).",
+        },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+    readOnlyHint: true,
+  },
+  {
     name: "waybook_import_trip",
     description: "Import a Waybook backup JSON string as a new trip with fresh IDs.",
     inputSchema: {
@@ -2097,6 +2170,8 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_export_ics",
   "waybook_export_gpx",
   "waybook_get_country_guide",
+  "waybook_get_readiness",
+  "waybook_reality_check",
   "waybook_get_gaps",
   "waybook_check_draft_clashes",
   "waybook_preview_detour",
@@ -3326,6 +3401,138 @@ async function handleExportIcs(api: WaybookToolApi, args: unknown): Promise<unkn
   };
 }
 
+async function handleOptimizeDayRoute(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const dayId = requireString(record, "dayId");
+  const shouldPropose = optionalBoolean(record, "propose") ?? true;
+  const requestedRevision =
+    record.revision !== undefined ? requireRevision(record, "revision") : undefined;
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  const opt = optimizeDayRoute(before, dayId);
+
+  if (opt === null) {
+    return {
+      tripId: before.id,
+      revision: before.revision,
+      dayId,
+      optimized: false,
+      proposed: false,
+      message: "Day order is already optimal or has fewer than two flexible mapped stops.",
+    };
+  }
+
+  if (!shouldPropose) {
+    return {
+      tripId: before.id,
+      revision: before.revision,
+      optimized: true,
+      proposed: false,
+      ...opt,
+    };
+  }
+
+  const proposal = buildRouteOptimizationProposal(opt);
+  const applied = await agent.apply(
+    {
+      tripId,
+      revision: requestedRevision ?? before.revision,
+      actions: [{ op: "proposal.add", proposal }],
+    },
+    mutationMeta(agentName),
+  );
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_optimize_day_route",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+  });
+
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    previousRevision: before.revision,
+    revision: applied.revision,
+    optimized: true,
+    proposed: true,
+    proposalId: proposal.id,
+    ...opt,
+    ...attribution,
+  };
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
+async function handleGetReadiness(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const todayIso = optionalString(record, "todayIso") ?? new Date().toISOString().slice(0, 10);
+
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const bookingRadar = computeBookingRadar(trip, todayIso);
+  const checklist = trip.checklist ?? [];
+  const daylightByDay = trip.days
+    .filter((day) => day.kind !== "bucket")
+    .map((day) => {
+      const daylight = dayDaylight(trip, day);
+      if (daylight === null) {
+        return null;
+      }
+      return {
+        dayId: day.id,
+        title: day.title,
+        date: dayDate(trip, day.id),
+        daylight,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  return {
+    tripId: trip.id,
+    revision: trip.revision,
+    todayIso,
+    bookingRadar,
+    checklist,
+    daylightByDay,
+  };
+}
+
+async function handleRealityCheck(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const todayIso = optionalString(record, "todayIso") ?? new Date().toISOString().slice(0, 10);
+  const staleDays =
+    typeof record.staleDays === "number" && Number.isFinite(record.staleDays)
+      ? record.staleDays
+      : undefined;
+
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const check = runPreFlightRealityCheck(trip, {
+    todayIso,
+    ...(staleDays !== undefined ? { staleDays } : {}),
+  });
+
+  return {
+    tripId: trip.id,
+    revision: trip.revision,
+    todayIso,
+    staleDays: staleDays ?? 90,
+    ...check,
+  };
+}
+
 async function handleExportGpx(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
@@ -3702,6 +3909,9 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_export_ics: handleExportIcs,
   waybook_export_gpx: handleExportGpx,
   waybook_get_country_guide: handleGetCountryGuide,
+  waybook_optimize_day_route: handleOptimizeDayRoute,
+  waybook_get_readiness: handleGetReadiness,
+  waybook_reality_check: handleRealityCheck,
   waybook_import_trip: handleImportTrip,
   waybook_get_gaps: handleGetGaps,
   waybook_check_draft_clashes: handleCheckDraftClashes,

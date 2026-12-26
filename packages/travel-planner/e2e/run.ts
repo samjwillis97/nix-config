@@ -567,6 +567,179 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     await page.waitForTimeout(300);
     await page.keyboard.press("Escape");
 
+    // Bundle B desktop check: Prep & Packing modal (Booking radar, Packing generator + toggle, Reality check).
+    await page.getByRole("button", { name: /^Prep/i }).click();
+    const rdOverlay = page.locator(".wb-rd-overlay");
+    await rdOverlay.waitFor({ state: "visible", timeout: 5_000 });
+    const radarText = (await rdOverlay.textContent()) ?? "";
+    assert.ok(
+      /Sleeper to Istanbul|Train to Vienna|Train to Budapest/i.test(radarText),
+      "Booking radar should flag unbooked core rail legs on example trip",
+    );
+    await page.getByRole("tab", { name: /Packing/i }).click();
+    await page.getByRole("button", { name: "Generate packing list" }).click();
+    await page.waitForFunction(
+      () => /Type C \/ E \/ F/i.test(document.querySelector(".wb-rd-overlay")?.textContent ?? ""),
+      undefined,
+      { timeout: 5_000, polling: 100 },
+    );
+    const firstPackBox = page.locator(".wb-rd-overlay .wb-rd-checkbox").first();
+    await firstPackBox.click();
+    await page.waitForFunction(
+      () =>
+        (document.querySelector(".wb-rd-overlay .wb-rd-checkbox") as HTMLInputElement | null)
+          ?.checked === true,
+      undefined,
+      { timeout: 5_000, polling: 100 },
+    );
+    await page.getByRole("tab", { name: /Reality check/i }).click();
+    await page.waitForFunction(
+      () => /Closed days/i.test(document.querySelector(".wb-rd-overlay")?.textContent ?? ""),
+      undefined,
+      { timeout: 5_000, polling: 100 },
+    );
+    await page.keyboard.press("Escape");
+    await rdOverlay.waitFor({ state: "detached", timeout: 5_000 });
+
+    // Bundle B desktop check: dated day daylight pill, closed-day warning badge, and Optimize order proposal.
+    const optTripId = await page.evaluate(async () => {
+      const created = await window.waybook.create("Bundle B Paris Day");
+      await window.waybook.apply({
+        tripId: created.id,
+        revision: created.revision,
+        actions: [
+          { op: "trip.edit", fields: { startDate: "2027-05-03" } },
+          { op: "day.add", day: { id: "b-d1", title: "Paris Monday", date: "2027-05-03" } },
+          {
+            op: "place.add",
+            place: { id: "b-stay", name: "Marais Hotel", lat: 48.8566, lon: 2.3522 },
+          },
+          {
+            op: "place.add",
+            place: { id: "b-eiffel", name: "Eiffel Tower", lat: 48.8584, lon: 2.2945 },
+          },
+          {
+            op: "place.add",
+            place: {
+              id: "b-louvre",
+              name: "Louvre Museum",
+              lat: 48.8606,
+              lon: 2.3376,
+              closedDays: [1],
+            },
+          },
+          {
+            op: "place.add",
+            place: { id: "b-bastille", name: "Bastille", lat: 48.8531, lon: 2.3692 },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "b-e-stay",
+              kind: "stay",
+              title: "Marais Hotel",
+              dayId: "b-d1",
+              placeId: "b-stay",
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "b-e-eiffel",
+              kind: "visit",
+              title: "Eiffel Tower",
+              dayId: "b-d1",
+              placeId: "b-eiffel",
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "b-e-bastille",
+              kind: "visit",
+              title: "Bastille",
+              dayId: "b-d1",
+              placeId: "b-bastille",
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "b-e-louvre",
+              kind: "visit",
+              title: "Louvre Museum",
+              dayId: "b-d1",
+              placeId: "b-louvre",
+            },
+          },
+        ],
+      });
+      return created.id;
+    });
+    await page.goto(`${server.origin}/#/trip/${optTripId}`, { waitUntil: "domcontentloaded" });
+    await page
+      .locator(".wb-out__daylight-pill")
+      .first()
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const daylightText = (await page.locator(".wb-out__daylight-pill").first().textContent()) ?? "";
+    assert.match(
+      daylightText,
+      /\d{2}:\d{2}–\d{2}:\d{2}/,
+      "Dated day should render sunrise–sunset pill",
+    );
+    const closedBadgeText =
+      (await page.locator(".wb-out__closed-badge").first().textContent()) ?? "";
+    assert.match(
+      closedBadgeText,
+      /Closed Mon/i,
+      "Monday Louvre visit should render Closed Mon badge",
+    );
+    // Verify desktop Optimize order button is wired and run Optimize day route via Command Palette.
+    const hasDesktopOptimizeBtn = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".wb-out__section-actions-extra button")).some(
+        (btn) => btn.textContent?.trim() === "Optimize order",
+      ),
+    );
+    assert.equal(
+      hasDesktopOptimizeBtn,
+      true,
+      "Expected Optimize order button in desktop day header actions",
+    );
+    await page.keyboard.press("Control+k");
+    const cmdInput = page.getByRole("combobox", { name: "Search commands" });
+    await cmdInput.waitFor({ state: "visible", timeout: 5_000 });
+    await cmdInput.fill("optimize day route");
+    await page.waitForTimeout(150);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll(".wb-out__proposal")).some((el) =>
+          /Optimize Paris Monday order/i.test(el.textContent ?? ""),
+        ),
+      undefined,
+      { timeout: 10_000, polling: 100 },
+    );
+
+    // Check dated landmark windows in Booking radar on the unbooked Paris trip.
+    await page.getByRole("button", { name: /^Prep/i }).click();
+    const datedRdOverlay = page.locator(".wb-rd-overlay");
+    await datedRdOverlay.waitFor({ state: "visible", timeout: 5_000 });
+    const datedRadarText = (await datedRdOverlay.textContent()) ?? "";
+    assert.ok(
+      /Louvre Museum/i.test(datedRadarText) && /Eiffel Tower/i.test(datedRadarText),
+      "Booking radar should flag unbooked Louvre Museum and Eiffel Tower official windows",
+    );
+    await page.keyboard.press("Escape");
+    await datedRdOverlay.waitFor({ state: "detached", timeout: 5_000 });
+
+    // Navigate back to the example trip for remaining checks.
+    await page.locator(".wb-back, button[aria-label='Back to trips']").first().click();
+    await page.getByText("Paris → Istanbul").first().click();
+    await page
+      .locator(".wb-out__section--day")
+      .first()
+      .waitFor({ state: "visible", timeout: 10_000 });
+
     // Strict smart-time check: non-ASCII accented word "Marché" must never split.
     const bodyText = await page.evaluate(() => document.body.innerText);
     assert.equal(
@@ -798,6 +971,16 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
     await checkNoHorizontalOverflow(page, "mobile field card fullscreen");
     await page.locator("[data-wb-field-card-fullscreen] .wb-fieldcard-btn--primary").click();
     await page.locator("[data-wb-field-guide] .wb-bundle-overlay__foot button").click();
+
+    // Bundle B mobile check: Overflow -> Prep & packing opens cleanly with 0px horizontal overflow.
+    await page.getByRole("button", { name: "Trip tools and settings" }).click();
+    await page.locator(".wb-m-sheet").waitFor({ state: "visible", timeout: 5_000 });
+    await page.getByRole("button", { name: /Prep & packing/i }).click();
+    const mReadiness = page.locator(".wb-rd-overlay");
+    await mReadiness.waitFor({ state: "visible", timeout: 5_000 });
+    await checkNoHorizontalOverflow(page, "mobile readiness overlay");
+    await page.locator(".wb-rd-overlay .wb-rd-foot button").click();
+    await mReadiness.waitFor({ state: "detached", timeout: 5_000 });
 
     // Verify Today tab Ticket / QR viewer opens cleanly with a rendered QR image.
     await page.getByRole("button", { name: /^Today$/i }).click();

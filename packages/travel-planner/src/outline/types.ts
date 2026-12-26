@@ -371,6 +371,7 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   AcceptProposal: { proposalId: Schema.String },
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
+  OptimizeRoute: { dayId: Schema.String },
   ActiveScrollDay: { dayId: Schema.String },
   HoverEntry: { entryId: Schema.String },
 });
@@ -535,6 +536,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClickedAcceptProposal: { proposalId: Schema.String },
   ClickedTryProposalOnBranch: { proposalId: Schema.String },
   ClickedDismissProposal: { proposalId: Schema.String },
+  ClickedOptimizeRoute: { dayId: Schema.String },
   ClickedOpenQuickImport: {
     dayId: Schema.optional(Schema.String),
     mode: Schema.optional(Schema.Literals(["auto", "stay-options", "flight-options"])),

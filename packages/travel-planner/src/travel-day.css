@@ -1257,3 +1257,26 @@
     padding: 0 13px;
   }
 }
+
+/* Bundle B: Dated-day sunrise/sunset daylight pill */
+.td-daylight-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-surface);
+  color: var(--wb-muted);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.td-daylight-pill__icon {
+  flex: 0 0 auto;
+  color: var(--wb-muted);
+}

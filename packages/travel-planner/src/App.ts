@@ -43,6 +43,8 @@ import {
   renderPrintDossier,
   renderTicketViewerModal,
 } from "./bundleAViews.ts";
+import { renderReadinessModal } from "./bundleBViews.ts";
+import { computeBookingRadar } from "./readiness.ts";
 
 const LocationFields = {
   lat: Schema.Number,
@@ -188,6 +190,7 @@ const MobileOverflowActionSchema = Schema.Literals([
   "unbooked",
   "offline",
   "export",
+  "readiness",
   "field-guide",
   "history",
   "theme",
@@ -263,6 +266,15 @@ const TicketModalSchema = Schema.Struct({
 
 const FieldGuideTabSchema = Schema.Literals(["countries", "card"]);
 const FieldCardCategorySchema = Schema.Literals(["allergy", "dietary", "medical", "emergency"]);
+const ReadinessTabSchema = Schema.Literals(["radar", "prep", "packing", "reality"]);
+
+function localTodayIso(): string {
+  const now = new Date();
+  const year = String(now.getFullYear()).padStart(4, "0");
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 
 // Trip windows already spelling out a day or night count skip the day badge.
 
@@ -340,6 +352,8 @@ const State = Schema.Struct({
   fieldCardDraftHeadline: Schema.String,
   fieldCardDraftDetail: Schema.String,
   fieldCardFullscreen: Schema.Boolean,
+  readinessTab: ReadinessTabSchema,
+  readinessDraftText: Schema.String,
   offlineMapBusy: Schema.Boolean,
   offlineMapError: Schema.String,
 });
@@ -367,6 +381,17 @@ export const Message = UiSchema.TaggedEnum({
   ClearFieldCard: {},
   ShowFieldCardFullscreen: {},
   CloseFieldCardFullscreen: {},
+  OpenReadiness: { tab: Schema.optional(ReadinessTabSchema) },
+  ReadinessTab: { tab: ReadinessTabSchema },
+  ReadinessDraft: { value: Schema.String },
+  ReadinessAddItem: { category: Schema.Literals(["prep", "packing"]) },
+  ReadinessToggleItem: { id: Schema.String, done: Schema.Boolean },
+  ReadinessDeleteItem: { id: Schema.String },
+  ReadinessGeneratePrep: {},
+  ReadinessGeneratePacking: {},
+  ReadinessExportIcs: {},
+  ReadinessJumpToEntry: { entryId: Schema.String },
+  OptimizeRoute: { dayId: Schema.String },
   OpenTicket: { entryId: Schema.String },
   OpenTicketFromDrawer: { refText: Schema.String, sourceUrl: Schema.String },
   SwitchTicketQrMode: { mode: Schema.Literals(["ref", "url"]) },
@@ -564,6 +589,14 @@ export const App = Html.component({
     const warnGapCount = allGaps.filter((gap) => gap.severity === "warn").length;
     const unbookedCount = allGaps.filter(
       (gap) => gap.kind === "unbooked-stay" || gap.kind === "unbooked-leg",
+    ).length;
+    const todayIso = localTodayIso();
+    const readinessRadar = trip ? computeBookingRadar(trip, todayIso) : [];
+    const readinessUrgentCount = readinessRadar.filter(
+      (item) => item.urgency === "overdue" || item.urgency === "urgent",
+    ).length;
+    const readinessOverdueCount = readinessRadar.filter(
+      (item) => item.urgency === "overdue",
     ).length;
     const activeDetourSlot = s.detourSlots[s.activeDetourIndex] ?? null;
     const signedDays = (days: number) =>
@@ -1075,6 +1108,24 @@ export const App = Html.component({
                           .children("Import"),
                         h.button
                           .attr("type", "button")
+                          .class("wb-share-btn wb-prep-btn")
+                          .attr(
+                            "title",
+                            "Booking radar, pre-trip tasks, packing list, and reality check",
+                          )
+                          .disabled(s.busy)
+                          .on("click", Message.OpenReadiness({ tab: "radar" }))
+                          .children(
+                            readinessUrgentCount > 0 &&
+                              h.span
+                                .class("wb-prep-dot", readinessOverdueCount > 0 && "is-danger")
+                                .attr("aria-hidden", "true"),
+                            readinessUrgentCount > 0
+                              ? `Prep · ${readinessUrgentCount} due`
+                              : "Prep",
+                          ),
+                        h.button
+                          .attr("type", "button")
                           .class("wb-share-btn")
                           .attr("title", `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`)
                           .disabled(s.busy)
@@ -1216,6 +1267,7 @@ export const App = Html.component({
                               Message.TryProposalOnBranch({ proposalId }),
                             DismissProposal: ({ proposalId }) =>
                               Message.DismissProposal({ proposalId }),
+                            OptimizeRoute: ({ dayId }) => Message.OptimizeRoute({ dayId }),
                             ActiveScrollDay: ({ dayId }) => Message.ActiveScrollDay({ dayId }),
                             HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
                           },
@@ -1514,6 +1566,8 @@ export const App = Html.component({
             onFilterUnbooked: Message.MobileOverflowAction({ action: "unbooked" }),
             onOfflineMap: Message.MobileOverflowAction({ action: "offline" }),
             onExportPrint: Message.MobileOverflowAction({ action: "export" }),
+            onReadiness: Message.MobileOverflowAction({ action: "readiness" }),
+            readinessUrgentCount,
             onFieldGuide: Message.MobileOverflowAction({ action: "field-guide" }),
             onHistory: Message.MobileOverflowAction({ action: "history" }),
             onToggleTheme: Message.MobileOverflowAction({ action: "theme" }),
@@ -1542,6 +1596,7 @@ export const App = Html.component({
           s.dialog !== "maybe" &&
           s.dialog !== "commands" &&
           s.dialog !== "field-guide" &&
+          s.dialog !== "readiness" &&
           trip &&
           modal
             .class("wb-dialog")
@@ -2258,6 +2313,26 @@ export const App = Html.component({
               s.dialog !== "share" && errorBanner,
             ),
         trip && renderPrintDossier(h, trip),
+        trip &&
+          s.dialog === "readiness" &&
+          renderReadinessModal(h, {
+            trip,
+            todayIso,
+            tab: s.readinessTab,
+            draftText: s.readinessDraftText,
+            busy: s.busy,
+            savedMessage: s.saved,
+            onClose: Message.Close(),
+            onSelectTab: (tab) => Message.ReadinessTab({ tab }),
+            onDraftChange: (value) => Message.ReadinessDraft({ value }),
+            onAddItem: (category) => Message.ReadinessAddItem({ category }),
+            onToggleItem: (id, done) => Message.ReadinessToggleItem({ id, done }),
+            onDeleteItem: (id) => Message.ReadinessDeleteItem({ id }),
+            onGeneratePrep: Message.ReadinessGeneratePrep(),
+            onGeneratePacking: Message.ReadinessGeneratePacking(),
+            onExportRadarIcs: Message.ReadinessExportIcs(),
+            onJumpToEntry: (entryId) => Message.ReadinessJumpToEntry({ entryId }),
+          }),
         trip &&
           s.dialog === "field-guide" &&
           renderFieldGuideModal(h, {

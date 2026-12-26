@@ -3556,6 +3556,80 @@
   }
 }
 
+/* Bundle B: Daylight pill, closed-day warning badge, and proposal provenance */
+.wb-out__daylight-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-surface);
+  color: var(--wb-muted);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.wb-out__icon--sun {
+  flex: 0 0 auto;
+  color: var(--wb-muted);
+}
+
+.wb-out__closed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--wb-warn) 35%, var(--wb-line));
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-warn-soft);
+  color: var(--wb-warn);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.wb-out__proposal-provenance {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.wb-out__proposal-verified {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-booked-soft);
+  color: var(--wb-booked);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.wb-out__proposal-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-paper);
+  color: var(--wb-action);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.wb-out__proposal-source:hover {
+  border-color: var(--wb-action);
+  background: var(--wb-place-soft);
+}
+
 /* Respect reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
   .wb-out *,

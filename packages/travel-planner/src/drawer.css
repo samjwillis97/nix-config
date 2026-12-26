@@ -1378,6 +1378,82 @@
   }
 }
 
+/* Bundle B: Place hours, official URL, verification date & closed weekdays */
+.wb-drawer__hours {
+  margin-top: 8px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-surface);
+}
+
+.wb-drawer__hours-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--wb-ink-2);
+  cursor: pointer;
+}
+
+.wb-drawer__verified-pill {
+  padding: 1px 7px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-booked-soft);
+  color: var(--wb-booked);
+  font-family: var(--wb-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.wb-drawer__hours-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 11px 11px;
+}
+
+.wb-drawer__verify-btn {
+  align-self: flex-end;
+  white-space: nowrap;
+}
+
+.wb-drawer__closed-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.wb-drawer__day-pill {
+  min-width: 38px;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-paper);
+  color: var(--wb-ink-2);
+  font-family: var(--wb-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wb-drawer__day-pill.is-active {
+  border-color: var(--wb-warn);
+  background: var(--wb-warn-soft);
+  color: var(--wb-warn);
+}
+
+@media (max-width: 720px) {
+  .wb-drawer__hours-summary,
+  .wb-drawer__verify-btn,
+  .wb-drawer__day-pill {
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wb-drawer,
   .wb-drawer * {

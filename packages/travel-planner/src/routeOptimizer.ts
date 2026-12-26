@@ -460,6 +460,39 @@ function buildMoveActions(
   return actions;
 }
 
+/** Reports whether a day has at least two flexible mapped top-level stops eligible for reordering. */
+export function canOptimizeDay(trip: Trip, dayId: string): boolean {
+  const day = trip.days.find((candidate) => candidate.id === dayId);
+  if (!day || day.kind === "bucket") {
+    return false;
+  }
+  const placeById = new Map<string, Place>();
+  for (const place of trip.places) {
+    if (!placeById.has(place.id)) {
+      placeById.set(place.id, place);
+    }
+  }
+  let flexibleCount = 0;
+  for (const entry of trip.entries) {
+    if (
+      entry.dayId !== dayId ||
+      entry.parentId !== undefined ||
+      entry.isIdea === true ||
+      !isActiveEntry(trip, entry)
+    ) {
+      continue;
+    }
+    const { coords } = resolveEntryCoords(trip, entry, placeById);
+    if (coords !== null && !isPinnedAnchor(entry, coords)) {
+      flexibleCount += 1;
+      if (flexibleCount >= 2) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Optimizes flexible mapped stops within a day while keeping timed, booked, stay and transit entries pinned. */
 export function optimizeDayRoute(
   trip: Trip,
