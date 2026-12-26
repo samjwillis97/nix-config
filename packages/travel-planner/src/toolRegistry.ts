@@ -39,13 +39,27 @@ import {
 } from "./photon.ts";
 import type { PhotonBias, PhotonFetch } from "./photon.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
-import { computeBookingRadar } from "./readiness.ts";
+import {
+  computeBookingRadar,
+  generatePackingChecklist,
+  generatePrepChecklist,
+} from "./readiness.ts";
+import type { BookingRadarItem } from "./readiness.ts";
 import { runPreFlightRealityCheck } from "./realityCheck.ts";
 import { buildRouteOptimizationProposal, optimizeDayRoute } from "./routeOptimizer.ts";
 import { dayDaylight } from "./sunlight.ts";
 import { createUndoGraph, listUndoTimeline } from "./undoTree.ts";
 import type { UndoGraph, UndoNode } from "./undoTree.ts";
-import type { Action, Batch, Entry, Kind, Place, Trip } from "./types.ts";
+import type {
+  Action,
+  Batch,
+  ChecklistCategory,
+  ChecklistItem,
+  Entry,
+  Kind,
+  Place,
+  Trip,
+} from "./types.ts";
 import type { Store } from "./store.ts";
 
 const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
@@ -64,6 +78,16 @@ const PLACE_DEDUPE_DISTANCE_KM = 0.15;
 const MAX_STAY_OPTIONS = 8;
 const MAX_FLIGHT_OPTIONS = 8;
 const MAX_SUGGESTED_PLACES = 12;
+const MAX_PROPOSED_CHECKLIST_ITEMS = 25;
+const SUMMARY_READINESS_PREVIEW_LIMIT = 12;
+const CHECKLIST_CATEGORY_VALUES = ["booking", "prep", "packing"] as const;
+const CHECKLIST_CATEGORY_SET: ReadonlySet<string> = new Set<string>(CHECKLIST_CATEGORY_VALUES);
+const CHECKLIST_ID_PREFIX: Readonly<Record<ChecklistCategory, string>> = {
+  booking: "book",
+  prep: "prep",
+  packing: "pack",
+};
+const FIELD_CARD_CATEGORY_VALUES = ["allergy", "dietary", "medical", "emergency"] as const;
 const SUGGESTED_PLACE_KIND_VALUES = ["visit", "meal", "note"] as const;
 const SUGGESTED_PLACE_KIND_SET: ReadonlySet<string> = new Set<string>(SUGGESTED_PLACE_KIND_VALUES);
 const DIACRITIC_PATTERN = /[\u0300-\u036f]/g;
@@ -932,6 +956,11 @@ const ENTRY_FIELDS_PROPERTIES = {
   durationMin: { type: "integer" },
   activeOptionId: { type: "string" },
   source: { type: "string" },
+  bookBy: { type: "string", description: "YYYY-MM-DD booking deadline, or empty string to clear" },
+  cancelBy: {
+    type: "string",
+    description: "YYYY-MM-DD free-cancellation deadline, or empty string to clear",
+  },
 };
 
 const PLACE_SCHEMA = {
@@ -942,8 +971,44 @@ const PLACE_SCHEMA = {
     address: { type: "string" },
     lat: { type: "number" },
     lon: { type: "number" },
+    hoursNote: { type: "string" },
+    officialUrl: { type: "string" },
+    verifiedAt: { type: "string", description: "YYYY-MM-DD verification date" },
+    closedDays: {
+      type: "array",
+      items: { type: "integer", minimum: 0, maximum: 6 },
+      description: "Closed weekday ints (0=Sun..6=Sat)",
+    },
   },
   required: ["id", "name"],
+  additionalProperties: false,
+};
+
+const CHECKLIST_ITEM_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    text: { type: "string" },
+    category: { type: "string", enum: CHECKLIST_CATEGORY_VALUES },
+    done: { type: "boolean" },
+    dueDate: { type: "string", description: "YYYY-MM-DD" },
+    entryId: { type: "string" },
+    url: { type: "string" },
+    quantity: { type: "integer", minimum: 1 },
+    note: { type: "string" },
+  },
+  required: ["id", "text", "category", "done"],
+  additionalProperties: false,
+};
+
+const FIELD_CARD_SCHEMA = {
+  type: ["object", "null"],
+  properties: {
+    category: { type: "string", enum: FIELD_CARD_CATEGORY_VALUES },
+    headline: { type: "string" },
+    detail: { type: "string" },
+  },
+  required: ["category", "headline"],
   additionalProperties: false,
 };
 
@@ -965,6 +1030,7 @@ const BATCH_ACTION_ITEM_SCHEMA = {
               type: ["object", "null"],
               additionalProperties: FX_RATE_ENTRY_SCHEMA,
             },
+            fieldCard: FIELD_CARD_SCHEMA,
           },
           additionalProperties: false,
         },
@@ -1097,6 +1163,13 @@ const BATCH_ACTION_ITEM_SCHEMA = {
             address: { type: "string" },
             lat: { type: "number" },
             lon: { type: "number" },
+            hoursNote: { type: "string" },
+            officialUrl: { type: "string" },
+            verifiedAt: { type: "string" },
+            closedDays: {
+              type: ["array", "null"],
+              items: { type: "integer", minimum: 0, maximum: 6 },
+            },
           },
           additionalProperties: false,
         },
@@ -1108,6 +1181,47 @@ const BATCH_ACTION_ITEM_SCHEMA = {
       type: "object",
       properties: {
         op: { const: "place.delete" },
+        id: { type: "string" },
+      },
+      required: ["op", "id"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "checklist.add" },
+        item: CHECKLIST_ITEM_SCHEMA,
+      },
+      required: ["op", "item"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "checklist.edit" },
+        id: { type: "string" },
+        fields: {
+          type: "object",
+          properties: {
+            text: { type: "string" },
+            category: { type: "string", enum: CHECKLIST_CATEGORY_VALUES },
+            done: { type: "boolean" },
+            dueDate: { type: "string" },
+            entryId: { type: "string" },
+            url: { type: "string" },
+            quantity: { type: ["integer", "null"], minimum: 1 },
+            note: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ["op", "id", "fields"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        op: { const: "checklist.delete" },
         id: { type: "string" },
       },
       required: ["op", "id"],
@@ -1339,7 +1453,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_query_summary",
     description:
-      "Summarize a trip's budget, duration, day labels, compact per-day entry outlines, timeline gaps, history pointer, saved FX rates and warnings. Uses trip.fxRates automatically when displayCurrency is set and fxRates is omitted.",
+      "Summarize a trip's budget, duration, day labels, compact per-day entry outlines (with daylight on dated days), readiness (bookingRadar, checklist, realityCheck, hasFieldCard, pendingProposalCount), timeline gaps, history pointer, saved FX rates and warnings. Uses trip.fxRates automatically when displayCurrency is set and fxRates is omitted.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1380,7 +1494,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_apply_batch",
     description:
-      "Atomically apply a revision-checked batch to a trip and return the new revision, attribution and a change summary. Omit full trip unless includeTrip is true.",
+      "Atomically apply a revision-checked batch to a trip and return the new revision, attribution and a change summary. Supports checklist.add/checklist.edit/checklist.delete, entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, and trip.fieldCard. Omit full trip unless includeTrip is true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1410,7 +1524,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_batch",
     description:
-      "Validate a batch of itinerary edits and save it as a reviewable inline suggestion card without modifying the trip plan itself.",
+      "Validate a batch of itinerary edits and save it as a reviewable inline suggestion card without modifying the trip plan itself. Supports checklist.add/checklist.edit/checklist.delete, entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, and trip.fieldCard.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1786,7 +1900,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_get_readiness",
     description:
-      "Return a trip's booking-window radar (official landmark release windows, book-by/cancel-by deadlines, check-ins), pre-trip/packing checklist, and sunrise/sunset daylight window for each dated day.",
+      "Return a trip's booking-window radar (official landmark release windows, book-by/cancel-by deadlines, check-ins), checklist with checklistSummary, suggestedPrepItems and suggestedPackingItems not yet added, fieldCard, and sunrise/sunset daylight window for each dated day.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1800,6 +1914,52 @@ const TOOLS: WaybookToolDefinition[] = [
       additionalProperties: false,
     },
     readOnlyHint: true,
+  },
+  {
+    name: "waybook_propose_checklist",
+    description:
+      "Propose 1-25 booking, prep, or packing checklist items as a reviewable inline suggestion card with automatic deduplication against existing items. To edit, check off, or delete existing checklist items, or set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard, use waybook_apply_batch or waybook_propose_batch (checklist.add, checklist.edit, checklist.delete).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        title: { type: "string" },
+        rationale: { type: "string" },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
+        items: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_PROPOSED_CHECKLIST_ITEMS,
+          items: {
+            type: "object",
+            properties: {
+              text: { type: "string" },
+              category: { type: "string", enum: CHECKLIST_CATEGORY_VALUES },
+              dueDate: { type: "string", description: "Optional YYYY-MM-DD due date." },
+              entryId: { type: "string", description: "Optional linked entry ID." },
+              url: { type: "string", description: "Optional official booking/info URL." },
+              quantity: { type: "integer", minimum: 1 },
+              note: { type: "string" },
+            },
+            required: ["text", "category"],
+            additionalProperties: false,
+          },
+        },
+        includeTrip: {
+          type: "boolean",
+          description: "Include the full updated trip document in the response (default: false).",
+        },
+      },
+      required: ["tripId", "revision", "items"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    consequentialHint: false,
+    destructiveHint: false,
   },
   {
     name: "waybook_reality_check",
@@ -2493,11 +2653,86 @@ function readFxRate(
   return value;
 }
 
+function summarizeBookingRadar(items: readonly BookingRadarItem[]) {
+  let overdue = 0;
+  let urgent = 0;
+  let soon = 0;
+  let upcoming = 0;
+  let undated = 0;
+  for (const item of items) {
+    switch (item.urgency) {
+      case "overdue":
+        overdue += 1;
+        break;
+      case "urgent":
+        urgent += 1;
+        break;
+      case "soon":
+        soon += 1;
+        break;
+      case "upcoming":
+        upcoming += 1;
+        break;
+      case "undated":
+        undated += 1;
+        break;
+    }
+  }
+  return {
+    total: items.length,
+    overdue,
+    urgent,
+    soon,
+    upcoming,
+    undated,
+    items: items.slice(0, SUMMARY_READINESS_PREVIEW_LIMIT),
+  };
+}
+
+function summarizeChecklist(checklist: readonly ChecklistItem[]) {
+  const byCategory: Record<ChecklistCategory, { total: number; done: number }> = {
+    booking: { total: 0, done: 0 },
+    prep: { total: 0, done: 0 },
+    packing: { total: 0, done: 0 },
+  };
+  let done = 0;
+  for (const item of checklist) {
+    byCategory[item.category].total += 1;
+    if (item.done) {
+      done += 1;
+      byCategory[item.category].done += 1;
+    }
+  }
+  return {
+    total: checklist.length,
+    done,
+    remaining: checklist.length - done,
+    byCategory,
+  };
+}
+
+function checklistDedupeKey(category: string, text: string): string {
+  return `${category}:${normalizeFold(text)}`;
+}
+
+function generateChecklistId(category: ChecklistCategory, usedIds: Set<string>): string {
+  const prefix = CHECKLIST_ID_PREFIX[category];
+  const shortId = `${prefix}-${globalThis.crypto.randomUUID().slice(0, 8)}`;
+  if (!usedIds.has(shortId)) {
+    usedIds.add(shortId);
+    return shortId;
+  }
+  const fullId = `${prefix}-${globalThis.crypto.randomUUID()}`;
+  usedIds.add(fullId);
+  return fullId;
+}
+
 async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const displayCurrency = optionalString(record, "displayCurrency");
   const fxRates = optionalRecord(record, "fxRates");
+  const todayIso = new Date().toISOString().slice(0, 10);
   await bestEffortSyncBeforeRead(api, tripId);
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
@@ -2526,6 +2761,12 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     if (day.date !== undefined) {
       item.date = day.date;
     }
+    if (day.kind !== "bucket" && dayDate(trip, day.id) !== "") {
+      const daylight = dayDaylight(trip, day);
+      if (daylight !== null) {
+        item.daylight = daylight;
+      }
+    }
     return item;
   });
   const allGaps = timelineGaps(trip);
@@ -2533,6 +2774,20 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     warnCount: warnGapCount(allGaps),
     unbookedCount: unbookedGapCount(allGaps),
     items: allGaps,
+  };
+  const bookingRadar = computeBookingRadar(trip, todayIso);
+  const check = runPreFlightRealityCheck(trip, { todayIso });
+  const readiness = {
+    bookingRadar: summarizeBookingRadar(bookingRadar),
+    checklist: summarizeChecklist(trip.checklist ?? []),
+    realityCheck: {
+      summary: check.summary,
+      conflicts: check.issues
+        .filter((issue) => issue.severity === "error" || issue.severity === "warn")
+        .slice(0, SUMMARY_READINESS_PREVIEW_LIMIT),
+    },
+    hasFieldCard: trip.fieldCard !== undefined,
+    pendingProposalCount: trip.proposals?.length ?? 0,
   };
   const historyGraph = await graphIfExists(api, tripId);
   const result: Record<string, unknown> = {
@@ -2545,6 +2800,7 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     formattedBudget,
     days,
     gaps,
+    readiness,
     warnings: tripWarnings(trip),
   };
   if (trip.fxRates !== undefined) {
@@ -3481,6 +3737,13 @@ async function handleGetReadiness(api: WaybookToolApi, args: unknown): Promise<u
   const trip = await agent.read(tripId);
   const bookingRadar = computeBookingRadar(trip, todayIso);
   const checklist = trip.checklist ?? [];
+  const existingTexts = new Set(checklist.map((item) => normalizeFold(item.text)));
+  const suggestedPrepItems = generatePrepChecklist(trip, todayIso).filter(
+    (item) => !existingTexts.has(normalizeFold(item.text)),
+  );
+  const suggestedPackingItems = generatePackingChecklist(trip).filter(
+    (item) => !existingTexts.has(normalizeFold(item.text)),
+  );
   const daylightByDay = trip.days
     .filter((day) => day.kind !== "bucket")
     .map((day) => {
@@ -3503,8 +3766,134 @@ async function handleGetReadiness(api: WaybookToolApi, args: unknown): Promise<u
     todayIso,
     bookingRadar,
     checklist,
+    checklistSummary: summarizeChecklist(checklist),
+    suggestedPrepItems,
+    suggestedPackingItems,
+    fieldCard: trip.fieldCard ?? null,
     daylightByDay,
   };
+}
+
+async function handleProposeChecklist(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const titleArg = optionalString(record, "title");
+  const rationale = optionalString(record, "rationale");
+  const rawItems = requireArray(record, "items", 1, MAX_PROPOSED_CHECKLIST_ITEMS);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  assertCurrentRevision(before, revision);
+
+  const existingChecklist = before.checklist ?? [];
+  const seenKeys = new Set(
+    existingChecklist.map((item) => checklistDedupeKey(item.category, item.text)),
+  );
+  const usedIds = new Set(existingChecklist.map((item) => item.id));
+  const actions: Action[] = [];
+  let skippedDuplicates = 0;
+
+  for (let index = 0; index < rawItems.length; index += 1) {
+    const itemRecord = asRecord(rawItems[index], `Argument "items[${index}]"`);
+    const text = requireString(itemRecord, "text").trim();
+    const rawCategory = requireString(itemRecord, "category");
+    if (!CHECKLIST_CATEGORY_SET.has(rawCategory)) {
+      throw new Error(
+        `Argument "items[${index}].category" must be one of ${CHECKLIST_CATEGORY_VALUES.join(", ")}`,
+      );
+    }
+    const category = rawCategory as ChecklistCategory;
+    const dueDate = optionalString(itemRecord, "dueDate");
+    const entryId = optionalString(itemRecord, "entryId");
+    const url = optionalString(itemRecord, "url");
+    const quantity = optionalInteger(itemRecord, "quantity");
+    if (quantity !== undefined && quantity < 1) {
+      throw new Error(`Argument "items[${index}].quantity" must be a positive integer`);
+    }
+    const note = optionalString(itemRecord, "note");
+
+    const key = checklistDedupeKey(category, text);
+    if (seenKeys.has(key)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    seenKeys.add(key);
+
+    const item: ChecklistItem = {
+      id: generateChecklistId(category, usedIds),
+      text,
+      category,
+      done: false,
+      ...(dueDate === undefined ? {} : { dueDate }),
+      ...(entryId === undefined ? {} : { entryId }),
+      ...(url === undefined ? {} : { url }),
+      ...(quantity === undefined ? {} : { quantity }),
+      ...(note === undefined ? {} : { note }),
+    };
+    actions.push({ op: "checklist.add", item });
+  }
+
+  if (actions.length === 0) {
+    return {
+      tripId: before.id,
+      revision: before.revision,
+      proposed: false,
+      addedCount: 0,
+      skippedDuplicates,
+      message: "All proposed checklist items already exist on this trip.",
+    };
+  }
+
+  const resolvedTitle =
+    titleArg?.trim() ||
+    `Suggested checklist · ${actions.length} item${actions.length === 1 ? "" : "s"}`;
+  const {
+    trip: applied,
+    proposal,
+    previewChanges,
+  } = await agent.proposeSuggestion(
+    tripId,
+    revision,
+    {
+      title: resolvedTitle,
+      authorLabel: agentName,
+      actions,
+      ...(rationale === undefined ? {} : { rationale }),
+    },
+    mutationMeta(agentName),
+  );
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_propose_checklist",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+    label: resolvedTitle,
+  });
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    revision: applied.revision,
+    proposed: true,
+    proposalId: proposal.id,
+    title: proposal.title,
+    addedCount: actions.length,
+    skippedDuplicates,
+    previewSummary: previewChanges.map((item) => item.summary),
+    author: attribution.author,
+    authorLabel: attribution.authorLabel,
+  };
+  if (includeTrip) {
+    result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
 }
 
 async function handleRealityCheck(api: WaybookToolApi, args: unknown): Promise<unknown> {
@@ -3911,6 +4300,7 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_get_country_guide: handleGetCountryGuide,
   waybook_optimize_day_route: handleOptimizeDayRoute,
   waybook_get_readiness: handleGetReadiness,
+  waybook_propose_checklist: handleProposeChecklist,
   waybook_reality_check: handleRealityCheck,
   waybook_import_trip: handleImportTrip,
   waybook_get_gaps: handleGetGaps,

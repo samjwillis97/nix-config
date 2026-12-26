@@ -1616,7 +1616,7 @@ test("MCP exposes annotations, captures clientInfo.name, and attributes root nod
     const actionsProp = (
       applyBatch.inputSchema.properties as Record<string, { items?: { oneOf?: unknown[] } }>
     ).actions;
-    assert.equal(actionsProp.items?.oneOf?.length, 12);
+    assert.equal(actionsProp.items?.oneOf?.length, 15);
 
     const created = toolData<{
       trip: Trip;
@@ -2690,7 +2690,7 @@ test("bundle A read-only MCP tools export ics/gpx and return country guides", as
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 45);
+    assert.equal(tools.length, 46);
     for (const name of ["waybook_export_ics", "waybook_export_gpx", "waybook_get_country_guide"]) {
       const def = tools.find((tool) => tool.name === name);
       assert.ok(def, `missing tool ${name}`);
@@ -2782,12 +2782,25 @@ test("bundle B MCP tools optimize day routes, return readiness, and run reality 
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 45);
+    assert.equal(tools.length, 46);
+    for (const tool of tools) {
+      assert.equal(typeof tool.annotations?.readOnlyHint, "boolean", `${tool.name} readOnlyHint`);
+      assert.equal(
+        typeof tool.annotations?.destructiveHint,
+        "boolean",
+        `${tool.name} destructiveHint`,
+      );
+    }
 
     const optTool = tools.find((tool) => tool.name === "waybook_optimize_day_route");
     assert.ok(optTool);
     assert.equal(optTool.annotations?.readOnlyHint, false);
     assert.equal(optTool.annotations?.destructiveHint, false);
+
+    const proposeChecklistTool = tools.find((tool) => tool.name === "waybook_propose_checklist");
+    assert.ok(proposeChecklistTool);
+    assert.equal(proposeChecklistTool.annotations?.readOnlyHint, false);
+    assert.equal(proposeChecklistTool.annotations?.destructiveHint, false);
 
     for (const name of ["waybook_get_readiness", "waybook_reality_check"]) {
       const def = tools.find((tool) => tool.name === name);
@@ -2948,6 +2961,238 @@ test("bundle B MCP tools optimize day routes, return readiness, and run reality 
     assert.equal(realityRes.summary.closedDays, 1);
     assert.ok(realityRes.issues.some((issue) => issue.kind === "closed-day"));
     assert.ok(realityRes.summary.unverified >= 2);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("query_summary surfaces readiness and daylight, get_readiness suggests missing items, and propose_checklist deduplicates and applies", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", {
+        title: "Kyoto Readiness Trip",
+        currency: "JPY",
+        startDate: "2027-05-03",
+      }),
+      "waybook_create_trip",
+    );
+    const applied = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          {
+            op: "trip.edit",
+            fields: {
+              startDate: "2027-05-03",
+              fieldCard: {
+                category: "allergy",
+                headline: "Severe peanut allergy",
+                detail: "Carry EpiPen",
+              },
+            },
+          },
+          { op: "day.add", day: { id: "d1", title: "Kyoto", date: "2027-05-03" } },
+          {
+            op: "place.add",
+            place: {
+              id: "p-museum",
+              name: "Kyoto National Museum",
+              lat: 34.99,
+              lon: 135.773,
+              closedDays: [1],
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "e-museum",
+              kind: "visit",
+              title: "Kyoto National Museum",
+              dayId: "d1",
+              placeId: "p-museum",
+            },
+          },
+          {
+            op: "checklist.add",
+            item: {
+              id: "prep-existing",
+              text: "Check passport validity (6-month rule)",
+              category: "prep",
+              done: true,
+            },
+          },
+          {
+            op: "checklist.add",
+            item: {
+              id: "pack-existing",
+              text: "Tops / shirts",
+              category: "packing",
+              done: false,
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch",
+    );
+
+    const optRes = toolData<{ revision: number }>(
+      await callTool(api, "waybook_propose_places", {
+        tripId: created.trip.id,
+        revision: applied.revision,
+        dayId: "d1",
+        places: [{ name: "Fushimi Inari", lat: 34.9671, lon: 135.7727 }],
+      }),
+      "waybook_propose_places",
+    );
+
+    const summary = toolData<{
+      days: Array<{ id: string; daylight?: { sunriseLabel: string; sunsetLabel: string } }>;
+      readiness: {
+        bookingRadar: {
+          total: number;
+          overdue: number;
+          urgent: number;
+          soon: number;
+          upcoming: number;
+          undated: number;
+          items: unknown[];
+        };
+        checklist: {
+          total: number;
+          done: number;
+          remaining: number;
+          byCategory: {
+            booking: { total: number; done: number };
+            prep: { total: number; done: number };
+            packing: { total: number; done: number };
+          };
+        };
+        realityCheck: {
+          summary: { closedDays: number };
+          conflicts: Array<{ kind: string; severity: string }>;
+        };
+        hasFieldCard: boolean;
+        pendingProposalCount: number;
+      };
+    }>(
+      await callTool(api, "waybook_query_summary", { tripId: created.trip.id }),
+      "waybook_query_summary",
+    );
+    assert.ok(summary.days[0].daylight);
+    assert.match(summary.days[0].daylight.sunriseLabel, /^\d{2}:\d{2}$/);
+    assert.match(summary.days[0].daylight.sunsetLabel, /^\d{2}:\d{2}$/);
+    assert.equal(summary.readiness.checklist.total, 2);
+    assert.equal(summary.readiness.checklist.done, 1);
+    assert.equal(summary.readiness.checklist.remaining, 1);
+    assert.deepEqual(summary.readiness.checklist.byCategory, {
+      booking: { total: 0, done: 0 },
+      prep: { total: 1, done: 1 },
+      packing: { total: 1, done: 0 },
+    });
+    assert.equal(summary.readiness.realityCheck.summary.closedDays, 1);
+    assert.ok(summary.readiness.realityCheck.conflicts.some((c) => c.kind === "closed-day"));
+    assert.equal(summary.readiness.hasFieldCard, true);
+    assert.equal(summary.readiness.pendingProposalCount, 1);
+
+    const readiness = toolData<{
+      checklistSummary: {
+        total: number;
+        done: number;
+        remaining: number;
+        byCategory: {
+          booking: { total: number; done: number };
+          prep: { total: number; done: number };
+          packing: { total: number; done: number };
+        };
+      };
+      suggestedPrepItems: Array<{ text: string; category: string }>;
+      suggestedPackingItems: Array<{ text: string; category: string }>;
+      fieldCard: { category: string; headline: string } | null;
+    }>(
+      await callTool(api, "waybook_get_readiness", {
+        tripId: created.trip.id,
+        todayIso: "2027-04-01",
+      }),
+      "waybook_get_readiness",
+    );
+    assert.equal(readiness.checklistSummary.total, 2);
+    assert.equal(readiness.checklistSummary.done, 1);
+    assert.equal(readiness.checklistSummary.remaining, 1);
+    assert.ok(readiness.suggestedPrepItems.length > 0);
+    assert.ok(
+      !readiness.suggestedPrepItems.some((item) => item.text.toLowerCase().includes("passport")),
+    );
+    assert.ok(readiness.suggestedPackingItems.length > 0);
+    assert.ok(
+      !readiness.suggestedPackingItems.some((item) => item.text.toLowerCase() === "tops / shirts"),
+    );
+    assert.equal(readiness.fieldCard?.category, "allergy");
+    assert.equal(readiness.fieldCard?.headline, "Severe peanut allergy");
+
+    const proposed = toolData<{
+      revision: number;
+      proposed: boolean;
+      proposalId: string;
+      addedCount: number;
+      skippedDuplicates: number;
+    }>(
+      await callTool(api, "waybook_propose_checklist", {
+        tripId: created.trip.id,
+        revision: optRes.revision,
+        title: "Kyoto extras",
+        rationale: "Add missing essentials and skip duplicates",
+        items: [
+          { text: "  TOPS / SHIRTS ", category: "packing" },
+          { text: "Rain jacket", category: "packing", quantity: 1, note: "May showers" },
+          { text: "Book Shinkansen seat", category: "booking", dueDate: "2027-04-03" },
+          { text: "Rain jacket", category: "packing" },
+        ],
+      }),
+      "waybook_propose_checklist",
+    );
+    assert.equal(proposed.proposed, true);
+    assert.equal(proposed.addedCount, 2);
+    assert.equal(proposed.skippedDuplicates, 2);
+    assert.ok(proposed.proposalId);
+
+    const allDupes = toolData<{
+      revision: number;
+      proposed: boolean;
+      addedCount: number;
+      skippedDuplicates: number;
+    }>(
+      await callTool(api, "waybook_propose_checklist", {
+        tripId: created.trip.id,
+        revision: proposed.revision,
+        items: [{ text: "tops / shirts", category: "packing" }],
+      }),
+      "waybook_propose_checklist all duplicates",
+    );
+    assert.equal(allDupes.proposed, false);
+    assert.equal(allDupes.addedCount, 0);
+    assert.equal(allDupes.skippedDuplicates, 1);
+    assert.equal(allDupes.revision, proposed.revision);
+
+    const agent = createAgent(api.store);
+    const accepted = await agent.acceptProposal(
+      created.trip.id,
+      proposed.revision,
+      proposed.proposalId,
+    );
+    assert.equal(accepted.checklist?.length, 4);
+    assert.ok(
+      accepted.checklist?.some(
+        (item) => item.id.startsWith("pack-") && item.text === "Rain jacket",
+      ),
+    );
+    assert.ok(
+      accepted.checklist?.some(
+        (item) => item.id.startsWith("book-") && item.text === "Book Shinkansen seat",
+      ),
+    );
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }

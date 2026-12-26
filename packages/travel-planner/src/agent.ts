@@ -44,6 +44,8 @@ const ACTION_DOCS: ActionDoc[] = [
       source: "string, or empty string to clear",
       fxRates:
         "Record<ISO currency code, { rate: positive number, source: 'manual' | 'live', updatedAt: ISO timestamp }>, or null to clear",
+      fieldCard:
+        "{ category: 'allergy' | 'dietary' | 'medical' | 'emergency', headline, detail? }, or null to clear",
     },
   },
   {
@@ -919,6 +921,8 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
           "Trips addressed by explicit tripId and revision. Read again after every write; stale revisions are rejected. Empty strings clear optional string fields.",
         batch:
           "{ tripId, revision, actions: Action[] }. revision must equal the read trip's revision. IDs are unique safe UUID-like strings; entry parents and children share a dayId.",
+        workflow:
+          "Prep & Packing / Booking Radar / Reality Check / Route Optimizer workflow: start with waybook_query_summary (includes readiness summary and per-day daylight) -> inspect details with waybook_get_readiness (bookingRadar, checklistSummary, suggestedPrepItems, suggestedPackingItems, fieldCard) and waybook_reality_check (closed-day conflicts, deadlines, unverified/stale venues) -> propose changes via waybook_propose_checklist (deduplicated booking/prep/packing items), waybook_optimize_day_route (exact route optimization proposal), or waybook_propose_batch (include verifiedAt and sources on proposals when verifying venues). Use waybook_apply_batch / waybook_propose_batch with checklist.add, checklist.edit, checklist.delete to manage checklist items and set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard.",
         methods: [...METHODS],
         actions: ACTION_DOCS.map((action) => structuredClone(action)),
         sample: structuredClone(SAMPLE_BATCH),

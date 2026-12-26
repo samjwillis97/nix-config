@@ -635,6 +635,13 @@ test("ACTION_DOCS matches model fields and SAMPLE_BATCH starts at revision 1", (
 
   const tripEdit = described.actions.find((a) => a.op === "trip.edit");
   assert.ok(tripEdit?.fields?.fxRates);
+  assert.ok(tripEdit?.fields?.fieldCard);
+  assert.match(described.workflow, /waybook_query_summary/);
+  assert.match(described.workflow, /waybook_get_readiness/);
+  assert.match(described.workflow, /waybook_reality_check/);
+  assert.match(described.workflow, /waybook_propose_checklist/);
+  assert.match(described.workflow, /waybook_optimize_day_route/);
+  assert.match(described.workflow, /waybook_propose_batch/);
 
   const entryAdd = described.actions.find((a) => a.op === "entry.add");
   assert.match(entryAdd?.fields?.entry ?? "", /isIdea/);
