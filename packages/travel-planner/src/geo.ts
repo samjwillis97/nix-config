@@ -42,6 +42,9 @@ const INBOX_SCOPE_ID = "inbox";
 const DEFAULT_LEG_MODE: Mode = "other";
 const SHORT_LINK_MODE: Mode = "walk";
 const SHORT_LINK_WALK_KM = 3;
+const BRIDGING_LEG_CORRIDOR_KM = 35;
+const BRIDGING_LEG_CORRIDOR_RATIO = 0.4;
+const SAME_ENDPOINT_KM = 0.25;
 const DERIVED_LEG_PREFIX = "link:";
 const PIN_ROLE_STOP: ProjectedPinRole = "stop";
 const PIN_ROLE_STAY: ProjectedPinRole = "stay";
@@ -575,6 +578,7 @@ interface PinDraft {
 
 interface ExplicitLegDraft {
   entry: Entry;
+  orderIndex: number;
   mode: Mode;
   dayId?: string;
   ghost: boolean;
@@ -584,6 +588,7 @@ interface ExplicitLegDraft {
   toLabel: string;
   fromPlaceId: string;
   toPlaceId: string;
+  distanceKm: number;
 }
 
 function placeLegLabel(place: Place): string {
@@ -947,6 +952,10 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
   const scope = resolveMapScope(trip, options.scopeId);
   const showFlights = options.showFlights !== false;
   const ordered = orderedEntries(trip);
+  const orderIndexByEntryId = new Map<string, number>();
+  for (const [index, entry] of ordered.entries()) {
+    orderIndexByEntryId.set(entry.id, index);
+  }
 
   // Group located entries by exact place, role and day before layout.
   const pinDrafts: PinDraft[] = [];
@@ -1039,6 +1048,7 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
     }
     const draft: ExplicitLegDraft = {
       entry,
+      orderIndex: orderIndexByEntryId.get(entry.id) ?? -1,
       mode: entry.mode ?? DEFAULT_LEG_MODE,
       ghost,
       fromCoord: from.coord,
@@ -1047,6 +1057,7 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
       toLabel: placeLegLabel(to.place),
       fromPlaceId: from.place.id,
       toPlaceId: to.place.id,
+      distanceKm: greatCircleDistanceKm(from.coord, to.coord),
     };
     if (entry.dayId !== undefined) {
       draft.dayId = entry.dayId;
@@ -1153,6 +1164,48 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
       continue;
     }
     const dayId = to.dayId ?? from.dayId;
+    const distanceKm = greatCircleDistanceKm(from, to);
+    const fromOrder = Math.max(
+      ...from.visitIds.map((entryId) => orderIndexByEntryId.get(entryId) ?? -1),
+      -1,
+    );
+    const toOrder = Math.min(
+      ...to.visitIds
+        .map((entryId) => orderIndexByEntryId.get(entryId))
+        .filter((order): order is number => order !== undefined),
+    );
+    const hasToOrder = Number.isFinite(toOrder);
+    const fromCoord: LatLon = { lat: from.lat, lon: from.lon };
+    const toCoord: LatLon = { lat: to.lat, lon: to.lon };
+    const bridgedByExplicitLeg = explicitLegDrafts.some((leg) => {
+      if (leg.ghost) {
+        return false;
+      }
+      const samePlaceIds = leg.fromPlaceId === from.placeId && leg.toPlaceId === to.placeId;
+      const sameDayCoincident =
+        leg.dayId !== undefined &&
+        leg.dayId === dayId &&
+        greatCircleDistanceKm(leg.fromCoord, fromCoord) <= SAME_ENDPOINT_KM &&
+        greatCircleDistanceKm(leg.toCoord, toCoord) <= SAME_ENDPOINT_KM;
+      if (samePlaceIds || sameDayCoincident) {
+        return true;
+      }
+      const betweenInOrder =
+        fromOrder >= 0 && hasToOrder && fromOrder < leg.orderIndex && leg.orderIndex < toOrder;
+      const bothLong = distanceKm > SHORT_LINK_WALK_KM && leg.distanceKm > SHORT_LINK_WALK_KM;
+      // Scale corridor tolerance down for short legs so a leg cannot match its own reverse trip.
+      const corridorRadiusKm = Math.min(
+        BRIDGING_LEG_CORRIDOR_KM,
+        Math.min(distanceKm, leg.distanceKm) * BRIDGING_LEG_CORRIDOR_RATIO,
+      );
+      const sameCorridor =
+        greatCircleDistanceKm(leg.fromCoord, fromCoord) <= corridorRadiusKm &&
+        greatCircleDistanceKm(leg.toCoord, toCoord) <= corridorRadiusKm;
+      return bothLong && (betweenInOrder || sameCorridor);
+    });
+    if (bridgedByExplicitLeg) {
+      continue;
+    }
     let inScope = true;
     switch (scope.kind) {
       case "all": {
@@ -1178,7 +1231,6 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
     }
     const fromLabel = from.label.trim() !== "" ? from.label : from.title;
     const toLabel = to.label.trim() !== "" ? to.label : to.title;
-    const distanceKm = greatCircleDistanceKm(from, to);
     const mode: Mode = distanceKm <= SHORT_LINK_WALK_KM ? SHORT_LINK_MODE : DEFAULT_LEG_MODE;
     const leg: ProjectedLeg = {
       id: `${DERIVED_LEG_PREFIX}${from.id}:${to.id}`,
