@@ -1006,7 +1006,7 @@
   font-weight: 500;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--wb-faint);
+  color: var(--wb-muted);
 }
 
 .wb-drawer__add-chips {
@@ -1083,7 +1083,7 @@
   font-weight: 400;
   letter-spacing: 0;
   text-transform: none;
-  color: var(--wb-faint);
+  color: var(--wb-muted);
 }
 
 .wb-drawer__disclosure-chevron {
@@ -1113,6 +1113,17 @@
   border-top: 1px solid var(--wb-line-strong);
   background: var(--wb-paper);
   box-shadow: 0 -8px 20px -14px rgb(25 25 24 / 0.12);
+}
+
+.wb-drawer__foot::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 24px;
+  background: linear-gradient(to top, var(--wb-paper), transparent);
+  pointer-events: none;
 }
 
 [data-finish="dark"] .wb-drawer__foot {
@@ -1266,7 +1277,7 @@
   .wb-drawer__body {
     flex: 1 1 auto;
     min-height: 0;
-    padding: 14px 16px 32px;
+    padding: 14px 16px 36px;
   }
 
   .wb-drawer input,
@@ -1362,7 +1373,7 @@
     flex: none;
     position: sticky;
     bottom: 0;
-    z-index: 1;
+    z-index: 2;
     padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
   }
 
