@@ -805,3 +805,144 @@ test("human authorLabel syncs across encrypted ops, rotation, and compaction", a
     managerD.suspend();
   }
 });
+
+// Verifies owner-only revocation, co-owner link pairing & upgrade, token rotation, and seenDevices tracking.
+test("ownerToken enforces owner-only revoke, co-owner capability, rotation, and seenDevices", async () => {
+  const relay = new MemoryRelay();
+  const makeLabeled = (label: string) => {
+    const store = new MemoryStore();
+    const storage = new MemoryStorage();
+    const agent = createAgent(store);
+    const events: SyncEngineEvent[] = [];
+    const manager = createSyncManager({
+      store,
+      agent,
+      storage,
+      createSocket: relay.createSocket,
+      getLocalAuthorLabel: () => label,
+      onEvent: (event) => events.push(event),
+    });
+    return { store, storage, agent, manager, events };
+  };
+
+  const owner = makeLabeled("Sam · Mac");
+  const guest = makeLabeled("Alex · Laptop");
+  const coOwner = makeLabeled("Sam · iPhone");
+
+  try {
+    const trip = await owner.agent.create("Owner Protected");
+    const tripId = trip.id;
+    const enabled = await owner.manager.enableTripSync(trip, RELAY_URL);
+    assert.ok(enabled.ownerToken);
+    assert.equal(owner.manager.isTripOwner(tripId), true);
+    await waitFor(() => owner.manager.getConfig(tripId)?.pending.length === 0, "owner upload");
+
+    const guestLink = owner.manager.getShareLink(tripId, "https://waybook.example") ?? "";
+    const coOwnerLink = owner.manager.getCoOwnerLink(tripId, "https://waybook.example") ?? "";
+    assert.ok(coOwnerLink.includes("?owner="));
+    const parsedGuest = parseShareLink(guestLink.slice(guestLink.indexOf("#")));
+    const parsedCoOwner = parseShareLink(coOwnerLink.slice(coOwnerLink.indexOf("#")));
+    assert.ok(parsedGuest && parsedGuest.ownerToken === undefined);
+    assert.ok(parsedCoOwner && parsedCoOwner.ownerToken === enabled.ownerToken);
+
+    await guest.manager.joinSharedTrip({
+      tripId,
+      shareKey: parsedGuest.key,
+      relayUrl: RELAY_URL,
+    });
+    assert.equal(guest.manager.isTripOwner(tripId), false);
+    assert.equal(guest.manager.getCoOwnerLink(tripId, "https://waybook.example"), null);
+
+    // Guest cannot revoke or rotate the room.
+    await assert.rejects(() => guest.manager.stopSharingForEveryone(tripId), /Only the trip owner/);
+    await assert.rejects(
+      () => guest.manager.rotateShareLink(tripId, "https://waybook.example"),
+      /Only the trip owner/,
+    );
+    assert.ok(guest.manager.getConfig(tripId));
+
+    // Guest edits -> seenDevices records both Sam · Mac (owner) and Alex · Laptop on owner.
+    await edit(guest, tripId, [addNote("alex-note")]);
+    await guest.manager.flush(tripId);
+    await waitFor(
+      () => owner.manager.getSeenDevices(tripId).some((device) => device.label === "Alex · Laptop"),
+      "owner sees Alex · Laptop",
+    );
+    const ownerDevices = owner.manager.getSeenDevices(tripId);
+    assert.ok(ownerDevices.some((d) => d.label === "Sam · Mac" && d.isOwner === true));
+    assert.ok(ownerDevices.some((d) => d.label === "Alex · Laptop" && d.isOwner !== true));
+
+    // Owner rotates link: old room revoked with old ownerToken, new room gets fresh ownerToken.
+    const rotated = await owner.manager.rotateShareLink(tripId, "https://waybook.example");
+    assert.ok(rotated.ownerToken);
+    assert.notEqual(rotated.ownerToken, enabled.ownerToken);
+    assert.notEqual(rotated.shareKey, enabled.shareKey);
+    await waitFor(
+      () => guest.manager.getStatus(tripId)?.revoked === true,
+      "guest kicked on owner rotate",
+    );
+
+    // Co-owner joins the rotated room using the co-owner link and can revoke it.
+    const rotatedCoOwnerLink =
+      owner.manager.getCoOwnerLink(tripId, "https://waybook.example") ?? "";
+    const parsedRotatedCoOwner = parseShareLink(
+      rotatedCoOwnerLink.slice(rotatedCoOwnerLink.indexOf("#")),
+    );
+    assert.ok(parsedRotatedCoOwner?.ownerToken);
+    await coOwner.manager.joinSharedTrip({
+      tripId,
+      shareKey: parsedRotatedCoOwner.key,
+      ownerToken: parsedRotatedCoOwner.ownerToken,
+      relayUrl: RELAY_URL,
+    });
+    assert.equal(coOwner.manager.isTripOwner(tripId), true);
+
+    await coOwner.manager.stopSharingForEveryone(tripId);
+    await waitFor(
+      () => owner.manager.getStatus(tripId)?.revoked === true,
+      "owner kicked by co-owner revoke",
+    );
+  } finally {
+    suspendAll(owner, guest, coOwner);
+  }
+});
+
+// Upgrading an existing guest join by reopening a co-owner link grants owner capability locally.
+test("reopening a co-owner link upgrades a guest device to owner", async () => {
+  const relay = new MemoryRelay();
+  const owner = createDevice(relay);
+  const second = createDevice(relay);
+
+  try {
+    const trip = await owner.agent.create("Upgrade Ownership");
+    const tripId = trip.id;
+    const enabled = await owner.manager.enableTripSync(trip, RELAY_URL);
+    await waitFor(() => owner.manager.getConfig(tripId)?.pending.length === 0, "owner upload");
+
+    const guestLink = owner.manager.getShareLink(tripId, "https://waybook.example") ?? "";
+    const parsedGuest = parseShareLink(guestLink.slice(guestLink.indexOf("#")));
+    assert.ok(parsedGuest);
+    await second.manager.joinSharedTrip({
+      tripId,
+      shareKey: parsedGuest.key,
+      relayUrl: RELAY_URL,
+    });
+    assert.equal(second.manager.isTripOwner(tripId), false);
+
+    // Reopen with co-owner token.
+    await second.manager.joinSharedTrip({
+      tripId,
+      shareKey: parsedGuest.key,
+      ownerToken: enabled.ownerToken,
+      relayUrl: RELAY_URL,
+    });
+    assert.equal(second.manager.isTripOwner(tripId), true);
+    await second.manager.stopSharingForEveryone(tripId);
+    await waitFor(
+      () => owner.manager.getStatus(tripId)?.revoked === true,
+      "owner kicked after upgraded co-owner revoke",
+    );
+  } finally {
+    suspendAll(owner, second);
+  }
+});

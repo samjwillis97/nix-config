@@ -293,12 +293,23 @@ test("FileSyncStorage writes 0o600 files in 0o700 dir and reloads fresh across i
   }
 });
 
-test("parseShareTarget parses full URLs and bare fragments", () => {
+test("parseShareTarget parses full URLs, co-owner links, and bare fragments", () => {
   const full = parseShareTarget("https://waybook.williscloud.org/#share/trip-123/secretKeyValue");
   assert.deepEqual(full, {
     tripId: "trip-123",
     shareKey: "secretKeyValue",
     relayUrl: "wss://waybook.williscloud.org",
+  });
+
+  const ownerToken = "ownr_1234567890abcdef1234567890abcdef";
+  const coOwner = parseShareTarget(
+    `https://waybook.williscloud.org/#share/trip-123/secretKeyValue?owner=${ownerToken}`,
+  );
+  assert.deepEqual(coOwner, {
+    tripId: "trip-123",
+    shareKey: "secretKeyValue",
+    relayUrl: "wss://waybook.williscloud.org",
+    ownerToken,
   });
 
   const fragment = parseShareTarget("#share/trip-456/anotherKey", "https://relay.example.test/");
@@ -368,14 +379,17 @@ test("headless MCP syncHost syncs bidirectionally with peer via TripMailbox rela
     const localTrip = await fileStore.get(trip.id);
     assert.equal(localTrip.title, "Shared Alps");
 
-    // Status never exposes the E2EE shareKey.
+    // Status never exposes the E2EE shareKey or ownerToken.
     const status = await callTool<{
       count: number;
       trips: Array<Record<string, unknown>>;
     }>(mcpApi, "waybook_sync_status", {});
     assert.equal(status.count, 1);
     assert.equal("shareKey" in status.trips[0], false);
+    assert.equal("ownerToken" in status.trips[0], false);
+    assert.equal(status.trips[0].isOwner, false);
     assert.equal(JSON.stringify(status).includes(enabled.shareKey), false);
+    assert.equal(JSON.stringify(status).includes(enabled.ownerToken ?? "__none__"), false);
 
     // MCP edits the trip -> auto-flushes to relay -> peer receives it!
     await callTool(mcpApi, "waybook_apply_batch", {
@@ -511,5 +525,111 @@ test("headless MCP syncHost stopSharingForEveryone wipes authenticated relay mai
     peerManager.suspend();
     syncHost.close();
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("guest MCP cannot revoke owner room, co-owner MCP can, and ownerToken never leaks", async () => {
+  const guestDir = await makeTempDir();
+  const coOwnerDir = await makeTempDir();
+  const relay = new MemoryRelay();
+
+  const ownerStore = new MemoryStore();
+  const ownerStorage = new MemoryStorage();
+  const ownerAgent = createAgent(ownerStore);
+  let ownerRevoked = false;
+  const ownerManager = createSyncManager({
+    store: ownerStore,
+    agent: ownerAgent,
+    storage: ownerStorage,
+    createSocket: relay.createSocket,
+    getLocalAuthorLabel: () => "Sam · Mac",
+    onRevoked: () => {
+      ownerRevoked = true;
+    },
+  });
+
+  const guestStore = new FileStore(guestDir);
+  const guestHost = createSyncHost(guestStore, {
+    createSocket: relay.createSocket,
+    syncTimeoutMs: WAIT_TIMEOUT_MS,
+    getLocalAuthorLabel: () => "Alex's Agent",
+  });
+  const guestApi: McpApi = { store: guestStore, dataDir: guestDir, sync: guestHost };
+
+  const coOwnerStore = new FileStore(coOwnerDir);
+  const coOwnerHost = createSyncHost(coOwnerStore, {
+    createSocket: relay.createSocket,
+    syncTimeoutMs: WAIT_TIMEOUT_MS,
+    getLocalAuthorLabel: () => "Sam's Antigravity",
+  });
+  const coOwnerApi: McpApi = { store: coOwnerStore, dataDir: coOwnerDir, sync: coOwnerHost };
+
+  try {
+    const trip = await ownerAgent.create("Protected MCP Trip");
+    const enabled = await ownerManager.enableTripSync(trip, RELAY_WS);
+    await waitFor(
+      () =>
+        ownerManager.getStatus(trip.id)?.state === "synced" &&
+        (ownerManager.getConfig(trip.id)?.pending.length ?? 1) === 0,
+      "owner initial upload",
+    );
+
+    const guestLink = ownerManager.getShareLink(trip.id, RELAY_ORIGIN) ?? "";
+    const coOwnerLink = ownerManager.getCoOwnerLink(trip.id, RELAY_ORIGIN) ?? "";
+
+    // Guest joins via normal link.
+    const guestJoined = await callTool<{
+      isOwner: boolean;
+      devices?: Array<{ label: string; author: string; lastSeenAt: string }>;
+    }>(guestApi, "waybook_join_trip", { shareLink: guestLink });
+    assert.equal(guestJoined.isOwner, false);
+    assert.ok(guestJoined.devices?.some((device) => device.label === "Sam · Mac"));
+
+    // Guest revokeForEveryone fails clearly without wiping the room.
+    const revokeResp = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "waybook_disable_sync",
+          arguments: { tripId: trip.id, revokeForEveryone: true },
+        },
+      },
+      guestApi,
+    );
+    const revokeResult = revokeResp?.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    assert.equal(revokeResult.isError, true);
+    assert.match(revokeResult.content[0].text, /Only the trip owner/);
+    assert.equal(ownerRevoked, false);
+
+    // Co-owner joins via co-owner link; status reports isOwner: true and never leaks tokens.
+    const coOwnerJoined = await callTool<{ isOwner: boolean }>(coOwnerApi, "waybook_join_trip", {
+      shareLink: coOwnerLink,
+    });
+    assert.equal(coOwnerJoined.isOwner, true);
+    const coOwnerStatus = await callTool<{
+      trips: Array<Record<string, unknown>>;
+    }>(coOwnerApi, "waybook_sync_status", { tripId: trip.id });
+    assert.equal(coOwnerStatus.trips[0].isOwner, true);
+    assert.equal("ownerToken" in coOwnerStatus.trips[0], false);
+    assert.equal("shareKey" in coOwnerStatus.trips[0], false);
+    assert.equal(JSON.stringify(coOwnerStatus).includes(enabled.ownerToken ?? "__none__"), false);
+
+    // Co-owner MCP can revoke for everyone.
+    await callTool(coOwnerApi, "waybook_disable_sync", {
+      tripId: trip.id,
+      revokeForEveryone: true,
+    });
+    await waitFor(() => ownerRevoked, "owner notified of co-owner MCP revoke");
+  } finally {
+    ownerManager.suspend();
+    guestHost.close();
+    coOwnerHost.close();
+    await rm(guestDir, { recursive: true, force: true });
+    await rm(coOwnerDir, { recursive: true, force: true });
   }
 });

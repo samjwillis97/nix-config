@@ -47,6 +47,7 @@ interface ParsedShareTarget {
   tripId: string;
   shareKey: string;
   relayUrl: string;
+  ownerToken?: string;
 }
 
 function defaultRelayUrl(explicit?: string, fallback?: string): string {
@@ -99,6 +100,7 @@ export function parseShareTarget(
     tripId: parsedHash.tripId,
     shareKey: parsedHash.key,
     relayUrl,
+    ...(parsedHash.ownerToken === undefined ? {} : { ownerToken: parsedHash.ownerToken }),
   };
 }
 
@@ -107,18 +109,25 @@ function relayOriginForShareLink(relayUrl: string): string {
   return normalized.replace(/^ws(s?):\/\//i, "http$1://");
 }
 
-// Summarizes a sync record without ever exposing the E2EE shareKey.
+// Summarizes a sync record without ever exposing the E2EE shareKey or ownerToken.
 function summarizeConfig(
   config: PersistedSyncConfig,
   state?: string,
   error?: string,
 ): SyncTripStatusSummary {
+  const devices = config.seenDevices
+    ? Object.values(config.seenDevices)
+        .sort((left, right) => right.lastSeenAt.localeCompare(left.lastSeenAt))
+        .map(({ label, author, lastSeenAt }) => ({ label, author, lastSeenAt }))
+    : [];
   const summary: SyncTripStatusSummary = {
     tripId: config.tripId,
     relayUrl: config.relayUrl,
     state: state ?? "idle",
     confirmedSeq: config.confirmedSeq,
     pendingCount: config.pending.length,
+    isOwner: typeof config.ownerToken === "string" && config.ownerToken.length > 0,
+    ...(devices.length > 0 ? { devices } : {}),
   };
   if (error !== undefined) {
     summary.error = error;
@@ -280,6 +289,7 @@ export function createSyncHost(store: FileStore, options: SyncHostOptions = {}):
         tripId: target.tripId,
         shareKey: target.shareKey,
         relayUrl: target.relayUrl,
+        ...(target.ownerToken === undefined ? {} : { ownerToken: target.ownerToken }),
       });
       const states = await waitForTripsSynced(manager, [target.tripId], syncTimeoutMs, true);
       const config = manager.getConfig(target.tripId);

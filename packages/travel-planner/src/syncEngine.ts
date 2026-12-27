@@ -19,7 +19,13 @@ import {
   type SyncStatus,
   type WebSocketLike,
 } from "./syncClient.ts";
-import { buildShareLink, generateShareKey } from "./syncCrypto.ts";
+import {
+  buildOwnerShareLink,
+  buildShareLink,
+  generateOwnerToken,
+  generateShareKey,
+} from "./syncCrypto.ts";
+import { RELAY_ERROR_UNAUTHORIZED } from "./syncProtocol.ts";
 import { applyPatch, diffTrips, isEmptyPatch, type TripPatch } from "./tripPatch.ts";
 import type { Trip } from "./types.ts";
 
@@ -30,6 +36,7 @@ const SYNC_RECORD_PREFIX = "waybook-sync:";
 const LOCAL_CHANGE_SETTLE_MS = 100;
 
 const MAX_SEEN_OP_IDS = 500;
+const MAX_SEEN_DEVICES = 50;
 const MAX_WRITE_ATTEMPTS = 5;
 const REVOKE_TIMEOUT_MS = 5_000;
 const ROTATE_ACK_TIMEOUT_MS = 10_000;
@@ -48,13 +55,22 @@ const REJECTED_EDIT_ERROR = "An edit conflicted with another device and was skip
 const SYNC_STOPPED_ERROR = "Sync stopped before the shared trip arrived";
 const MISSING_TRIP_ERROR = "Trip not found locally";
 const MISSING_SYNC_CONFIG_ERROR = "Trip is not currently synced";
+const OWNER_REQUIRED_ERROR = "Only the trip owner can stop sharing or replace the link";
 const ROTATE_TIMEOUT_ERROR = "Could not confirm new shared room before rotating link";
 const RESTORE_LABEL = "Restored version";
 const REMOTE_EDIT_LABEL = "Synced edit";
 const JOINED_LABEL = "Joined shared trip";
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
 
-type SyncAuthor = "user" | "agent";
+export type SyncAuthor = "user" | "agent";
+
+export interface SyncDeviceSummary {
+  clientId: string;
+  label: string;
+  author: SyncAuthor;
+  lastSeenAt: string;
+  isOwner?: boolean;
+}
 
 interface OpAttribution {
   author: SyncAuthor;
@@ -92,6 +108,8 @@ export interface PersistedSyncConfig {
   shareKey: string;
   relayUrl: string;
   clientId: string;
+  ownerToken?: string;
+  seenDevices?: Record<string, SyncDeviceSummary>;
   confirmed: Trip | null;
   confirmedSeq: number;
   compactedSeq: number;
@@ -129,6 +147,7 @@ interface JoinSharedTripInput {
   tripId: string;
   shareKey: string;
   relayUrl: string;
+  ownerToken?: string;
 }
 
 export interface SyncManager {
@@ -156,6 +175,9 @@ export interface SyncManager {
   getStatus(tripId: string): SyncStatus | null;
   getConfig(tripId: string): PersistedSyncConfig | null;
   getShareLink(tripId: string, origin: string): string | null;
+  isTripOwner(tripId: string): boolean;
+  getCoOwnerLink(tripId: string, origin: string): string | null;
+  getSeenDevices(tripId: string): SyncDeviceSummary[];
 }
 
 interface JoinWaiter {
@@ -214,8 +236,14 @@ export function loadSyncConfig(
     }
 
     const config = parsed as unknown as PersistedSyncConfig;
+    const ownerToken = isNonEmptyString(parsed.ownerToken) ? parsed.ownerToken : undefined;
+    const seenDevices = isRecord(parsed.seenDevices)
+      ? (parsed.seenDevices as unknown as Record<string, SyncDeviceSummary>)
+      : undefined;
     return {
       ...config,
+      ...(ownerToken === undefined ? { ownerToken: undefined } : { ownerToken }),
+      ...(seenDevices === undefined ? { seenDevices: undefined } : { seenDevices }),
       confirmed: config.confirmed === null ? null : validateTrip(config.confirmed),
     };
   } catch {
@@ -428,6 +456,49 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     };
   }
 
+  // Tracks collaborator/device activity from encrypted ops without revealing anything to the relay.
+  function recordSeenDevice(
+    config: PersistedSyncConfig,
+    info: {
+      clientId: string;
+      author: SyncAuthor;
+      authorLabel?: string;
+      isOwner?: boolean;
+      timestampMs?: number;
+    },
+  ): void {
+    const trimmedLabel = info.authorLabel?.trim();
+    const label =
+      trimmedLabel && trimmedLabel.length > 0
+        ? trimmedLabel
+        : info.author === "agent"
+          ? "AI Agent"
+          : info.clientId;
+    const key = trimmedLabel && trimmedLabel.length > 0 ? trimmedLabel : info.clientId;
+    const lastSeenAt = new Date(info.timestampMs ?? Date.now()).toISOString();
+    const nextDevices: Record<string, SyncDeviceSummary> = { ...config.seenDevices };
+    const previous = nextDevices[key];
+    const isOwner = previous?.isOwner === true || info.isOwner === true;
+    nextDevices[key] = {
+      clientId: info.clientId,
+      label,
+      author: info.author,
+      lastSeenAt:
+        previous !== undefined && previous.lastSeenAt > lastSeenAt
+          ? previous.lastSeenAt
+          : lastSeenAt,
+      ...(isOwner ? { isOwner: true } : {}),
+    };
+
+    const entries = Object.entries(nextDevices);
+    if (entries.length > MAX_SEEN_DEVICES) {
+      entries.sort((left, right) => right[1].lastSeenAt.localeCompare(left[1].lastSeenAt));
+      config.seenDevices = Object.fromEntries(entries.slice(0, MAX_SEEN_DEVICES));
+    } else {
+      config.seenDevices = nextDevices;
+    }
+  }
+
   // Encrypts one op, records it as pending and sends it when connected.
   async function pushOp(runtime: TripRuntime, op: SyncOp): Promise<void> {
     const { config, client } = runtime;
@@ -438,6 +509,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       localId,
       ciphertext: queued?.ciphertext ?? "",
       op,
+    });
+    recordSeenDevice(config, {
+      clientId: config.clientId,
+      author: op.author,
+      authorLabel: op.authorLabel,
+      isOwner: isNonEmptyString(config.ownerToken),
     });
     save(runtime);
   }
@@ -524,7 +601,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
   // Applies one op at its relay position. Own ops arrive here once the relay
   // has ordered them, through an ack or through catch-up.
-  async function confirmOp(runtime: TripRuntime, op: SyncOp, seq: number): Promise<void> {
+  async function confirmOp(
+    runtime: TripRuntime,
+    op: SyncOp,
+    seq: number,
+    meta?: { clientId?: string; createdAt?: number },
+  ): Promise<void> {
     const { config } = runtime;
     if (seq <= config.confirmedSeq) {
       return;
@@ -550,6 +632,13 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
     config.pending = config.pending.filter((item) => item.op.opId !== op.opId);
     config.confirmedSeq = seq;
+    recordSeenDevice(config, {
+      clientId: meta?.clientId ?? (isOwn ? config.clientId : "peer"),
+      author: op.author,
+      authorLabel: op.authorLabel,
+      isOwner: isOwn && isNonEmptyString(config.ownerToken),
+      timestampMs: meta?.createdAt,
+    });
 
     // Write the store before the cursor. A crash between the two repeats the
     // op, whereas the reverse order would publish a revert of the op.
@@ -627,6 +716,13 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       ...(payload.authorLabel === undefined ? {} : { authorLabel: payload.authorLabel }),
       label: REMOTE_EDIT_LABEL,
     };
+    if (payload.authorLabel !== undefined || payload.author !== undefined) {
+      recordSeenDevice(config, {
+        clientId: "snapshot",
+        author: attribution.author,
+        authorLabel: attribution.authorLabel,
+      });
+    }
     const didChange = await writeView(runtime, captured, attribution);
     save(runtime);
     settleJoin(runtime);
@@ -650,7 +746,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   }
 
   // Routes one decrypted payload to its handler.
-  async function receive(runtime: TripRuntime, plaintext: string, seq: number): Promise<void> {
+  async function receive(
+    runtime: TripRuntime,
+    plaintext: string,
+    seq: number,
+    meta?: { clientId?: string; createdAt?: number },
+  ): Promise<void> {
     const { tripId } = runtime.config;
     const payload = parsePayload(plaintext);
     if (payload === null) {
@@ -668,7 +769,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       return;
     }
 
-    await confirmOp(runtime, payload.op, seq);
+    await confirmOp(runtime, payload.op, seq, meta);
   }
 
   // Fails a join when the relay has answered but holds no trip for the key.
@@ -697,6 +798,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     const client = createBlindSyncClient({
       relayUrl: config.relayUrl,
       shareKey: config.shareKey,
+      ...(isNonEmptyString(config.ownerToken) ? { ownerToken: config.ownerToken } : {}),
       clientId: config.clientId,
       lastSeq: config.confirmedSeq,
       outbox: config.pending.map(({ localId, ciphertext }) => ({
@@ -704,8 +806,8 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         ciphertext,
       })),
       createSocket: options.createSocket,
-      onPlaintext: (plaintext, { seq }) => {
-        void enqueue(runtime, () => receive(runtime, plaintext, seq));
+      onPlaintext: (plaintext, meta) => {
+        void enqueue(runtime, () => receive(runtime, plaintext, meta.seq, meta));
       },
       onSnapshot: (plaintext, seq) => {
         void enqueue(runtime, () => receive(runtime, plaintext, seq));
@@ -714,7 +816,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         void enqueue(runtime, async () => {
           const acked = config.pending.find((item) => item.localId === localId);
           if (acked !== undefined) {
-            await confirmOp(runtime, acked.op, seq);
+            await confirmOp(runtime, acked.op, seq, { clientId: config.clientId });
           }
         });
       },
@@ -779,6 +881,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       shareKey: input.shareKey,
       relayUrl,
       clientId: `client-${crypto.randomUUID()}`,
+      ...(isNonEmptyString(input.ownerToken) ? { ownerToken: input.ownerToken } : {}),
       confirmed: null,
       confirmedSeq: 0,
       compactedSeq: 0,
@@ -794,18 +897,32 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       settleDone = resolve;
     });
     let sentRevoke = false;
+    let revokeError: string | null = null;
     const helper = createBlindSyncClient({
       relayUrl: config.relayUrl,
       shareKey: config.shareKey,
+      ...(isNonEmptyString(config.ownerToken) ? { ownerToken: config.ownerToken } : {}),
       clientId: config.clientId,
       lastSeq: config.confirmedSeq,
       createSocket: options.createSocket,
       onPlaintext: () => undefined,
       onRevoked: () => {
+        revokeError = null;
         settleDone();
       },
       onStatus: (status) => {
         if (status.revoked === true) {
+          revokeError = null;
+          settleDone();
+          return;
+        }
+
+        if (
+          sentRevoke &&
+          status.state === "error" &&
+          status.error.startsWith(`${RELAY_ERROR_UNAUTHORIZED}:`)
+        ) {
+          revokeError = status.error;
           settleDone();
           return;
         }
@@ -827,6 +944,9 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     } finally {
       clearTimeout(timer);
       helper.disconnect();
+    }
+    if (revokeError !== null) {
+      throw new Error(revokeError);
     }
   }
 
@@ -873,6 +993,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         tripId: trip.id,
         shareKey: generateShareKey(),
         relayUrl,
+        ownerToken: generateOwnerToken(),
       });
       disableTripSync(trip.id);
       const runtime = start(config);
@@ -897,8 +1018,23 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       }
 
       // Reopening a link that is already joined must keep unsent edits.
+      // If a co-owner link is opened over an existing guest join, upgrade ownership locally.
       const saved = loadSyncConfig(storage, input.tripId);
       if (saved?.shareKey === input.shareKey && viewOf(saved) !== null) {
+        if (isNonEmptyString(input.ownerToken) && saved.ownerToken !== input.ownerToken) {
+          const upgraded: PersistedSyncConfig = {
+            ...saved,
+            ownerToken: input.ownerToken,
+          };
+          saveSyncConfig(storage, upgraded);
+          const existingRuntime = runtimes.get(input.tripId);
+          if (existingRuntime !== undefined) {
+            stop(existingRuntime);
+          }
+          await start(upgraded).client.connect();
+          return;
+        }
+
         if (!runtimes.has(input.tripId)) {
           await start(saved).client.connect();
         }
@@ -940,10 +1076,29 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         return;
       }
 
+      if (!isNonEmptyString(config.ownerToken)) {
+        throw new Error(OWNER_REQUIRED_ERROR);
+      }
+
       if (live !== undefined && live.client.getStatus().state === "synced") {
         const sent = await live.client.revoke();
         if (sent) {
-          await waitUntil(() => live.client.getStatus().revoked === true, REVOKE_TIMEOUT_MS);
+          await waitUntil(() => {
+            const current = live.client.getStatus();
+            return (
+              current.revoked === true ||
+              (current.state === "error" &&
+                current.error.startsWith(`${RELAY_ERROR_UNAUTHORIZED}:`))
+            );
+          }, REVOKE_TIMEOUT_MS);
+          const after = live.client.getStatus();
+          if (
+            after.revoked !== true &&
+            after.state === "error" &&
+            after.error.startsWith(`${RELAY_ERROR_UNAUTHORIZED}:`)
+          ) {
+            throw new Error(after.error);
+          }
         } else {
           await revokeMailbox(config);
         }
@@ -963,6 +1118,10 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         throw new Error(MISSING_SYNC_CONFIG_ERROR);
       }
 
+      if (!isNonEmptyString(oldConfig.ownerToken)) {
+        throw new Error(OWNER_REQUIRED_ERROR);
+      }
+
       const trip = await readStored(tripId);
       if (trip === null) {
         throw new Error(MISSING_TRIP_ERROR);
@@ -972,6 +1131,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         tripId,
         shareKey: generateShareKey(),
         relayUrl: oldConfig.relayUrl,
+        ownerToken: generateOwnerToken(),
       });
 
       if (oldLive !== undefined) {
@@ -1088,6 +1248,31 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     getShareLink(tripId, origin) {
       const config = runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
       return config === null ? null : buildShareLink(origin, tripId, config.shareKey);
+    },
+
+    isTripOwner(tripId) {
+      const config = runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
+      return isNonEmptyString(config?.ownerToken);
+    },
+
+    getCoOwnerLink(tripId, origin) {
+      const config = runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
+      if (config === null || !isNonEmptyString(config.ownerToken)) {
+        return null;
+      }
+
+      return buildOwnerShareLink(origin, tripId, config.shareKey, config.ownerToken);
+    },
+
+    getSeenDevices(tripId) {
+      const config = runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
+      if (config?.seenDevices === undefined) {
+        return [];
+      }
+
+      return Object.values(config.seenDevices)
+        .map((device) => ({ ...device }))
+        .sort((left, right) => right.lastSeenAt.localeCompare(left.lastSeenAt));
     },
   };
 }

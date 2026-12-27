@@ -113,6 +113,7 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 ## 8. Identity & shared-trip attribution
 - Set \`WAYBOOK_OWNER\` (e.g. \`Sam\`) and optionally \`WAYBOOK_AGENT_NAME\` (or start with \`--owner <name>\` / \`--agent-name <name>\`), or pass \`ownerName\` / \`agentName\` to \`waybook_join_trip\` / \`waybook_enable_sync\`.
 - Waybook persists these in \`identity.json\` and composes your MCP client name with your owner name so shared-trip History clearly shows e.g. \`"Sam's Antigravity"\` or \`"Sam's Claude Code"\`.
+- Revoking a shared room for everyone (\`waybook_disable_sync\` with \`revokeForEveryone: true\`) is cryptographically owner-only: the creating device binds an \`ownerToken\` hash on the relay at room creation, and only the owner (or a device paired via a co-owner link) can revoke or rotate the room. Guests can always disconnect locally without affecting other collaborators.
 
 ## 9. Passport stats, exports & backups
 - \`waybook_get_passport\`: Waybook Passport stats (countries, cities, total route km, transport mode counts, booked percentage, and actual vs. planned spend).

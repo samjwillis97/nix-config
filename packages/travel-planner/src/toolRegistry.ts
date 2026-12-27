@@ -200,6 +200,8 @@ export interface SyncTripStatusSummary {
   state: string;
   confirmedSeq: number;
   pendingCount: number;
+  isOwner?: boolean;
+  devices?: Array<{ label: string; author: "user" | "agent"; lastSeenAt: string }>;
   error?: string;
 }
 
@@ -2234,7 +2236,8 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_sync_status",
-    description: "Inspect sync status for one or all paired trips without exposing share keys.",
+    description:
+      "Inspect sync status for one or all paired trips (including isOwner and active devices) without exposing share keys or owner tokens.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2258,7 +2261,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_disable_sync",
     description:
-      "Disconnect this device from a synced trip and remove its local sync record (keeps local trip data). When revokeForEveryone is true, also revokes the shared room on the relay and disconnects all peers.",
+      "Disconnect this device from a synced trip and remove its local sync record (keeps local trip data). When revokeForEveryone is true (owner/co-owner only), also revokes the shared room on the relay and disconnects all peers.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2269,7 +2272,7 @@ const TOOLS: WaybookToolDefinition[] = [
         revokeForEveryone: {
           type: "boolean",
           description:
-            "When true, stop sharing for everyone by wiping the relay mailbox and kicking all peers (local trip copies remain safe).",
+            "When true (owner or co-owner link required), stop sharing for everyone by wiping the relay mailbox and kicking all peers (local trip copies remain safe).",
         },
       },
       required: ["tripId"],
@@ -2508,10 +2511,10 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           waybook_enable_sync:
             "Enable E2EE relay sync for a local trip and return its share link. Accepts optional ownerName and agentName to persist attribution identity.",
           waybook_sync_status:
-            "Check sync state without exposing share keys (includes actorLabel when identity is configured).",
+            "Check sync state (including isOwner and active devices) without exposing share keys or owner tokens (includes actorLabel when identity is configured).",
           waybook_sync_now: "Pull remote edits and flush pending local edits immediately.",
           waybook_disable_sync:
-            "Disconnect locally (keeps local trip copy). Set revokeForEveryone=true to wipe the relay mailbox and kick all peers.",
+            "Disconnect locally (keeps local trip copy). Set revokeForEveryone=true (owner/co-owner only) to wipe the relay mailbox and kick all peers.",
         },
       };
     case "overview":
