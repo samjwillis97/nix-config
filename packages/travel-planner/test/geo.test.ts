@@ -813,8 +813,13 @@ test("buildMapProjection annotates derived and explicit legs with distance, time
     days: [
       { id: "d1", title: "Day 1" },
       { id: "d2", title: "Day 2" },
+      { id: "d3", title: "Day 3" },
     ],
-    places: [place("paris", "Paris", 48.8566, 2.3522), place("lyon", "Lyon", 45.764, 4.8357)],
+    places: [
+      place("paris", "Paris", 48.8566, 2.3522),
+      place("lyon", "Lyon", 45.764, 4.8357),
+      place("marseille", "Marseille", 43.2965, 5.3698),
+    ],
     entries: [
       entry("paris-stop", { dayId: "d1", placeId: "paris" }),
       entry("lyon-stop", {
@@ -825,20 +830,32 @@ test("buildMapProjection annotates derived and explicit legs with distance, time
         mode: "train",
       }),
       entry("lyon-visit", { dayId: "d2", placeId: "lyon" }),
+      entry("marseille-visit", { dayId: "d3", placeId: "marseille" }),
     ],
   });
   const projection = buildMapProjection(trip);
+  // The explicit train leg replaces the derived link between Paris and Lyon.
+  assert.equal(
+    projection.legs.some(
+      (leg) =>
+        leg.id.startsWith("link:") && leg.fromPlaceId === "paris" && leg.toPlaceId === "lyon",
+    ),
+    false,
+  );
   const derived = projection.legs.find((leg) => leg.id.startsWith("link:"));
   assert.ok(derived);
-  const straightKm = distanceKm({ lat: 48.8566, lon: 2.3522 }, { lat: 45.764, lon: 4.8357 });
-  approx(derived.distanceKm ?? Number.NaN, straightKm, 1e-6);
-  approx(straightKm, 392.3, 1);
-  approx(derived.estimatedMin ?? Number.NaN, estimateLegMinutes(straightKm, "other"), 1e-6);
+  assert.equal(derived.fromPlaceId, "lyon");
+  assert.equal(derived.toPlaceId, "marseille");
+  const unbridgedKm = distanceKm({ lat: 45.764, lon: 4.8357 }, { lat: 43.2965, lon: 5.3698 });
+  approx(derived.distanceKm ?? Number.NaN, unbridgedKm, 1e-6);
+  approx(derived.estimatedMin ?? Number.NaN, estimateLegMinutes(unbridgedKm, "other"), 1e-6);
   assert.equal(derived.color, legColor("other"));
 
   const explicit = projection.legs.find((leg) => leg.id === "lyon-stop");
   assert.ok(explicit);
+  const straightKm = distanceKm({ lat: 48.8566, lon: 2.3522 }, { lat: 45.764, lon: 4.8357 });
   approx(explicit.distanceKm ?? Number.NaN, straightKm, 1e-6);
+  approx(straightKm, 392.3, 1);
   approx(explicit.estimatedMin ?? Number.NaN, estimateLegMinutes(straightKm, "train"), 1e-6);
   assert.equal(explicit.color, legColor("train"));
   assert.ok(projection.legs.every((leg) => (leg.estimatedMin ?? 0) > 0));
@@ -1175,4 +1192,99 @@ test("buildMapProjection day focus includes ideas within NEARBY_IDEA_KM of that 
   const inbox = buildMapProjection(trip, { scopeId: "inbox" });
   assert.equal(inbox.pins.find((item) => item.entryId === "day2-near-idea")?.inScope, false);
   assert.ok(inbox.pins.every((item) => item.nearby === undefined));
+});
+
+// Explicit inter-city legs suppress duplicate derived stop-to-stop links on the example trip.
+test("buildMapProjection suppresses duplicate derived legs bridged by explicit transit on exampleTrip", () => {
+  const projection = buildMapProjection(exampleTrip(), { showFlights: false });
+  const derivedLegs = projection.legs.filter((leg) => leg.id.startsWith("link:"));
+  const explicitLegs = projection.legs.filter((leg) => !leg.id.startsWith("link:"));
+  assert.equal(explicitLegs.length, 15);
+
+  const intercityDerived = derivedLegs.filter(
+    (leg) =>
+      (leg.fromLabel === "Louvre Museum" && leg.toLabel === "Strasbourg Cathedral") ||
+      (leg.distanceKm ?? 0) > 10,
+  );
+  assert.deepEqual(intercityDerived, []);
+
+  // Day 1 intra-city derived walking links remain intact.
+  const hasParisWalk1 = derivedLegs.some(
+    (leg) => leg.fromLabel === "Hotel Paris Lafayette" && leg.toLabel === "Bouillon Chartier",
+  );
+  const hasParisWalk2 = derivedLegs.some(
+    (leg) => leg.fromLabel === "Bouillon Chartier" && leg.toLabel === "Louvre Museum",
+  );
+  assert.equal(hasParisWalk1, true);
+  assert.equal(hasParisWalk2, true);
+
+  // The outbound ferry suppresses Spice Bazaar -> Kadıköy Market, but not the unbridged return.
+  assert.equal(
+    derivedLegs.some((leg) => leg.fromLabel === "Spice Bazaar" && leg.toLabel === "Kadıköy Market"),
+    false,
+  );
+  assert.equal(
+    derivedLegs.some((leg) => leg.fromLabel === "Kadıköy Market" && leg.toLabel === "Istanbul"),
+    true,
+  );
+});
+
+// Simple multi-city trips without explicit transit entries keep their derived connecting leg.
+test("buildMapProjection emits derived leg between cities when no explicit transit leg exists", () => {
+  const trip = makeTrip({
+    days: [
+      { id: "d1", title: "Day 1" },
+      { id: "d2", title: "Day 2" },
+    ],
+    places: [place("paris", "Paris", 48.8566, 2.3522), place("lyon", "Lyon", 45.764, 4.8357)],
+    entries: [
+      entry("paris-stop", { dayId: "d1", placeId: "paris" }),
+      entry("lyon-stop", { dayId: "d2", placeId: "lyon" }),
+    ],
+  });
+  const projection = buildMapProjection(trip);
+  assert.equal(projection.legs.length, 1);
+  assert.equal(projection.legs[0].id, "link:paris-stop:lyon-stop");
+  assert.equal(projection.legs[0].fromPlaceId, "paris");
+  assert.equal(projection.legs[0].toPlaceId, "lyon");
+});
+
+// An inactive option-group explicit leg must not suppress the active derived stop-to-stop link.
+test("buildMapProjection does not suppress derived leg for an inactive ghost explicit leg", () => {
+  const trip = makeTrip({
+    days: [
+      { id: "d1", title: "Day 1" },
+      { id: "d2", title: "Day 2" },
+    ],
+    places: [
+      place("paris", "Paris", 48.8566, 2.3522),
+      place("lyon", "Lyon", 45.764, 4.8357),
+      place("gare-lyon", "Paris Gare de Lyon", 48.8443, 2.3744),
+      place("part-dieu", "Lyon Part-Dieu", 45.7606, 4.8594),
+    ],
+    entries: [
+      entry("paris-stop", { dayId: "d1", placeId: "paris" }),
+      optionGroup("transit-choice", "opt-drive", { dayId: "d2" }),
+      entry("opt-drive", { dayId: "d2", parentId: "transit-choice", kind: "note" }),
+      entry("opt-train", { dayId: "d2", parentId: "transit-choice", kind: "note" }),
+      entry("ghost-train", {
+        kind: "leg",
+        dayId: "d2",
+        parentId: "opt-train",
+        placeId: "gare-lyon",
+        toPlaceId: "part-dieu",
+        mode: "train",
+      }),
+      entry("lyon-stop", { dayId: "d2", placeId: "lyon" }),
+    ],
+  });
+  const projection = buildMapProjection(trip);
+  assert.equal(projection.legs.find((leg) => leg.id === "ghost-train")?.ghost, true);
+  assert.equal(
+    projection.legs.some(
+      (leg) =>
+        leg.id.startsWith("link:") && leg.fromPlaceId === "paris" && leg.toPlaceId === "lyon",
+    ),
+    true,
+  );
 });

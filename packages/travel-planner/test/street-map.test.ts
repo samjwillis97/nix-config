@@ -480,8 +480,36 @@ test("resolveDerivedLegModes derives train mode from matching inter-city station
       },
     ],
   });
+  // buildMapProjection now suppresses the duplicate derived link, so exercise resolveDerivedLegModes
+  // directly with a generic derived link connecting the two stops.
   const projection = buildMapProjection(trip);
-  const derived = projection.legs.filter((leg) => leg.id.startsWith("link:"));
+  assert.equal(
+    projection.legs.some((leg) => leg.id.startsWith("link:")),
+    false,
+  );
+  const v1 = projection.pins.find((pin) => pin.entryId === "v1");
+  const v2 = projection.pins.find((pin) => pin.entryId === "v2");
+  assert.ok(v1 && v2);
+  const derived: ProjectedLeg[] = [
+    {
+      id: `link:${v1.id}:${v2.id}`,
+      fromX: v1.x,
+      fromY: v1.y,
+      toX: v2.x,
+      toY: v2.y,
+      fromLat: v1.lat,
+      fromLon: v1.lon,
+      toLat: v2.lat,
+      toLon: v2.lon,
+      fromPlaceId: v1.placeId,
+      toPlaceId: v2.placeId,
+      mode: "other",
+      inScope: true,
+      ghost: false,
+      distanceKm: distanceKm(v1, v2),
+      estimatedMin: estimateLegMinutes(distanceKm(v1, v2), "other"),
+    },
+  ];
   const resolved = resolveDerivedLegModes(derived, trip);
   assert.ok(resolved.length >= 1);
   assert.equal(resolved[0].mode, "train");

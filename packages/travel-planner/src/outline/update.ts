@@ -2414,6 +2414,9 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
   ClickedDismissProposal: ($, { proposalId }) =>
     $.set($.model).emit(LivingOutlineEvents.DismissProposal({ proposalId })),
 
+  ClickedOptimizeRoute: ($, { dayId }) =>
+    $.set($.model).emit(LivingOutlineEvents.OptimizeRoute({ dayId })),
+
   ClickedOpenQuickImport: ($, payload) =>
     $.set($.model).emit(LivingOutlineEvents.OpenQuickImport(payload)),
 

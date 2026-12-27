@@ -18,6 +18,10 @@ export interface Place {
   address?: string;
   lat?: number;
   lon?: number;
+  hoursNote?: string;
+  officialUrl?: string;
+  verifiedAt?: string;
+  closedDays?: readonly number[];
 }
 
 export interface Day {
@@ -56,6 +60,13 @@ export interface Entry {
   activeOptionId?: Id;
   durationMin?: number;
   softTime?: string;
+  bookBy?: string;
+  cancelBy?: string;
+}
+
+export interface ProposalSource {
+  readonly label: string;
+  readonly url: string;
 }
 
 export interface TripProposal {
@@ -65,7 +76,23 @@ export interface TripProposal {
   rationale?: string;
   targetDayId?: Id;
   createdAt: string;
+  verifiedAt?: string;
+  sources?: readonly ProposalSource[];
   actions: Action[];
+}
+
+export type ChecklistCategory = "booking" | "prep" | "packing";
+
+export interface ChecklistItem {
+  readonly id: Id;
+  readonly text: string;
+  readonly category: ChecklistCategory;
+  readonly done: boolean;
+  readonly dueDate?: string;
+  readonly entryId?: Id;
+  readonly url?: string;
+  readonly quantity?: number;
+  readonly note?: string;
 }
 
 export interface TripFieldCard {
@@ -86,6 +113,7 @@ export interface Trip {
   fxRates?: Record<string, FxRate>;
   fieldCard?: TripFieldCard;
   proposals?: TripProposal[];
+  checklist?: readonly ChecklistItem[];
   days: Day[];
   entries: Entry[];
   places: Place[];
@@ -117,7 +145,10 @@ export type Action =
   | { op: "place.edit"; id: Id; fields: Partial<Omit<Place, "id">> }
   | { op: "place.delete"; id: Id }
   | { op: "proposal.add"; proposal: TripProposal }
-  | { op: "proposal.dismiss"; id: Id };
+  | { op: "proposal.dismiss"; id: Id }
+  | { op: "checklist.add"; item: ChecklistItem }
+  | { op: "checklist.edit"; id: Id; fields: Partial<Omit<ChecklistItem, "id">> }
+  | { op: "checklist.delete"; id: Id };
 export interface Batch {
   tripId: Id;
   revision: number;

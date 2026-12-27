@@ -1,6 +1,7 @@
 import { summarizeChanges } from "../changes.ts";
 import { propose } from "../model.ts";
 import type { Trip, TripProposal } from "../types.ts";
+import { safeExternalUrl } from "../uiShared.ts";
 import { resolveMobileSyncTone, type MobileBuilder } from "./MobileChrome.ts";
 
 export interface MobileAgentTabProps<Msg> {
@@ -278,6 +279,29 @@ export function renderMobileAgentTab<Msg, Props>(
                       h.h3.class("wb-m-proposal__title").children(proposal.title),
                       proposal.rationale !== undefined && proposal.rationale.trim() !== ""
                         ? h.p.class("wb-m-proposal__rationale").children(proposal.rationale)
+                        : null,
+                      (proposal.verifiedAt !== undefined && proposal.verifiedAt.trim() !== "") ||
+                        (proposal.sources !== undefined && proposal.sources.length > 0)
+                        ? h.div.class("wb-m-proposal__provenance").children(
+                            proposal.verifiedAt !== undefined && proposal.verifiedAt.trim() !== ""
+                              ? h.span
+                                  .class("wb-m-proposal__verified")
+                                  .children(`Verified ${proposal.verifiedAt}`)
+                              : null,
+                            proposal.sources?.map((source, index) => {
+                              const href = safeExternalUrl(source.url);
+                              if (href === null) {
+                                return null;
+                              }
+                              return h.a
+                                .key(`msrc:${proposal.id}:${index}`)
+                                .class("wb-m-proposal__source")
+                                .attr("href", href)
+                                .attr("target", "_blank")
+                                .attr("rel", "noopener noreferrer")
+                                .children(`${source.label} ↗`);
+                            }),
+                          )
                         : null,
                       summary.hasConflict
                         ? h.p

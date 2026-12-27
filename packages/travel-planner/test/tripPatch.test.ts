@@ -223,3 +223,126 @@ test("fieldCard syncs and clears through trip patches", () => {
   const cleared = applyPatch(afterEdit, diffTrips(afterEdit, base));
   assert.equal(cleared.fieldCard, undefined);
 });
+
+test("provenance, deadlines, proposal sources, and checklist items merge concurrently", () => {
+  const base: Trip = {
+    ...tripWith(
+      [{ id: "e-1", kind: "visit", title: "Museum", placeId: "p-1" }],
+      [{ id: "d-1", title: "Day 1", date: "2026-06-15" }],
+    ),
+    places: [{ id: "p-1", name: "Museum" }],
+    checklist: [
+      { id: "chk-1", text: "Passport", category: "packing", done: false, quantity: 1 },
+      { id: "chk-2", text: "Museum pass", category: "booking", done: false, entryId: "e-1" },
+    ],
+  };
+
+  // Concurrent edits to place provenance fields merge without clobbering each other.
+  const placeHours: Trip = {
+    ...base,
+    places: [{ ...base.places[0], hoursNote: "Closed Mondays", closedDays: [1] }],
+  };
+  const placeVerified: Trip = {
+    ...base,
+    places: [
+      {
+        ...base.places[0],
+        officialUrl: "https://example.org",
+        verifiedAt: "2026-06-01",
+      },
+    ],
+  };
+  const mergedPlace = applyPatch(
+    applyPatch(base, diffTrips(base, placeHours)),
+    diffTrips(base, placeVerified),
+  );
+  assert.deepEqual(mergedPlace.places[0], {
+    id: "p-1",
+    name: "Museum",
+    hoursNote: "Closed Mondays",
+    closedDays: [1],
+    officialUrl: "https://example.org",
+    verifiedAt: "2026-06-01",
+  });
+
+  // Concurrent entry booking and cancellation deadlines both survive.
+  const withBookBy: Trip = {
+    ...mergedPlace,
+    entries: [{ ...mergedPlace.entries[0], bookBy: "2026-06-05" }],
+  };
+  const withCancelBy: Trip = {
+    ...mergedPlace,
+    entries: [{ ...mergedPlace.entries[0], cancelBy: "2026-06-12" }],
+  };
+  const mergedEntry = applyPatch(
+    applyPatch(mergedPlace, diffTrips(mergedPlace, withBookBy)),
+    diffTrips(mergedPlace, withCancelBy),
+  );
+  assert.equal(mergedEntry.entries[0].bookBy, "2026-06-05");
+  assert.equal(mergedEntry.entries[0].cancelBy, "2026-06-12");
+
+  // Proposal sources and verifiedAt round-trip cleanly.
+  const withProposal: Trip = {
+    ...mergedEntry,
+    proposals: [
+      {
+        id: "prop-src",
+        authorLabel: "Agent",
+        title: "Verify hours",
+        createdAt: "2026-06-01T12:00:00.000Z",
+        verifiedAt: "2026-06-01",
+        sources: [{ label: "Official site", url: "https://example.org/hours" }],
+        actions: [{ op: "place.edit", id: "p-1", fields: { verifiedAt: "2026-06-01" } }],
+      },
+    ],
+  };
+  const proposalPatch = JSON.parse(JSON.stringify(diffTrips(mergedEntry, withProposal)));
+  const appliedProposal = applyPatch(mergedEntry, proposalPatch);
+  assert.deepEqual(appliedProposal.proposals?.[0].sources, [
+    { label: "Official site", url: "https://example.org/hours" },
+  ]);
+  assert.equal(appliedProposal.proposals?.[0].verifiedAt, "2026-06-01");
+
+  // Two offline devices checking off distinct checklist items and editing note merge cleanly.
+  const aliceChecksPassport: Trip = {
+    ...base,
+    checklist: [{ ...base.checklist![0], done: true }, base.checklist![1]],
+  };
+  const bobEditsPassportAndChecksPass: Trip = {
+    ...base,
+    checklist: [
+      { ...base.checklist![0], note: "Check expiry" },
+      { ...base.checklist![1], done: true },
+    ],
+  };
+  const mergedChecklist = applyPatch(
+    applyPatch(base, diffTrips(base, aliceChecksPassport)),
+    diffTrips(base, bobEditsPassportAndChecksPass),
+  );
+  assert.deepEqual(mergedChecklist.checklist, [
+    {
+      id: "chk-1",
+      text: "Passport",
+      category: "packing",
+      done: true,
+      quantity: 1,
+      note: "Check expiry",
+    },
+    {
+      id: "chk-2",
+      text: "Museum pass",
+      category: "booking",
+      done: true,
+      entryId: "e-1",
+    },
+  ]);
+
+  // Deleting an entry clears dangling checklist entryId instead of failing validation.
+  const entryDeleted: Trip = { ...base, entries: [] };
+  const afterEntryDelete = applyPatch(base, diffTrips(base, entryDeleted));
+  assert.equal(afterEntryDelete.checklist?.[1].entryId, undefined);
+
+  // Removing all checklist items drops the property cleanly.
+  const clearedChecklist = applyPatch(base, diffTrips(base, { ...base, checklist: undefined }));
+  assert.equal(clearedChecklist.checklist, undefined);
+});

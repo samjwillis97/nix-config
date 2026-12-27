@@ -1,6 +1,9 @@
 import { summarizeChanges } from "../changes.ts";
 import { dayDate, propose } from "../model.ts";
 import { isTransitDay } from "../dayLabels.ts";
+import { canOptimizeDay } from "../routeOptimizer.ts";
+import { dayDaylight } from "../sunlight.ts";
+import { formatDaylightPill, safeExternalUrl } from "../uiShared.ts";
 import {
   buildFlightSearchLinks,
   buildHotelSearchLinks,
@@ -32,6 +35,7 @@ import {
   renderInboxIcon,
   renderKindIcon,
   renderSparkIcon,
+  renderSunIcon,
 } from "./icons.ts";
 import type { RowRenderers } from "./row.ts";
 import {
@@ -127,6 +131,29 @@ export function createSectionRenderers(
         proposal.rationale !== undefined && proposal.rationale.trim() !== ""
           ? h.p.class("wb-out__proposal-rationale").children(proposal.rationale)
           : null,
+        (proposal.verifiedAt !== undefined && proposal.verifiedAt.trim() !== "") ||
+          (proposal.sources !== undefined && proposal.sources.length > 0)
+          ? h.div.class("wb-out__proposal-provenance").children(
+              proposal.verifiedAt !== undefined && proposal.verifiedAt.trim() !== ""
+                ? h.span
+                    .class("wb-out__proposal-verified")
+                    .children(`Verified ${proposal.verifiedAt}`)
+                : null,
+              proposal.sources?.map((source, index) => {
+                const href = safeExternalUrl(source.url);
+                if (href === null) {
+                  return null;
+                }
+                return h.a
+                  .key(`src:${proposal.id}:${index}`)
+                  .class("wb-out__proposal-source")
+                  .attr("href", href)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .children(source.label, renderExternalLinkIcon(h, "10"));
+              }),
+            )
+          : null,
         hasConflict
           ? h.p
               .class("wb-out__proposal-conflict")
@@ -201,6 +228,9 @@ export function createSectionRenderers(
             ? ""
             : "Undated";
     const marginalia = dayMarginalia(trip, day);
+    const daylight = bucket ? null : dayDaylight(trip, day);
+    const daylightBadge = daylight !== null ? formatDaylightPill(daylight) : null;
+    const optimizable = !bucket && canOptimizeDay(trip, day.id);
     const entries = rootDayEntries(trip, day.id).filter(entryMatchesGapFilter);
     const dayLabel = dayLabelFor(dayLabels, day);
     const transitDay = !bucket && isTransitDay(trip, day);
@@ -480,6 +510,12 @@ export function createSectionRenderers(
                     )
                     .children(dateBadgeText)
                 : null,
+              daylightBadge !== null
+                ? h.span
+                    .class("wb-out__daylight-pill")
+                    .attr("title", daylightBadge.title)
+                    .children(renderSunIcon(h, "11", "wb-out__icon--sun"), daylightBadge.label)
+                : null,
               h.span
                 .class("wb-out__marginalia")
                 .attr(
@@ -517,6 +553,17 @@ export function createSectionRenderers(
                   .attr("data-popover-toggle", `day:${day.id}`)
                   .on("click", LivingOutlineMessage.OpenedDayPopover({ dayId: day.id }))
                   .children("Date"),
+                optimizable
+                  ? h.button
+                      .attr("type", "button")
+                      .class("wb-out__ghost-btn")
+                      .attr(
+                        "title",
+                        "Reorder flexible stops to reduce backtracking (creates a suggestion)",
+                      )
+                      .on("click", LivingOutlineMessage.ClickedOptimizeRoute({ dayId: day.id }))
+                      .children("Optimize order")
+                  : null,
                 h.button
                   .attr("type", "button")
                   .class("wb-out__ghost-btn")
@@ -611,6 +658,13 @@ export function createSectionRenderers(
                       .attr("data-popover-toggle", `day:${day.id}`)
                       .on("click", LivingOutlineMessage.OpenedDayPopover({ dayId: day.id }))
                       .children("Date"),
+                    optimizable
+                      ? h.button
+                          .attr("type", "button")
+                          .class("wb-out__day-menu-item")
+                          .on("click", LivingOutlineMessage.ClickedOptimizeRoute({ dayId: day.id }))
+                          .children("Optimize order")
+                      : null,
                     h.button
                       .attr("type", "button")
                       .class("wb-out__day-menu-item")

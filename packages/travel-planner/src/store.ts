@@ -72,6 +72,7 @@ export function encode(trip: Trip): string {
       source: optional(canonical.source),
       fxRates: wireFxRates(canonical),
       proposals: wireProposals(canonical),
+      checklist: wireChecklist(canonical),
       days: canonical.days.map(wireDay),
       entries: canonical.entries.map(wireEntry),
       places: canonical.places.map(wirePlace),
@@ -125,6 +126,9 @@ function normalizeWireTrip(raw: unknown): unknown {
   if (record.proposals === null) {
     delete record.proposals;
   }
+  if (record.checklist === null) {
+    delete record.checklist;
+  }
   if (Array.isArray(record.entries)) {
     record.entries = record.entries.map(normalizeWireEntry);
   }
@@ -177,6 +181,13 @@ function wireProposals(trip: Trip): TripProposal[] | null {
   return structuredClone(trip.proposals);
 }
 
+function wireChecklist(trip: Trip) {
+  if (trip.checklist === undefined || trip.checklist.length === 0) {
+    return null;
+  }
+  return structuredClone(trip.checklist);
+}
+
 function wireDay(day: Day) {
   return {
     id: day.id,
@@ -215,6 +226,8 @@ function wireEntry(entry: Entry) {
     activeOptionId: optional(entry.activeOptionId),
     durationMin: optional(entry.durationMin),
     softTime: optional(entry.softTime),
+    bookBy: optional(entry.bookBy),
+    cancelBy: optional(entry.cancelBy),
     costCurrency: optional(entryWithFx.costCurrency),
     fxRateFixed: optional(entryWithFx.fxRateFixed),
   };
@@ -227,6 +240,11 @@ function wirePlace(place: Place) {
     address: optional(place.address),
     lat: optional(place.lat),
     lon: optional(place.lon),
+    hoursNote: optional(place.hoursNote),
+    officialUrl: optional(place.officialUrl),
+    verifiedAt: optional(place.verifiedAt),
+    closedDays:
+      place.closedDays !== undefined && place.closedDays.length > 0 ? [...place.closedDays] : null,
   };
 }
 

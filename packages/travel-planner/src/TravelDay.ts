@@ -9,14 +9,17 @@ import { computeLegTiming, type FlightDurationInfo } from "./timezones.ts";
 import { appleLegUrl, googleLegUrl } from "./mapsLinks.ts";
 import { normalizeSoftTime } from "./recognize.ts";
 import {
+  formatDaylightPill,
   KIND_LABELS as SHARED_KIND_LABELS,
   MODE_LABELS as SHARED_MODE_LABELS,
   SOFT_TIME_RANK as SHARED_SOFT_TIME_RANK,
 } from "./uiShared.ts";
+import { dayDaylight } from "./sunlight.ts";
 import {
   alertIconPrimitives,
   calendarIconPrimitives,
   entryIconPrimitives,
+  sunIconPrimitives,
   type IconPrimitive,
 } from "./outline/icons.ts";
 import type { LatLon } from "./geo.ts";
@@ -1111,40 +1114,47 @@ const TravelDayDefinition = Html.component({
       );
 
     // Quiet day header showing date, progress count, and optional warnings.
+    const activeDaylight = dayDaylight(trip, activeDay);
+    const activeDaylightBadge = activeDaylight !== null ? formatDaylightPill(activeDaylight) : null;
     const dayMeta = h.header.class("td-day-head").children(
       h.div.class("td-day-head__row").children(
-        h.div
-          .class("td-day-head__titles")
-          .children(
-            h.div
-              .class("td-day-head__title-row")
-              .children(
-                h.h2
-                  .class("td-day-head__title")
-                  .children(dayTitleLabel(activeDay, Math.max(0, activeDayIndex))),
-                h.props.offlineReady === true
-                  ? h.span
-                      .class("td-offline-badge")
-                      .attr("role", "status")
-                      .children(checkIcon(), h.span.children("Offline ready"))
-                  : null,
-                h.button
-                  .attr("type", "button")
-                  .class("td-guide-btn")
-                  .on("click", TravelDayMessage.ClickedOpenFieldGuide())
-                  .children("Field guide"),
-              ),
-            h.p
-              .class("td-day-head__date")
-              .children(
-                dayDateLabel(trip, activeDay),
-                summary.durationMin > 0
-                  ? h.span
-                      .class("td-day-head__dur")
-                      .children(` · ${formatDuration(summary.durationMin)}`)
-                  : null,
-              ),
+        h.div.class("td-day-head__titles").children(
+          h.div
+            .class("td-day-head__title-row")
+            .children(
+              h.h2
+                .class("td-day-head__title")
+                .children(dayTitleLabel(activeDay, Math.max(0, activeDayIndex))),
+              h.props.offlineReady === true
+                ? h.span
+                    .class("td-offline-badge")
+                    .attr("role", "status")
+                    .children(checkIcon(), h.span.children("Offline ready"))
+                : null,
+              h.button
+                .attr("type", "button")
+                .class("td-guide-btn")
+                .on("click", TravelDayMessage.ClickedOpenFieldGuide())
+                .children("Field guide"),
+            ),
+          h.p.class("td-day-head__date").children(
+            dayDateLabel(trip, activeDay),
+            summary.durationMin > 0
+              ? h.span
+                  .class("td-day-head__dur")
+                  .children(` · ${formatDuration(summary.durationMin)}`)
+              : null,
+            activeDaylightBadge !== null
+              ? h.span
+                  .class("td-daylight-pill")
+                  .attr("title", activeDaylightBadge.title)
+                  .children(
+                    renderMonoIcon(sunIconPrimitives, "11", "td-daylight-pill__icon"),
+                    activeDaylightBadge.label,
+                  )
+              : null,
           ),
+        ),
         h.div.class("td-progress").children(
           h.span
             .class(

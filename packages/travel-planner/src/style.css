@@ -595,16 +595,17 @@ select:focus-visible {
 .wb-trip-mast {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 8px 20px 4px;
   background: var(--wb-paper);
 }
 
 .wb-trip-mast-main {
-  min-width: 0;
-  flex: 1;
+  flex: 1 1 220px;
+  min-width: 200px;
 }
 
 .wb-trip-title {
@@ -662,8 +663,9 @@ select:focus-visible {
 .wb-trip-mast-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  flex: none;
+  flex: 0 1 auto;
 }
 
 .wb-doc-pane > .outline-shell,

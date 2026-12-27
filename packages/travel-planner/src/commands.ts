@@ -18,6 +18,8 @@ export type CommandId =
   | "save-checkpoint"
   | "open-settings"
   | "open-field-guide"
+  | "open-readiness"
+  | "optimize-route"
   | "open-agent"
   | "export-ics"
   | "export-gpx"
@@ -243,6 +245,38 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
       "phrases",
       "offline",
     ],
+    requiresTrip: true,
+  },
+  {
+    id: "open-readiness",
+    title: "Prep, packing & reality check",
+    subtitle: "Booking deadlines, pre-trip tasks, packing list, and closed-day audit",
+    group: "Trip",
+    emoji: "✅",
+    keywords: [
+      "prep",
+      "packing",
+      "checklist",
+      "booking",
+      "radar",
+      "deadline",
+      "alarms",
+      "reality",
+      "check",
+      "closed",
+      "hours",
+      "verified",
+      "readiness",
+    ],
+    requiresTrip: true,
+  },
+  {
+    id: "optimize-route",
+    title: "Optimize day route",
+    subtitle: "Suggest a shorter stop order around timed and booked anchors",
+    group: "Trip",
+    emoji: "🗺️",
+    keywords: ["optimize", "route", "order", "reorder", "walking", "distance", "backtracking"],
     requiresTrip: true,
   },
   {

@@ -35,6 +35,8 @@ export interface TripPatch {
   fxRates?: Record<string, unknown | null>;
   // Per-proposal diffs keyed by proposal ID; null removes that proposal.
   proposals?: Record<string, TripProposal | null>;
+  // Per-item checklist patch supporting concurrent edits, check-offs and reorders.
+  checklist?: CollectionPatch;
   days: CollectionPatch;
   entries: CollectionPatch;
   places: CollectionPatch;
@@ -189,10 +191,16 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     after.fxRates as Record<string, unknown> | undefined,
   );
   const proposals = diffProposals(before.proposals, after.proposals);
+  const checklist = diffCollection(
+    (before.checklist ?? []) as unknown as TripRecord[],
+    (after.checklist ?? []) as unknown as TripRecord[],
+  );
+  const hasChecklistChanges = checklist.removed.length > 0 || checklist.changed.length > 0;
   const patch: TripPatch = {
     fields: diffFields(before as unknown as Fields, after as unknown as Fields, TRIP_FIELDS),
     ...(fxRates === undefined ? {} : { fxRates }),
     ...(proposals === undefined ? {} : { proposals }),
+    ...(hasChecklistChanges ? { checklist } : {}),
     days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
     entries: diffCollection(recordsOf(before, "entries"), recordsOf(after, "entries")),
     places: diffCollection(recordsOf(before, "places"), recordsOf(after, "places")),
@@ -206,6 +214,8 @@ export function isEmptyPatch(patch: TripPatch): boolean {
     Object.keys(patch.fields).length === 0 &&
     (patch.fxRates === undefined || Object.keys(patch.fxRates).length === 0) &&
     (patch.proposals === undefined || Object.keys(patch.proposals).length === 0) &&
+    (patch.checklist === undefined ||
+      (patch.checklist.removed.length === 0 && patch.checklist.changed.length === 0)) &&
     COLLECTIONS.every(
       (collection) =>
         patch[collection].removed.length === 0 && patch[collection].changed.length === 0,
@@ -325,6 +335,35 @@ function repairReferences(trip: Trip): void {
       }
     }
   }
+
+  if (trip.checklist !== undefined) {
+    trip.checklist = trip.checklist.map((item) => {
+      if (item.entryId !== undefined && !entryById.has(item.entryId)) {
+        const next = { ...item };
+        delete (next as { entryId?: string }).entryId;
+        return next;
+      }
+      return item;
+    });
+  }
+}
+
+// Applies per-item checklist edits, additions, removals, and reorders.
+function applyChecklistPatch(target: Trip, patch: CollectionPatch | undefined): void {
+  if (patch === undefined) {
+    return;
+  }
+
+  const records: TripRecord[] = (target.checklist ?? []).map((item) => ({
+    ...item,
+  })) as unknown as TripRecord[];
+  applyCollection(records, patch);
+  if (records.length === 0) {
+    delete target.checklist;
+    return;
+  }
+
+  target.checklist = records as unknown as Trip["checklist"];
 }
 
 // Applies per-proposal updates without clobbering unrelated concurrent proposals.
@@ -388,6 +427,7 @@ export function applyPatch(trip: Trip, patch: TripPatch): Trip {
   assignFields(next as unknown as Fields, cloned.fields);
   applyFxRatesPatch(next, cloned.fxRates);
   applyProposalsPatch(next, cloned.proposals);
+  applyChecklistPatch(next, cloned.checklist);
   for (const collection of COLLECTIONS) {
     applyCollection(recordsOf(next, collection), cloned[collection]);
   }

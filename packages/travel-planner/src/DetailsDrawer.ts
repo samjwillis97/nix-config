@@ -22,6 +22,7 @@ import {
   PHOTON_SEARCH_ERROR,
   RemoteSearchStateSchema,
   SOFT_TIME_CHOICES,
+  WEEKDAY_SHORT_LABELS,
 } from "./uiShared.ts";
 import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "./outline/icons.ts";
 import { formatVaultBytes, MAX_VAULT_FILES_PER_ENTRY } from "./vault.ts";
@@ -188,7 +189,7 @@ const MODES: ReadonlyArray<{ value: Mode; label: string }> = [
 const SOFT_TIMES = SOFT_TIME_CHOICES;
 
 type PlaceSlot = "place" | "destination";
-type PlaceField = "name" | "address" | "lat" | "lon";
+type PlaceField = "name" | "address" | "lat" | "lon" | "hoursNote" | "officialUrl" | "verifiedAt";
 type StrEntryKey =
   | "placeId"
   | "toPlaceId"
@@ -201,6 +202,8 @@ type StrEntryKey =
   | "endDate"
   | "endTime"
   | "endZone"
+  | "bookBy"
+  | "cancelBy"
   | "source"
   | "note";
 type TextField =
@@ -214,6 +217,8 @@ type TextField =
   | "endDate"
   | "endTime"
   | "endZone"
+  | "bookBy"
+  | "cancelBy"
   | "number"
   | "cost"
   | "source";
@@ -227,6 +232,10 @@ const PlaceDraftSchema = Schema.Struct({
   address: Schema.String,
   lat: Schema.String,
   lon: Schema.String,
+  hoursNote: Schema.String,
+  officialUrl: Schema.String,
+  verifiedAt: Schema.String,
+  closedDays: Schema.Array(Schema.Number),
   query: Schema.String,
   manualOpen: Schema.Boolean,
   remote: RemoteStateSchema,
@@ -236,7 +245,15 @@ type PlaceDraft = typeof PlaceDraftSchema.Type;
 const KindSchema = Schema.Literals(KIND_VALUES);
 const ModeSchema = Schema.Literals([...MODE_VALUES, NO_MODE] as const);
 const SlotSchema = Schema.Literals(["place", "destination"] as const);
-const PlaceFieldSchema = Schema.Literals(["name", "address", "lat", "lon"] as const);
+const PlaceFieldSchema = Schema.Literals([
+  "name",
+  "address",
+  "lat",
+  "lon",
+  "hoursNote",
+  "officialUrl",
+  "verifiedAt",
+] as const);
 const TextFieldSchema = Schema.Literals([
   "title",
   "note",
@@ -248,6 +265,8 @@ const TextFieldSchema = Schema.Literals([
   "endDate",
   "endTime",
   "endZone",
+  "bookBy",
+  "cancelBy",
   "number",
   "cost",
   "source",
@@ -272,6 +291,8 @@ const DrawerModelSchema = Schema.Struct({
   endDate: Schema.String,
   endTime: Schema.String,
   endZone: Schema.String,
+  bookBy: Schema.String,
+  cancelBy: Schema.String,
   cost: Schema.String,
   costCurrency: Schema.String,
   fxRateFixed: Schema.String,
@@ -326,6 +347,8 @@ const DrawerMessage = UiSchema.TaggedEnum({
     field: PlaceFieldSchema,
     value: Schema.String,
   },
+  ToggledPlaceClosedDay: { slot: SlotSchema, day: Schema.Number },
+  MarkedPlaceVerifiedToday: { slot: SlotSchema },
   ToggledManualPlace: { slot: SlotSchema },
   ClearedPlace: { slot: SlotSchema },
   ClickedClose: {},
@@ -399,6 +422,10 @@ function emptyPlaceDraft(newId: Id): PlaceDraft {
     address: "",
     lat: "",
     lon: "",
+    hoursNote: "",
+    officialUrl: "",
+    verifiedAt: "",
+    closedDays: [],
     query: "",
     manualOpen: false,
     remote: RemoteStateSchema.Idle(),
@@ -413,10 +440,31 @@ function draftFromPlace(place: Place, newId: Id): PlaceDraft {
     address: place.address ?? "",
     lat: place.lat === undefined ? "" : String(place.lat),
     lon: place.lon === undefined ? "" : String(place.lon),
+    hoursNote: place.hoursNote ?? "",
+    officialUrl: place.officialUrl ?? "",
+    verifiedAt: place.verifiedAt ?? "",
+    closedDays: place.closedDays ? [...place.closedDays] : [],
     query: "",
     manualOpen: false,
     remote: RemoteStateSchema.Idle(),
   };
+}
+
+function localTodayIso(): string {
+  const now = new Date();
+  const year = String(now.getFullYear()).padStart(4, "0");
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function sameNumberSet(a: readonly number[], b: readonly number[]): boolean {
+  const sa = [...new Set(a)].sort((x, y) => x - y);
+  const sb = [...new Set(b)].sort((x, y) => x - y);
+  if (sa.length !== sb.length) {
+    return false;
+  }
+  return sa.every((value, idx) => value === sb[idx]);
 }
 
 // Build initial drawer state from incoming trip and entry props.
@@ -454,6 +502,8 @@ function initialModel(trip: Trip, entry: Entry): DrawerModel {
     endDate: entry.endDate ?? "",
     endTime: entry.endTime ?? "",
     endZone: entry.endZone ?? "",
+    bookBy: entry.bookBy ?? "",
+    cancelBy: entry.cancelBy ?? "",
     cost:
       entry.costMinor === undefined
         ? ""
@@ -979,7 +1029,16 @@ interface ResolvedPlace {
   placeId?: Id;
   add?: Extract<Action, { op: "place.add" }>;
   edit?: Extract<Action, { op: "place.edit" }>;
-  editFields?: { name: string; address?: string; lat?: number; lon?: number };
+  editFields?: {
+    name: string;
+    address?: string;
+    lat?: number;
+    lon?: number;
+    hoursNote?: string;
+    officialUrl?: string;
+    verifiedAt?: string;
+    closedDays?: number[];
+  };
 }
 
 function resolvePlaceDraft(
@@ -1008,6 +1067,21 @@ function resolvePlaceDraft(
   if (lonRes.error !== undefined) {
     errors[`${slot}.lon`] = lonRes.error;
   }
+  const hoursNote = trimOpt(draft.hoursNote);
+  if (hoursNote !== undefined && hasControlChar(hoursNote)) {
+    errors[`${slot}.hoursNote`] = "Hours note has invalid characters.";
+  }
+  const officialUrl = trimOpt(draft.officialUrl);
+  if (officialUrl !== undefined && hasControlChar(officialUrl)) {
+    errors[`${slot}.officialUrl`] = "Official URL has invalid characters.";
+  }
+  const verifiedAt = trimOpt(draft.verifiedAt);
+  if (verifiedAt !== undefined && !isValidIsoDate(verifiedAt)) {
+    errors[`${slot}.verifiedAt`] = "Use YYYY-MM-DD format.";
+  }
+  const closedDays = [...new Set(draft.closedDays)]
+    .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+    .sort((a, b) => a - b);
   const lat = latRes.value,
     lon = lonRes.value;
   if (draft.selection === NEW_PLACE) {
@@ -1017,6 +1091,10 @@ function resolvePlaceDraft(
       ...(address !== undefined ? { address } : {}),
       ...(lat !== undefined ? { lat } : {}),
       ...(lon !== undefined ? { lon } : {}),
+      ...(hoursNote !== undefined ? { hoursNote } : {}),
+      ...(officialUrl !== undefined ? { officialUrl } : {}),
+      ...(verifiedAt !== undefined ? { verifiedAt } : {}),
+      ...(closedDays.length > 0 ? { closedDays } : {}),
     };
     return { placeId: place.id, add: { op: "place.add", place } };
   }
@@ -1025,7 +1103,7 @@ function resolvePlaceDraft(
     errors[`${slot}.selection`] = "Selected place no longer exists.";
     return {};
   }
-  // Emit only changed fields; empty string clears optional address on edit.
+  // Emit only changed fields; empty string clears optional strings on edit.
   const fields: Partial<Omit<Place, "id">> = {};
   if (name !== orig.name) {
     fields.name = name;
@@ -1039,13 +1117,25 @@ function resolvePlaceDraft(
   if (lon !== orig.lon) {
     fields.lon = lon;
   }
+  if (hoursNote !== orig.hoursNote) {
+    fields.hoursNote = hoursNote ?? "";
+  }
+  if (officialUrl !== orig.officialUrl) {
+    fields.officialUrl = officialUrl ?? "";
+  }
+  if (verifiedAt !== orig.verifiedAt) {
+    fields.verifiedAt = verifiedAt ?? "";
+  }
+  if (!sameNumberSet(closedDays, orig.closedDays ?? [])) {
+    fields.closedDays = closedDays;
+  }
   if (Object.keys(fields).length === 0) {
     return { placeId: orig.id };
   }
   return {
     placeId: orig.id,
     edit: { op: "place.edit", id: orig.id, fields },
-    editFields: { name, address, lat, lon },
+    editFields: { name, address, lat, lon, hoursNote, officialUrl, verifiedAt, closedDays },
   };
 }
 
@@ -1114,6 +1204,12 @@ function buildActions(
   const endZone = hasSpan
     ? check(m.endZone, "endZone", isValidTimeZone, `Invalid IANA time zone. ${ZONE_HINT}`)
     : undefined;
+  const bookBy = hasSchedule
+    ? check(m.bookBy, "bookBy", isValidIsoDate, "Use YYYY-MM-DD format.")
+    : undefined;
+  const cancelBy = hasSchedule
+    ? check(m.cancelBy, "cancelBy", isValidIsoDate, "Use YYYY-MM-DD format.")
+    : undefined;
   const mode: Mode | undefined = isLeg && m.mode !== NO_MODE ? m.mode : undefined;
   const number = isLeg
     ? check(m.number, "number", (v) => !hasControlChar(v), "Service number has invalid characters.")
@@ -1147,7 +1243,19 @@ function buildActions(
 
   // Deduplicate edits when both route slots target the same saved place.
   const placeActions: Action[] = [];
-  const edited = new Map<Id, { name: string; address?: string; lat?: number; lon?: number }>();
+  const edited = new Map<
+    Id,
+    {
+      name: string;
+      address?: string;
+      lat?: number;
+      lon?: number;
+      hoursNote?: string;
+      officialUrl?: string;
+      verifiedAt?: string;
+      closedDays?: number[];
+    }
+  >();
   for (const { slot, res } of [
     { slot: "place" as const, res: primary },
     ...(dest ? [{ slot: "destination" as const, res: dest }] : []),
@@ -1186,6 +1294,8 @@ function buildActions(
     endDate,
     endTime,
     endZone,
+    bookBy,
+    cancelBy,
     source,
     note,
   };
@@ -1314,6 +1424,27 @@ function updatePlaceField(
   return next;
 }
 
+function updatePlaceClosedDay(m: DrawerModel, slot: PlaceSlot, day: number): DrawerModel {
+  if (!Number.isInteger(day) || day < 0 || day > 6) {
+    return m;
+  }
+  const other: PlaceSlot = slot === "place" ? "destination" : "place";
+  const cur = m[slot];
+  const exists = cur.closedDays.includes(day);
+  const nextDays = exists
+    ? cur.closedDays.filter((item) => item !== day)
+    : [...cur.closedDays, day].sort((a, b) => a - b);
+  const next = updateSlot(m, slot, (d) => ({ ...d, closedDays: nextDays }));
+  if (
+    cur.selection !== NO_PLACE &&
+    cur.selection !== NEW_PLACE &&
+    m[other].selection === cur.selection
+  ) {
+    return updateSlot(next, other, (d) => ({ ...d, closedDays: nextDays }));
+  }
+  return next;
+}
+
 function selectSavedPlace(
   trip: Trip,
   m: DrawerModel,
@@ -1337,6 +1468,10 @@ function selectSavedPlace(
           address: other.address,
           lat: other.lat,
           lon: other.lon,
+          hoursNote: other.hoursNote,
+          officialUrl: other.officialUrl,
+          verifiedAt: other.verifiedAt,
+          closedDays: [...other.closedDays],
         }
       : draftFromPlace(found, cur.newId),
   );
@@ -1560,6 +1695,12 @@ export const DetailsDrawer = Html.component({
       $.set({
         ...updatePlaceField($.model, slot, field, value),
         errors: dropErrors($.model.errors, [`${slot}.${field}`]),
+      }),
+    ToggledPlaceClosedDay: ($, { slot, day }) => $.set(updatePlaceClosedDay($.model, slot, day)),
+    MarkedPlaceVerifiedToday: ($, { slot }) =>
+      $.set({
+        ...updatePlaceField($.model, slot, "verifiedAt", localTodayIso()),
+        errors: dropErrors($.model.errors, [`${slot}.verifiedAt`]),
       }),
     ToggledManualPlace: ($, { slot }) =>
       $.set(
@@ -2015,6 +2156,89 @@ export const DetailsDrawer = Html.component({
                   manualInput("lon", "Longitude", "2.3522", true),
                 ),
             ),
+        slot === "place" &&
+          d.selection !== NO_PLACE &&
+          (() => {
+            const hasProvenance =
+              d.hoursNote.trim() !== "" ||
+              d.officialUrl.trim() !== "" ||
+              d.verifiedAt.trim() !== "" ||
+              d.closedDays.length > 0;
+            const closedSummary =
+              d.closedDays.length > 0
+                ? `Closed ${d.closedDays.map((day) => WEEKDAY_SHORT_LABELS[day]).join(", ")}`
+                : "";
+            return h.details
+              .class("wb-drawer__hours")
+              .attr("open", hasProvenance ? "" : undefined)
+              .children(
+                h.summary
+                  .class("wb-drawer__hours-summary")
+                  .children(
+                    h.span.children("Hours & verification"),
+                    d.verifiedAt.trim() !== ""
+                      ? h.span
+                          .class("wb-drawer__verified-pill")
+                          .children(`Verified ${d.verifiedAt.trim()}`)
+                      : null,
+                  ),
+                h.div.class("wb-drawer__hours-body").children(
+                  manualInput(
+                    "hoursNote",
+                    "Opening hours note",
+                    "e.g. Tue–Sun 09:00–18:00; closed Mon",
+                  ),
+                  manualInput("officialUrl", "Official URL", "https://…"),
+                  h.div.class("wb-drawer__row wb-drawer__row--auto").children(
+                    h.div.class("wb-drawer__field").children(
+                      h.label
+                        .class("wb-drawer__label")
+                        .attr("for", fid(`${slot}-verifiedAt`))
+                        .children("Verified on"),
+                      h.input
+                        .class("wb-drawer__input wb-drawer__input--mono")
+                        .attrs({
+                          id: fid(`${slot}-verifiedAt`),
+                          type: "date",
+                          "aria-invalid": inv(`${slot}.verifiedAt`),
+                        })
+                        .value(d.verifiedAt)
+                        .on("input", ({ value }) =>
+                          DrawerMessage.UpdatedPlaceField({ slot, field: "verifiedAt", value }),
+                        ),
+                      errEl(`${slot}.verifiedAt`),
+                    ),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-drawer__btn wb-drawer__verify-btn")
+                      .on("click", DrawerMessage.MarkedPlaceVerifiedToday({ slot }))
+                      .children("Mark verified today"),
+                  ),
+                  h.div.class("wb-drawer__field").children(
+                    h.span
+                      .class("wb-drawer__label")
+                      .children(
+                        closedSummary !== "" ? `Closed days · ${closedSummary}` : "Closed days",
+                      ),
+                    h.div
+                      .class("wb-drawer__closed-days")
+                      .attrs({ role: "group", "aria-label": "Closed weekdays" })
+                      .children(
+                        WEEKDAY_SHORT_LABELS.map((labelText, dayIdx) => {
+                          const active = d.closedDays.includes(dayIdx);
+                          return h.button
+                            .key(`cd:${dayIdx}`)
+                            .attr("type", "button")
+                            .class("wb-drawer__day-pill", active && "is-active")
+                            .attr("aria-pressed", active ? "true" : "false")
+                            .on("click", DrawerMessage.ToggledPlaceClosedDay({ slot, day: dayIdx }))
+                            .children(labelText);
+                        }),
+                      ),
+                  ),
+                ),
+              );
+          })(),
       );
     };
 
@@ -2611,6 +2835,16 @@ export const DetailsDrawer = Html.component({
                                 warning: durationWarning,
                               }),
                           ),
+                        h.div.class("wb-drawer__row wb-drawer__row--auto").children(
+                          textInput("bookBy", "Book by", {
+                            type: "date",
+                            mono: true,
+                          }),
+                          textInput("cancelBy", "Cancel by", {
+                            type: "date",
+                            mono: true,
+                          }),
+                        ),
                       ),
                   showCost &&
                     h.div

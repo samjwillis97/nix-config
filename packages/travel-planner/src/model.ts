@@ -1,6 +1,8 @@
 import type {
   Action,
   Batch,
+  ChecklistCategory,
+  ChecklistItem,
   Day,
   DayKind,
   Entry,
@@ -9,6 +11,7 @@ import type {
   Kind,
   Mode,
   Place,
+  ProposalSource,
   Trip,
   TripFieldCard,
   TripProposal,
@@ -54,6 +57,30 @@ const FXRATE_KEYS = ["rate", "source", "updatedAt"] as const;
 const FIELD_CARD_CATEGORIES = ["allergy", "dietary", "medical", "emergency"] as const;
 const FIELD_CARD_CATEGORY_SET = new Set<string>(FIELD_CARD_CATEGORIES);
 const FIELD_CARD_KEYS = ["category", "headline", "detail"] as const;
+const CHECKLIST_CATEGORIES: readonly ChecklistCategory[] = ["booking", "prep", "packing"];
+const CHECKLIST_CATEGORY_SET = new Set<string>(CHECKLIST_CATEGORIES);
+const CHECKLIST_ITEM_KEYS = [
+  "id",
+  "text",
+  "category",
+  "done",
+  "dueDate",
+  "entryId",
+  "url",
+  "quantity",
+  "note",
+] as const;
+const CHECKLIST_ITEM_EDIT_KEYS = [
+  "text",
+  "category",
+  "done",
+  "dueDate",
+  "entryId",
+  "url",
+  "quantity",
+  "note",
+] as const;
+const PROPOSAL_SOURCE_KEYS = ["label", "url"] as const;
 
 const TRIP_KEYS = [
   "id",
@@ -66,6 +93,7 @@ const TRIP_KEYS = [
   "fxRates",
   "fieldCard",
   "proposals",
+  "checklist",
   "days",
   "entries",
   "places",
@@ -77,11 +105,23 @@ const PROPOSAL_KEYS = [
   "rationale",
   "targetDayId",
   "createdAt",
+  "verifiedAt",
+  "sources",
   "actions",
 ] as const;
 const FORBIDDEN_PROPOSAL_OPS = new Set<string>(["proposal.add", "proposal.dismiss"]);
 const DAY_KEYS = ["id", "title", "date", "note", "kind", "flex"] as const;
-const PLACE_KEYS = ["id", "name", "address", "lat", "lon"] as const;
+const PLACE_KEYS = [
+  "id",
+  "name",
+  "address",
+  "lat",
+  "lon",
+  "hoursNote",
+  "officialUrl",
+  "verifiedAt",
+  "closedDays",
+] as const;
 const ENTRY_KEYS = [
   "id",
   "kind",
@@ -109,6 +149,8 @@ const ENTRY_KEYS = [
   "activeOptionId",
   "durationMin",
   "softTime",
+  "bookBy",
+  "cancelBy",
 ] as const;
 const ENTRY_EDIT_KEYS = [
   "kind",
@@ -134,6 +176,8 @@ const ENTRY_EDIT_KEYS = [
   "activeOptionId",
   "durationMin",
   "softTime",
+  "bookBy",
+  "cancelBy",
 ] as const;
 const TRIP_EDIT_KEYS = [
   "title",
@@ -419,6 +463,110 @@ function readCoordinate(
   return value;
 }
 
+function readOptionalUrl(value: unknown, path: string): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (!isNonEmptyString(value)) {
+    throw new Error(`${path} must be a non-empty URL string`);
+  }
+  if (CONTROL_PATTERN.test(value)) {
+    throw new Error(`${path} contains control characters`);
+  }
+  return value;
+}
+
+function readRequiredUrl(value: unknown, path: string): string {
+  const text = readRequiredString(value, path);
+  if (CONTROL_PATTERN.test(text)) {
+    throw new Error(`${path} contains control characters`);
+  }
+  return text;
+}
+
+function readClosedDaysOption(value: unknown, path: string): number[] | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error(`${path} must be an array of weekday indices (0=Sun..6=Sat)`);
+  }
+  const days = new Set<number>();
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index];
+    if (typeof item !== "number" || !Number.isInteger(item) || item < 0 || item > 6) {
+      throw new Error(`${path}[${index}] must be an integer weekday index from 0 (Sun) to 6 (Sat)`);
+    }
+    days.add(item);
+  }
+  if (days.size === 0) {
+    return undefined;
+  }
+  return [...days].sort((left, right) => left - right);
+}
+
+function readProposalSourcesOption(value: unknown, path: string): ProposalSource[] | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error(`${path} must be an array of { label, url } sources`);
+  }
+  if (value.length === 0) {
+    return undefined;
+  }
+  return value.map((raw, index) => {
+    const itemPath = `${path}[${index}]`;
+    const record = assertObject(raw, itemPath, PROPOSAL_SOURCE_KEYS);
+    assertRequired(record, ["label", "url"], itemPath);
+    return {
+      label: readRequiredString(record.label, `${itemPath}.label`),
+      url: readRequiredUrl(record.url, `${itemPath}.url`),
+    };
+  });
+}
+
+function readChecklistCategory(value: unknown, path: string): ChecklistCategory {
+  if (typeof value !== "string" || !CHECKLIST_CATEGORY_SET.has(value)) {
+    throw new Error(`${path} must be one of ${CHECKLIST_CATEGORIES.join(", ")}`);
+  }
+  return value as ChecklistCategory;
+}
+
+function readQuantityOption(value: unknown, path: string): number | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${path} must be a positive integer`);
+  }
+  return value;
+}
+
+function validateChecklistItem(raw: unknown, path: string): ChecklistItem {
+  const record = assertObject(raw, path, CHECKLIST_ITEM_KEYS);
+  assertRequired(record, ["id", "text", "category", "done"], path);
+  if (typeof record.done !== "boolean") {
+    throw new Error(`${path}.done must be a boolean`);
+  }
+  const dueDate = readDateOption(record.dueDate, `${path}.dueDate`);
+  const entryId = readOptionalId(record.entryId, `${path}.entryId`);
+  const url = readOptionalUrl(record.url, `${path}.url`);
+  const quantity = readQuantityOption(record.quantity, `${path}.quantity`);
+  const note = readOptionalString(record.note, `${path}.note`);
+  return {
+    id: readId(record.id, `${path}.id`),
+    text: readRequiredString(record.text, `${path}.text`),
+    category: readChecklistCategory(record.category, `${path}.category`),
+    done: record.done,
+    ...(dueDate === undefined ? {} : { dueDate }),
+    ...(entryId === undefined ? {} : { entryId }),
+    ...(url === undefined ? {} : { url }),
+    ...(quantity === undefined ? {} : { quantity }),
+    ...(note === undefined ? {} : { note }),
+  };
+}
+
 function validatePlace(raw: unknown, path: string): Place {
   const record = assertObject(raw, path, PLACE_KEYS);
   assertRequired(record, ["id", "name"], path);
@@ -429,6 +577,10 @@ function validatePlace(raw: unknown, path: string): Place {
   const address = readOptionalString(record.address, `${path}.address`);
   const lat = readCoordinate(record.lat, `${path}.lat`, -90, 90);
   const lon = readCoordinate(record.lon, `${path}.lon`, -180, 180);
+  const hoursNote = readOptionalString(record.hoursNote, `${path}.hoursNote`);
+  const officialUrl = readOptionalUrl(record.officialUrl, `${path}.officialUrl`);
+  const verifiedAt = readDateOption(record.verifiedAt, `${path}.verifiedAt`);
+  const closedDays = readClosedDaysOption(record.closedDays, `${path}.closedDays`);
   if (address !== undefined) {
     place.address = address;
   }
@@ -437,6 +589,18 @@ function validatePlace(raw: unknown, path: string): Place {
   }
   if (lon !== undefined) {
     place.lon = lon;
+  }
+  if (hoursNote !== undefined) {
+    place.hoursNote = hoursNote;
+  }
+  if (officialUrl !== undefined) {
+    place.officialUrl = officialUrl;
+  }
+  if (verifiedAt !== undefined) {
+    place.verifiedAt = verifiedAt;
+  }
+  if (closedDays !== undefined) {
+    place.closedDays = closedDays;
   }
   return place;
 }
@@ -498,6 +662,8 @@ function validateEntry(raw: unknown, path: string): Entry {
   const activeOptionId = readOptionalId(record.activeOptionId, `${path}.activeOptionId`);
   const durationMin = readDurationOption(record.durationMin, `${path}.durationMin`);
   const softTime = readOptionalString(record.softTime, `${path}.softTime`);
+  const bookBy = readDateOption(record.bookBy, `${path}.bookBy`);
+  const cancelBy = readDateOption(record.cancelBy, `${path}.cancelBy`);
 
   if (note !== undefined) {
     entry.note = note;
@@ -567,6 +733,12 @@ function validateEntry(raw: unknown, path: string): Entry {
   }
   if (softTime !== undefined) {
     entry.softTime = softTime;
+  }
+  if (bookBy !== undefined) {
+    entry.bookBy = bookBy;
+  }
+  if (cancelBy !== undefined) {
+    entry.cancelBy = cancelBy;
   }
   return entry;
 }
@@ -735,6 +907,30 @@ function validateProposalAction(rawAction: unknown, path: string): Action {
       readId(action.id, `${path}.id`);
       return structuredClone(action) as unknown as Action;
     }
+    case "checklist.add": {
+      const action = assertObject(rawAction, path, ["op", "item"]);
+      assertRequired(action, ["op", "item"], path);
+      validateChecklistItem(action.item, `${path}.item`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "checklist.edit": {
+      const action = assertObject(rawAction, path, ["op", "id", "fields"]);
+      assertRequired(action, ["op", "id", "fields"], path);
+      readId(action.id, `${path}.id`);
+      editChecklistItem(
+        undefined,
+        { id: action.id as Id, text: "Item", category: "prep", done: false },
+        action.fields,
+        path,
+      );
+      return structuredClone(action) as unknown as Action;
+    }
+    case "checklist.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      return structuredClone(action) as unknown as Action;
+    }
     default: {
       throw new Error(`Unknown action op "${rawAction.op}"`);
     }
@@ -758,11 +954,19 @@ function validateProposal(raw: unknown, path: string): TripProposal {
   };
   const rationale = readOptionalString(record.rationale, `${path}.rationale`);
   const targetDayId = readOptionalId(record.targetDayId, `${path}.targetDayId`);
+  const verifiedAt = readDateOption(record.verifiedAt, `${path}.verifiedAt`);
+  const sources = readProposalSourcesOption(record.sources, `${path}.sources`);
   if (rationale !== undefined) {
     proposal.rationale = rationale;
   }
   if (targetDayId !== undefined) {
     proposal.targetDayId = targetDayId;
+  }
+  if (verifiedAt !== undefined) {
+    proposal.verifiedAt = verifiedAt;
+  }
+  if (sources !== undefined) {
+    proposal.sources = sources;
   }
   return proposal;
 }
@@ -881,6 +1085,27 @@ export function validateTrip(input: unknown): Trip {
 
   const entryById = new Map(trip.entries.map((entry) => [entry.id, entry]));
   const placeIds = new Set(trip.places.map((place) => place.id));
+  if (record.checklist !== undefined && record.checklist !== null) {
+    if (!Array.isArray(record.checklist)) {
+      throw new Error("trip.checklist must be an array");
+    }
+    const items = record.checklist.map((item, index) =>
+      validateChecklistItem(item, `trip.checklist[${index}]`),
+    );
+    const checklistIds = new Set<Id>();
+    for (const item of items) {
+      if (checklistIds.has(item.id)) {
+        throw new Error(`Duplicate checklist item ID "${item.id}" in trip`);
+      }
+      if (item.entryId !== undefined && !entryById.has(item.entryId)) {
+        throw new Error(`Checklist item "${item.id}" references unknown entry "${item.entryId}"`);
+      }
+      checklistIds.add(item.id);
+    }
+    if (items.length > 0) {
+      trip.checklist = items;
+    }
+  }
   assertEntryTree(trip, entryById, placeIds);
   return trip;
 }
@@ -941,6 +1166,18 @@ function clonePlace(place: Place, id: Id): Place {
   }
   if (place.lon !== undefined) {
     copy.lon = place.lon;
+  }
+  if (place.hoursNote !== undefined) {
+    copy.hoursNote = place.hoursNote;
+  }
+  if (place.officialUrl !== undefined) {
+    copy.officialUrl = place.officialUrl;
+  }
+  if (place.verifiedAt !== undefined) {
+    copy.verifiedAt = place.verifiedAt;
+  }
+  if (place.closedDays !== undefined) {
+    copy.closedDays = [...place.closedDays];
   }
   return copy;
 }
@@ -1031,6 +1268,12 @@ function cloneEntry(entry: Entry, ids: Map<Id, Id>): Entry {
   if (entry.softTime !== undefined) {
     copy.softTime = entry.softTime;
   }
+  if (entry.bookBy !== undefined) {
+    copy.bookBy = entry.bookBy;
+  }
+  if (entry.cancelBy !== undefined) {
+    copy.cancelBy = entry.cancelBy;
+  }
   return copy;
 }
 
@@ -1084,6 +1327,24 @@ export function duplicateTrip(trip: Trip): Trip {
   }
   if (source.fieldCard !== undefined) {
     copy.fieldCard = { ...source.fieldCard };
+  }
+  if (source.checklist !== undefined && source.checklist.length > 0) {
+    const checklistForbidden = new Set<Id>(forbidden);
+    copy.checklist = source.checklist.map((item) => {
+      const id = allocateId(checklistForbidden);
+      const entryId = item.entryId === undefined ? undefined : idMap.get(item.entryId);
+      return {
+        id,
+        text: item.text,
+        category: item.category,
+        done: item.done,
+        ...(item.dueDate === undefined ? {} : { dueDate: item.dueDate }),
+        ...(entryId === undefined ? {} : { entryId }),
+        ...(item.url === undefined ? {} : { url: item.url }),
+        ...(item.quantity === undefined ? {} : { quantity: item.quantity }),
+        ...(item.note === undefined ? {} : { note: item.note }),
+      };
+    });
   }
   return validateTrip(copy);
 }
@@ -1415,6 +1676,14 @@ function editEntry(trip: Trip | undefined, entry: Entry, fields: unknown, path: 
         );
         break;
       }
+      case "bookBy": {
+        applyOptionalOrDelete(entry, "bookBy", readDateOption(value, `${path}.fields.bookBy`));
+        break;
+      }
+      case "cancelBy": {
+        applyOptionalOrDelete(entry, "cancelBy", readDateOption(value, `${path}.fields.cancelBy`));
+        break;
+      }
       default: {
         throw new Error(`Unknown field "${key}" in ${path}.fields`);
       }
@@ -1450,11 +1719,104 @@ function editPlace(place: Place, fields: unknown, path: string): void {
         applyOptionalOrDelete(place, "lon", readCoordinate(value, `${path}.fields.lon`, -180, 180));
         break;
       }
+      case "hoursNote": {
+        applyOptionalOrDelete(
+          place,
+          "hoursNote",
+          readOptionalString(value, `${path}.fields.hoursNote`),
+        );
+        break;
+      }
+      case "officialUrl": {
+        applyOptionalOrDelete(
+          place,
+          "officialUrl",
+          readOptionalUrl(value, `${path}.fields.officialUrl`),
+        );
+        break;
+      }
+      case "verifiedAt": {
+        applyOptionalOrDelete(
+          place,
+          "verifiedAt",
+          readDateOption(value, `${path}.fields.verifiedAt`),
+        );
+        break;
+      }
+      case "closedDays": {
+        applyOptionalOrDelete(
+          place,
+          "closedDays",
+          readClosedDaysOption(value, `${path}.fields.closedDays`),
+        );
+        break;
+      }
       default: {
         throw new Error(`Unknown field "${key}" in ${path}.fields`);
       }
     }
   }
+}
+
+function editChecklistItem(
+  trip: Trip | undefined,
+  item: ChecklistItem,
+  fields: unknown,
+  path: string,
+): ChecklistItem {
+  const record = assertObject(fields, `${path}.fields`, CHECKLIST_ITEM_EDIT_KEYS);
+  const next: Record<string, unknown> = { ...item };
+  for (const [key, value] of Object.entries(record)) {
+    switch (key) {
+      case "text": {
+        next.text = readRequiredString(value, `${path}.fields.text`);
+        break;
+      }
+      case "category": {
+        next.category = readChecklistCategory(value, `${path}.fields.category`);
+        break;
+      }
+      case "done": {
+        if (typeof value !== "boolean") {
+          throw new Error(`${path}.fields.done must be a boolean`);
+        }
+        next.done = value;
+        break;
+      }
+      case "dueDate": {
+        applyOptionalOrDelete(next, "dueDate", readDateOption(value, `${path}.fields.dueDate`));
+        break;
+      }
+      case "entryId": {
+        const entryId = readOptionalId(value, `${path}.fields.entryId`);
+        if (trip !== undefined && entryId !== undefined && !findEntry(trip, entryId)) {
+          throw new Error(`Unknown entry "${entryId}" in ${path}.fields.entryId`);
+        }
+        applyOptionalOrDelete(next, "entryId", entryId);
+        break;
+      }
+      case "url": {
+        applyOptionalOrDelete(next, "url", readOptionalUrl(value, `${path}.fields.url`));
+        break;
+      }
+      case "quantity": {
+        applyOptionalOrDelete(
+          next,
+          "quantity",
+          readQuantityOption(value, `${path}.fields.quantity`),
+        );
+        break;
+      }
+      case "note": {
+        applyOptionalOrDelete(next, "note", readOptionalString(value, `${path}.fields.note`));
+        break;
+      }
+      default: {
+        throw new Error(`Unknown field "${key}" in ${path}.fields`);
+      }
+    }
+  }
+  return next as unknown as ChecklistItem;
 }
 
 function addEntry(trip: Trip, raw: unknown, beforeId: Id | undefined, path: string): void {
@@ -1570,6 +1932,16 @@ function deleteEntry(trip: Trip, id: Id): void {
     if (candidate.parentId === id) {
       applyOptionalOrDelete(candidate, "parentId", entry.parentId);
     }
+  }
+  if (trip.checklist !== undefined) {
+    trip.checklist = trip.checklist.map((item) => {
+      if (item.entryId !== id) {
+        return item;
+      }
+      const next = { ...item };
+      delete (next as { entryId?: Id }).entryId;
+      return next;
+    });
   }
 }
 
@@ -1750,6 +2122,51 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
       removeById(trip.proposals, id, "proposal");
       if (trip.proposals.length === 0) {
         delete trip.proposals;
+      }
+      return;
+    }
+    case "checklist.add": {
+      const action = assertObject(rawAction, path, ["op", "item"]);
+      assertRequired(action, ["op", "item"], path);
+      const item = validateChecklistItem(action.item, `${path}.item`);
+      if (trip.checklist?.some((candidate) => candidate.id === item.id)) {
+        throw new Error(`Duplicate checklist item ID "${item.id}" in trip`);
+      }
+      if (item.entryId !== undefined && !findEntry(trip, item.entryId)) {
+        throw new Error(`Checklist item "${item.id}" references unknown entry "${item.entryId}"`);
+      }
+      trip.checklist = [...(trip.checklist ?? []), item];
+      return;
+    }
+    case "checklist.edit": {
+      const action = assertObject(rawAction, path, ["op", "id", "fields"]);
+      assertRequired(action, ["op", "id", "fields"], path);
+      const id = readId(action.id, `${path}.id`);
+      const index = trip.checklist?.findIndex((candidate) => candidate.id === id) ?? -1;
+      if (index === -1 || trip.checklist === undefined) {
+        throw new Error(`Unknown checklist item "${id}"`);
+      }
+      const updated = editChecklistItem(trip, trip.checklist[index], action.fields, path);
+      const next = [...trip.checklist];
+      next[index] = updated;
+      trip.checklist = next;
+      return;
+    }
+    case "checklist.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      const id = readId(action.id, `${path}.id`);
+      if (trip.checklist === undefined) {
+        throw new Error(`Unknown checklist item "${id}"`);
+      }
+      const next = trip.checklist.filter((candidate) => candidate.id !== id);
+      if (next.length === trip.checklist.length) {
+        throw new Error(`Unknown checklist item "${id}"`);
+      }
+      if (next.length === 0) {
+        delete trip.checklist;
+      } else {
+        trip.checklist = next;
       }
       return;
     }

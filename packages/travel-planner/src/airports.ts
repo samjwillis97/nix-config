@@ -1,4 +1,5 @@
 // Compact, zero-dependency offline lookup table for major global airports.
+import { distanceKm } from "./mapsLinks.ts";
 
 export interface AirportInfo {
   code: string;
@@ -1063,6 +1064,29 @@ for (const airport of AIRPORTS) {
 }
 
 const IATA_CODE_PATTERN = /^[A-Z]{3}$/;
+const DEFAULT_MAX_AIRPORT_ZONE_KM = 600;
+
+// Returns the IANA timezone of the nearest bundled hub airport within maxDistanceKm.
+export function lookupNearestAirportZone(
+  lat: number,
+  lon: number,
+  maxDistanceKm = DEFAULT_MAX_AIRPORT_ZONE_KM,
+): string | undefined {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90) {
+    return undefined;
+  }
+  const target = { lat, lon };
+  let bestZone: string | undefined;
+  let bestKm = maxDistanceKm;
+  for (const airport of AIRPORTS) {
+    const km = distanceKm(target, airport);
+    if (km <= bestKm) {
+      bestKm = km;
+      bestZone = airport.zone;
+    }
+  }
+  return bestZone;
+}
 
 // Looks up an airport by its 3-letter IATA code (case-insensitive, trimmed).
 export function lookupAirportByCode(code: string): AirportInfo | undefined {

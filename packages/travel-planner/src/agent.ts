@@ -23,21 +23,7 @@ import type { ChangeItem } from "./changes.ts";
 import type { Action, Batch, Day, Entry, Id, Place, Trip, TripProposal } from "./types.ts";
 
 interface ActionDoc {
-  op:
-    | "trip.edit"
-    | "day.add"
-    | "day.edit"
-    | "day.move"
-    | "day.delete"
-    | "entry.add"
-    | "entry.edit"
-    | "entry.move"
-    | "entry.delete"
-    | "place.add"
-    | "place.edit"
-    | "place.delete"
-    | "proposal.add"
-    | "proposal.dismiss";
+  op: Action["op"];
   description: string;
   required: string[];
   optional: string[];
@@ -58,6 +44,8 @@ const ACTION_DOCS: ActionDoc[] = [
       source: "string, or empty string to clear",
       fxRates:
         "Record<ISO currency code, { rate: positive number, source: 'manual' | 'live', updatedAt: ISO timestamp }>, or null to clear",
+      fieldCard:
+        "{ category: 'allergy' | 'dietary' | 'medical' | 'emergency', headline, detail? }, or null to clear",
     },
   },
   {
@@ -101,7 +89,7 @@ const ACTION_DOCS: ActionDoc[] = [
     optional: ["beforeId"],
     fields: {
       entry:
-        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, source?, activeOptionId?, durationMin?, softTime? }",
+        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
     },
   },
   {
@@ -134,6 +122,8 @@ const ACTION_DOCS: ActionDoc[] = [
       durationMin: "integer minutes",
       activeOptionId: "child entry ID, or empty string to clear",
       source: "string, or empty string to clear",
+      bookBy: "YYYY-MM-DD booking deadline, or empty string to clear",
+      cancelBy: "YYYY-MM-DD free-cancellation deadline, or empty string to clear",
     },
   },
   {
@@ -154,7 +144,8 @@ const ACTION_DOCS: ActionDoc[] = [
     required: ["place"],
     optional: [],
     fields: {
-      place: "{ id, name, address?, lat?, lon? }",
+      place:
+        "{ id, name, address?, lat?, lon?, hoursNote?, officialUrl?, verifiedAt?, closedDays? }",
     },
   },
   {
@@ -167,6 +158,10 @@ const ACTION_DOCS: ActionDoc[] = [
       address: "string, or empty string to clear",
       lat: "number",
       lon: "number",
+      hoursNote: "string, or empty string to clear",
+      officialUrl: "URL string, or empty string to clear",
+      verifiedAt: "YYYY-MM-DD, or empty string to clear",
+      closedDays: "array of weekday ints (0=Sun..6=Sat), or empty array/null to clear",
     },
   },
   {
@@ -182,12 +177,45 @@ const ACTION_DOCS: ActionDoc[] = [
     required: ["proposal"],
     optional: [],
     fields: {
-      proposal: "{ id, authorLabel, title, rationale?, targetDayId?, createdAt, actions }",
+      proposal:
+        "{ id, authorLabel, title, rationale?, targetDayId?, createdAt, verifiedAt?, sources?, actions }",
     },
   },
   {
     op: "proposal.dismiss",
     description: "Remove a pending suggestion card by proposal ID.",
+    required: ["id"],
+    optional: [],
+  },
+  {
+    op: "checklist.add",
+    description: "Add a booking, prep, or packing checklist item to the trip.",
+    required: ["item"],
+    optional: [],
+    fields: {
+      item: "{ id, text, category, done, dueDate?, entryId?, url?, quantity?, note? }",
+    },
+  },
+  {
+    op: "checklist.edit",
+    description:
+      "Edit fields on a checklist item. Empty string clears optional string/date/id fields.",
+    required: ["id", "fields"],
+    optional: [],
+    fields: {
+      text: "string",
+      category: "booking | prep | packing",
+      done: "boolean",
+      dueDate: "YYYY-MM-DD, or empty string to clear",
+      entryId: "entry ID, or empty string to clear",
+      url: "URL string, or empty string to clear",
+      quantity: "positive integer, or null to clear",
+      note: "string, or empty string to clear",
+    },
+  },
+  {
+    op: "checklist.delete",
+    description: "Delete a checklist item by ID.",
     required: ["id"],
     optional: [],
   },
@@ -893,6 +921,8 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
           "Trips addressed by explicit tripId and revision. Read again after every write; stale revisions are rejected. Empty strings clear optional string fields.",
         batch:
           "{ tripId, revision, actions: Action[] }. revision must equal the read trip's revision. IDs are unique safe UUID-like strings; entry parents and children share a dayId.",
+        workflow:
+          "Prep & Packing / Booking Radar / Reality Check / Route Optimizer workflow: start with waybook_query_summary (includes readiness summary and per-day daylight) -> inspect details with waybook_get_readiness (bookingRadar, checklistSummary, suggestedPrepItems, suggestedPackingItems, fieldCard) and waybook_reality_check (closed-day conflicts, deadlines, unverified/stale venues) -> propose changes via waybook_propose_checklist (deduplicated booking/prep/packing items), waybook_optimize_day_route (exact route optimization proposal), or waybook_propose_batch (include verifiedAt and sources on proposals when verifying venues). Use waybook_apply_batch / waybook_propose_batch with checklist.add, checklist.edit, checklist.delete to manage checklist items and set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard.",
         methods: [...METHODS],
         actions: ACTION_DOCS.map((action) => structuredClone(action)),
         sample: structuredClone(SAMPLE_BATCH),

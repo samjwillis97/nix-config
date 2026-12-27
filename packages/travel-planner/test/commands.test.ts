@@ -27,6 +27,8 @@ const ALL_IDS: readonly CommandId[] = [
   "save-checkpoint",
   "open-settings",
   "open-field-guide",
+  "open-readiness",
+  "optimize-route",
   "open-agent",
   "export-ics",
   "export-gpx",
