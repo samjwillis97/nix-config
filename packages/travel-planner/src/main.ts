@@ -50,6 +50,7 @@ import {
   readVoterName,
   resolveDefaultVoterName,
   writeVoterName,
+  type ShareModalTab,
 } from "./bundleCViews.ts";
 import { defaultMobileTab } from "./mobile/types.ts";
 import {
@@ -1673,7 +1674,7 @@ function run(store: Store) {
     });
   }
 
-  function openShareDialog(): void {
+  function openShareDialog(initialTab?: ShareModalTab): void {
     const trip = current();
     if (!trip) {
       return;
@@ -1681,11 +1682,13 @@ function run(store: Store) {
     captureDialogFocus();
     const savedRelay = syncManager.getConfig(trip.id)?.relayUrl ?? "";
     const syncPatch = syncStatePatchForTrip(trip.id);
+    const shareTab: ShareModalTab =
+      initialTab ?? (state.readOnlySource === "snapshot" ? "passport" : "live");
     set({
       ...closed,
       dialog: "share",
       draftTrip: trip,
-      shareTab: state.readOnlySource === "snapshot" ? "passport" : "live",
+      shareTab,
       snapshotUrl: "",
       snapshotEncodedBytes: 0,
       snapshotTooLarge: false,
@@ -1694,7 +1697,7 @@ function run(store: Store) {
       syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
-    if (state.readOnlySource !== "snapshot") {
+    if (shareTab === "live" && state.readOnlySource !== "snapshot") {
       focusSyncSettingsSection();
     }
   }
@@ -3048,6 +3051,15 @@ function run(store: Store) {
       case "open-readiness":
         openReadinessDialog("radar");
         return;
+      case "open-budget":
+        openBudgetDialog("budget");
+        return;
+      case "open-share":
+        openShareDialog();
+        return;
+      case "open-passport":
+        openShareDialog("passport");
+        return;
       case "optimize-route": {
         const trip = current();
         if (!trip) {
@@ -3321,6 +3333,9 @@ function run(store: Store) {
       case "MobileOverflowAction": {
         set({ mobileOverflowOpen: false });
         switch (event.action) {
+          case "budget":
+            openBudgetDialog("budget");
+            return;
           case "maybe":
             openMaybePanel();
             return;
@@ -3606,7 +3621,7 @@ function run(store: Store) {
         runAction(() => submitPasteImport());
         return;
       case "StartTitleEdit":
-        if (trip) {
+        if (trip && state.readOnlySource === "") {
           set({ editingTitle: true, titleDraft: trip.title });
           focusSelector(".wb-trip-title-input", true);
         }

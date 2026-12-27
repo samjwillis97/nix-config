@@ -5,45 +5,82 @@
    Strictly uses verified custom properties from src/tokens.css. */
 
 /* Budget summary button in trip masthead (ZERO new topbar buttons!) */
+.wb-out__summary-row {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+
+.wb-out__summary {
+  flex: 1 1 auto;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.25rem 0.55rem;
+  font-size: 0.78rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wb-out__summary::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-out__window,
+.wb-out__warn-count {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .wb-out__summary-btn {
   display: inline-flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.9rem;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 0.45rem;
   min-width: 0;
-  max-width: 100%;
-  margin: -3px -6px;
-  padding: 3px 6px;
-  border: 0;
-  border-radius: var(--wb-r-sm);
+  margin: -3px -7px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--wb-r-pill);
   background: transparent;
   color: var(--wb-muted);
   font-family: var(--wb-font-mono);
-  font-size: 0.8125rem;
+  font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 120ms ease,
+    border-color 120ms ease,
     color 120ms ease;
 }
 
 .wb-out__summary-btn:hover {
   background: var(--wb-hover);
+  border-color: var(--wb-line-strong);
   color: var(--wb-ink);
 }
 
-.wb-out__summary-btn:hover .wb-out__budget-booked,
-.wb-out__summary-btn:hover .wb-out__budget-planned,
-.wb-out__summary-btn:hover .wb-out__budget-actual {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+.wb-out__summary-btn:hover .wb-out__budget-cue {
+  color: var(--wb-action);
 }
 
 .wb-out__summary-btn:focus-visible {
   outline: 2px solid var(--wb-action);
   outline-offset: 1px;
+}
+
+.wb-out__budget-cue {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.1rem;
+  color: var(--wb-muted);
+  font-family: var(--wb-font-sans);
+  font-size: 0.72rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 120ms ease;
 }
 
 .wb-out__budget-actual {
@@ -426,8 +463,23 @@
 .wb-bc-quick-meta {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.wb-bc-quick-hint {
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+
+.wb-bc-quick-actions {
+  display: inline-flex;
+  align-items: center;
   gap: 10px;
+  margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .wb-bc-check {
@@ -832,12 +884,6 @@
   background: var(--wb-surface);
 }
 
-.wb-bc-passport-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 /* Read-only viewer banner */
 .wb-bc-readonly-banner {
   display: flex;
@@ -864,10 +910,20 @@
   gap: 8px;
 }
 
-/* Hide mutation controls cleanly in read-only mode */
+/* Hide mutation controls cleanly in read-only mode (keep trip title visible!) */
 .wb-shell.is-readonly .wb-out__capture,
+.wb-shell.is-readonly .wb-out__capture-wrap,
+.wb-shell.is-readonly .wb-out__capture-row,
+.wb-shell.is-readonly .wb-out__composer,
+.wb-shell.is-readonly .wb-out__add-idea,
+.wb-shell.is-readonly .wb-out__ideas-add,
+.wb-shell.is-readonly .wb-out__insert-day,
+.wb-shell.is-readonly .wb-out__footer-actions,
+.wb-shell.is-readonly .wb-day-add-idea,
+.wb-shell.is-readonly .wb-add-line,
 .wb-shell.is-readonly .wb-out__grip,
 .wb-shell.is-readonly .wb-out__rail,
+.wb-shell.is-readonly .wb-out__row-rail,
 .wb-shell.is-readonly .wb-out__top-actions,
 .wb-shell.is-readonly .wb-out__day-actions,
 .wb-shell.is-readonly .wb-out__group-actions,
@@ -877,11 +933,12 @@
 .wb-shell.is-readonly .wb-out__day-add,
 .wb-shell.is-readonly .wb-out__add-row,
 .wb-shell.is-readonly .wb-maybe-btn,
+.wb-shell.is-readonly .wb-import-btn,
+.wb-shell.is-readonly .wb-settings-btn,
 .wb-shell.is-readonly .wb-drawer__foot .wb-drawer__text-btn--danger,
 .wb-shell.is-readonly .wb-drawer__foot .wb-drawer__btn--primary,
 .wb-shell.is-readonly .wb-bc-votes,
-.wb-shell.is-readonly [data-drag-entry-id],
-.wb-shell.is-readonly .wb-trip-title.is-editable {
+.wb-shell.is-readonly [data-drag-entry-id] {
   display: none !important;
 }
 
@@ -953,5 +1010,11 @@
 
   .wb-bc-readonly-banner {
     padding: 8px 10px;
+  }
+
+  .wb-bc-quick-actions {
+    width: 100%;
+    justify-content: space-between;
+    margin-left: 0;
   }
 }

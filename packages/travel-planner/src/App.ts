@@ -191,6 +191,7 @@ const ModeSchema = Schema.Literals(["plan", "travel"]);
 const MobileTabSchema = Schema.Literals(["today", "plan", "map", "agent"]);
 const QuickCaptureModeSchema = Schema.Literals(["add", "paste"]);
 const MobileOverflowActionSchema = Schema.Literals([
+  "budget",
   "maybe",
   "import",
   "share",
@@ -602,6 +603,7 @@ export const App = Html.component({
     const s = h.props;
     const isReadOnly = s.readOnlySource !== "";
     const trip = s.readOnlyTrip ?? s.trips.find((t) => t.id === s.id);
+    const isEmptyTrip = Boolean(trip && trip.days.length === 0 && trip.entries.length === 0);
     const mapped = trip && mapTrip(trip, s.flights);
     const hasFlights =
       Boolean(trip) && (mapped !== trip || trip!.entries.some((e) => e.mode === "flight"));
@@ -1119,81 +1121,91 @@ export const App = Html.component({
                         .children(h.span.class("wb-sheet-grip-bar")),
                     h.header.class("wb-trip-mast").children(
                       h.div.class("wb-trip-mast-main").children(
-                        s.editingTitle
-                          ? h.input
-                              .class("wb-trip-title-input")
-                              .attr("type", "text")
-                              .attr("aria-label", "Trip name")
-                              .attr("autocomplete", "off")
-                              .value(s.titleDraft)
-                              .on("input", ({ value }) => Message.TitleDraft({ value }))
-                              .on("blur", Message.CommitTitleEdit())
-                              .on("keydown", (payload) => {
-                                if (payload.composing) {
+                        isReadOnly
+                          ? h.h1.class("wb-trip-title").children(trip.title)
+                          : s.editingTitle
+                            ? h.input
+                                .class("wb-trip-title-input")
+                                .attr("type", "text")
+                                .attr("aria-label", "Trip name")
+                                .attr("autocomplete", "off")
+                                .value(s.titleDraft)
+                                .on("input", ({ value }) => Message.TitleDraft({ value }))
+                                .on("blur", Message.CommitTitleEdit())
+                                .on("keydown", (payload) => {
+                                  if (payload.composing) {
+                                    return undefined;
+                                  }
+                                  if (payload.key === "Enter") {
+                                    return Message.CommitTitleEdit();
+                                  }
+                                  if (payload.key === "Escape") {
+                                    return Message.CancelTitleEdit();
+                                  }
                                   return undefined;
-                                }
-                                if (payload.key === "Enter") {
-                                  return Message.CommitTitleEdit();
-                                }
-                                if (payload.key === "Escape") {
-                                  return Message.CancelTitleEdit();
-                                }
-                                return undefined;
-                              })
-                          : h.h1
-                              .class("wb-trip-title is-editable")
-                              .attr("title", "Click to rename trip")
-                              .on("click", Message.StartTitleEdit())
-                              .children(trip.title),
+                                })
+                            : h.h1
+                                .class("wb-trip-title is-editable")
+                                .attr("title", "Click to rename trip")
+                                .on("click", Message.StartTitleEdit())
+                                .children(trip.title),
                         tripDurationLabel !== "" &&
                           h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
                       ),
                       h.div.class("wb-trip-mast-tools").children(
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-maybe-btn")
-                          .attr(
-                            "title",
-                            "Preview a maybe city as a ghost detour without changing your trip",
-                          )
-                          .disabled(s.busy)
-                          .on("click", Message.Maybe())
-                          .children("Try a city"),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-share-btn")
-                          .attr(
-                            "title",
-                            "Paste a rough itinerary, booking confirmation, or Google Maps links",
-                          )
-                          .disabled(s.busy)
-                          .on("click", Message.OpenPasteImport())
-                          .children("Import"),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-share-btn wb-prep-btn")
-                          .attr(
-                            "title",
-                            "Booking radar, pre-trip tasks, packing list, and reality check",
-                          )
-                          .disabled(s.busy)
-                          .on("click", Message.OpenReadiness({ tab: "radar" }))
-                          .children(
-                            readinessUrgentCount > 0 &&
-                              h.span
-                                .class("wb-prep-dot", readinessOverdueCount > 0 && "is-danger")
-                                .attr("aria-hidden", "true"),
-                            readinessUrgentCount > 0
-                              ? `Prep · ${readinessUrgentCount} due`
-                              : "Prep",
-                          ),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-share-btn")
-                          .attr("title", `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`)
-                          .disabled(s.busy)
-                          .on("click", Message.SyncSettings())
-                          .children("Share"),
+                        !isReadOnly &&
+                          !isEmptyTrip &&
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-maybe-btn")
+                            .attr(
+                              "title",
+                              "Preview a maybe city as a ghost detour without changing your trip",
+                            )
+                            .disabled(s.busy)
+                            .on("click", Message.Maybe())
+                            .children("Try a city"),
+                        !isReadOnly &&
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-share-btn wb-import-btn")
+                            .attr(
+                              "title",
+                              "Paste a rough itinerary, booking confirmation, or Google Maps links",
+                            )
+                            .disabled(s.busy)
+                            .on("click", Message.OpenPasteImport())
+                            .children("Import"),
+                        !isEmptyTrip &&
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-share-btn wb-prep-btn")
+                            .attr(
+                              "title",
+                              "Booking radar, pre-trip tasks, packing list, and reality check",
+                            )
+                            .disabled(s.busy)
+                            .on("click", Message.OpenReadiness({ tab: "radar" }))
+                            .children(
+                              readinessUrgentCount > 0 &&
+                                h.span
+                                  .class("wb-prep-dot", readinessOverdueCount > 0 && "is-danger")
+                                  .attr("aria-hidden", "true"),
+                              readinessUrgentCount > 0
+                                ? `Prep · ${readinessUrgentCount} due`
+                                : "Prep",
+                            ),
+                        !isEmptyTrip &&
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-share-btn")
+                            .attr(
+                              "title",
+                              `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`,
+                            )
+                            .disabled(s.busy)
+                            .on("click", Message.SyncSettings())
+                            .children("Share"),
                         warnGapCount > 0 &&
                           h.button
                             .attr("type", "button")
@@ -1226,11 +1238,19 @@ export const App = Html.component({
                               }),
                             )
                             .children(`${unbookedCount} unbooked`),
-                        tool(
-                          "Trip settings",
-                          "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
-                          Message.Settings(),
-                        ),
+                        !isReadOnly &&
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-icon-btn wb-settings-btn")
+                            .attr("aria-label", "Trip settings")
+                            .attr("title", "Trip settings")
+                            .disabled(s.busy)
+                            .on("click", Message.Settings())
+                            .children(
+                              icon(
+                                "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+                              ),
+                            ),
                       ),
                     ),
                     !s.mapOpen &&
@@ -1633,6 +1653,7 @@ export const App = Html.component({
             syncEnabled: s.syncEnabled,
             syncLabel: syncStatusLabel,
             onClose: Message.MobileToggleOverflow({ open: false }),
+            onOpenBudget: Message.MobileOverflowAction({ action: "budget" }),
             onMaybe: Message.MobileOverflowAction({ action: "maybe" }),
             onImport: Message.MobileOverflowAction({ action: "import" }),
             onShare: Message.MobileOverflowAction({ action: "share" }),
@@ -1682,7 +1703,7 @@ export const App = Html.component({
                   .class("wb-share-dialog")
                   .attrs({ "data-wb-sync-settings": "" })
                   .children(
-                    modalHeader(SYNC_SECTION_TITLE),
+                    modalHeader("Share"),
                     renderShareTabBar(h, s.shareTab, (tab) => Message.ShareTab({ tab })),
                     s.shareTab === "live" &&
                       h.div.class("wb-bc-share-pane").children(

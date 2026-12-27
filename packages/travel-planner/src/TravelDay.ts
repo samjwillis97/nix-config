@@ -450,7 +450,14 @@ function placeHeading(entry: Entry, place: Place | undefined, toPlace: Place | u
   if (entry.kind === "leg" && toPlace !== undefined) {
     return `To ${toPlace.name}`;
   }
-  return place ? place.name : "";
+  if (!place) {
+    return "";
+  }
+  const placeName = place.name.trim();
+  if (placeName === "" || placeName.toLowerCase() === entry.title.trim().toLowerCase()) {
+    return "";
+  }
+  return place.name;
 }
 
 interface EntryRoute {

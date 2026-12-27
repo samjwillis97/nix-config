@@ -19,6 +19,9 @@ export type CommandId =
   | "open-settings"
   | "open-field-guide"
   | "open-readiness"
+  | "open-budget"
+  | "open-share"
+  | "open-passport"
   | "optimize-route"
   | "open-agent"
   | "export-ics"
@@ -268,6 +271,44 @@ export const WAYBOOK_COMMANDS: readonly WaybookCommand[] = [
       "verified",
       "readiness",
     ],
+    requiresTrip: true,
+  },
+  {
+    id: "open-budget",
+    title: "Budget & group split",
+    subtitle: "Track actual spend, group balances, and settle-ups",
+    group: "Trip",
+    emoji: "💸",
+    keywords: [
+      "budget",
+      "spend",
+      "expenses",
+      "cost",
+      "split",
+      "group",
+      "settle",
+      "owe",
+      "actual",
+      "travelers",
+    ],
+    requiresTrip: true,
+  },
+  {
+    id: "open-share",
+    title: "Share & Passport",
+    subtitle: "Share a live link, read-only snapshot, or passport card",
+    group: "Trip",
+    emoji: "🔗",
+    keywords: ["share", "sync", "link", "snapshot", "readonly", "read-only", "invite", "passport"],
+    requiresTrip: true,
+  },
+  {
+    id: "open-passport",
+    title: "Waybook Passport card",
+    subtitle: "Export a 1200×630 shareable route card image",
+    group: "Trip",
+    emoji: "🪪",
+    keywords: ["passport", "card", "route", "share", "image", "png", "svg", "export", "summary"],
     requiresTrip: true,
   },
   {

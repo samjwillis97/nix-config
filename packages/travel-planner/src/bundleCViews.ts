@@ -620,10 +620,6 @@ export function renderPassportShareTab<Msg, Props>(
   const stats = computePassportStats(props.trip);
   const svg = renderPassportCardSvg(props.trip, { theme: props.theme });
   const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  const hasActual = stats.actualMinor > 0;
-  const spendText = hasActual
-    ? formatMoney(stats.actualMinor, stats.currency)
-    : formatMoney(stats.bookedMinor + stats.plannedMinor, stats.currency);
 
   return h.div.class("wb-bc-share-pane").children(
     h.div.class("wb-bc-passport-head").children(
@@ -653,19 +649,6 @@ export function renderPassportShareTab<Msg, Props>(
       .attr("alt", `${stats.title} — Waybook Passport route card`)
       .attr("width", "1200")
       .attr("height", "630"),
-    h.div
-      .class("wb-bc-passport-stats")
-      .children(
-        h.span
-          .class("wb-bc-pill")
-          .children(
-            `${stats.countries.length} ${stats.countries.length === 1 ? "country" : "countries"}`,
-          ),
-        h.span.class("wb-bc-pill").children(`${stats.totalKm} km`),
-        h.span.class("wb-bc-pill").children(`${stats.dayCount}d / ${stats.stopCount} stops`),
-        h.span.class("wb-bc-pill").children(`${stats.bookedPercent}% booked`),
-        h.span.class("wb-bc-pill").children(`${hasActual ? "Actual" : "Est."} ${spendText}`),
-      ),
     h.div
       .class("wb-bc-share-row")
       .children(
@@ -873,25 +856,29 @@ export function renderBudgetSplitModal<Msg, Props>(
                           .children(`Paid by ${t.name}`),
                       ),
                     )
-                : null,
-              h.label.class("wb-bc-check").children(
-                h.input
-                  .attr("type", "checkbox")
-                  .checked(props.quickExpense.splitEqually)
-                  .on("change", ({ checked }) =>
-                    props.onQuickExpenseChange({ splitEqually: checked }),
-                  ),
-                h.span.children("Split equally"),
+                : h.span
+                    .class("wb-bc-quick-hint")
+                    .children("Add travelers in Group Split to split costs"),
+              h.div.class("wb-bc-quick-actions").children(
+                h.label.class("wb-bc-check").children(
+                  h.input
+                    .attr("type", "checkbox")
+                    .checked(props.quickExpense.splitEqually)
+                    .on("change", ({ checked }) =>
+                      props.onQuickExpenseChange({ splitEqually: checked }),
+                    ),
+                  h.span.children("Split equally"),
+                ),
+                h.button
+                  .attr("type", "submit")
+                  .class("wb-bc-btn wb-bc-btn--primary wb-bc-btn--small")
+                  .disabled(
+                    props.busy ||
+                      props.quickExpense.title.trim() === "" ||
+                      props.quickExpense.amount.trim() === "",
+                  )
+                  .children("Add"),
               ),
-              h.button
-                .attr("type", "submit")
-                .class("wb-bc-btn wb-bc-btn--primary wb-bc-btn--small")
-                .disabled(
-                  props.busy ||
-                    props.quickExpense.title.trim() === "" ||
-                    props.quickExpense.amount.trim() === "",
-                )
-                .children("Add"),
             ),
           )
       : null,

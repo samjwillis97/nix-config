@@ -1,5 +1,6 @@
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
+import { formatBudgetStripMeta } from "../bundleCViews.ts";
 import { formatCost, tripBudget } from "../model.ts";
 import type { Trip } from "../types.ts";
 import type { MobileTab } from "./types.ts";
@@ -40,6 +41,7 @@ export interface MobileOverflowSheetProps<Msg> {
   syncEnabled: boolean;
   syncLabel: string;
   onClose: Msg;
+  onOpenBudget: Msg;
   onMaybe: Msg;
   onImport: Msg;
   onShare: Msg;
@@ -258,6 +260,7 @@ export function renderMobileOverflowSheet<Msg, Props>(
   props: MobileOverflowSheetProps<Msg>,
 ) {
   const budget = tripBudget(props.trip);
+  const budgetMeta = formatBudgetStripMeta(props.trip);
 
   const actionRow = (
     key: string,
@@ -311,33 +314,58 @@ export function renderMobileOverflowSheet<Msg, Props>(
             .on("click", props.onClose)
             .children(svgIcon(h, 18, "wb-m-svg", "M6 6l12 12M18 6 6 18")),
         ),
-        h.section
-          .class("wb-m-budget-grid")
-          .attr("aria-label", "Trip budget summary")
+        h.button
+          .attr("type", "button")
+          .class("wb-m-budget-card")
+          .attr("aria-label", "Open budget and group split")
+          .on("click", props.onOpenBudget)
           .children(
             h.div
-              .class("wb-m-budget-cell")
+              .class("wb-m-budget-card__head")
               .children(
-                h.span.class("wb-m-budget-cell__label").children("Booked"),
-                h.strong
-                  .class("wb-m-budget-cell__value is-booked")
-                  .children(formatCost(props.trip, budget.bookedMinor)),
+                h.div
+                  .class("wb-m-budget-card__meta")
+                  .children(
+                    budgetMeta.showActual
+                      ? h.span.class("wb-m-budget-card__pill").children(budgetMeta.actualLabel)
+                      : null,
+                    budgetMeta.showSettleUp
+                      ? h.span
+                          .class("wb-m-budget-card__pill is-action")
+                          .children(
+                            `${budgetMeta.transferCount} ${budgetMeta.transferCount === 1 ? "settle-up" : "settle-ups"}`,
+                          )
+                      : null,
+                  ),
+                h.span.class("wb-m-budget-card__cue").children("Budget & Split ›"),
               ),
             h.div
-              .class("wb-m-budget-cell")
+              .class("wb-m-budget-grid")
               .children(
-                h.span.class("wb-m-budget-cell__label").children("Planned"),
-                h.strong
-                  .class("wb-m-budget-cell__value")
-                  .children(formatCost(props.trip, budget.plannedMinor)),
-              ),
-            h.div
-              .class("wb-m-budget-cell")
-              .children(
-                h.span.class("wb-m-budget-cell__label").children("Ideas"),
-                h.strong
-                  .class("wb-m-budget-cell__value is-muted")
-                  .children(formatCost(props.trip, budget.ideasMinor)),
+                h.div
+                  .class("wb-m-budget-cell")
+                  .children(
+                    h.span.class("wb-m-budget-cell__label").children("Booked"),
+                    h.strong
+                      .class("wb-m-budget-cell__value is-booked")
+                      .children(formatCost(props.trip, budget.bookedMinor)),
+                  ),
+                h.div
+                  .class("wb-m-budget-cell")
+                  .children(
+                    h.span.class("wb-m-budget-cell__label").children("Planned"),
+                    h.strong
+                      .class("wb-m-budget-cell__value")
+                      .children(formatCost(props.trip, budget.plannedMinor)),
+                  ),
+                h.div
+                  .class("wb-m-budget-cell")
+                  .children(
+                    h.span.class("wb-m-budget-cell__label").children("Ideas"),
+                    h.strong
+                      .class("wb-m-budget-cell__value is-muted")
+                      .children(formatCost(props.trip, budget.ideasMinor)),
+                  ),
               ),
           ),
         h.div
