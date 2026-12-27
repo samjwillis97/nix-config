@@ -22,6 +22,7 @@ const HKDF_SALT_TEXT = "waybook:sync:hkdf-salt:v1";
 const ROOM_ID_INFO_TEXT = "waybook:sync:room-id:v1";
 const AUTH_TOKEN_INFO_TEXT = "waybook:sync:auth-token:v1";
 const ENVELOPE_INFO_TEXT = "waybook:sync:envelope:v1";
+const ATTACHMENT_ENVELOPE_INFO_TEXT = "waybook:sync:attachment:v1";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -336,6 +337,86 @@ export async function decryptEnvelope(
 
   const plainBytes = padded.subarray(LENGTH_PREFIX_BYTES, LENGTH_PREFIX_BYTES + plainLength);
   return textDecoder.decode(plainBytes);
+}
+
+// Derives an AES-256-GCM key domain-separated for binary attachment blobs in one room.
+async function deriveAttachmentKey(shareKey: string, roomId: string): Promise<CryptoKey> {
+  const hkdfKey = await importHkdfKey(shareKey);
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: textEncoder.encode(HKDF_SALT_TEXT),
+      info: textEncoder.encode(`${ATTACHMENT_ENVELOPE_INFO_TEXT}:${roomId}`),
+    },
+    hkdfKey,
+    { name: "AES-GCM", length: AES_KEY_BITS },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+// Encrypts raw attachment bytes into (12-byte nonce || AES-GCM ciphertext+tag)
+// authenticated with roomId:attachmentId as AAD.
+export async function encryptBinaryEnvelope(
+  shareKey: string,
+  data: Uint8Array,
+  roomId: string,
+  attachmentId: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await deriveAttachmentKey(shareKey, roomId);
+  const nonce = new Uint8Array(NONCE_BYTES);
+  crypto.getRandomValues(nonce);
+  const payload = new Uint8Array(data.byteLength);
+  payload.set(data);
+  const ciphertext = await crypto.subtle.encrypt(
+    {
+      name: "AES-GCM",
+      iv: nonce,
+      additionalData: textEncoder.encode(`${roomId}:${attachmentId}`),
+      tagLength: GCM_TAG_BYTES * 8,
+    },
+    key,
+    payload,
+  );
+  const ciphertextBytes = new Uint8Array(ciphertext);
+  const envelope = new Uint8Array(NONCE_BYTES + ciphertextBytes.length);
+  envelope.set(nonce, 0);
+  envelope.set(ciphertextBytes, NONCE_BYTES);
+  return envelope;
+}
+
+// Decrypts and authenticates a binary attachment envelope bound to roomId:attachmentId.
+export async function decryptBinaryEnvelope(
+  shareKey: string,
+  envelope: Uint8Array,
+  roomId: string,
+  attachmentId: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (envelope.byteLength < NONCE_BYTES + GCM_TAG_BYTES) {
+    throw new Error("Attachment envelope is too short");
+  }
+  const nonce = new Uint8Array(NONCE_BYTES);
+  nonce.set(envelope.subarray(0, NONCE_BYTES));
+  const ciphertext = new Uint8Array(envelope.byteLength - NONCE_BYTES);
+  ciphertext.set(envelope.subarray(NONCE_BYTES));
+  const key = await deriveAttachmentKey(shareKey, roomId);
+  let plaintext: ArrayBuffer;
+  try {
+    plaintext = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: nonce,
+        additionalData: textEncoder.encode(`${roomId}:${attachmentId}`),
+        tagLength: GCM_TAG_BYTES * 8,
+      },
+      key,
+      ciphertext,
+    );
+  } catch {
+    throw new Error("Attachment envelope authentication failed");
+  }
+  return new Uint8Array(plaintext);
 }
 
 // Builds a share URL with the key strictly inside the URL fragment.

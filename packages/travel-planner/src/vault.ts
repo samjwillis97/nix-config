@@ -1,5 +1,13 @@
 // Local-first offline ticket, PDF, and image attachment vault stored in its own
-// IndexedDB database so large binary blobs never bloat E2EE trip sync payloads.
+// IndexedDB database so large binary blobs never bloat E2EE trip sync payloads,
+// with optional E2EE blind-relay blob sync helpers.
+
+import {
+  decryptBinaryEnvelope,
+  deriveAuthToken,
+  deriveRoomId,
+  encryptBinaryEnvelope,
+} from "./syncCrypto.ts";
 
 const VAULT_DB_NAME = "waybook-vault-v1";
 const VAULT_DB_VERSION = 1;
@@ -36,6 +44,7 @@ export interface VaultAttachmentMeta {
   mimeType: string;
   sizeBytes: number;
   addedAt: string;
+  addedBy?: string;
 }
 
 export interface VaultAttachmentRecord extends VaultAttachmentMeta {
@@ -43,6 +52,9 @@ export interface VaultAttachmentRecord extends VaultAttachmentMeta {
 }
 
 export interface VaultFileInput {
+  id?: string;
+  addedAt?: string;
+  addedBy?: string;
   name: string;
   type: string;
   size: number;
@@ -67,6 +79,7 @@ function toMeta(record: VaultAttachmentRecord): VaultAttachmentMeta {
     mimeType: record.mimeType,
     sizeBytes: record.sizeBytes,
     addedAt: record.addedAt,
+    ...(record.addedBy === undefined ? {} : { addedBy: record.addedBy }),
   };
 }
 
@@ -492,24 +505,190 @@ export async function saveVaultAttachment(
 
   const target = resolveBackend(backend);
   const existing = await target.listByEntry(tripId, entryId);
-  if (existing.length >= MAX_VAULT_FILES_PER_ENTRY) {
+  const existingMatch = file.id ? existing.find((item) => item.id === file.id) : undefined;
+  if (existingMatch === undefined && existing.length >= MAX_VAULT_FILES_PER_ENTRY) {
     throw new Error(
       `This stop already has ${MAX_VAULT_FILES_PER_ENTRY} attachments. Remove one before adding another.`,
     );
   }
 
   const record: VaultAttachmentRecord = {
-    id: createAttachmentId(),
+    id: file.id && file.id.trim() !== "" ? file.id.trim() : createAttachmentId(),
     tripId,
     entryId,
     name: sanitizeFileName(file.name),
     mimeType,
     sizeBytes: actualSize,
-    addedAt: new Date().toISOString(),
+    addedAt:
+      file.addedAt && file.addedAt.trim() !== "" ? file.addedAt.trim() : new Date().toISOString(),
+    ...(file.addedBy && file.addedBy.trim() !== "" ? { addedBy: file.addedBy.trim() } : {}),
     blob: file.blob,
   };
   await target.put(record);
   return toMeta(record);
+}
+
+const EXTENSION_MIME_MAP: Readonly<Record<string, string>> = {
+  pdf: "application/pdf",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  heic: "image/heic",
+  heif: "image/heif",
+};
+
+// Infers an allowed vault MIME type from magic bytes first, falling back to filename extension.
+export function inferVaultMimeType(fileName: string, bytes?: Uint8Array): string | undefined {
+  if (bytes && bytes.byteLength >= 4) {
+    if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+      return "application/pdf";
+    }
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return "image/png";
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return "image/jpeg";
+    }
+    if (
+      bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return "image/webp";
+    }
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+      return "image/gif";
+    }
+    if (
+      bytes.byteLength >= 12 &&
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70
+    ) {
+      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+      if (brand === "heic" || brand === "heix" || brand === "hevc" || brand === "hevx") {
+        return "image/heic";
+      }
+      if (brand === "mif1" || brand === "msf1" || brand === "heif") {
+        return "image/heif";
+      }
+    }
+  }
+  const cleanName = fileName.trim().toLowerCase();
+  const dot = cleanName.lastIndexOf(".");
+  if (dot <= 0 || dot === cleanName.length - 1) {
+    return undefined;
+  }
+  return EXTENSION_MIME_MAP[cleanName.slice(dot + 1)];
+}
+
+// Converts a relay WebSocket or HTTP URL into a normalized HTTP(S) origin.
+export function relayHttpOriginFromUrl(relayUrl: string): string {
+  return relayUrl
+    .trim()
+    .replace(/^wss:\/\//i, "https://")
+    .replace(/^ws:\/\//i, "http://")
+    .replace(/\/+$/, "");
+}
+
+function attachmentRelayUrl(relayUrl: string, roomId: string, attachmentId: string): string {
+  const base = relayHttpOriginFromUrl(relayUrl);
+  return `${base}/api/relay/rooms/${encodeURIComponent(roomId)}/attachments/${encodeURIComponent(attachmentId)}`;
+}
+
+// Encrypts raw attachment bytes with the room shareKey and uploads them to the blind relay.
+export async function uploadEncryptedAttachment(params: {
+  relayUrl: string;
+  shareKey: string;
+  attachmentId: string;
+  bytes: Uint8Array;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  const roomId = await deriveRoomId(params.shareKey);
+  const authToken = await deriveAuthToken(params.shareKey);
+  const encrypted = await encryptBinaryEnvelope(
+    params.shareKey,
+    params.bytes,
+    roomId,
+    params.attachmentId,
+  );
+  const doFetch = params.fetchImpl ?? globalThis.fetch;
+  const response = await doFetch(attachmentRelayUrl(params.relayUrl, roomId, params.attachmentId), {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${authToken}`,
+      "content-type": "application/octet-stream",
+    },
+    body: encrypted,
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(
+      `Failed to upload encrypted attachment (${response.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`,
+    );
+  }
+}
+
+// Downloads an encrypted attachment from the blind relay and decrypts it locally.
+export async function downloadEncryptedAttachment(params: {
+  relayUrl: string;
+  shareKey: string;
+  attachmentId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<Uint8Array<ArrayBuffer> | null> {
+  const roomId = await deriveRoomId(params.shareKey);
+  const authToken = await deriveAuthToken(params.shareKey);
+  const doFetch = params.fetchImpl ?? globalThis.fetch;
+  const response = await doFetch(attachmentRelayUrl(params.relayUrl, roomId, params.attachmentId), {
+    method: "GET",
+    headers: {
+      authorization: `Bearer ${authToken}`,
+    },
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(
+      `Failed to download encrypted attachment (${response.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`,
+    );
+  }
+  const encrypted = new Uint8Array(await response.arrayBuffer());
+  return decryptBinaryEnvelope(params.shareKey, encrypted, roomId, params.attachmentId);
+}
+
+// Deletes an encrypted attachment blob from the blind relay (best-effort when 404).
+export async function deleteEncryptedAttachment(params: {
+  relayUrl: string;
+  shareKey: string;
+  attachmentId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  const roomId = await deriveRoomId(params.shareKey);
+  const authToken = await deriveAuthToken(params.shareKey);
+  const doFetch = params.fetchImpl ?? globalThis.fetch;
+  const response = await doFetch(attachmentRelayUrl(params.relayUrl, roomId, params.attachmentId), {
+    method: "DELETE",
+    headers: {
+      authorization: `Bearer ${authToken}`,
+    },
+  });
+  if (!response.ok && response.status !== 404) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(
+      `Failed to delete encrypted attachment (${response.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`,
+    );
+  }
 }
 
 export async function listEntryAttachments(

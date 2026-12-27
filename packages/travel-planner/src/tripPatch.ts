@@ -39,6 +39,8 @@ export interface TripPatch {
   proposals?: Record<string, TripProposal | null>;
   // Per-item checklist patch supporting concurrent edits, check-offs and reorders.
   checklist?: CollectionPatch;
+  // Per-item attachment manifest patch supporting concurrent uploads and removals.
+  attachments?: CollectionPatch;
   // Per-traveler patch supporting concurrent additions, renames and reorders.
   travelers?: CollectionPatch;
   days: CollectionPatch;
@@ -237,6 +239,11 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     (after.checklist ?? []) as unknown as TripRecord[],
   );
   const hasChecklistChanges = checklist.removed.length > 0 || checklist.changed.length > 0;
+  const attachments = diffCollection(
+    (before.attachments ?? []) as unknown as TripRecord[],
+    (after.attachments ?? []) as unknown as TripRecord[],
+  );
+  const hasAttachmentChanges = attachments.removed.length > 0 || attachments.changed.length > 0;
   const travelers = diffCollection(
     (before.travelers ?? []) as unknown as TripRecord[],
     (after.travelers ?? []) as unknown as TripRecord[],
@@ -247,6 +254,7 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     ...(fxRates === undefined ? {} : { fxRates }),
     ...(proposals === undefined ? {} : { proposals }),
     ...(hasChecklistChanges ? { checklist } : {}),
+    ...(hasAttachmentChanges ? { attachments } : {}),
     ...(hasTravelerChanges ? { travelers } : {}),
     days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
     entries: diffCollection(recordsOf(before, "entries"), recordsOf(after, "entries"), true),
@@ -263,6 +271,8 @@ export function isEmptyPatch(patch: TripPatch): boolean {
     (patch.proposals === undefined || Object.keys(patch.proposals).length === 0) &&
     (patch.checklist === undefined ||
       (patch.checklist.removed.length === 0 && patch.checklist.changed.length === 0)) &&
+    (patch.attachments === undefined ||
+      (patch.attachments.removed.length === 0 && patch.attachments.changed.length === 0)) &&
     (patch.travelers === undefined ||
       (patch.travelers.removed.length === 0 && patch.travelers.changed.length === 0)) &&
     COLLECTIONS.every(
@@ -420,6 +430,33 @@ function repairReferences(trip: Trip): void {
       return item;
     });
   }
+
+  if (trip.attachments !== undefined) {
+    const remaining = trip.attachments.filter((item) => entryById.has(item.entryId));
+    if (remaining.length === 0) {
+      delete trip.attachments;
+    } else {
+      trip.attachments = remaining;
+    }
+  }
+}
+
+// Applies per-item attachment manifest additions and removals.
+function applyAttachmentsPatch(target: Trip, patch: CollectionPatch | undefined): void {
+  if (patch === undefined) {
+    return;
+  }
+
+  const records: TripRecord[] = (target.attachments ?? []).map((item) => ({
+    ...item,
+  })) as unknown as TripRecord[];
+  applyCollection(records, patch);
+  if (records.length === 0) {
+    delete target.attachments;
+    return;
+  }
+
+  target.attachments = records as unknown as Trip["attachments"];
 }
 
 // Applies per-item checklist edits, additions, removals, and reorders.
@@ -520,6 +557,7 @@ export function applyPatch(trip: Trip, patch: TripPatch): Trip {
   applyFxRatesPatch(next, cloned.fxRates);
   applyProposalsPatch(next, cloned.proposals);
   applyChecklistPatch(next, cloned.checklist);
+  applyAttachmentsPatch(next, cloned.attachments);
   applyTravelersPatch(next, cloned.travelers);
   for (const collection of COLLECTIONS) {
     applyCollection(recordsOf(next, collection), cloned[collection]);

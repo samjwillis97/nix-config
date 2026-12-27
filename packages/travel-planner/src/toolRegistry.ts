@@ -64,6 +64,7 @@ import type {
   Trip,
 } from "./types.ts";
 import type { Store } from "./store.ts";
+import type { VaultBackend } from "./vault.ts";
 
 const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
 
@@ -217,10 +218,18 @@ export interface WaybookSyncApi {
   syncNow(tripId?: string): Promise<SyncTripStatusSummary[]>;
   syncBeforeRead?(tripId?: string): Promise<void>;
   flushAfterWrite?(tripId?: string): Promise<void>;
+  uploadAttachment?(tripId: string, attachmentId: string, bytes: Uint8Array): Promise<boolean>;
+  downloadAttachment?(
+    tripId: string,
+    attachmentId: string,
+  ): Promise<Uint8Array<ArrayBuffer> | null>;
+  deleteAttachment?(tripId: string, attachmentId: string): Promise<boolean>;
 }
 
 export interface WaybookToolApi {
   store: Store;
+  vault?: VaultBackend;
+  readLocalFile?: (filePath: string) => Promise<{ name: string; bytes: Uint8Array<ArrayBuffer> }>;
   dataDir?: string;
   defaultAgentName?: string;
   ownerName?: string;

@@ -6,6 +6,7 @@
 import { formatAgentActorLabel } from "./identity.ts";
 import type { PhotonFetch } from "./photon.ts";
 import type { Store } from "./store.ts";
+import type { VaultBackend } from "./vault.ts";
 import {
   WAYBOOK_TOOLS,
   executeWaybookTool,
@@ -534,6 +535,8 @@ interface ToolCallResult {
 
 export interface McpApi {
   store: Store;
+  vault?: VaultBackend;
+  readLocalFile?: (filePath: string) => Promise<{ name: string; bytes: Uint8Array<ArrayBuffer> }>;
   dataDir?: string;
   defaultAgentName?: string;
   ownerName?: string;
