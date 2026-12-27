@@ -35,6 +35,7 @@ const FIELD_LABELS: Record<string, string> = {
   toPlaceId: "destination",
   activeOptionId: "active option",
   durationMin: "duration",
+  checklist: "checklist",
   startDate: "start date",
   window: "trip window",
   currency: "currency",
@@ -190,6 +191,10 @@ function formatFieldValue(
   if (key === "fxRates") {
     return formatFxRates(value);
   }
+  if (key === "checklist") {
+    const count = Array.isArray(value) ? value.length : 0;
+    return `${count} ${count === 1 ? "item" : "items"}`;
+  }
   if (value === undefined || value === null || value === "") {
     return EMPTY_VALUE;
   }
@@ -218,6 +223,12 @@ function formatFieldDiff(
   afterCurrency?: string,
 ): string {
   const label = FIELD_LABELS[key] ?? key;
+  if (key === "checklist") {
+    const beforeCount = Array.isArray(beforeValue) ? beforeValue.length : 0;
+    const afterCount = Array.isArray(afterValue) ? afterValue.length : 0;
+    const unit = afterCount === 1 ? "item" : "items";
+    return `${label}: ${beforeCount} → ${afterCount} ${unit}`;
+  }
   const oldText = formatFieldValue(key, beforeValue, beforeTrip, beforeCurrency);
   const newText = formatFieldValue(key, afterValue, afterTrip, afterCurrency);
   return `${label}: ${oldText} → ${newText}`;

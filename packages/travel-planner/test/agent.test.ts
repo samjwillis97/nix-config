@@ -837,3 +837,26 @@ test("agent proposeSuggestion, acceptProposal, tryProposalOnBranch, and dismissP
   assert.ok(actionOps.includes("proposal.add"));
   assert.ok(actionOps.includes("proposal.dismiss"));
 });
+
+test("agent.proposeSuggestion persists verifiedAt and sources provenance", async () => {
+  const { agent } = setup();
+  const created = await agent.create("Verified trip");
+  const sources = [
+    { label: "Official Museum Site", url: "https://example.com/museum" },
+    { label: "Transit Timetable", url: "https://example.com/transit" },
+  ];
+  const { trip, proposal } = await agent.proposeSuggestion(created.id, created.revision, {
+    title: "Update museum hours",
+    verifiedAt: "2026-12-27",
+    sources,
+    actions: [{ op: "trip.edit", fields: { window: "Spring" } }],
+  });
+  assert.equal(proposal.verifiedAt, "2026-12-27");
+  assert.deepEqual(proposal.sources, sources);
+
+  const reloaded = await agent.read(trip.id);
+  const saved = reloaded.proposals?.find((item) => item.id === proposal.id);
+  assert.ok(saved);
+  assert.equal(saved.verifiedAt, "2026-12-27");
+  assert.deepEqual(saved.sources, sources);
+});

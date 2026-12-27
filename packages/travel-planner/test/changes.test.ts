@@ -285,3 +285,30 @@ test("describeChanges formats proposal.add and proposal.dismiss cleanly", () => 
   ]);
   assert.deepEqual(summarizeChanges(added, dismissed), ["Dismiss suggestion “Add Nishiki Market”"]);
 });
+
+test("describeChanges formats checklist additions and updates cleanly without [object Object]", () => {
+  const before = createTrip("Checklist trip");
+  const afterAdd = change(before, [
+    {
+      op: "checklist.add",
+      item: { id: "c1", text: "Reserve tickets", category: "booking", done: false },
+    },
+    {
+      op: "checklist.add",
+      item: { id: "c2", text: "Pack adapter", category: "packing", done: false },
+    },
+  ]);
+
+  const addDiffs = describeChanges(before, afterAdd);
+  const checklistDiff = addDiffs.find((item) => item.id === "trip-fields");
+  assert.ok(checklistDiff, "expected trip-fields diff for checklist");
+  assert.doesNotMatch(checklistDiff.summary, /\[object Object\]/);
+  assert.match(checklistDiff.summary, /checklist: 0 → 2 items/);
+  assert.match(checklistDiff.detail ?? "", /checklist: 0 → 2 items/);
+
+  const afterRemoveOne = change(afterAdd, [{ op: "checklist.delete", id: "c2" }]);
+  const removeDiffs = describeChanges(afterAdd, afterRemoveOne);
+  const singularDiff = removeDiffs.find((item) => item.id === "trip-fields");
+  assert.ok(singularDiff);
+  assert.match(singularDiff.summary, /checklist: 2 → 1 item\b/);
+});

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   lookupAirportByCity,
   lookupAirportByCode,
+  lookupNearestAirportZone,
   resolveFlightEndpoint,
 } from "../src/airports.ts";
 import { isValidTimeZone } from "../src/model.ts";
@@ -42,7 +43,19 @@ const REQUIRED_CODES = [
   "BUD",
   "PRG",
   "BEG",
+  "INI",
   "SOF",
+  "SKP",
+  "TIA",
+  "SJJ",
+  "TGD",
+  "OTP",
+  "ZAG",
+  "LJU",
+  "BTS",
+  "RIX",
+  "TLL",
+  "VNO",
   "FCO",
   "MXP",
   "VCE",
@@ -143,4 +156,12 @@ test("resolveFlightEndpoint enriches missing fields without overwriting caller v
 
   const unknown = resolveFlightEndpoint({ name: "Mystery Strip" });
   assert.deepEqual(unknown, { name: "Mystery Strip" });
+});
+
+test("lookupNearestAirportZone resolves Niš Serbia to Europe/Belgrade", () => {
+  assert.equal(lookupNearestAirportZone(43.32, 21.9), "Europe/Belgrade");
+  assert.equal(lookupNearestAirportZone(44.81, 20.46), "Europe/Belgrade");
+  assert.equal(lookupNearestAirportZone(42.6977, 23.3219), "Europe/Sofia");
+  assert.equal(lookupNearestAirportZone(46.0569, 14.5058), "Europe/Ljubljana");
+  assert.equal(lookupNearestAirportZone(41.9981, 21.4254), "Europe/Skopje");
 });

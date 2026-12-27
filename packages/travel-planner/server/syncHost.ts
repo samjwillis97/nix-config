@@ -185,6 +185,13 @@ async function waitForTripsSynced(
       }
     }
     if (allDone) {
+      // Drain each runtime's FIFO queue so already-received remote ops finish
+      // persisting to FileStore before the caller suspends the manager.
+      if (tripIds.length === 1) {
+        await manager.flush(tripIds[0]);
+      } else {
+        await manager.flush();
+      }
       return results;
     }
     await sleep(POLL_INTERVAL_MS);

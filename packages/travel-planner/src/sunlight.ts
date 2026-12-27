@@ -326,7 +326,18 @@ export function computeDaylight(
   };
 }
 
-/** Resolves daylight information for a scheduled trip day using its first mapped active stop/stay. */
+function validTimeZone(zone: string | undefined, dateIso: string): string | undefined {
+  if (zone === undefined) {
+    return undefined;
+  }
+  const candidate = zone.trim();
+  if (candidate === "") {
+    return undefined;
+  }
+  return localToUtcMs(dateIso, "12:00", candidate) !== null ? candidate : undefined;
+}
+
+/** Resolves daylight information for a scheduled trip day, preferring destination stops/arrivals over departure origins. */
 export function dayDaylight(trip: Trip, day: Day): DaylightInfo | null {
   if (day.kind === "bucket") {
     return null;
@@ -343,22 +354,70 @@ export function dayDaylight(trip: Trip, day: Day): DaylightInfo | null {
     }
   }
 
+  const dayEntries = trip.entries.filter(
+    (entry) => entry.dayId === day.id && entry.isIdea !== true && isActiveEntry(trip, entry),
+  );
+
   let coord: { lat: number; lon: number } | null = null;
+  let anchorPlaceId: string | undefined;
   let timeZone: string | undefined;
 
-  for (const entry of trip.entries) {
-    if (entry.dayId !== day.id || entry.isIdea === true || !isActiveEntry(trip, entry)) {
+  // Prefer destination stops (stay, visit, meal) and pair only with the same anchor's zone.
+  for (const entry of dayEntries) {
+    if (!STOP_OR_STAY_KINDS.has(entry.kind) || entry.placeId === undefined) {
       continue;
     }
-    if (timeZone === undefined && entry.zone !== undefined && entry.zone.trim() !== "") {
-      const candidate = entry.zone.trim();
-      const testUtc = localToUtcMs(dateIso, "12:00", candidate);
-      if (testUtc !== null) {
-        timeZone = candidate;
+    const stopCoord = validPlaceCoord(placeById.get(entry.placeId));
+    if (stopCoord !== null) {
+      coord = stopCoord;
+      anchorPlaceId = entry.placeId;
+      timeZone = validTimeZone(entry.zone, dateIso);
+      break;
+    }
+  }
+
+  // If the chosen stop has no explicit zone, inherit endZone from a leg arriving at the exact same place.
+  if (coord !== null && timeZone === undefined && anchorPlaceId !== undefined) {
+    for (const entry of dayEntries) {
+      if (entry.kind === "leg" && entry.toPlaceId === anchorPlaceId) {
+        const arrivalZone = validTimeZone(entry.endZone, dateIso);
+        if (arrivalZone !== undefined) {
+          timeZone = arrivalZone;
+          break;
+        }
       }
     }
-    if (coord === null && STOP_OR_STAY_KINDS.has(entry.kind) && entry.placeId !== undefined) {
-      coord = validPlaceCoord(placeById.get(entry.placeId));
+  }
+
+  // Fall back to an arriving leg's destination place and endZone.
+  if (coord === null) {
+    for (const entry of dayEntries) {
+      if (entry.kind !== "leg" || entry.toPlaceId === undefined) {
+        continue;
+      }
+      const arrivalCoord = validPlaceCoord(placeById.get(entry.toPlaceId));
+      if (arrivalCoord !== null) {
+        coord = arrivalCoord;
+        anchorPlaceId = entry.toPlaceId;
+        timeZone = validTimeZone(entry.endZone, dateIso);
+        break;
+      }
+    }
+  }
+
+  // Final fallback: departing leg origin when the day has no destination stops or mapped arrivals.
+  if (coord === null) {
+    for (const entry of dayEntries) {
+      if (entry.kind !== "leg" || entry.placeId === undefined) {
+        continue;
+      }
+      const originCoord = validPlaceCoord(placeById.get(entry.placeId));
+      if (originCoord !== null) {
+        coord = originCoord;
+        anchorPlaceId = entry.placeId;
+        timeZone = validTimeZone(entry.zone, dateIso);
+        break;
+      }
     }
   }
 

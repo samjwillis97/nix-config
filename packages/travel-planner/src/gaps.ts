@@ -25,7 +25,8 @@ export type GapKind =
   | "missing-leg"
   | "time-overlap"
   | "booked-clash"
-  | "empty-day";
+  | "empty-day"
+  | "undecided-choice";
 
 export interface TimelineGap {
   id: string;
@@ -665,6 +666,39 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
         previous = current;
       }
     }
+  }
+
+  // Inform about undecided choice groups that have 2+ non-idea options and no valid activeOptionId.
+  for (const group of usable) {
+    if (group.kind !== ENTRY_KIND_GROUP) {
+      continue;
+    }
+    const options = trip.entries.filter(
+      (entry) => entry.parentId === group.id && entry.isIdea !== true,
+    );
+    if (options.length < 2) {
+      continue;
+    }
+    const hasValidActive =
+      group.activeOptionId !== undefined &&
+      options.some((option) => option.id === group.activeOptionId);
+    if (hasValidActive) {
+      continue;
+    }
+    const groupLabel = group.title.trim() || "choice group";
+    pushDayGap(
+      gaps,
+      {
+        id: `undecided-choice:${group.id}`,
+        kind: "undecided-choice",
+        severity: "info",
+        fromEntryId: group.id,
+        fromLabel: group.title,
+        message: `Pick 1 of ${options.length} options in "${groupLabel}"`,
+        actionLabel: "Pick option",
+      },
+      group.dayId,
+    );
   }
 
   // Inform about scheduled days with no planned stops, stays or legs.
