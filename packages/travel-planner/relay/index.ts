@@ -19,6 +19,8 @@ import {
   parseClientFrame,
 } from "../src/syncProtocol.ts";
 import type { ClientFrame, RelayMessageItem, ServerFrame } from "../src/syncProtocol.ts";
+import { handleRemoteMcpRequest } from "./mcpWorker.ts";
+import { handleOAuthRequest, isOAuthPath } from "./oauth.ts";
 
 export type { RelayMessageItem } from "../src/syncProtocol.ts";
 
@@ -55,12 +57,20 @@ export const CSP_HEADER_VALUE = [
 const MAX_TIMESTAMP_MS = Number.MAX_SAFE_INTEGER;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
 const HTTP_UPGRADE_REQUIRED = 426;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_INTERNAL_ERROR = 500;
 const WS_OPEN = 1;
 const HEALTH_PATH = "/api/relay/health";
+const MCP_PATH = "/mcp";
+const MCP_PATH_SLASH = "/mcp/";
+const INTERNAL_HOSTNAME = "mailbox.internal";
+const INTERNAL_CHECK_PATH = "/internal/check";
+const INTERNAL_SYNC_PATH = "/internal/sync";
+const INTERNAL_PUSH_PATH = "/internal/push";
 const UPGRADE_HEADER = "upgrade";
 const UPGRADE_WEBSOCKET = "websocket";
 const JSON_CONTENT_TYPE = "application/json";
@@ -545,6 +555,7 @@ export interface AssetsBindingLike {
 export interface RelayEnv {
   TRIP_MAILBOX: DurableObjectNamespaceLike;
   ASSETS: AssetsBindingLike;
+  MCP_TOKEN_SECRET?: string;
 }
 
 interface WebSocketPairLike {
@@ -634,7 +645,13 @@ export class TripMailbox {
   }
 
   // Upgrades HTTP requests to hibernatable WebSockets and enforces connection caps.
+  // Internal mailbox.internal POST routes serve the stateless remote MCP worker.
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.hostname === INTERNAL_HOSTNAME) {
+      return this.#handleInternalRequest(request, url);
+    }
+
     if (request.method !== "GET") {
       return jsonResponse(
         errorFrame(ERROR_CODE_ROUTING, "WebSocket upgrade requires GET"),
@@ -741,6 +758,77 @@ export class TripMailbox {
   async webSocketError(socket: WebSocket, error: unknown): Promise<void> {
     void error;
     this.#broadcastPeerCount(socket);
+  }
+
+  // Handles internal-only DO endpoints called by the remote MCP and OAuth handlers.
+  async #handleInternalRequest(request: Request, url: URL): Promise<Response> {
+    if (request.method !== "POST") {
+      return jsonResponse({ error: "method_not_allowed" }, HTTP_METHOD_NOT_ALLOWED);
+    }
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "invalid_json" }, HTTP_BAD_REQUEST);
+    }
+
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return jsonResponse({ error: "invalid_payload" }, HTTP_BAD_REQUEST);
+    }
+
+    const record = body as Record<string, unknown>;
+    const authToken = typeof record.authToken === "string" ? record.authToken : undefined;
+    const authorized = await this.#authorizeFrame(authToken, {
+      allowClaim: false,
+      requireTokenEvenIfUnclaimed: true,
+    });
+    if (!authorized) {
+      return jsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+    }
+
+    if (url.pathname === INTERNAL_CHECK_PATH) {
+      return jsonResponse({ ok: true, claimed: true }, HTTP_OK);
+    }
+
+    if (url.pathname === INTERNAL_SYNC_PATH) {
+      const rawLastSeq = record.lastSeq;
+      if (rawLastSeq !== undefined && !isNonNegativeInteger(rawLastSeq)) {
+        return jsonResponse({ error: "invalid_last_seq" }, HTTP_BAD_REQUEST);
+      }
+      return jsonResponse(this.#core.readSync(rawLastSeq ?? 0), HTTP_OK);
+    }
+
+    if (url.pathname === INTERNAL_PUSH_PATH) {
+      if (!consumeRateSlot(this.#roomWriteRate, RATE_LIMIT_ROOM_MAX_WRITES, Date.now())) {
+        return jsonResponse(
+          { error: RELAY_ERROR_RATE_LIMITED, message: "Room write rate limit exceeded" },
+          HTTP_TOO_MANY_REQUESTS,
+        );
+      }
+
+      const clientId = typeof record.clientId === "string" ? record.clientId : "";
+      const ciphertext = typeof record.ciphertext === "string" ? record.ciphertext : "";
+      let item: RelayMessageItem;
+      try {
+        item = this.#core.append(clientId, ciphertext, Date.now());
+      } catch (error) {
+        if (error instanceof MailboxError && error.code === RELAY_ERROR_MAILBOX_FULL) {
+          return jsonResponse(
+            { error: error.code, message: error.message },
+            HTTP_TOO_MANY_REQUESTS,
+          );
+        }
+        const message = error instanceof Error ? error.message : "Mailbox append failed";
+        return jsonResponse({ error: ERROR_CODE_INVALID_PAYLOAD, message }, HTTP_BAD_REQUEST);
+      }
+
+      await this.#recordActivity();
+      this.#broadcast({ type: "event", item }, undefined, true);
+      return jsonResponse({ item }, HTTP_OK);
+    }
+
+    return jsonResponse({ error: "not_found" }, HTTP_NOT_FOUND);
   }
 
   // Verifies room auth for hello/push/compact. Unclaimed rooms remain open to legacy clients
@@ -1101,6 +1189,14 @@ function roomIdFromPath(pathname: string): string | null {
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url);
+
+    if (isOAuthPath(url.pathname)) {
+      return handleOAuthRequest(request, env);
+    }
+
+    if (url.pathname === MCP_PATH || url.pathname === MCP_PATH_SLASH) {
+      return handleRemoteMcpRequest(request, env);
+    }
 
     if (url.pathname === HEALTH_PATH) {
       if (request.method !== "GET") {

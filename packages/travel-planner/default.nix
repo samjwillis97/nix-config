@@ -93,13 +93,14 @@ stdenvNoCC.mkDerivation {
       pname = "waybook-relay-worker";
       version = "0.1.0";
 
-      # Bundle only the relay entrypoint and its shared protocol module; the
-      # relative import from relay/index.ts to src/syncProtocol.ts must stay.
+      # Bundle the relay entrypoint along with the shared src modules used by
+      # both the blind mailbox protocol and the stateless remote MCP endpoint.
       src = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
+          ./package.json
           ./relay
-          ./src/syncProtocol.ts
+          ./src
         ];
       };
 
@@ -111,6 +112,7 @@ stdenvNoCC.mkDerivation {
       installPhase = ''
         runHook preInstall
         mkdir -p "$out"
+        ln -s ${modules}/node_modules node_modules
         ${modules}/node_modules/.bin/esbuild relay/worker.ts \
           --bundle \
           --format=esm \
