@@ -30,6 +30,7 @@ import {
 } from "../src/mcpCore.ts";
 import { WAYBOOK_TOOLS } from "../src/toolRegistry.ts";
 import { FileStore } from "./fileStore.ts";
+import { FileVaultBackend, createLocalFileReader } from "./fileVault.ts";
 import { startMcpHttpServer } from "./http.ts";
 import { createSyncHost } from "./syncHost.ts";
 
@@ -51,6 +52,7 @@ const DEFAULT_FALLBACK_AGENT_NAME = "mcp-agent";
 export interface CreateMcpApiOptions {
   ownerName?: string;
   agentName?: string;
+  allowLocalFilePath?: boolean;
 }
 
 interface PersistedMcpIdentity {
@@ -99,6 +101,7 @@ function writePersistedIdentity(dataDir: string, identity: PersistedMcpIdentity)
 
 export function createMcpApi(dataDir?: string, options: CreateMcpApiOptions = {}): McpApi {
   const store = new FileStore(dataDir);
+  const vault = new FileVaultBackend(store.dataDir);
   const sync = createSyncHost(store);
   const persisted = readPersistedIdentity(store.dataDir);
   const envOwner = sanitizeIdentityField(process.env[OWNER_ENV] ?? "");
@@ -114,6 +117,8 @@ export function createMcpApi(dataDir?: string, options: CreateMcpApiOptions = {}
 
   const api: McpApi = {
     store,
+    vault,
+    ...(options.allowLocalFilePath === false ? {} : { readLocalFile: createLocalFileReader() }),
     dataDir: store.dataDir,
     sync,
     ...(ownerName === undefined ? {} : { ownerName }),
@@ -402,6 +407,7 @@ async function runMcpHttpCli(flags: ParsedCliFlags): Promise<void> {
   const api = createMcpApi(undefined, {
     ...(flags.ownerName === undefined ? {} : { ownerName: flags.ownerName }),
     ...(flags.agentName === undefined ? {} : { agentName: flags.agentName }),
+    allowLocalFilePath: false,
   });
   const handle = await startMcpHttpServer({
     api,

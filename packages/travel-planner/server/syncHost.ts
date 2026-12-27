@@ -20,6 +20,11 @@ import {
   type SyncManager,
 } from "../src/syncEngine.ts";
 import type { SyncTripStatusSummary, WaybookSyncApi } from "../src/toolRegistry.ts";
+import {
+  deleteEncryptedAttachment,
+  downloadEncryptedAttachment,
+  uploadEncryptedAttachment,
+} from "../src/vault.ts";
 import { FileStore, FileSyncStorage, withFileLock } from "./fileStore.ts";
 
 const RELAY_URL_ENV = "WAYBOOK_RELAY_URL";
@@ -30,6 +35,7 @@ const POLL_INTERVAL_MS = 25;
 
 export interface SyncHostOptions {
   createSocket?: (url: string) => WebSocketLike;
+  fetchImpl?: typeof fetch;
   defaultRelayUrl?: string;
   syncTimeoutMs?: number;
   readSyncTimeoutMs?: number;
@@ -395,6 +401,55 @@ export function createSyncHost(store: FileStore, options: SyncHostOptions = {}):
     await syncNow(tripId, syncTimeoutMs);
   }
 
+  async function uploadAttachment(
+    tripId: string,
+    attachmentId: string,
+    bytes: Uint8Array,
+  ): Promise<boolean> {
+    const config = loadSyncConfig(storage, tripId);
+    if (config === null) {
+      return false;
+    }
+    await uploadEncryptedAttachment({
+      relayUrl: config.relayUrl,
+      shareKey: config.shareKey,
+      attachmentId,
+      bytes,
+      fetchImpl: options.fetchImpl,
+    });
+    return true;
+  }
+
+  async function downloadAttachment(
+    tripId: string,
+    attachmentId: string,
+  ): Promise<Uint8Array<ArrayBuffer> | null> {
+    const config = loadSyncConfig(storage, tripId);
+    if (config === null) {
+      return null;
+    }
+    return downloadEncryptedAttachment({
+      relayUrl: config.relayUrl,
+      shareKey: config.shareKey,
+      attachmentId,
+      fetchImpl: options.fetchImpl,
+    });
+  }
+
+  async function deleteAttachment(tripId: string, attachmentId: string): Promise<boolean> {
+    const config = loadSyncConfig(storage, tripId);
+    if (config === null) {
+      return false;
+    }
+    await deleteEncryptedAttachment({
+      relayUrl: config.relayUrl,
+      shareKey: config.shareKey,
+      attachmentId,
+      fetchImpl: options.fetchImpl,
+    });
+    return true;
+  }
+
   function close(): void {
     closed = true;
     activeManager?.suspend();
@@ -412,6 +467,9 @@ export function createSyncHost(store: FileStore, options: SyncHostOptions = {}):
     syncNow: (tripId?: string) => syncNow(tripId, syncTimeoutMs),
     syncBeforeRead,
     flushAfterWrite,
+    uploadAttachment,
+    downloadAttachment,
+    deleteAttachment,
     close,
   };
 }

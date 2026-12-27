@@ -101,7 +101,10 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 - Waybook persists these in \`identity.json\` and composes your MCP client name with your owner name so shared-trip History clearly shows e.g. \`"Sam's Antigravity"\` or \`"Sam's Claude Code"\`.
 - Revoking a shared room for everyone (\`waybook_disable_sync\` with \`revokeForEveryone: true\`) is cryptographically owner-only: the creating device binds an \`ownerToken\` hash on the relay at room creation, and only the owner (or a device paired via a co-owner link) can revoke or rotate the room. Guests can always disconnect locally without affecting other collaborators.
 
-## 9. Passport stats, exports & backups
+## 9. Documents & ticket vault
+- Store PDFs and ticket images alongside stops without bloating E2EE trip sync payloads: \`waybook_upload_attachment\` (pass \`filePath\` on local stdio \`waybook-mcp\`, or \`contentBase64\` everywhere including HTTP and remote Workers), \`waybook_list_attachments\`, \`waybook_get_attachment\` (\`includeContent: true\` to retrieve base64 bytes from local vault or encrypted relay), and \`waybook_delete_attachment\`.
+
+## 10. Passport stats, exports & backups
 - \`waybook_get_passport\`: Waybook Passport stats (countries, cities, total route km, transport mode counts, booked percentage, and actual vs. planned spend).
 - \`waybook_get_expenses\`: actual vs. planned spend summary, per-traveler balances, and simplified settle-up transfers.
 - \`waybook_export_ics\`: calendar export (requires dated trip/days for events).
@@ -400,6 +403,34 @@ const BATCH_ACTIONS_SCHEMA = {
       optional: [],
       example: { op: "checklist.delete", id: "chk-1" },
     },
+    {
+      op: "attachment.add",
+      description: "Add an attachment metadata record referencing an existing stop.",
+      required: ["attachment"],
+      optional: [],
+      fields: {
+        attachment: "{ id, entryId, name, mimeType, sizeBytes, addedAt, addedBy? }",
+      },
+      example: {
+        op: "attachment.add",
+        attachment: {
+          id: "att-1",
+          entryId: "entry-1",
+          name: "boarding-pass.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 12345,
+          addedAt: "2026-04-01T10:00:00Z",
+          addedBy: "Sam's Antigravity",
+        },
+      },
+    },
+    {
+      op: "attachment.delete",
+      description: "Delete an attachment metadata record by ID.",
+      required: ["id"],
+      optional: [],
+      example: { op: "attachment.delete", id: "att-1" },
+    },
   ],
 };
 
@@ -553,6 +584,7 @@ export interface McpIdentityState {
 
 export interface HandleMcpOptions {
   excludedTools?: ReadonlySet<string>;
+  disableLocalFilePath?: boolean;
 }
 
 const identityStateMap = new WeakMap<McpApi, McpIdentityState>();
@@ -689,8 +721,12 @@ function handleToolCall(
     };
   }
   const args = params.arguments === undefined ? {} : params.arguments;
+  const toolApi: WaybookToolApi =
+    options?.disableLocalFilePath && api.readLocalFile !== undefined
+      ? { ...api, readLocalFile: undefined }
+      : api;
   return Promise.resolve()
-    .then(() => executeWaybookTool(api, name, args))
+    .then(() => executeWaybookTool(toolApi, name, args))
     .then((value) => okResult(value))
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);

@@ -409,7 +409,9 @@ export async function startMcpHttpServer(
         return;
       }
 
-      const result = await runSerialized(() => handleMcpJsonRpcPayload(parsed, options.api));
+      const result = await runSerialized(() =>
+        handleMcpJsonRpcPayload(parsed, options.api, { disableLocalFilePath: true }),
+      );
       if (result === null) {
         res.statusCode = HTTP_ACCEPTED;
         res.setHeader("Cache-Control", "no-store");
