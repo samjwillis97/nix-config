@@ -678,6 +678,7 @@ export const App = Html.component({
     const readinessOverdueCount = readinessRadar.filter(
       (item) => item.urgency === "overdue",
     ).length;
+    const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
     const mastHealthCount = warnGapCount + readinessUrgentCount;
     const mastHealthHasAlert = warnGapCount > 0 || readinessOverdueCount > 0;
     const mastHealthTitleParts: string[] = [];
@@ -795,8 +796,6 @@ export const App = Html.component({
         .disabled(s.busy || disabled)
         .on("click", msg)
         .children(icon(path));
-
-    const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
     const errorBanner =
       s.error !== "" && h.p.class("wb-error").attr("role", "alert").children(s.error);

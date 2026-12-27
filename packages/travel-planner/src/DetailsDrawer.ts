@@ -1862,7 +1862,7 @@ export const DetailsDrawer = Html.component({
           ...d,
           editing: true,
         })),
-      ).cmd(HtmlCommand.focus(PropertyInputRef.at(slot), silent)),
+      ).run(HtmlCommand.focus(PropertyInputRef.at(slot), silent)),
     StoppedEditingPlace: ($, { slot }) =>
       $.set(
         updateSlot($.model, slot, (d) => ({
