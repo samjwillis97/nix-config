@@ -73,6 +73,7 @@ export function encode(trip: Trip): string {
       fxRates: wireFxRates(canonical),
       proposals: wireProposals(canonical),
       checklist: wireChecklist(canonical),
+      travelers: wireTravelers(canonical),
       days: canonical.days.map(wireDay),
       entries: canonical.entries.map(wireEntry),
       places: canonical.places.map(wirePlace),
@@ -129,6 +130,9 @@ function normalizeWireTrip(raw: unknown): unknown {
   if (record.checklist === null) {
     delete record.checklist;
   }
+  if (record.travelers === null) {
+    delete record.travelers;
+  }
   if (Array.isArray(record.entries)) {
     record.entries = record.entries.map(normalizeWireEntry);
   }
@@ -149,6 +153,21 @@ function normalizeWireEntry(raw: unknown): unknown {
   }
   if (record.isIdea === null) {
     delete record.isIdea;
+  }
+  if (record.actualCostMinor === null) {
+    delete record.actualCostMinor;
+  }
+  if (record.paidBy === null) {
+    delete record.paidBy;
+  }
+  if (record.splitMode === null) {
+    delete record.splitMode;
+  }
+  if (record.splitAmong === null) {
+    delete record.splitAmong;
+  }
+  if (record.votes === null) {
+    delete record.votes;
   }
   return record;
 }
@@ -186,6 +205,13 @@ function wireChecklist(trip: Trip) {
     return null;
   }
   return structuredClone(trip.checklist);
+}
+
+function wireTravelers(trip: Trip) {
+  if (trip.travelers === undefined || trip.travelers.length === 0) {
+    return null;
+  }
+  return trip.travelers.map((traveler) => ({ id: traveler.id, name: traveler.name }));
 }
 
 function wireDay(day: Day) {
@@ -230,6 +256,15 @@ function wireEntry(entry: Entry) {
     cancelBy: optional(entry.cancelBy),
     costCurrency: optional(entryWithFx.costCurrency),
     fxRateFixed: optional(entryWithFx.fxRateFixed),
+    actualCostMinor: optional(entry.actualCostMinor),
+    paidBy: optional(entry.paidBy),
+    splitMode: optional(entry.splitMode),
+    splitAmong:
+      entry.splitAmong !== undefined && entry.splitAmong.length > 0
+        ? entry.splitAmong.map((split) => ({ ...split }))
+        : null,
+    votes:
+      entry.votes !== undefined && Object.keys(entry.votes).length > 0 ? { ...entry.votes } : null,
   };
 }
 

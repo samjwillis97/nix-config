@@ -33,6 +33,20 @@ export interface Day {
   flex?: string;
 }
 
+export type ChoiceVote = "up" | "veto";
+export type SplitMode = "equal" | "exact" | "percent";
+
+export interface Traveler {
+  readonly id: Id;
+  readonly name: string;
+}
+
+export interface ExpenseSplit {
+  readonly travelerId: Id;
+  readonly amountMinor?: number;
+  readonly percent?: number;
+}
+
 export interface Entry {
   id: Id;
   kind: Kind;
@@ -56,6 +70,11 @@ export interface Entry {
   costMinor?: number;
   costCurrency?: string;
   fxRateFixed?: number;
+  actualCostMinor?: number;
+  paidBy?: Id;
+  splitMode?: SplitMode;
+  splitAmong?: readonly ExpenseSplit[];
+  votes?: Record<string, ChoiceVote>;
   source?: string;
   activeOptionId?: Id;
   durationMin?: number;
@@ -114,6 +133,7 @@ export interface Trip {
   fieldCard?: TripFieldCard;
   proposals?: TripProposal[];
   checklist?: readonly ChecklistItem[];
+  travelers?: readonly Traveler[];
   days: Day[];
   entries: Entry[];
   places: Place[];
@@ -125,7 +145,14 @@ export type Action =
       fields: Partial<
         Pick<
           Trip,
-          "title" | "currency" | "startDate" | "source" | "window" | "fxRates" | "fieldCard"
+          | "title"
+          | "currency"
+          | "startDate"
+          | "source"
+          | "window"
+          | "fxRates"
+          | "fieldCard"
+          | "travelers"
         >
       >;
     }

@@ -3,15 +3,19 @@ import type {
   Batch,
   ChecklistCategory,
   ChecklistItem,
+  ChoiceVote,
   Day,
   DayKind,
   Entry,
+  ExpenseSplit,
   FxRate,
   Id,
   Kind,
   Mode,
   Place,
   ProposalSource,
+  SplitMode,
+  Traveler,
   Trip,
   TripFieldCard,
   TripProposal,
@@ -81,6 +85,12 @@ const CHECKLIST_ITEM_EDIT_KEYS = [
   "note",
 ] as const;
 const PROPOSAL_SOURCE_KEYS = ["label", "url"] as const;
+const TRAVELER_KEYS = ["id", "name"] as const;
+const SPLIT_MODES: readonly SplitMode[] = ["equal", "exact", "percent"];
+const SPLIT_MODE_SET = new Set<string>(SPLIT_MODES);
+const EXPENSE_SPLIT_KEYS = ["travelerId", "amountMinor", "percent"] as const;
+const CHOICE_VOTES: readonly ChoiceVote[] = ["up", "veto"];
+const CHOICE_VOTE_SET = new Set<string>(CHOICE_VOTES);
 
 const TRIP_KEYS = [
   "id",
@@ -94,6 +104,7 @@ const TRIP_KEYS = [
   "fieldCard",
   "proposals",
   "checklist",
+  "travelers",
   "days",
   "entries",
   "places",
@@ -145,6 +156,11 @@ const ENTRY_KEYS = [
   "costMinor",
   "costCurrency",
   "fxRateFixed",
+  "actualCostMinor",
+  "paidBy",
+  "splitMode",
+  "splitAmong",
+  "votes",
   "source",
   "activeOptionId",
   "durationMin",
@@ -172,6 +188,11 @@ const ENTRY_EDIT_KEYS = [
   "costMinor",
   "costCurrency",
   "fxRateFixed",
+  "actualCostMinor",
+  "paidBy",
+  "splitMode",
+  "splitAmong",
+  "votes",
   "source",
   "activeOptionId",
   "durationMin",
@@ -187,6 +208,7 @@ const TRIP_EDIT_KEYS = [
   "window",
   "fxRates",
   "fieldCard",
+  "travelers",
 ] as const;
 
 type UnknownRecord = Record<string, unknown>;
@@ -373,6 +395,105 @@ function readFxRateFixedOption(value: unknown, path: string): number | undefined
     throw new Error(`${path} must be a positive finite number`);
   }
   return value;
+}
+
+function readTravelersOption(value: unknown, path: string): Traveler[] | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error(`${path} must be an array of { id, name } travelers`);
+  }
+  if (value.length === 0) {
+    return undefined;
+  }
+  const seenIds = new Set<Id>();
+  return value.map((raw, index) => {
+    const itemPath = `${path}[${index}]`;
+    const record = assertObject(raw, itemPath, TRAVELER_KEYS);
+    assertRequired(record, ["id", "name"], itemPath);
+    const id = readId(record.id, `${itemPath}.id`);
+    if (seenIds.has(id)) {
+      throw new Error(`Duplicate traveler ID "${id}" at ${itemPath}.id`);
+    }
+    seenIds.add(id);
+    const name = readRequiredString(record.name, `${itemPath}.name`).trim();
+    return { id, name };
+  });
+}
+
+function readSplitModeOption(value: unknown, path: string): SplitMode | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (typeof value !== "string" || !SPLIT_MODE_SET.has(value)) {
+    throw new Error(`${path} must be one of ${SPLIT_MODES.join(", ")}`);
+  }
+  return value as SplitMode;
+}
+
+function readPercentOption(value: unknown, path: string): number | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) {
+    throw new Error(`${path} must be a finite number between 0 and 100`);
+  }
+  return value;
+}
+
+function readSplitAmongOption(value: unknown, path: string): ExpenseSplit[] | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error(`${path} must be an array of expense splits`);
+  }
+  if (value.length === 0) {
+    return undefined;
+  }
+  const seenTravelers = new Set<Id>();
+  return value.map((raw, index) => {
+    const itemPath = `${path}[${index}]`;
+    const record = assertObject(raw, itemPath, EXPENSE_SPLIT_KEYS);
+    assertRequired(record, ["travelerId"], itemPath);
+    const travelerId = readId(record.travelerId, `${itemPath}.travelerId`);
+    if (seenTravelers.has(travelerId)) {
+      throw new Error(`Duplicate travelerId "${travelerId}" at ${itemPath}.travelerId`);
+    }
+    seenTravelers.add(travelerId);
+    const amountMinor = readCostOption(record.amountMinor, `${itemPath}.amountMinor`);
+    const percent = readPercentOption(record.percent, `${itemPath}.percent`);
+    return {
+      travelerId,
+      ...(amountMinor === undefined ? {} : { amountMinor }),
+      ...(percent === undefined ? {} : { percent }),
+    };
+  });
+}
+
+function readVotesOption(value: unknown, path: string): Record<string, ChoiceVote> | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    throw new Error(`${path} must be an object mapping voters to "up" or "veto"`);
+  }
+  const result: Record<string, ChoiceVote> = {};
+  for (const [rawVoter, rawVote] of Object.entries(value)) {
+    const voter = rawVoter.trim();
+    if (voter.length === 0) {
+      throw new Error(`${path} voter keys must be non-empty strings`);
+    }
+    if (Object.hasOwn(result, voter)) {
+      throw new Error(`Duplicate voter "${voter}" at ${path}`);
+    }
+    if (typeof rawVote !== "string" || !CHOICE_VOTE_SET.has(rawVote)) {
+      throw new Error(`${path}.${voter} must be one of ${CHOICE_VOTES.join(", ")}`);
+    }
+    result[voter] = rawVote as ChoiceVote;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function readFxRate(value: unknown, path: string): FxRate {
@@ -658,6 +779,11 @@ function validateEntry(raw: unknown, path: string): Entry {
   const costMinor = readCostOption(record.costMinor, `${path}.costMinor`);
   const costCurrency = readCostCurrencyOption(record.costCurrency, `${path}.costCurrency`);
   const fxRateFixed = readFxRateFixedOption(record.fxRateFixed, `${path}.fxRateFixed`);
+  const actualCostMinor = readCostOption(record.actualCostMinor, `${path}.actualCostMinor`);
+  const paidBy = readOptionalId(record.paidBy, `${path}.paidBy`);
+  const splitMode = readSplitModeOption(record.splitMode, `${path}.splitMode`);
+  const splitAmong = readSplitAmongOption(record.splitAmong, `${path}.splitAmong`);
+  const votes = readVotesOption(record.votes, `${path}.votes`);
   const source = readOptionalString(record.source, `${path}.source`);
   const activeOptionId = readOptionalId(record.activeOptionId, `${path}.activeOptionId`);
   const durationMin = readDurationOption(record.durationMin, `${path}.durationMin`);
@@ -721,6 +847,21 @@ function validateEntry(raw: unknown, path: string): Entry {
   }
   if (fxRateFixed !== undefined) {
     entry.fxRateFixed = fxRateFixed;
+  }
+  if (actualCostMinor !== undefined) {
+    entry.actualCostMinor = actualCostMinor;
+  }
+  if (paidBy !== undefined) {
+    entry.paidBy = paidBy;
+  }
+  if (splitMode !== undefined) {
+    entry.splitMode = splitMode;
+  }
+  if (splitAmong !== undefined) {
+    entry.splitAmong = splitAmong;
+  }
+  if (votes !== undefined) {
+    entry.votes = votes;
   }
   if (source !== undefined) {
     entry.source = source;
@@ -1023,6 +1164,7 @@ export function validateTrip(input: unknown): Trip {
   const window = readOptionalString(record.window, "trip.window");
   const fxRates = readFxRatesOption(record.fxRates, "trip.fxRates");
   const fieldCard = readFieldCardOption(record.fieldCard, "trip.fieldCard");
+  const travelers = readTravelersOption(record.travelers, "trip.travelers");
   if (startDate !== undefined) {
     trip.startDate = startDate;
   }
@@ -1037,6 +1179,9 @@ export function validateTrip(input: unknown): Trip {
   }
   if (fieldCard !== undefined) {
     trip.fieldCard = fieldCard;
+  }
+  if (travelers !== undefined) {
+    trip.travelers = travelers;
   }
   if (record.proposals !== undefined && record.proposals !== null) {
     if (!Array.isArray(record.proposals)) {
@@ -1253,6 +1398,21 @@ function cloneEntry(entry: Entry, ids: Map<Id, Id>): Entry {
   if (entry.fxRateFixed !== undefined) {
     copy.fxRateFixed = entry.fxRateFixed;
   }
+  if (entry.actualCostMinor !== undefined) {
+    copy.actualCostMinor = entry.actualCostMinor;
+  }
+  if (entry.paidBy !== undefined) {
+    copy.paidBy = entry.paidBy;
+  }
+  if (entry.splitMode !== undefined) {
+    copy.splitMode = entry.splitMode;
+  }
+  if (entry.splitAmong !== undefined) {
+    copy.splitAmong = entry.splitAmong.map((split) => ({ ...split }));
+  }
+  if (entry.votes !== undefined) {
+    copy.votes = { ...entry.votes };
+  }
   if (entry.source !== undefined) {
     copy.source = entry.source;
   }
@@ -1327,6 +1487,9 @@ export function duplicateTrip(trip: Trip): Trip {
   }
   if (source.fieldCard !== undefined) {
     copy.fieldCard = { ...source.fieldCard };
+  }
+  if (source.travelers !== undefined && source.travelers.length > 0) {
+    copy.travelers = source.travelers.map((traveler) => ({ ...traveler }));
   }
   if (source.checklist !== undefined && source.checklist.length > 0) {
     const checklistForbidden = new Set<Id>(forbidden);
@@ -1506,6 +1669,14 @@ function editTrip(trip: Trip, fields: unknown, path: string): void {
         );
         break;
       }
+      case "travelers": {
+        applyOptionalOrDelete(
+          trip,
+          "travelers",
+          readTravelersOption(value, `${path}.fields.travelers`),
+        );
+        break;
+      }
       default: {
         throw new Error(`Unknown field "${key}" in ${path}.fields`);
       }
@@ -1646,6 +1817,38 @@ function editEntry(trip: Trip | undefined, entry: Entry, fields: unknown, path: 
           "fxRateFixed",
           readFxRateFixedOption(value, `${path}.fields.fxRateFixed`),
         );
+        break;
+      }
+      case "actualCostMinor": {
+        applyOptionalOrDelete(
+          entry,
+          "actualCostMinor",
+          readCostOption(value, `${path}.fields.actualCostMinor`),
+        );
+        break;
+      }
+      case "paidBy": {
+        applyOptionalOrDelete(entry, "paidBy", readOptionalId(value, `${path}.fields.paidBy`));
+        break;
+      }
+      case "splitMode": {
+        applyOptionalOrDelete(
+          entry,
+          "splitMode",
+          readSplitModeOption(value, `${path}.fields.splitMode`),
+        );
+        break;
+      }
+      case "splitAmong": {
+        applyOptionalOrDelete(
+          entry,
+          "splitAmong",
+          readSplitAmongOption(value, `${path}.fields.splitAmong`),
+        );
+        break;
+      }
+      case "votes": {
+        applyOptionalOrDelete(entry, "votes", readVotesOption(value, `${path}.fields.votes`));
         break;
       }
       case "source": {

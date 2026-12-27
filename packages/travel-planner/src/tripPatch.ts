@@ -4,7 +4,7 @@
 // is deterministic, which is what lets every device converge.
 
 import { validateTrip } from "./model.ts";
-import type { Entry, Trip, TripProposal } from "./types.ts";
+import type { ChoiceVote, Entry, Trip, TripProposal } from "./types.ts";
 
 const COLLECTIONS = ["days", "entries", "places"] as const;
 const TRIP_FIELDS = ["title", "currency", "startDate", "source", "window", "fieldCard"] as const;
@@ -19,6 +19,8 @@ interface RecordChange {
   id: string;
   isNew?: true;
   fields?: Fields;
+  // Per-voter vote diffs for option entries; null removes that voter's vote.
+  votes?: Record<string, ChoiceVote | null>;
   // The record that must precede this one, or null for the first position.
   // Absent when the record keeps its position.
   after?: string | null;
@@ -37,6 +39,8 @@ export interface TripPatch {
   proposals?: Record<string, TripProposal | null>;
   // Per-item checklist patch supporting concurrent edits, check-offs and reorders.
   checklist?: CollectionPatch;
+  // Per-traveler patch supporting concurrent additions, renames and reorders.
+  travelers?: CollectionPatch;
   days: CollectionPatch;
   entries: CollectionPatch;
   places: CollectionPatch;
@@ -100,8 +104,32 @@ function stableIds(beforeIds: string[], afterIds: string[]): Set<string> {
   return stable;
 }
 
+// Diffs per-voter vote maps so concurrent votes on the same entry merge cleanly.
+function diffVotes(
+  before: Record<string, ChoiceVote> | undefined,
+  after: Record<string, ChoiceVote> | undefined,
+): Record<string, ChoiceVote | null> | undefined {
+  const left = before ?? {};
+  const right = after ?? {};
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  const diff: Record<string, ChoiceVote | null> = {};
+  for (const key of keys) {
+    if (left[key] === right[key]) {
+      continue;
+    }
+
+    diff[key] = right[key] ?? null;
+  }
+
+  return Object.keys(diff).length > 0 ? diff : undefined;
+}
+
 // Diffs one ordered collection into removals and per-record changes.
-function diffCollection(before: TripRecord[], after: TripRecord[]): CollectionPatch {
+function diffCollection(
+  before: TripRecord[],
+  after: TripRecord[],
+  perKeyVotes = false,
+): CollectionPatch {
   const beforeById = new Map(before.map((record) => [record.id, record]));
   const afterIds = after.map((record) => record.id);
   const survivingIds = new Set(afterIds);
@@ -115,7 +143,16 @@ function diffCollection(before: TripRecord[], after: TripRecord[]): CollectionPa
     const original = beforeById.get(record.id);
     const base = original ?? {};
     const keys = new Set([...Object.keys(base), ...Object.keys(record)]);
+    if (perKeyVotes) {
+      keys.delete("votes");
+    }
     const fields = diffFields(base, record, keys);
+    const votes = perKeyVotes
+      ? diffVotes(
+          base.votes as Record<string, ChoiceVote> | undefined,
+          record.votes as Record<string, ChoiceVote> | undefined,
+        )
+      : undefined;
     const change: RecordChange = { id: record.id };
 
     if (original === undefined) {
@@ -126,11 +163,15 @@ function diffCollection(before: TripRecord[], after: TripRecord[]): CollectionPa
       change.fields = fields;
     }
 
+    if (votes !== undefined) {
+      change.votes = votes;
+    }
+
     if (!stable.has(record.id)) {
       change.after = index === 0 ? null : afterIds[index - 1];
     }
 
-    if (change.fields !== undefined || change.after !== undefined) {
+    if (change.fields !== undefined || change.votes !== undefined || change.after !== undefined) {
       changed.push(change);
     }
   }
@@ -196,13 +237,19 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     (after.checklist ?? []) as unknown as TripRecord[],
   );
   const hasChecklistChanges = checklist.removed.length > 0 || checklist.changed.length > 0;
+  const travelers = diffCollection(
+    (before.travelers ?? []) as unknown as TripRecord[],
+    (after.travelers ?? []) as unknown as TripRecord[],
+  );
+  const hasTravelerChanges = travelers.removed.length > 0 || travelers.changed.length > 0;
   const patch: TripPatch = {
     fields: diffFields(before as unknown as Fields, after as unknown as Fields, TRIP_FIELDS),
     ...(fxRates === undefined ? {} : { fxRates }),
     ...(proposals === undefined ? {} : { proposals }),
     ...(hasChecklistChanges ? { checklist } : {}),
+    ...(hasTravelerChanges ? { travelers } : {}),
     days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
-    entries: diffCollection(recordsOf(before, "entries"), recordsOf(after, "entries")),
+    entries: diffCollection(recordsOf(before, "entries"), recordsOf(after, "entries"), true),
     places: diffCollection(recordsOf(before, "places"), recordsOf(after, "places")),
   };
   return structuredClone(patch);
@@ -216,6 +263,8 @@ export function isEmptyPatch(patch: TripPatch): boolean {
     (patch.proposals === undefined || Object.keys(patch.proposals).length === 0) &&
     (patch.checklist === undefined ||
       (patch.checklist.removed.length === 0 && patch.checklist.changed.length === 0)) &&
+    (patch.travelers === undefined ||
+      (patch.travelers.removed.length === 0 && patch.travelers.changed.length === 0)) &&
     COLLECTIONS.every(
       (collection) =>
         patch[collection].removed.length === 0 && patch[collection].changed.length === 0,
@@ -233,6 +282,28 @@ function assignFields(target: Fields, fields: Fields): void {
 
     target[key] = value;
   }
+}
+
+// Applies per-voter vote diffs without clobbering concurrent votes by other companions.
+function applyVotesPatch(target: Fields, patch: Record<string, ChoiceVote | null>): void {
+  const nextVotes: Record<string, ChoiceVote> = {
+    ...(target.votes as Record<string, ChoiceVote> | undefined),
+  };
+  for (const [voter, vote] of Object.entries(patch)) {
+    if (vote === null) {
+      delete nextVotes[voter];
+      continue;
+    }
+
+    nextVotes[voter] = vote;
+  }
+
+  if (Object.keys(nextVotes).length === 0) {
+    delete target.votes;
+    return;
+  }
+
+  target.votes = nextVotes;
 }
 
 // Applies removals, edits, inserts and moves to one collection in place.
@@ -258,6 +329,9 @@ function applyCollection(records: TripRecord[], patch: CollectionPatch): void {
 
     const record = records[index];
     assignFields(record, change.fields ?? {});
+    if (change.votes !== undefined) {
+      applyVotesPatch(record, change.votes);
+    }
     if (change.after === undefined) {
       continue;
     }
@@ -366,6 +440,24 @@ function applyChecklistPatch(target: Trip, patch: CollectionPatch | undefined): 
   target.checklist = records as unknown as Trip["checklist"];
 }
 
+// Applies per-traveler additions, renames, removals and reorders.
+function applyTravelersPatch(target: Trip, patch: CollectionPatch | undefined): void {
+  if (patch === undefined) {
+    return;
+  }
+
+  const records: TripRecord[] = (target.travelers ?? []).map((traveler) => ({
+    ...traveler,
+  })) as unknown as TripRecord[];
+  applyCollection(records, patch);
+  if (records.length === 0) {
+    delete target.travelers;
+    return;
+  }
+
+  target.travelers = records as unknown as Trip["travelers"];
+}
+
 // Applies per-proposal updates without clobbering unrelated concurrent proposals.
 function applyProposalsPatch(
   target: Trip,
@@ -428,6 +520,7 @@ export function applyPatch(trip: Trip, patch: TripPatch): Trip {
   applyFxRatesPatch(next, cloned.fxRates);
   applyProposalsPatch(next, cloned.proposals);
   applyChecklistPatch(next, cloned.checklist);
+  applyTravelersPatch(next, cloned.travelers);
   for (const collection of COLLECTIONS) {
     applyCollection(recordsOf(next, collection), cloned[collection]);
   }

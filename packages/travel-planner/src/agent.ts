@@ -56,6 +56,7 @@ const ACTION_DOCS: ActionDoc[] = [
         "Record<ISO currency code, { rate: positive number, source: 'manual' | 'live', updatedAt: ISO timestamp }>, or null to clear",
       fieldCard:
         "{ category: 'allergy' | 'dietary' | 'medical' | 'emergency', headline, detail? }, or null to clear",
+      travelers: "Array<{ id, name }>, or null/[] to clear",
     },
   },
   {
@@ -99,7 +100,7 @@ const ACTION_DOCS: ActionDoc[] = [
     optional: ["beforeId"],
     fields: {
       entry:
-        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
+        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, actualCostMinor?, paidBy?, splitMode?, splitAmong?, votes?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
     },
   },
   {
@@ -129,6 +130,11 @@ const ACTION_DOCS: ActionDoc[] = [
       costMinor: "integer minor units",
       costCurrency: "ISO currency code, or empty string to clear",
       fxRateFixed: "positive number, or null to clear",
+      actualCostMinor: "non-negative integer minor units, or null to clear",
+      paidBy: "traveler ID, or empty string to clear",
+      splitMode: "equal | exact | percent, or empty string to clear",
+      splitAmong: "Array<{ travelerId, amountMinor?, percent? }>, or null/[] to clear",
+      votes: "Record<voter, 'up' | 'veto'>, or null/{} to clear",
       durationMin: "integer minutes",
       activeOptionId: "child entry ID, or empty string to clear",
       source: "string, or empty string to clear",

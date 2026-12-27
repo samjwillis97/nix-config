@@ -29,6 +29,12 @@ const FIELD_LABELS: Record<string, string> = {
   costCurrency: "cost currency",
   fxRateFixed: "fixed FX rate",
   fxRates: "FX rates",
+  actualCostMinor: "actual cost",
+  paidBy: "paid by",
+  splitMode: "split mode",
+  splitAmong: "split among",
+  votes: "votes",
+  travelers: "travelers",
   source: "source",
   mode: "transport mode",
   placeId: "place",
@@ -142,6 +148,64 @@ function placeLabel(trip: Trip, placeId: string): string {
   return place ? place.name : placeId;
 }
 
+function travelerLabel(trip: Trip, travelerId: string): string {
+  const traveler = trip.travelers?.find((candidate) => candidate.id === travelerId);
+  return traveler ? traveler.name : travelerId;
+}
+
+function formatTravelerNames(value: unknown): string {
+  if (!Array.isArray(value) || value.length === 0) {
+    return EMPTY_VALUE;
+  }
+  return value
+    .map((item) => {
+      if (item !== null && typeof item === "object" && "name" in item) {
+        const name = (item as { name?: unknown }).name;
+        return typeof name === "string" ? name : String(name);
+      }
+      return String(item);
+    })
+    .join(", ");
+}
+
+function formatSplitAmongDetails(value: unknown, trip: Trip, currency: string): string {
+  if (!Array.isArray(value) || value.length === 0) {
+    return EMPTY_VALUE;
+  }
+  return value
+    .map((item) => {
+      if (item === null || typeof item !== "object" || !("travelerId" in item)) {
+        return String(item);
+      }
+      const split = item as { travelerId: unknown; amountMinor?: unknown; percent?: unknown };
+      const name =
+        typeof split.travelerId === "string"
+          ? travelerLabel(trip, split.travelerId)
+          : String(split.travelerId);
+      if (typeof split.amountMinor === "number") {
+        return `${name} ${formatCostMinor(split.amountMinor, currency)}`;
+      }
+      if (typeof split.percent === "number") {
+        return `${name} ${split.percent}%`;
+      }
+      return name;
+    })
+    .join(", ");
+}
+
+function formatVotesDetail(value: unknown): string {
+  if (value === undefined || value === null || typeof value !== "object") {
+    return EMPTY_VALUE;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+  if (entries.length === 0) {
+    return EMPTY_VALUE;
+  }
+  return entries.map(([voter, vote]) => `${voter}: ${String(vote)}`).join(", ");
+}
+
 function formatFxRates(value: unknown): string {
   if (value === undefined || value === null || typeof value !== "object") {
     return EMPTY_VALUE;
@@ -165,13 +229,25 @@ function formatFxRates(value: unknown): string {
     .join(", ");
 }
 
+function canonicalizeJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalizeJson).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalizeJson(record[key])}`).join(",")}}`;
+}
+
 function valuesEqual(left: unknown, right: unknown): boolean {
   if (left === right) {
     return true;
   }
   if (typeof left === "object" && left !== null && typeof right === "object" && right !== null) {
     try {
-      return JSON.stringify(left) === JSON.stringify(right);
+      return canonicalizeJson(left) === canonicalizeJson(right);
     } catch {
       return false;
     }
@@ -195,11 +271,23 @@ function formatFieldValue(
     const count = Array.isArray(value) ? value.length : 0;
     return `${count} ${count === 1 ? "item" : "items"}`;
   }
+  if (key === "travelers" || key === "splitAmong") {
+    const count = Array.isArray(value) ? value.length : 0;
+    return `${count} ${count === 1 ? "traveler" : "travelers"}`;
+  }
+  if (key === "votes") {
+    const count =
+      value !== null && typeof value === "object" ? Object.keys(value as object).length : 0;
+    return count === 0 ? EMPTY_VALUE : `${count} ${count === 1 ? "vote" : "votes"}`;
+  }
   if (value === undefined || value === null || value === "") {
     return EMPTY_VALUE;
   }
-  if (key === "costMinor" && typeof value === "number") {
+  if ((key === "costMinor" || key === "actualCostMinor") && typeof value === "number") {
     return formatCostMinor(value, currencyOverride ?? trip.currency);
+  }
+  if (key === "paidBy") {
+    return typeof value === "string" ? travelerLabel(trip, value) : String(value);
   }
   if (key === "placeId" || key === "toPlaceId") {
     return typeof value === "string" ? placeLabel(trip, value) : String(value);
@@ -227,6 +315,49 @@ function formatFieldDiff(
     const beforeCount = Array.isArray(beforeValue) ? beforeValue.length : 0;
     const afterCount = Array.isArray(afterValue) ? afterValue.length : 0;
     const unit = afterCount === 1 ? "item" : "items";
+    return `${label}: ${beforeCount} → ${afterCount} ${unit}`;
+  }
+  if (key === "travelers") {
+    const beforeCount = Array.isArray(beforeValue) ? beforeValue.length : 0;
+    const afterCount = Array.isArray(afterValue) ? afterValue.length : 0;
+    if (beforeCount === afterCount) {
+      return `${label}: ${formatTravelerNames(beforeValue)} → ${formatTravelerNames(afterValue)}`;
+    }
+    const unit = afterCount === 1 ? "traveler" : "travelers";
+    return `${label}: ${beforeCount} → ${afterCount} ${unit}`;
+  }
+  if (key === "splitAmong") {
+    const beforeCount = Array.isArray(beforeValue) ? beforeValue.length : 0;
+    const afterCount = Array.isArray(afterValue) ? afterValue.length : 0;
+    if (beforeCount === afterCount) {
+      const beforeText = formatSplitAmongDetails(
+        beforeValue,
+        beforeTrip,
+        beforeCurrency ?? beforeTrip.currency,
+      );
+      const afterText = formatSplitAmongDetails(
+        afterValue,
+        afterTrip,
+        afterCurrency ?? afterTrip.currency,
+      );
+      return `${label}: ${beforeText} → ${afterText}`;
+    }
+    const unit = afterCount === 1 ? "traveler" : "travelers";
+    return `${label}: ${beforeCount} → ${afterCount} ${unit}`;
+  }
+  if (key === "votes") {
+    const beforeCount =
+      beforeValue !== null && typeof beforeValue === "object"
+        ? Object.keys(beforeValue as object).length
+        : 0;
+    const afterCount =
+      afterValue !== null && typeof afterValue === "object"
+        ? Object.keys(afterValue as object).length
+        : 0;
+    if (beforeCount === afterCount) {
+      return `${label}: ${formatVotesDetail(beforeValue)} → ${formatVotesDetail(afterValue)}`;
+    }
+    const unit = afterCount === 1 ? "vote" : "votes";
     return `${label}: ${beforeCount} → ${afterCount} ${unit}`;
   }
   const oldText = formatFieldValue(key, beforeValue, beforeTrip, beforeCurrency);
