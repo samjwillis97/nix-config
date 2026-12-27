@@ -12,6 +12,9 @@ import {
   type WaybookToolDefinition,
   type WaybookToolMutation,
 } from "./toolRegistry.ts";
+import { IndexedDbVaultBackend, type VaultBackend } from "./vault.ts";
+
+const defaultVaultBackend = new IndexedDbVaultBackend();
 
 const SYNC_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_enable_sync",
@@ -63,6 +66,7 @@ interface WebMcpTarget {
 
 export interface RegisterWebMcpOptions {
   store: Store;
+  vault?: VaultBackend;
   sync?: WaybookSyncApi;
   defaultAgentName?: string;
   getOwnerName?: () => string | undefined;
@@ -279,6 +283,7 @@ function buildToolRegistration(
       const result = await executeWaybookTool(
         {
           store: options.store,
+          vault: options.vault ?? defaultVaultBackend,
           ...(options.sync === undefined ? {} : { sync: options.sync }),
           ...(defaultAgentName !== undefined
             ? { defaultAgentName }

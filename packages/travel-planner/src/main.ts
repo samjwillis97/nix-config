@@ -86,15 +86,28 @@ import {
 } from "./routeOptimizer.ts";
 import type { ChecklistItem } from "./types.ts";
 import {
+  IndexedDbVaultBackend,
+  deleteEncryptedAttachment,
   deleteTripVaultAttachments,
   deleteVaultAttachment,
+  downloadEncryptedAttachment,
   getVaultAttachment,
   isPreviewableImageMime,
   listEntryAttachments,
-  listTripAttachmentCounts,
   saveVaultAttachment,
+  uploadEncryptedAttachment,
+  type VaultAttachmentMeta,
 } from "./vault.ts";
-import type { Day, Entry, FxRate, Mode as TransportMode, Trip, Batch, Action } from "./types.ts";
+import type {
+  Day,
+  Entry,
+  FxRate,
+  Mode as TransportMode,
+  Trip,
+  TripAttachment,
+  Batch,
+  Action,
+} from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 
 declare global {
@@ -529,11 +542,161 @@ function run(store: Store) {
   let offlineMapAbort: AbortController | null = null;
   let offlineStatusVersion = 0;
   let vaultVersion = 0;
+  const browserVault = new IndexedDbVaultBackend();
+  const pendingAttachmentDownloads = new Map<string, Promise<Blob | null>>();
+  const retryAttachmentAfter = new Map<string, number>();
+  let lastReconciledTripId = "";
+  let lastReconciledManifestKey = "";
+  const ATTACHMENT_RETRY_COOLDOWN_MS = 30_000;
   const vaultFileInput = document.createElement("input");
   vaultFileInput.type = "file";
   vaultFileInput.accept = "application/pdf,image/*";
   vaultFileInput.multiple = true;
   vaultFileInput.style.display = "none";
+
+  function buildAttachmentCounts(
+    localItems: readonly VaultAttachmentMeta[],
+    trip: Trip | undefined,
+  ): Array<{ entryId: string; count: number }> {
+    const seenIds = new Set<string>();
+    const counts = new Map<string, number>();
+    for (const item of localItems) {
+      if (seenIds.has(item.id)) {
+        continue;
+      }
+      seenIds.add(item.id);
+      counts.set(item.entryId, (counts.get(item.entryId) ?? 0) + 1);
+    }
+    for (const att of trip?.attachments ?? []) {
+      if (seenIds.has(att.id)) {
+        continue;
+      }
+      seenIds.add(att.id);
+      counts.set(att.entryId, (counts.get(att.entryId) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).map(([entryId, count]) => ({ entryId, count }));
+  }
+
+  function mergeEntryAttachments(
+    tripId: string,
+    entryId: string,
+    localItems: readonly VaultAttachmentMeta[],
+    trip: Trip | undefined,
+  ): VaultAttachmentMeta[] {
+    const byId = new Map<string, VaultAttachmentMeta>();
+    for (const item of localItems) {
+      byId.set(item.id, item);
+    }
+    for (const att of trip?.attachments ?? []) {
+      if (att.entryId !== entryId || byId.has(att.id)) {
+        continue;
+      }
+      byId.set(att.id, {
+        id: att.id,
+        tripId,
+        entryId: att.entryId,
+        name: att.name,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+        addedAt: att.addedAt,
+        ...(att.addedBy === undefined ? {} : { addedBy: att.addedBy }),
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      const cmp = a.addedAt.localeCompare(b.addedAt);
+      return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+    });
+  }
+
+  function attachmentManifestKey(trip: Trip): string {
+    const items = trip.attachments;
+    if (!items || items.length === 0) {
+      return "";
+    }
+    return items.map((att) => `${att.id}:${att.entryId}`).join("|");
+  }
+
+  async function ensureAttachmentBlob(tripId: string, att: TripAttachment): Promise<Blob | null> {
+    const existing = await getVaultAttachment(att.id, browserVault).catch(() => null);
+    if (existing) {
+      return existing.blob;
+    }
+    const key = `${tripId}:${att.id}`;
+    const inFlight = pendingAttachmentDownloads.get(key);
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+    const task = (async (): Promise<Blob | null> => {
+      try {
+        const bytes = await browserSyncAttachments.downloadAttachment(tripId, att.id);
+        if (!bytes || bytes.byteLength === 0) {
+          retryAttachmentAfter.set(key, Date.now() + ATTACHMENT_RETRY_COOLDOWN_MS);
+          return null;
+        }
+        const blob = new Blob([bytes], { type: att.mimeType });
+        await saveVaultAttachment(
+          tripId,
+          att.entryId,
+          {
+            id: att.id,
+            addedAt: att.addedAt,
+            ...(att.addedBy === undefined ? {} : { addedBy: att.addedBy }),
+            name: att.name,
+            type: att.mimeType,
+            size: att.sizeBytes,
+            blob,
+          },
+          browserVault,
+        );
+        retryAttachmentAfter.delete(key);
+        return blob;
+      } catch (error) {
+        retryAttachmentAfter.set(key, Date.now() + ATTACHMENT_RETRY_COOLDOWN_MS);
+        throw error;
+      } finally {
+        pendingAttachmentDownloads.delete(key);
+      }
+    })();
+    pendingAttachmentDownloads.set(key, task);
+    return task;
+  }
+
+  async function reconcileSyncedAttachments(trip: Trip): Promise<void> {
+    const tripId = trip.id;
+    const manifest = trip.attachments ?? [];
+    await refreshTripAttachmentCounts(tripId, trip);
+    if (state.id === tripId && state.entry) {
+      await refreshDrawerAttachments(tripId, state.entry.id, trip);
+    }
+    if (manifest.length === 0 || syncManager.getConfig(tripId) === null) {
+      return;
+    }
+    const localItems = await browserVault.listByTrip(tripId).catch(() => []);
+    const localIds = new Set(localItems.map((item) => item.id));
+    const now = Date.now();
+    let downloadedAny = false;
+    for (const att of manifest) {
+      if (localIds.has(att.id)) {
+        continue;
+      }
+      const key = `${tripId}:${att.id}`;
+      const retryAt = retryAttachmentAfter.get(key) ?? 0;
+      if (retryAt > now || pendingAttachmentDownloads.has(key)) {
+        continue;
+      }
+      const blob = await ensureAttachmentBlob(tripId, att).catch(() => null);
+      if (blob) {
+        downloadedAny = true;
+      }
+    }
+    if (downloadedAny && state.id === tripId) {
+      const latestTrip = current();
+      await refreshTripAttachmentCounts(tripId, latestTrip);
+      if (state.entry) {
+        await refreshDrawerAttachments(tripId, state.entry.id, latestTrip);
+      }
+    }
+  }
 
   function downloadTextFile(filename: string, content: string, mimeType: string): void {
     const blob = new Blob([content], { type: mimeType });
@@ -561,26 +724,34 @@ function run(store: Store) {
     set({ ticketModal: null });
   }
 
-  async function refreshTripAttachmentCounts(tripId: string): Promise<void> {
+  async function refreshTripAttachmentCounts(tripId: string, tripOverride?: Trip): Promise<void> {
     if (tripId === "") {
       set({ attachmentCounts: [] });
       return;
     }
     const version = ++vaultVersion;
-    const map = await listTripAttachmentCounts(tripId).catch(() => new Map<string, number>());
+    const localItems = await browserVault.listByTrip(tripId).catch(() => []);
     if (state.id !== tripId || version !== vaultVersion) {
       return;
     }
-    const rows = Array.from(map.entries()).map(([entryId, count]) => ({ entryId, count }));
-    set({ attachmentCounts: rows });
+    const trip = tripOverride ?? (current()?.id === tripId ? current() : undefined);
+    set({ attachmentCounts: buildAttachmentCounts(localItems, trip) });
   }
 
-  async function refreshDrawerAttachments(tripId: string, entryId: string): Promise<void> {
-    const items = await listEntryAttachments(tripId, entryId).catch(() => []);
+  async function refreshDrawerAttachments(
+    tripId: string,
+    entryId: string,
+    tripOverride?: Trip,
+  ): Promise<void> {
+    const localItems = await listEntryAttachments(tripId, entryId, browserVault).catch(() => []);
     if (state.id !== tripId || state.entry?.id !== entryId) {
       return;
     }
-    set({ drawerAttachments: items, vaultError: "" });
+    const trip = tripOverride ?? (current()?.id === tripId ? current() : undefined);
+    set({
+      drawerAttachments: mergeEntryAttachments(tripId, entryId, localItems, trip),
+      vaultError: "",
+    });
   }
 
   async function openTicketModal(
@@ -595,8 +766,11 @@ function run(store: Store) {
     const subtitle = [entry?.date, entry?.time, place?.name].filter(Boolean).join(" · ");
     const refText = (refOverride ?? entry?.number ?? "").trim();
     const sourceUrl = (urlOverride ?? entry?.source ?? "").trim();
-    const metas =
-      entry !== undefined ? await listEntryAttachments(trip.id, entry.id).catch(() => []) : [];
+    const localMetas =
+      entry !== undefined
+        ? await listEntryAttachments(trip.id, entry.id, browserVault).catch(() => [])
+        : [];
+    const metas = mergeEntryAttachments(trip.id, entryId, localMetas, trip);
     const attachments: Array<{
       id: string;
       name: string;
@@ -605,19 +779,36 @@ function run(store: Store) {
       objectUrl: string;
       previewable: boolean;
     }> = [];
+    let downloadedAny = false;
     for (const meta of metas) {
-      const record = await getVaultAttachment(meta.id).catch(() => null);
-      if (!record) {
+      const record = await getVaultAttachment(meta.id, browserVault).catch(() => null);
+      let blob: Blob | null = record?.blob ?? null;
+      if (!blob) {
+        const manifestAtt = trip.attachments?.find((a) => a.id === meta.id);
+        if (manifestAtt) {
+          blob = await ensureAttachmentBlob(trip.id, manifestAtt).catch(() => null);
+          if (blob) {
+            downloadedAny = true;
+          }
+        }
+      }
+      if (!blob) {
         continue;
       }
       attachments.push({
-        id: record.id,
-        name: record.name,
-        mimeType: record.mimeType,
-        sizeBytes: record.sizeBytes,
-        objectUrl: URL.createObjectURL(record.blob),
-        previewable: isPreviewableImageMime(record.mimeType),
+        id: meta.id,
+        name: meta.name,
+        mimeType: meta.mimeType,
+        sizeBytes: meta.sizeBytes,
+        objectUrl: URL.createObjectURL(blob),
+        previewable: isPreviewableImageMime(meta.mimeType),
       });
+    }
+    if (downloadedAny && state.id === trip.id) {
+      void refreshTripAttachmentCounts(trip.id, trip);
+      if (state.entry?.id === entryId) {
+        void refreshDrawerAttachments(trip.id, entryId, trip);
+      }
     }
     if (state.id !== trip.id) {
       for (const att of attachments) {
@@ -804,27 +995,84 @@ function run(store: Store) {
     }
     set({ vaultBusy: true, vaultError: "" });
     try {
+      const isSynced = syncManager.getConfig(trip.id) !== null;
+      const actorLabel = formatHumanActorLabel(currentIdentity)?.trim() || undefined;
+      const manifestActions: Action[] = [];
       let lastError = "";
+      let syncWarning = "";
       let savedCount = 0;
       for (const f of files) {
         try {
-          await saveVaultAttachment(trip.id, entry.id, {
-            name: f.name,
-            type: f.type,
-            size: f.size,
-            blob: f,
-          });
+          const saved = await saveVaultAttachment(
+            trip.id,
+            entry.id,
+            {
+              name: f.name,
+              type: f.type,
+              size: f.size,
+              blob: f,
+              ...(actorLabel ? { addedBy: actorLabel } : {}),
+            },
+            browserVault,
+          );
           savedCount += 1;
+          if (isSynced) {
+            try {
+              const bytes = new Uint8Array(await f.arrayBuffer());
+              const uploaded = await browserSyncAttachments.uploadAttachment(
+                trip.id,
+                saved.id,
+                bytes,
+              );
+              if (uploaded) {
+                manifestActions.push({
+                  op: "attachment.add",
+                  attachment: {
+                    id: saved.id,
+                    entryId: entry.id,
+                    name: saved.name,
+                    mimeType: saved.mimeType,
+                    sizeBytes: saved.sizeBytes,
+                    addedAt: saved.addedAt,
+                    ...(actorLabel ? { addedBy: actorLabel } : {}),
+                  },
+                });
+              }
+            } catch {
+              syncWarning =
+                "Saved offline on this device — could not upload to the shared trip right now.";
+            }
+          }
         } catch (error) {
           lastError = error instanceof Error ? error.message : String(error);
         }
       }
-      await refreshDrawerAttachments(trip.id, entry.id);
-      await refreshTripAttachmentCounts(trip.id);
+      if (manifestActions.length > 0) {
+        try {
+          const latest = await api.read(trip.id);
+          await api.apply({
+            tripId: trip.id,
+            revision: latest.revision,
+            actions: manifestActions,
+          });
+          await refresh();
+        } catch {
+          syncWarning = "Saved offline on this device — could not share the file list right now.";
+        }
+      }
+      const updatedTrip = current()?.id === trip.id ? current() : trip;
+      await refreshDrawerAttachments(trip.id, entry.id, updatedTrip);
+      await refreshTripAttachmentCounts(trip.id, updatedTrip);
       if (lastError !== "") {
         set({ vaultError: lastError });
+      } else if (syncWarning !== "") {
+        set({ vaultError: syncWarning });
       } else if (savedCount > 0) {
-        notify(`Saved ${savedCount} offline ${savedCount === 1 ? "file" : "files"} on this device`);
+        notify(
+          isSynced && manifestActions.length === savedCount
+            ? `Saved & synced ${savedCount} ${savedCount === 1 ? "file" : "files"}`
+            : `Saved ${savedCount} offline ${savedCount === 1 ? "file" : "files"} on this device`,
+        );
       }
     } finally {
       set({ vaultBusy: false });
@@ -1164,6 +1412,8 @@ function run(store: Store) {
       cancelOfflineDownload();
       lastLoadedOfflineTripId = "";
       initializedMobileTabTripId = "";
+      lastReconciledTripId = "";
+      lastReconciledManifestKey = "";
     } else if (nextTrip) {
       if (initializedMobileTabTripId !== nextTrip.id) {
         initializedMobileTabTripId = nextTrip.id;
@@ -1182,6 +1432,12 @@ function run(store: Store) {
       if (lastLoadedOfflineTripId !== nextTrip.id) {
         lastLoadedOfflineTripId = nextTrip.id;
         void refreshOfflineMapStatus(nextTrip.id);
+      }
+      const manifestKey = attachmentManifestKey(nextTrip);
+      if (lastReconciledTripId !== nextTrip.id || lastReconciledManifestKey !== manifestKey) {
+        lastReconciledTripId = nextTrip.id;
+        lastReconciledManifestKey = manifestKey;
+        void reconcileSyncedAttachments(nextTrip);
       }
     }
     updateSyncStateFromManager();
@@ -1432,6 +1688,13 @@ function run(store: Store) {
   // publishes the edit from the store.
   async function handleWebMcpMutation(event: WaybookToolMutation): Promise<void> {
     await refresh();
+    const activeTrip = current();
+    if (activeTrip && (event.tripId === undefined || event.tripId === activeTrip.id)) {
+      void refreshTripAttachmentCounts(activeTrip.id, activeTrip);
+      if (state.entry) {
+        void refreshDrawerAttachments(activeTrip.id, state.entry.id, activeTrip);
+      }
+    }
     if (event.tripId === undefined || event.tripId === state.id) {
       notifyAgentEdit(event.authorLabel, event.label ?? event.toolName);
     }
@@ -1445,6 +1708,56 @@ function run(store: Store) {
     onEvent: handleSyncEngineEvent,
     onRevoked: handleRoomRevoked,
   });
+
+  function createBrowserSyncAttachmentOps() {
+    return {
+      async uploadAttachment(
+        tripId: string,
+        attachmentId: string,
+        bytes: Uint8Array,
+      ): Promise<boolean> {
+        const config = syncManager.getConfig(tripId);
+        if (config === null) {
+          return false;
+        }
+        await uploadEncryptedAttachment({
+          relayUrl: config.relayUrl,
+          shareKey: config.shareKey,
+          attachmentId,
+          bytes,
+        });
+        return true;
+      },
+      async downloadAttachment(
+        tripId: string,
+        attachmentId: string,
+      ): Promise<Uint8Array<ArrayBuffer> | null> {
+        const config = syncManager.getConfig(tripId);
+        if (config === null) {
+          return null;
+        }
+        return downloadEncryptedAttachment({
+          relayUrl: config.relayUrl,
+          shareKey: config.shareKey,
+          attachmentId,
+        });
+      },
+      async deleteAttachment(tripId: string, attachmentId: string): Promise<boolean> {
+        const config = syncManager.getConfig(tripId);
+        if (config === null) {
+          return false;
+        }
+        await deleteEncryptedAttachment({
+          relayUrl: config.relayUrl,
+          shareKey: config.shareKey,
+          attachmentId,
+        });
+        return true;
+      },
+    };
+  }
+
+  const browserSyncAttachments = createBrowserSyncAttachmentOps();
 
   // Makes this tab the only one that syncs. Tabs share the trip store and the
   // sync records, so the active tab leads and follower tabs render live status
@@ -2402,7 +2715,15 @@ function run(store: Store) {
     window.scrollTo(0, 0);
     void syncHistoryGraph(targetTrip ?? null);
     void refreshOfflineMapStatus(id);
-    void refreshTripAttachmentCounts(id);
+    if (targetTrip) {
+      lastReconciledTripId = targetTrip.id;
+      lastReconciledManifestKey = attachmentManifestKey(targetTrip);
+      void reconcileSyncedAttachments(targetTrip);
+    } else {
+      lastReconciledTripId = "";
+      lastReconciledManifestKey = "";
+      void refreshTripAttachmentCounts(id);
+    }
     updateSyncStateFromManager();
   }
 
@@ -2478,7 +2799,7 @@ function run(store: Store) {
       case "Duplicate":
         return add(await api.duplicate(trip.id));
       case "ConfirmRemove":
-        await deleteTripVaultAttachments(draft.id).catch(() => undefined);
+        await deleteTripVaultAttachments(draft.id, browserVault).catch(() => undefined);
         await api.remove(draft.id, draft.revision);
         open("");
         break;
@@ -4527,11 +4848,40 @@ function run(store: Store) {
         return;
       case "OpenVaultAttachment": {
         void (async () => {
-          const record = await getVaultAttachment(event.id).catch(() => null);
-          if (!record) {
+          const record = await getVaultAttachment(event.id, browserVault).catch(() => null);
+          let blob: Blob | null = record?.blob ?? null;
+          if (!blob && trip) {
+            const manifestAtt = trip.attachments?.find((a) => a.id === event.id);
+            if (manifestAtt) {
+              set({ vaultBusy: true, vaultError: "" });
+              try {
+                blob = await ensureAttachmentBlob(trip.id, manifestAtt);
+                if (blob) {
+                  const latestTrip = current()?.id === trip.id ? current() : trip;
+                  void refreshTripAttachmentCounts(trip.id, latestTrip);
+                  if (state.entry) {
+                    void refreshDrawerAttachments(trip.id, state.entry.id, latestTrip);
+                  }
+                } else {
+                  set({
+                    vaultError:
+                      "Could not download this attachment yet. Check your connection and try again.",
+                  });
+                }
+              } catch (error) {
+                set({
+                  vaultError:
+                    error instanceof Error ? error.message : "Could not download this attachment.",
+                });
+              } finally {
+                set({ vaultBusy: false });
+              }
+            }
+          }
+          if (!blob) {
             return;
           }
-          const url = URL.createObjectURL(record.blob);
+          const url = URL.createObjectURL(blob);
           window.open(url, "_blank", "noopener,noreferrer");
           setTimeout(() => URL.revokeObjectURL(url), 60_000);
         })();
@@ -4545,14 +4895,30 @@ function run(store: Store) {
         set({ vaultBusy: true, vaultError: "" });
         void (async () => {
           try {
-            await deleteVaultAttachment(event.id);
-            if (state.entry) {
-              await refreshDrawerAttachments(trip.id, state.entry.id);
+            await deleteVaultAttachment(event.id, browserVault);
+            const inManifest = trip.attachments?.some((a) => a.id === event.id) === true;
+            if (inManifest) {
+              const latest = await api.read(trip.id);
+              if (latest.attachments?.some((a) => a.id === event.id)) {
+                await api.apply({
+                  tripId: trip.id,
+                  revision: latest.revision,
+                  actions: [{ op: "attachment.delete", id: event.id }],
+                });
+              }
+              await browserSyncAttachments
+                .deleteAttachment(trip.id, event.id)
+                .catch(() => undefined);
+              await refresh();
             }
-            await refreshTripAttachmentCounts(trip.id);
-            if (state.ticketModal && entryId !== undefined) {
+            const updatedTrip = current()?.id === trip.id ? current() : trip;
+            if (state.entry) {
+              await refreshDrawerAttachments(trip.id, state.entry.id, updatedTrip);
+            }
+            await refreshTripAttachmentCounts(trip.id, updatedTrip);
+            if (state.ticketModal && entryId !== undefined && updatedTrip) {
               await openTicketModal(
-                trip,
+                updatedTrip,
                 state.ticketModal.entryId,
                 state.ticketModal.refText,
                 state.ticketModal.sourceUrl,
@@ -4681,6 +5047,7 @@ function run(store: Store) {
   // Register browser-native WebMCP tools for in-tab agents; edits refresh the UI and offer Undo.
   const webmcp = registerWaybookWebMcp({
     store,
+    vault: browserVault,
     getOwnerName: () => currentIdentity.personName.trim() || undefined,
     onMutation: (event: WaybookToolMutation) => {
       void handleWebMcpMutation(event).catch(fail);
@@ -4759,6 +5126,11 @@ function run(store: Store) {
         });
         window.addEventListener("online", () => {
           set({ online: true });
+          retryAttachmentAfter.clear();
+          const onlineTrip = current();
+          if (onlineTrip) {
+            void reconcileSyncedAttachments(onlineTrip);
+          }
           if (isSyncLeader) {
             syncManager.wake();
           } else {

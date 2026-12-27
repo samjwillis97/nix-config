@@ -15,6 +15,7 @@ import type {
 import { WAYBOOK_TOOLS } from "../src/toolRegistry.ts";
 import type { Store } from "../src/store.ts";
 import type { Trip } from "../src/types.ts";
+import { createMemoryVaultBackend } from "../src/vault.ts";
 import { detectWebMcpSurface, registerWaybookWebMcp, type WebMcpSurface } from "../src/webmcp.ts";
 
 const SYNC_TOOL_NAMES = new Set([
@@ -483,6 +484,32 @@ test("unregister calls returned disposer functions", () => {
   handle.unregister();
   assert.equal(host.disposed.length, EXPECTED_TOOL_COUNT);
   assert.deepEqual([...host.disposed].sort(), NON_SYNC_TOOLS.map((tool) => tool.name).sort());
+});
+
+// Verifies registerWaybookWebMcp accepts an injected VaultBackend cleanly
+// without requiring sync or breaking tool registration and execution.
+test("accepts an optional vault backend without registering sync tools", async () => {
+  const store = new MemoryStore();
+  const vault = createMemoryVaultBackend();
+  const host = new FakeHost();
+
+  const handle = registerWaybookWebMcp({
+    store,
+    vault,
+    target: { document: { modelContext: host } },
+  });
+
+  assert.equal(handle.status.supported, true);
+  assert.equal(handle.status.registeredCount, EXPECTED_TOOL_COUNT);
+  for (const syncToolName of SYNC_TOOL_NAMES) {
+    assert.equal(host.tools.has(syncToolName), false);
+  }
+
+  const listTool = host.tools.get("waybook_list_trips");
+  assert.ok(listTool);
+  const res = await listTool.execute({});
+  assert.equal(res.isError, undefined);
+  assert.deepEqual(JSON.parse(res.content[0].text), { count: 0, trips: [] });
 });
 
 // Reports whether a registry entry declares any annotation hint.
