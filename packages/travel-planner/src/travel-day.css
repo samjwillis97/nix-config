@@ -136,9 +136,10 @@
 
 .td-day-head__title-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .td-day-head__title {
@@ -150,11 +151,31 @@
   line-height: 1.2;
   color: var(--wb-ink);
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
-.td-guide-btn {
+.td-day-head .td-guide-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--wb-r-pill);
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.td-day-head .td-guide-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px -2px;
 }
 
 .td-offline-badge {
@@ -245,17 +266,18 @@
   transition: width var(--wb-transition-base);
 }
 
-/* Pinned Up Next stop */
+/* Up Next spotlight card (scrolls with timeline so mobile reclaims full viewport) */
 .td-upnext {
   flex-shrink: 0;
   padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--wb-line-strong);
-  border-left: 3px solid var(--wb-active);
-  background: color-mix(in srgb, var(--wb-active-soft) 52%, var(--wb-paper));
+  border-bottom: 1px solid var(--wb-line);
+  border-left: 2.5px solid var(--wb-active);
+  background: var(--wb-surface);
 }
 
 .td-upnext.is-selected {
-  background: var(--wb-active-soft);
+  background: var(--wb-elevated);
+  border-bottom-color: var(--wb-line-strong);
 }
 
 .td-upnext__eyebrow-row {
@@ -758,9 +780,9 @@
 }
 
 .td-details-btn {
-  border-color: transparent;
-  color: var(--wb-muted);
-  padding: 0 10px;
+  border-color: var(--wb-line-strong);
+  color: var(--wb-ink-2);
+  padding: 0 11px;
 }
 
 .td-action-btn:focus-visible,
@@ -870,16 +892,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 84px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
   min-height: 44px;
-  padding: 0 16px;
+  padding: 0;
   border: 2px solid #111111;
   border-radius: var(--wb-r-pill);
   background: #ffffff;
   color: #111111;
-  font-family: var(--wb-font-sans);
-  font-size: 15px;
-  font-weight: 700;
   cursor: pointer;
 }
 
@@ -984,9 +1005,131 @@
   color: #ffffff;
 }
 
+.td-taxi-overlay__btn--primary.is-copied {
+  border-color: #16794f;
+  background: #ecfdf3;
+  color: #16794f;
+}
+
+.td-taxi-overlay__btn--primary.is-failed {
+  border-color: #c8372d;
+  background: #fef1f0;
+  color: #c8372d;
+}
+
 .td-taxi-overlay__btn:focus-visible {
   outline: 3px solid #2563eb;
   outline-offset: 2px;
+}
+
+/* Desktop native density: calm jump rail, 32px controls, soft Up Next surface, quiet Apple Maps links. */
+@media (min-width: 801px) {
+  .td-picker__track {
+    gap: 4px;
+    padding: 6px 36px 6px 12px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent 100%);
+  }
+
+  .td-day-chip {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    max-width: none;
+    padding: 4px 10px;
+    border: 1px solid var(--wb-line);
+    border-radius: var(--wb-r-sm);
+    background: var(--wb-paper);
+  }
+
+  .td-day-chip__title {
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+
+  .td-day-chip__date {
+    font-size: 10.5px;
+  }
+
+  .td-day-chip.is-active {
+    background: var(--wb-ink);
+    border-color: var(--wb-ink);
+    color: var(--wb-paper);
+  }
+
+  .td-day-chip.is-active .td-day-chip__date {
+    color: color-mix(in srgb, var(--wb-paper) 72%, transparent);
+  }
+
+  .td-day-head .td-guide-btn {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 9px;
+    border-radius: var(--wb-r-sm);
+    font-size: 11.5px;
+  }
+
+  .td-day-head .td-guide-btn::after {
+    content: none;
+  }
+
+  .td-upnext {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--wb-line);
+    border-left: 2.5px solid var(--wb-active);
+    background: var(--wb-surface);
+  }
+
+  .td-upnext.is-selected {
+    background: var(--wb-elevated);
+  }
+
+  .td-done-btn,
+  .td-dir-btn,
+  .td-action-btn,
+  .td-details-btn,
+  .td-primary-btn {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 11px;
+    border-radius: var(--wb-r-sm);
+    font-size: 12.5px;
+  }
+
+  .td-check {
+    width: 32px;
+    height: 32px;
+  }
+
+  .td-stop {
+    grid-template-columns: 34px minmax(0, 1fr);
+    padding: 10px 16px 10px 10px;
+  }
+
+  .td-stop__actions {
+    gap: 6px;
+    margin-top: 4px;
+  }
+
+  /* Keep repeated secondary Apple Maps links quiet instead of outlined pills on every row. */
+  .td-dir-btn--apple,
+  .td-action-btn--apple {
+    border-color: transparent;
+    background: transparent;
+    color: var(--wb-muted);
+    padding: 0 6px;
+    font-weight: 400;
+  }
+
+  .td-dir-btn--apple:hover,
+  .td-action-btn--apple:hover {
+    border-color: transparent;
+    background: transparent;
+    color: var(--wb-ink);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
 }
 
 /* Mobile: keep .td-shell as a locked flex column so .td-impromptu stays pinned at the bottom. */
@@ -1011,10 +1154,40 @@
     padding: 8px 14px;
   }
 
+  .td-day-head__row {
+    align-items: center;
+    gap: 8px;
+  }
+
+  .td-day-head__title {
+    font-size: 16.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .td-progress {
+    padding-top: 0;
+    gap: 4px;
+  }
+
+  .td-progress__track {
+    width: 48px;
+  }
+
   .td-upnext {
-    flex: 0 0 auto;
-    flex-shrink: 0;
-    padding: 10px 14px;
+    margin: 10px 12px 2px;
+    padding: 12px;
+    border: 1px solid var(--wb-line);
+    border-left: 3px solid var(--wb-active);
+    border-radius: var(--wb-r-md);
+    background: var(--wb-elevated);
+    box-shadow: var(--wb-shadow-sm);
+  }
+
+  .td-upnext.is-selected {
+    border-color: var(--wb-line-strong);
+    border-left-color: var(--wb-active);
   }
 
   /* Avoid repeating both Directions and Apple Maps side-by-side on narrow screens. */
@@ -1106,7 +1279,7 @@
   flex: 1 1 auto;
   min-width: 0;
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1125,6 +1298,7 @@
 @media (max-width: 800px) {
   .td-impromptu__input {
     font-size: 16px;
+    min-height: 44px;
   }
 }
 
@@ -1161,6 +1335,35 @@
 .td-impromptu__submit:focus-visible {
   outline: none;
   box-shadow: var(--wb-focus-ring);
+}
+
+/* Desktop compact impromptu bar placed after base rules so it overrides 44px mobile sizing. */
+@media (min-width: 801px) {
+  .td-impromptu {
+    padding: 8px 14px;
+    gap: 8px;
+  }
+
+  .td-impromptu__field {
+    height: 36px;
+    min-height: 36px;
+    border-radius: var(--wb-r-md);
+    padding: 0 10px;
+  }
+
+  .td-impromptu__input {
+    height: 34px;
+    min-height: 34px;
+    font-size: 13.5px;
+  }
+
+  .td-impromptu__submit {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 14px;
+    border-radius: var(--wb-r-sm);
+    font-size: 12.5px;
+  }
 }
 
 /* Dark finish refinements */
@@ -1213,12 +1416,28 @@
   color: #111111;
 }
 
+[data-finish="dark"] .td-taxi-overlay__btn--primary.is-copied {
+  border-color: #4ade80;
+  background: #132a1e;
+  color: #4ade80;
+}
+
+[data-finish="dark"] .td-taxi-overlay__btn--primary.is-failed {
+  border-color: #f87171;
+  background: #2f1414;
+  color: #f87171;
+}
+
 [data-finish="dark"] .td-upnext {
-  background: color-mix(in srgb, var(--wb-active-soft) 68%, var(--wb-paper));
+  background: var(--wb-elevated);
+  border-color: var(--wb-line);
+  border-left-color: var(--wb-active);
 }
 
 [data-finish="dark"] .td-upnext.is-selected {
-  background: var(--wb-active-soft);
+  background: var(--wb-elevated);
+  border-color: var(--wb-line-strong);
+  border-left-color: var(--wb-active);
 }
 
 [data-finish="dark"] .td-stop.is-selected {

@@ -382,7 +382,10 @@ export function renderMobileAgentTab<Msg, Props>(
         .children(
           h.summary
             .class("wb-m-cli-disclosure__summary")
-            .children("Connect Claude Code / OpenCode (Desktop CLI)"),
+            .children(
+              h.span.children("Connect Claude Code / OpenCode (Desktop CLI)"),
+              svgIcon(h, 16, "wb-m-cli-disclosure__chevron", "M9 6l6 6-6 6"),
+            ),
           h.div
             .class("wb-m-cli-disclosure__body")
             .children(
