@@ -1,3 +1,4 @@
+import { formatAgentOwnerSnippets } from "../bundleCViews.ts";
 import { summarizeChanges } from "../changes.ts";
 import { propose } from "../model.ts";
 import type { Trip, TripProposal } from "../types.ts";
@@ -137,6 +138,12 @@ export function renderMobileAgentTab<Msg, Props>(
     props.syncState,
     props.syncPeerCount,
     props.syncPendingCount,
+  );
+
+  const { remoteMcpUrl } = formatAgentOwnerSnippets(
+    "",
+    MCP_SERVER_PATH,
+    typeof window !== "undefined" ? window.location.origin : undefined,
   );
 
   const renderCliSnippet = (label: string, code: string) =>
@@ -383,7 +390,7 @@ export function renderMobileAgentTab<Msg, Props>(
           h.summary
             .class("wb-m-cli-disclosure__summary")
             .children(
-              h.span.children("Connect Claude Code / OpenCode (Desktop CLI)"),
+              h.span.children("Connect AI (Remote MCP & Desktop CLI)"),
               svgIcon(h, 16, "wb-m-cli-disclosure__chevron", "M9 6l6 6-6 6"),
             ),
           h.div
@@ -392,7 +399,13 @@ export function renderMobileAgentTab<Msg, Props>(
               h.p
                 .class("wb-m-cli-disclosure__hint")
                 .children(
-                  "Pair waybook-mcp from your computer to collaborate with Antigravity, Claude Code, or OpenCode. Agent edits stay reversible in History.",
+                  "Add the Remote MCP URL in Gemini, Claude.ai, Claude mobile, or ChatGPT, then paste your trip's Share link and name on the consent screen. Zero storage; revoking your Share link cuts off access immediately.",
+                ),
+              renderCliSnippet("Remote MCP URL", remoteMcpUrl),
+              h.p
+                .class("wb-m-cli-disclosure__hint")
+                .children(
+                  "Or pair waybook-mcp from your computer for 100% E2EE local access with Antigravity, Claude Code, Claude Desktop, or OpenCode. Agent edits stay reversible in History.",
                 ),
               renderCliSnippet("Pair waybook-mcp", WAYBOOK_MCP_PAIR_COMMAND),
               renderCliSnippet("Claude Code", CLAUDE_MCP_COMMAND),

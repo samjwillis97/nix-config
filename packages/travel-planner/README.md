@@ -99,12 +99,57 @@ render as calm dashed suggestion cards directly inside the outline (plus ghost
 **Try on branch**, and **Dismiss** actions. Page access already grants write
 access: this is not a remote MCP service.
 
-## Antigravity / Claude Code / OpenCode MCP setup
+## Three ways to connect AI (MCP)
+
+Waybook supports three MCP connection modes using the same tool schemas,
+validation, revision checks, and undo history:
+
+| Setup                                          | Best for                                                                                       | Where decryption runs                                 | Auth & revocation                                                                                                                  | Sync requirement                                                       |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| **Stateless Remote MCP Worker (`/mcp`)**       | `gemini.google.com`, Claude.ai, Claude mobile, ChatGPT                                         | Cloudflare Worker RAM only (zero DB storage per call) | Zero-account OAuth 2.1 + PKCE — paste your trip's Share link + name; revoking/replacing the Share link cuts off access immediately | Active Share link                                                      |
+| **Self-hosted `waybook-mcp --http`**           | Remote/mobile AI clients when you want keys strictly on your own hardware                      | Your machine / homelab only                           | Bearer token (`WAYBOOK_HTTP_TOKEN` / `--token`) over Streamable HTTP; expose via Tailscale Funnel or Cloudflare Tunnel             | Local files + direct blind-relay sync                                  |
+| **Local `waybook-mcp` stdio & Browser WebMCP** | Antigravity, Claude Code, Claude Desktop, OpenCode, Gemini in Chrome (`document.modelContext`) | Your device only (100% E2EE)                          | Local process / paired share link (`waybook-mcp pair` or `waybook_join_trip`)                                                      | Direct blind-relay sync (no browser tab needed) or live tab for WebMCP |
+
+### 1. Stateless Remote MCP Worker (`/mcp`)
+
+Point your AI client (**Settings → Connected Apps / Connectors**) at your
+deployment's `/mcp` URL (for example `https://waybook.williscloud.org/mcp`),
+then paste your trip's Share link and your name on the consent screen. No
+account is needed, the Worker persists zero trip data or keys (it decrypts in
+RAM only for the duration of each tool call), and replacing or stopping your
+Share link revokes access immediately.
+
+When deploying the Cloudflare Worker relay, configure a signing secret (32+
+random bytes) for OAuth tokens:
+
+```sh
+wrangler secret put MCP_TOKEN_SECRET
+```
+
+### 2. Self-hosted Streamable HTTP (`waybook-mcp --http`)
+
+To serve remote AI clients without keys ever leaving your own hardware, run
+`waybook-mcp` in Streamable HTTP mode and expose it through Tailscale Funnel or
+Cloudflare Tunnel:
+
+```sh
+WAYBOOK_HTTP_TOKEN="<secret>" waybook-mcp --http --port 4182
+# Optional owner attribution:
+WAYBOOK_HTTP_TOKEN="<secret>" waybook-mcp --http --port 4182 --owner "Sam"
+```
+
+### 3. Local `waybook-mcp` stdio & Browser WebMCP
 
 The package ships a zero-dependency stdio MCP server at
 `packages/travel-planner/server/mcp.ts`. It exposes the same validation,
 revision checks, and undo history as the browser agent, backed by local JSON
-trip files (default `~/.local/share/waybook`, override with `WAYBOOK_DATA_DIR`).
+trip files (default `~/.local/share/waybook`, override with `WAYBOOK_DATA_DIR`),
+and syncs directly against the encrypted blind relay via `waybook-mcp pair` or
+`waybook_join_trip`.
+
+In browsers that expose `document.modelContext` (such as Gemini in Chrome),
+Waybook also registers live in-tab WebMCP tools automatically; check the live
+status under **Agent → Self-hosted HTTP, WebMCP & developer tools**.
 
 The flake exposes a self-contained wrapper package with Node 24 baked in so
 agents can invoke it from any working directory:
@@ -134,6 +179,18 @@ claude mcp add waybook -- nix run .#waybook-mcp
 claude mcp add waybook -- node packages/travel-planner/server/mcp.ts
 ```
 
+**Claude Desktop** (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "waybook": {
+      "command": "waybook-mcp"
+    }
+  }
+}
+```
+
 **OpenCode** (`opencode.json`):
 
 ```json
@@ -148,8 +205,8 @@ claude mcp add waybook -- node packages/travel-planner/server/mcp.ts
 ```
 
 `npm run mcp` inside `packages/travel-planner` starts the same stdio server
-directly (with Node 24 on PATH). The **Agent** dialog also shows local setup
-commands with copy buttons.
+directly (with Node 24 on PATH). The **Agent** dialog shows copyable snippets
+for all three setups, including optional owner attribution (`WAYBOOK_OWNER`).
 
 ### Agentic hotel, flight, and place hunting
 
@@ -191,8 +248,8 @@ npm run bridge
 ```
 
 It listens on `http://127.0.0.1:4181` (override with `WAYBOOK_BRIDGE_PORT`).
-On boot the app probes `/api/health`; use **Agent → Connect OpenCode /
-Claude Code → Connect local bridge** to connect or disconnect manually. The
+On boot the app probes `/api/health`; use **Agent → Self-hosted HTTP, WebMCP &
+developer tools → Connect local bridge** to connect or disconnect manually. The
 preference is remembered in `localStorage`. When connected:
 
 - The header shows **Bridge live**.
@@ -296,5 +353,7 @@ Tabs in one browser share a single connection, held by the tab last in focus.
 The client pings the relay every 25 seconds and whenever the page is shown or
 focused, and reconnects when no reply arrives, so a device recovers after sleep
 or a network change. History, checkpoints, and branches stay on each device. The
-stdio MCP server syncs through the localhost bridge, so it needs a browser tab
-open.
+`waybook-mcp` server can sync headlessly against the blind relay via
+`waybook-mcp pair` or `waybook_join_trip` without keeping a browser tab open;
+the optional localhost bridge is only needed when sharing local MCP files
+directly with an open tab.
