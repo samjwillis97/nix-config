@@ -897,3 +897,177 @@ test("public /api/relay/rooms/:roomId/attachments/:id round-trips encrypted blob
   });
   assert.equal(afterReclaimGet.status, 404);
 });
+
+test("remote /mcp uploads PDF attachment, fans out live to browser peer, downloads via vault, rejects filePath, and deletes", async () => {
+  const harness = createHarness();
+  const baseTrip = makeSampleTrip();
+  const trip = validateTrip({
+    ...baseTrip,
+    entries: [{ id: "e-hotel", kind: "stay", title: "Kyoto Ryokan", dayId: "day-1" }],
+  });
+  const seeded = await seedSharedTrip(harness, trip);
+  const { accessToken } = await completeOAuthFlow(harness, seeded.shareLink, "Alex");
+
+  const pdfBytes = new TextEncoder().encode("%PDF-1.4\nRemote Gemini Boarding Pass\n%%EOF");
+  const pdfBase64 = Buffer.from(pdfBytes).toString("base64");
+
+  // Local filePath must be rejected over remote /mcp.
+  const filePathRes = await harness.callWorker("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 100,
+      method: "tools/call",
+      params: {
+        name: "waybook_upload_attachment",
+        arguments: {
+          tripId: trip.id,
+          revision: trip.revision,
+          entryId: "e-hotel",
+          filePath: "/etc/passwd",
+        },
+      },
+    }),
+  });
+  assert.equal(filePathRes.status, 200);
+  const filePathRpc = (await filePathRes.json()) as {
+    result: { isError?: boolean; content: Array<{ text: string }> };
+  };
+  assert.equal(filePathRpc.result.isError, true);
+  assert.match(filePathRpc.result.content[0].text, /local stdio|contentBase64/i);
+
+  // Upload PDF via contentBase64 through remote /mcp.
+  seeded.ownerSocket.sent.length = 0;
+  const uploadRes = await harness.callWorker("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 101,
+      method: "tools/call",
+      params: {
+        name: "waybook_upload_attachment",
+        arguments: {
+          tripId: trip.id,
+          revision: trip.revision,
+          entryId: "e-hotel",
+          name: "hotel-confirmation.pdf",
+          contentBase64: pdfBase64,
+        },
+      },
+    }),
+  });
+  assert.equal(uploadRes.status, 200);
+  const uploadRpc = (await uploadRes.json()) as {
+    result: { isError?: boolean; content: Array<{ text: string }> };
+  };
+  assert.equal(uploadRpc.result.isError, undefined);
+  const uploaded = JSON.parse(uploadRpc.result.content[0].text) as {
+    revision: number;
+    attachment: { id: string; name: string; mimeType: string; sizeBytes: number; addedBy?: string };
+  };
+  assert.equal(uploaded.attachment.name, "hotel-confirmation.pdf");
+  assert.equal(uploaded.attachment.mimeType, "application/pdf");
+  assert.equal(uploaded.attachment.sizeBytes, pdfBytes.byteLength);
+  assert.equal(uploaded.attachment.addedBy, "Alex's Gemini");
+
+  // Browser peer receives the live encrypted op announcing the attachment.
+  const eventFrames = (
+    seeded.ownerSocket.sent as Array<{ type: string; item?: { ciphertext: string } }>
+  ).filter((frame) => frame.type === "event");
+  assert.equal(eventFrames.length, 1);
+  const compressed = await decryptEnvelope(
+    seeded.shareKey,
+    eventFrames[0].item!.ciphertext,
+    seeded.roomId,
+  );
+  const plaintext = await decompressPlaintext(compressed);
+  const wireOp = JSON.parse(plaintext) as {
+    kind: string;
+    op: { authorLabel?: string; patch?: { attachments?: { changed?: Array<{ id: string }> } } };
+  };
+  assert.equal(wireOp.kind, "op");
+  assert.equal(wireOp.op.authorLabel, "Alex's Gemini");
+  assert.equal(wireOp.op.patch?.attachments?.changed?.[0]?.id, uploaded.attachment.id);
+
+  // Browser downloads & decrypts the PDF blob from the blind relay.
+  const fetchImpl: typeof fetch = (input, init) => {
+    const req = new Request(input, init);
+    return worker.fetch(req, harness.env);
+  };
+  const downloaded = await downloadEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seeded.shareKey,
+    attachmentId: uploaded.attachment.id,
+    fetchImpl,
+  });
+  assert.ok(downloaded !== null);
+  assert.deepEqual(downloaded, pdfBytes);
+
+  // Remote /mcp can read the PDF back via waybook_get_attachment(includeContent: true).
+  const getRes = await harness.callWorker("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 102,
+      method: "tools/call",
+      params: {
+        name: "waybook_get_attachment",
+        arguments: {
+          tripId: trip.id,
+          attachmentId: uploaded.attachment.id,
+          includeContent: true,
+        },
+      },
+    }),
+  });
+  assert.equal(getRes.status, 200);
+  const getRpc = (await getRes.json()) as { result: { content: Array<{ text: string }> } };
+  const fetched = JSON.parse(getRpc.result.content[0].text) as { contentBase64?: string };
+  assert.equal(fetched.contentBase64, pdfBase64);
+
+  // Remote /mcp deletes the attachment and removes the encrypted blob from the relay.
+  const delRes = await harness.callWorker("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 103,
+      method: "tools/call",
+      params: {
+        name: "waybook_delete_attachment",
+        arguments: {
+          tripId: trip.id,
+          revision: uploaded.revision,
+          attachmentId: uploaded.attachment.id,
+        },
+      },
+    }),
+  });
+  assert.equal(delRes.status, 200);
+  const delRpc = (await delRes.json()) as {
+    result: { isError?: boolean; content: Array<{ text: string }> };
+  };
+  assert.equal(delRpc.result.isError, undefined, delRpc.result.content[0]?.text);
+  const afterDelBlob = await downloadEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seeded.shareKey,
+    attachmentId: uploaded.attachment.id,
+    fetchImpl,
+  });
+  assert.equal(afterDelBlob, null);
+});

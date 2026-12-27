@@ -1690,6 +1690,17 @@ function run(store: Store) {
     await refresh();
     const activeTrip = current();
     if (activeTrip && (event.tripId === undefined || event.tripId === activeTrip.id)) {
+      if (event.toolName === "waybook_upload_attachment" && activeTrip.attachments) {
+        for (const att of activeTrip.attachments) {
+          const local = await getVaultAttachment(att.id, browserVault).catch(() => null);
+          if (local) {
+            const bytes = new Uint8Array(await local.blob.arrayBuffer());
+            await browserSyncAttachments
+              .uploadAttachment(activeTrip.id, att.id, bytes)
+              .catch(() => undefined);
+          }
+        }
+      }
       void refreshTripAttachmentCounts(activeTrip.id, activeTrip);
       if (state.entry) {
         void refreshDrawerAttachments(activeTrip.id, state.entry.id, activeTrip);

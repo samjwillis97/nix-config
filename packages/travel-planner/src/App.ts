@@ -251,6 +251,7 @@ const VaultAttachmentMetaSchema = Schema.Struct({
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
   addedAt: Schema.String,
+  addedBy: Schema.optional(Schema.String),
 });
 
 const TicketAttachmentViewSchema = Schema.Struct({

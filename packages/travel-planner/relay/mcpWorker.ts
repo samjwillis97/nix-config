@@ -224,7 +224,8 @@ async function replayMailboxTrip(
     }
     if (payload.op.patch !== undefined && current !== null) {
       try {
-        current = applyPatch(current, payload.op.patch);
+        const patched = applyPatch(current, payload.op.patch);
+        current = { ...patched, revision: current.revision + 1 };
       } catch {
         // Match syncEngine.ts: deterministically skip ops whose patch fails validation.
       }
