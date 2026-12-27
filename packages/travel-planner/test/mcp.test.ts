@@ -2694,7 +2694,7 @@ test("bundle A read-only MCP tools export ics/gpx and return country guides", as
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 52);
+    assert.equal(tools.length, 53);
     for (const name of [
       "waybook_export_ics",
       "waybook_export_gpx",
@@ -2792,7 +2792,7 @@ test("bundle B MCP tools optimize day routes, return readiness, and run reality 
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 52);
+    assert.equal(tools.length, 53);
     for (const tool of tools) {
       assert.equal(typeof tool.annotations?.readOnlyHint, "boolean", `${tool.name} readOnlyHint`);
       assert.equal(
@@ -3202,6 +3202,435 @@ test("query_summary surfaces readiness and daylight, get_readiness suggests miss
       accepted.checklist?.some(
         (item) => item.id.startsWith("book-") && item.text === "Book Shinkansen seat",
       ),
+    );
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook_propose_stay_options auto-geocodes in city context, rejects >50km mismatches, and skips Photon when coords supplied", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    const queries: string[] = [];
+    api.fetchImpl = async (url) => {
+      const parsed = new URL(url);
+      const query = parsed.searchParams.get("q") ?? "";
+      queries.push(query);
+      if (/Hotel Adlon/i.test(query)) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [13.3801, 52.5161] },
+                properties: {
+                  osm_type: "W",
+                  osm_id: 1,
+                  name: "Hotel Adlon Kempinski",
+                  street: "Unter den Linden",
+                  housenumber: "77",
+                  city: "Berlin",
+                  country: "Germany",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      if (/Faraway Inn/i.test(query)) {
+        // Wrong-city match > 50 km away (Munich instead of Berlin) must be rejected.
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [11.582, 48.1351] },
+                properties: {
+                  osm_type: "N",
+                  osm_id: 2,
+                  name: "Faraway Inn",
+                  city: "Munich",
+                  country: "Germany",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ features: [] }),
+      };
+    };
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", { title: "Berlin Auto-Geo", currency: "EUR" }),
+      "waybook_create_trip",
+    );
+    const setup = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          {
+            op: "place.add",
+            place: { id: PLACE_ID, name: "Brandenburg Gate", lat: 52.5163, lon: 13.3777 },
+          },
+          { op: "day.add", day: { id: DAY_ID, title: "Day 1 · Berlin", date: "2026-06-01" } },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_ID,
+              kind: "visit",
+              title: "Morning walk",
+              dayId: DAY_ID,
+              placeId: PLACE_ID,
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch setup",
+    );
+
+    // Explicit coordinates must NOT trigger Photon.
+    const explicit = toolData<{
+      revision: number;
+      unlocatedPlaces?: Array<{ id: string; name: string }>;
+      trip: Trip;
+    }>(
+      await callTool(api, "waybook_propose_stay_options", {
+        tripId: created.trip.id,
+        revision: setup.revision,
+        dayId: DAY_ID,
+        includeTrip: true,
+        options: [{ name: "Explicit Hotel", lat: 52.52, lon: 13.405 }],
+      }),
+      "waybook_propose_stay_options explicit",
+    );
+    assert.equal(queries.length, 0);
+    assert.equal(explicit.unlocatedPlaces, undefined);
+
+    // Missing coordinates trigger city-aware auto-geocoding; >50km wrong-city match is reported unlocated.
+    const auto = toolData<{
+      revision: number;
+      proposalId: string;
+      unlocatedPlaces?: Array<{ id: string; name: string }>;
+      unlocatedNote?: string;
+      trip: Trip;
+    }>(
+      await callTool(api, "waybook_propose_stay_options", {
+        tripId: created.trip.id,
+        revision: explicit.revision,
+        dayId: DAY_ID,
+        includeTrip: true,
+        options: [{ name: "Hotel Adlon Kempinski" }, { name: "Faraway Inn" }],
+      }),
+      "waybook_propose_stay_options auto",
+    );
+    assert.ok(queries.some((query) => /Hotel Adlon.*Berlin/i.test(query)));
+    const proposal = auto.trip.proposals?.find((item) => item.id === auto.proposalId);
+    assert.ok(proposal);
+    const placeAdds = proposal.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "place.add" }> =>
+        action.op === "place.add",
+    );
+    const adlon = placeAdds.find((action) => action.place.name === "Hotel Adlon Kempinski");
+    const faraway = placeAdds.find((action) => action.place.name === "Faraway Inn");
+    assert.ok(adlon);
+    assert.equal(adlon.place.lat, 52.5161);
+    assert.equal(adlon.place.lon, 13.3801);
+    assert.ok(adlon.place.address && adlon.place.address.includes("Berlin"));
+    assert.ok(faraway);
+    assert.equal(faraway.place.lat, undefined);
+    assert.equal(faraway.place.lon, undefined);
+    assert.deepEqual(auto.unlocatedPlaces, [{ id: faraway.place.id, name: "Faraway Inn" }]);
+    assert.ok(auto.unlocatedNote);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook_propose_places auto-geocodes missing coords and reports unresolved places", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    api.fetchImpl = async (url) => {
+      const query = new URL(url).searchParams.get("q") ?? "";
+      if (/Cafe Central/i.test(query)) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [16.3653, 48.2104] },
+                properties: {
+                  osm_type: "N",
+                  osm_id: 10,
+                  name: "Cafe Central",
+                  street: "Herrengasse",
+                  housenumber: "14",
+                  city: "Vienna",
+                  country: "Austria",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ features: [] }) };
+    };
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", { title: "Vienna Spots" }),
+      "waybook_create_trip",
+    );
+    const setup = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          {
+            op: "place.add",
+            place: { id: PLACE_ID, name: "St. Stephen's Cathedral", lat: 48.2082, lon: 16.3738 },
+          },
+          { op: "day.add", day: { id: DAY_ID, title: "Day 1 · Vienna", date: "2026-07-01" } },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_ID,
+              kind: "visit",
+              title: "Cathedral",
+              dayId: DAY_ID,
+              placeId: PLACE_ID,
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch setup",
+    );
+
+    const proposed = toolData<{
+      revision: number;
+      proposalId: string;
+      unlocatedPlaces?: Array<{ id: string; name: string }>;
+      unlocatedNote?: string;
+      trip: Trip;
+    }>(
+      await callTool(api, "waybook_propose_places", {
+        tripId: created.trip.id,
+        revision: setup.revision,
+        dayId: DAY_ID,
+        includeTrip: true,
+        places: [
+          { name: "Cafe Central", kind: "meal" },
+          { name: "Mystery Secret Door", kind: "visit" },
+        ],
+      }),
+      "waybook_propose_places auto",
+    );
+
+    const proposal = proposed.trip.proposals?.find((item) => item.id === proposed.proposalId);
+    assert.ok(proposal);
+    const placeAdds = proposal.actions.filter(
+      (action): action is Extract<Batch["actions"][number], { op: "place.add" }> =>
+        action.op === "place.add",
+    );
+    const cafe = placeAdds.find((action) => action.place.name === "Cafe Central");
+    const mystery = placeAdds.find((action) => action.place.name === "Mystery Secret Door");
+    assert.equal(cafe?.place.lat, 48.2104);
+    assert.equal(cafe?.place.lon, 16.3653);
+    assert.ok(cafe?.place.address && cafe.place.address.includes("Vienna"));
+    assert.equal(mystery?.place.lat, undefined);
+    assert.deepEqual(proposed.unlocatedPlaces, [
+      { id: mystery?.place.id, name: "Mystery Secret Door" },
+    ]);
+    assert.ok(proposed.unlocatedNote);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("waybook_locate_places backfills unlocated places atomically, skips located ones, and handles zero matches", async () => {
+  const dataDir = await makeTempDir();
+  try {
+    const api = createMcpApi(dataDir);
+    const queries: string[] = [];
+    api.fetchImpl = async (url) => {
+      const query = new URL(url).searchParams.get("q") ?? "";
+      queries.push(query);
+      if (/Hotel Sacher/i.test(query)) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [16.3694, 48.2039] },
+                properties: {
+                  osm_type: "W",
+                  osm_id: 21,
+                  name: "Hotel Sacher Wien",
+                  street: "Philharmonikerstraße",
+                  housenumber: "4",
+                  city: "Vienna",
+                  country: "Austria",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ features: [] }) };
+    };
+
+    const listed = (await handleMcpRequest(
+      { jsonrpc: "2.0", id: "list-locate", method: "tools/list" },
+      api,
+    )) as {
+      result: {
+        tools: Array<{
+          name: string;
+          annotations?: {
+            readOnlyHint?: boolean;
+            destructiveHint?: boolean;
+            openWorldHint?: boolean;
+          };
+        }>;
+      };
+    };
+    const locateTool = listed.result.tools.find((tool) => tool.name === "waybook_locate_places");
+    assert.ok(locateTool, "missing waybook_locate_places");
+    assert.equal(locateTool.annotations?.readOnlyHint, false);
+    assert.equal(locateTool.annotations?.destructiveHint, false);
+    assert.equal(locateTool.annotations?.openWorldHint, true);
+
+    const created = toolData<{ trip: Trip }>(
+      await callTool(api, "waybook_create_trip", { title: "Backfill Vienna" }),
+      "waybook_create_trip",
+    );
+    const setup = toolData<{ revision: number }>(
+      await callTool(api, "waybook_apply_batch", {
+        tripId: created.trip.id,
+        revision: created.trip.revision,
+        actions: [
+          {
+            op: "place.add",
+            place: { id: PLACE_ID, name: "Vienna Center", lat: 48.2082, lon: 16.3738 },
+          },
+          {
+            op: "place.add",
+            place: { id: PLACE_TWO_ID, name: "Hotel Sacher Wien" },
+          },
+          {
+            op: "place.add",
+            place: { id: "33333333-3333-4333-8333-333333333399", name: "Unfindable Inn" },
+          },
+          { op: "day.add", day: { id: DAY_TWO_ID, title: "Transit · Sydney → Vienna" } },
+          { op: "day.add", day: { id: DAY_ID, title: "Day 1 · Vienna", date: "2026-07-01" } },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_ID,
+              kind: "visit",
+              title: "Center walk",
+              dayId: DAY_ID,
+              placeId: PLACE_ID,
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: ENTRY_TWO_ID,
+              kind: "stay",
+              title: "Hotel Sacher Wien",
+              dayId: DAY_ID,
+              placeId: PLACE_TWO_ID,
+            },
+          },
+          {
+            op: "entry.add",
+            entry: {
+              id: "44444444-4444-4444-8444-444444444499",
+              kind: "stay",
+              title: "Unfindable Inn",
+              dayId: DAY_ID,
+              placeId: "33333333-3333-4333-8333-333333333399",
+            },
+          },
+        ],
+      }),
+      "waybook_apply_batch setup",
+    );
+
+    const summaryBefore = toolData<{
+      unlocatedPlaceCount: number;
+      days: Array<{ id: string; isTransit?: boolean }>;
+    }>(
+      await callTool(api, "waybook_query_summary", { tripId: created.trip.id }),
+      "waybook_query_summary before",
+    );
+    assert.equal(summaryBefore.unlocatedPlaceCount, 2);
+    assert.equal(summaryBefore.days.find((d) => d.id === DAY_TWO_ID)?.isTransit, true);
+    assert.equal(summaryBefore.days.find((d) => d.id === DAY_ID)?.isTransit, undefined);
+
+    const located = toolData<{
+      tripId: string;
+      revision: number;
+      locatedCount: number;
+      located: Array<{ placeId: string; lat: number; lon: number; address?: string }>;
+      failed: Array<{ placeId: string; name: string }>;
+      trip: Trip;
+    }>(
+      await callTool(api, "waybook_locate_places", {
+        tripId: created.trip.id,
+        revision: setup.revision,
+        includeTrip: true,
+      }),
+      "waybook_locate_places backfill",
+    );
+    assert.equal(located.locatedCount, 1);
+    assert.equal(located.revision, setup.revision + 1);
+    assert.equal(located.located[0].placeId, PLACE_TWO_ID);
+    assert.equal(located.located[0].lat, 48.2039);
+    assert.equal(located.located[0].lon, 16.3694);
+    assert.deepEqual(
+      located.failed.map((item) => item.name),
+      ["Unfindable Inn"],
+    );
+    assert.equal(
+      queries.some((query) => /Vienna Center/i.test(query)),
+      false,
+      "already-located places must be skipped",
+    );
+    const updatedSacher = located.trip.places.find((place) => place.id === PLACE_TWO_ID);
+    assert.equal(updatedSacher?.lat, 48.2039);
+    assert.equal(updatedSacher?.lon, 16.3694);
+    assert.ok(updatedSacher?.address?.includes("Vienna"));
+
+    // Zero matches returns cleanly without bumping revision.
+    const second = toolData<{
+      revision: number;
+      locatedCount: number;
+      located: unknown[];
+      failed: Array<{ name: string }>;
+    }>(
+      await callTool(api, "waybook_locate_places", {
+        tripId: created.trip.id,
+        revision: located.revision,
+      }),
+      "waybook_locate_places zero matches",
+    );
+    assert.equal(second.locatedCount, 0);
+    assert.equal(second.located.length, 0);
+    assert.equal(second.revision, located.revision);
+    assert.deepEqual(
+      second.failed.map((item) => item.name),
+      ["Unfindable Inn"],
     );
   } finally {
     await rm(dataDir, { recursive: true, force: true });

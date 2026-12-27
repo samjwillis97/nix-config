@@ -135,6 +135,8 @@ test("initialize negotiates supported protocol versions and returns rich instruc
       "trip.revision",
       "18500",
       "waybook_search_places",
+      "waybook_locate_places",
+      "Transit ·",
       "limit >= 3",
       "waybook_preview_detour",
       "waybook_preview_route_branch",
@@ -211,6 +213,8 @@ test("resources/list, resources/templates/list, and resources/read serve static 
     for (const term of [
       "waybook_get_expenses",
       "waybook_get_passport",
+      "waybook_locate_places",
+      "Transit ·",
       "travelers",
       "actualCostMinor",
       "paidBy",
@@ -471,6 +475,8 @@ test("prompts/list and prompts/get expose the 4 playbooks and validate args", as
     assert.match(planResult.messages[0].content.text, /5 days/);
     assert.match(planResult.messages[0].content.text, /2026-04-01/);
     assert.match(planResult.messages[0].content.text, /JPY/);
+    assert.match(planResult.messages[0].content.text, /Transit ·/);
+    assert.match(planResult.messages[0].content.text, /waybook_locate_places/);
 
     const audit = await handleMcpRequest(
       {
@@ -503,6 +509,10 @@ test("prompts/list and prompts/get expose the 4 playbooks and validate args", as
     assert.match(
       (hunt.result as { messages: Array<{ content: { text: string } }> }).messages[0].content.text,
       /day-2/,
+    );
+    assert.match(
+      (hunt.result as { messages: Array<{ content: { text: string } }> }).messages[0].content.text,
+      /Transit ·/,
     );
 
     const detour = await handleMcpRequest(

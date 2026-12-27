@@ -42,6 +42,8 @@ const SERVER_INSTRUCTIONS = [
   "Safety: on existing trips prefer waybook_propose_* & waybook_optimize_day_route; use waybook_apply_batch for new trips or explicit direct edits.",
   "Revisions: waybook_propose_* increments trip.revision — stage sequentially, threading revision forward; users accept cards in UI.",
   'Conventions: minor-unit costs (18500=185.00); "" clears optional strings; waybook_search_places (limit >= 3) before detours/venues; undated trips disable daylight, closed-day checks, booking deadlines & .ics.',
+  'Transit days: put long-haul arrival/return flights on "Transit · <Origin> → <Dest>" days so Day 1 stays accurate and false stay/country-guide gaps are skipped.',
+  "Auto-geo: waybook_propose_stay_options/places auto-geocode missing coords; use waybook_locate_places to backfill.",
   "Branches: waybook_preview_detour -> waybook_preview_route_branch (splice keeps fromDayId & rejoinDayId, replaces between) -> waybook_apply_route_branch (auto-forks & switches activeBranch; waybook_checkout root for main) -> waybook_compare_branches.",
   `Exports: waybook_export_ics, waybook_export_gpx, waybook_export_trip. Help: waybook_describe (topic?) & ${GUIDE_RESOURCE_URI}.`,
 ].join(" ");
@@ -63,6 +65,10 @@ A Waybook trip contains \`days\`, \`entries\`, \`places\`, \`proposals\`, \`chec
 - Avoid \`waybook_get_trip\` unless you genuinely need every raw field across the entire trip.
 - For quick lookups, read the live resource \`${TRIP_SUMMARY_TEMPLATE_URI}\`.
 
+### Transit days
+- Put long-haul arrival and departure flights (e.g. Sydney → London before Day 1, Istanbul → Sydney after the last city) on dedicated days titled \`"Transit · <Origin> → <Dest>"\`.
+- Waybook automatically recognizes \`"Transit · ..."\` days (and all-long-haul-flight days), labels them as \`Transit\` instead of shifting Day 1, skips false "missing stay" gaps on them, keeps origin countries out of destination Country Guides, and keeps arrival/return flight arcs toggleable separately from in-trip regional flights.
+
 ## 2. Choice Groups & votes
 A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\` pointing to the group), such as alternative hotels or flights. Set \`activeOptionId\` to mark the chosen option, or leave it unset when comparing options so the user decides. Record traveler votes on options with \`votes\` (\`Record<voter, "up" | "veto">\`).
 
@@ -74,6 +80,7 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 
 ## 4. Provenance & venue grounding
 - Call \`waybook_search_places\` (use \`limit >= 3\`) before adding detours or new venues so coordinates and existing trip places are grounded accurately.
+- \`waybook_propose_stay_options\` and \`waybook_propose_places\` automatically geocode missing \`lat\`/\`lon\` using the day's city context (and return \`unlocatedPlaces\` if any stay unlocated). Use \`waybook_locate_places\` to backfill coordinates on existing unlocated places in one batch.
 - Attach provenance when proposing verified facts or external recommendations: \`verifiedAt\` (\`YYYY-MM-DD\`) and \`sources\` (\`[{ label, url }]\`). On places, record \`hoursNote\`, \`officialUrl\`, \`verifiedAt\`, and \`closedDays\` (\`0\`=Sun..6=Sat).
 
 ## 5. Dates, money, actual spend, group splits, FX & time zones
@@ -151,7 +158,8 @@ const BATCH_ACTIONS_SCHEMA = {
     },
     {
       op: "day.add",
-      description: "Insert a day before beforeId, or append when omitted.",
+      description:
+        'Insert a day before beforeId, or append when omitted. Put long-haul arrival/return flights on dedicated "Transit · <Origin> → <Dest>" days so Day 1 stays accurate and false stay/country-guide gaps are skipped.',
       required: ["day"],
       optional: ["beforeId"],
       fields: {
@@ -476,8 +484,8 @@ const MCP_PROMPTS: readonly McpPromptDefinition[] = [
         `Plan a new Waybook trip to ${args.destination}${lengthPart}${datePart}${currencyPart}.`,
         `1. Call waybook_create_trip to create the trip (set currency${args.startDate ? " and startDate" : ""}).`,
         `2. Ground venues with waybook_search_places (limit >= 3) before adding them.`,
-        `3. Build the itinerary with waybook_apply_batch using integer minor-unit costs (e.g. 18500 = 185.00), day-by-day pacing, realistic transit legs, and clear Choice Groups for undecided options.`,
-        `4. Check waybook_get_gaps and waybook_get_country_guide, then summarize the plan, budget, and any booking deadlines.`,
+        `3. Build the itinerary with waybook_apply_batch using integer minor-unit costs (e.g. 18500 = 185.00), day-by-day pacing, realistic transit legs, and clear Choice Groups for undecided options. Put long-haul arrival/return flights on dedicated "Transit · <Origin> → <Dest>" days before Day 1 and after the final city so Day 1 stays accurate and false stay/country-guide gaps are skipped.`,
+        `4. Check waybook_get_gaps and waybook_get_country_guide (and call waybook_locate_places if summary.unlocatedPlaceCount > 0), then summarize the plan, budget, and any booking deadlines.`,
       ].join("\n");
     },
   },
@@ -511,7 +519,7 @@ const MCP_PROMPTS: readonly McpPromptDefinition[] = [
         `Find and propose stay and flight options for Waybook trip "${args.tripId}"${target}:`,
         `1. Read waybook_query_summary (and ${args.dayId ? `waybook_get_day for "${args.dayId}"` : "relevant days via waybook_get_day"}) plus waybook_get_gaps to identify missing stays and legs.`,
         `2. Verify coordinates/neighborhoods with waybook_search_places (limit >= 3).`,
-        `3. Propose non-destructive comparison cards using waybook_propose_stay_options and waybook_propose_flight_options with integer minor-unit prices, bookingUrl, and notes (use waybook_propose_batch when attaching verifiedAt/sources provenance).`,
+        `3. Propose non-destructive comparison cards using waybook_propose_stay_options and waybook_propose_flight_options with integer minor-unit prices, bookingUrl, and notes (use waybook_propose_batch when attaching verifiedAt/sources provenance). Put international arrival/return flight groups on "Transit · <Origin> → <Dest>" days. Missing stay coordinates are auto-geocoded using the day's city context; call waybook_locate_places if any remain unlocated.`,
         `4. Remember: each waybook_propose_* call increments trip.revision, so execute them sequentially and thread the returned revision forward.`,
         `5. Summarize trade-offs (price, location, timing, cancellation policy) so the user can pick in the UI.`,
       ].join("\n");
