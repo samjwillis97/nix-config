@@ -614,35 +614,43 @@ export function computeBookingRadar(
   return items;
 }
 
-// Detects destination countries while excluding places used solely as outbound leg departure origins.
+// Detects destination countries while excluding places used solely as outbound/return home leg airports.
 function detectDestinationCountries(trip: Trip) {
-  const destinationPlaceIds = new Set<string>();
-  const originPlaceIds = new Set<string>();
+  const activityPlaceIds = new Set<string>();
+  const legArrivalPlaceIds = new Set<string>();
+  const legOriginPlaceIds = new Set<string>();
 
   for (const entry of trip.entries) {
     if (entry.kind === "stay" || entry.kind === "visit" || entry.kind === "meal") {
       if (entry.placeId !== undefined) {
-        destinationPlaceIds.add(entry.placeId);
+        activityPlaceIds.add(entry.placeId);
       }
       continue;
     }
     if (entry.kind === "leg") {
       if (entry.toPlaceId !== undefined) {
-        destinationPlaceIds.add(entry.toPlaceId);
+        legArrivalPlaceIds.add(entry.toPlaceId);
       }
       if (entry.placeId !== undefined) {
         if (entry.toPlaceId !== undefined && entry.toPlaceId !== entry.placeId) {
-          originPlaceIds.add(entry.placeId);
+          legOriginPlaceIds.add(entry.placeId);
         } else {
-          destinationPlaceIds.add(entry.placeId);
+          legArrivalPlaceIds.add(entry.placeId);
         }
       }
     }
   }
 
+  // When the trip has destination activities (stays/visits/meals), any outbound
+  // leg origin that has zero stays/visits/meals is treated as a home/origin hub
+  // even if a return leg lands back there.
+  const hasActivities = activityPlaceIds.size > 0;
   const originOnlyPlaceIds = new Set<string>();
-  for (const placeId of originPlaceIds) {
-    if (!destinationPlaceIds.has(placeId)) {
+  for (const placeId of legOriginPlaceIds) {
+    if (activityPlaceIds.has(placeId)) {
+      continue;
+    }
+    if (hasActivities || !legArrivalPlaceIds.has(placeId)) {
       originOnlyPlaceIds.add(placeId);
     }
   }
@@ -660,15 +668,22 @@ function detectDestinationCountries(trip: Trip) {
 
   const filteredPlaces = trip.places.filter((place) => !originOnlyPlaceIds.has(place.id));
   const filteredEntries = trip.entries.map((entry) => {
-    if (
-      entry.kind === "leg" &&
-      entry.placeId !== undefined &&
-      originOnlyPlaceIds.has(entry.placeId)
-    ) {
-      const { placeId: _dropped, ...rest } = entry;
-      return rest;
+    if (entry.kind !== "leg") {
+      return entry;
     }
-    return entry;
+    const dropOrigin = entry.placeId !== undefined && originOnlyPlaceIds.has(entry.placeId);
+    const dropReturn = entry.toPlaceId !== undefined && originOnlyPlaceIds.has(entry.toPlaceId);
+    if (!dropOrigin && !dropReturn) {
+      return entry;
+    }
+    const next = { ...entry };
+    if (dropOrigin) {
+      delete next.placeId;
+    }
+    if (dropReturn) {
+      delete next.toPlaceId;
+    }
+    return next;
   });
   const filteredTrip: Trip = {
     ...trip,

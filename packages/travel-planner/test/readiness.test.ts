@@ -385,6 +385,34 @@ test("prep and packing checklists exclude outbound origin-only country (SYD → 
   assert.ok(!adapter.text.includes("Type I"));
   assert.ok(!adapter.note?.includes("Australia"));
 
+  // Round-trip return flight landing back at home airport (HND -> SYD) still excludes Australia.
+  const roundTripJapan: Trip = {
+    ...japanTrip,
+    entries: [
+      ...japanTrip.entries,
+      {
+        id: "leg-return",
+        kind: "leg",
+        mode: "flight",
+        title: "Return HND to SYD",
+        dayId: "d1",
+        placeId: "p-hnd",
+        toPlaceId: "p-syd",
+      },
+    ],
+  };
+  const roundTripPrep = new Map(
+    generatePrepChecklist(roundTripJapan).map((item) => [item.id, item]),
+  );
+  assert.ok(roundTripPrep.get("prep-visa")?.note?.includes("Japan"));
+  assert.ok(!roundTripPrep.get("prep-visa")?.note?.includes("Australia"));
+  const roundTripAdapter = generatePackingChecklist(roundTripJapan).find(
+    (item) => item.id === "pack-adapter",
+  );
+  assert.ok(roundTripAdapter !== undefined);
+  assert.ok(!roundTripAdapter.text.includes("Type I"));
+  assert.ok(!roundTripAdapter.note?.includes("Australia"));
+
   // A trip that has an actual stay in Sydney still includes Australia.
   const bothCountries: Trip = {
     ...japanTrip,

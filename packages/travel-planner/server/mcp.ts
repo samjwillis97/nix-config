@@ -426,7 +426,7 @@ const MCP_PROMPTS: readonly McpPromptDefinition[] = [
       const currencyPart = args.currency ? ` in ${args.currency}` : "";
       return [
         `Plan a new Waybook trip to ${args.destination}${lengthPart}${datePart}${currencyPart}.`,
-        `1. Call waybook_create_trip to create the trip (set currency${args.startDate ? " and startDate if supported, otherwise via trip.edit" : ""}).`,
+        `1. Call waybook_create_trip to create the trip (set currency${args.startDate ? " and startDate" : ""}).`,
         `2. Ground venues with waybook_search_places (limit >= 3) before adding them.`,
         `3. Build the itinerary with waybook_apply_batch using integer minor-unit costs (e.g. 18500 = 185.00), day-by-day pacing, realistic transit legs, and clear Choice Groups for undecided options.`,
         `4. Check waybook_get_gaps and waybook_get_country_guide, then summarize the plan, budget, and any booking deadlines.`,
@@ -463,7 +463,7 @@ const MCP_PROMPTS: readonly McpPromptDefinition[] = [
         `Find and propose stay and flight options for Waybook trip "${args.tripId}"${target}:`,
         `1. Read waybook_query_summary (and ${args.dayId ? `waybook_get_day for "${args.dayId}"` : "relevant days via waybook_get_day"}) plus waybook_get_gaps to identify missing stays and legs.`,
         `2. Verify coordinates/neighborhoods with waybook_search_places (limit >= 3).`,
-        `3. Propose non-destructive comparison cards using waybook_propose_stay_options and waybook_propose_flight_options with integer minor-unit prices, verifiedAt, and sources.`,
+        `3. Propose non-destructive comparison cards using waybook_propose_stay_options and waybook_propose_flight_options with integer minor-unit prices, bookingUrl, and notes (use waybook_propose_batch when attaching verifiedAt/sources provenance).`,
         `4. Remember: each waybook_propose_* call increments trip.revision, so execute them sequentially and thread the returned revision forward.`,
         `5. Summarize trade-offs (price, location, timing, cancellation policy) so the user can pick in the UI.`,
       ].join("\n");
