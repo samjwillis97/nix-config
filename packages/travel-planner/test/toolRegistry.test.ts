@@ -766,6 +766,7 @@ test("waybook_describe topics cover Bundle C tools and fields", async () => {
         /splitMode/,
         /splitAmong/,
         /votes/,
+        /WAYBOOK_OWNER/,
       ],
     ],
     ["batch", [/travelers/, /actualCostMinor/, /paidBy/, /splitMode/, /splitAmong/, /votes/]],
@@ -782,6 +783,7 @@ test("waybook_describe topics cover Bundle C tools and fields", async () => {
       ],
     ],
     ["exports", [/waybook_get_passport/, /waybook_get_expenses/]],
+    ["sync", [/ownerName/, /agentName/, /WAYBOOK_OWNER/]],
   ] as const) {
     const doc = await executeWaybookTool(api, "waybook_describe", { topic });
     const text = JSON.stringify(doc);
@@ -789,4 +791,108 @@ test("waybook_describe topics cover Bundle C tools and fields", async () => {
       assert.match(text, pattern, `topic "${topic}" missing ${pattern}`);
     }
   }
+});
+
+test("ownerName composes named agent attribution without double-prefixing", async () => {
+  const api: WaybookToolApi = {
+    store: new MemoryStore(),
+    ownerName: "Sam",
+    defaultAgentName: "Antigravity",
+  };
+
+  const created = (await executeWaybookTool(api, "waybook_create_trip", {
+    title: "Named Agent Trip",
+  })) as { trip: Trip; authorLabel: string };
+  assert.equal(created.authorLabel, "Sam's Antigravity");
+
+  const alreadyPrefixed = (await executeWaybookTool(api, "waybook_apply_batch", {
+    tripId: created.trip.id,
+    revision: created.trip.revision,
+    agentName: "Sam's Antigravity",
+    actions: [{ op: "trip.edit", fields: { window: "Spring" } }],
+  })) as { revision: number; authorLabel: string };
+  assert.equal(alreadyPrefixed.authorLabel, "Sam's Antigravity");
+
+  const override = (await executeWaybookTool(api, "waybook_apply_batch", {
+    tripId: created.trip.id,
+    revision: alreadyPrefixed.revision,
+    agentName: "Claude Code",
+    actions: [{ op: "trip.edit", fields: { window: "Autumn" } }],
+  })) as { revision: number; authorLabel: string };
+  assert.equal(override.authorLabel, "Sam's Claude Code");
+
+  // Without ownerName, raw agent names are preserved unchanged.
+  const unownedApi: WaybookToolApi = { store: new MemoryStore(), defaultAgentName: "Claude Code" };
+  const unownedCreated = (await executeWaybookTool(unownedApi, "waybook_create_trip", {
+    title: "Unowned Trip",
+  })) as { authorLabel: string };
+  assert.equal(unownedCreated.authorLabel, "Claude Code");
+});
+
+test("sync tools persist optional ownerName/agentName and report actorLabel", async () => {
+  const setCalls: Array<{ ownerName?: string; agentName?: string }> = [];
+  const api: WaybookToolApi = {
+    store: new MemoryStore(),
+    ownerName: undefined,
+    defaultAgentName: undefined,
+    setIdentity(input) {
+      setCalls.push(input);
+      if (input.ownerName !== undefined) {
+        api.ownerName = input.ownerName;
+      }
+      if (input.agentName !== undefined) {
+        api.defaultAgentName = input.agentName;
+      }
+      const actorLabel = api.ownerName
+        ? `${api.ownerName}'s ${api.defaultAgentName ?? "mcp-agent"}`
+        : (api.defaultAgentName ?? "mcp-agent");
+      return {
+        ...(api.ownerName ? { ownerName: api.ownerName } : {}),
+        ...(api.defaultAgentName ? { agentName: api.defaultAgentName } : {}),
+        actorLabel,
+      };
+    },
+    sync: {
+      getStatus: () => [],
+      joinTrip: async () => ({
+        tripId: "t1",
+        relayUrl: "wss://relay.example",
+        state: "synced",
+        confirmedSeq: 1,
+        pendingCount: 0,
+      }),
+      enableSync: async () => ({
+        tripId: "t1",
+        relayUrl: "wss://relay.example",
+        state: "synced",
+        confirmedSeq: 1,
+        pendingCount: 0,
+        shareLink: "https://waybook.example/#share/t1/key",
+      }),
+      disableSync: () => {},
+      syncNow: async () => [],
+    },
+  };
+
+  const joined = (await executeWaybookTool(api, "waybook_join_trip", {
+    shareLink: "https://waybook.example/#share/t1/key",
+    ownerName: "Sam",
+    agentName: "Antigravity",
+  })) as { actorLabel?: string };
+  assert.equal(joined.actorLabel, "Sam's Antigravity");
+  assert.deepEqual(setCalls, [{ ownerName: "Sam", agentName: "Antigravity" }]);
+
+  const enabled = (await executeWaybookTool(api, "waybook_enable_sync", {
+    tripId: "t1",
+    ownerName: "Sam",
+    agentName: "Claude Code",
+  })) as { actorLabel?: string };
+  assert.equal(enabled.actorLabel, "Sam's Claude Code");
+
+  const status = (await executeWaybookTool(api, "waybook_sync_status", {})) as {
+    count: number;
+    actorLabel?: string;
+  };
+  assert.equal(status.count, 0);
+  assert.equal(status.actorLabel, "Sam's Claude Code");
 });

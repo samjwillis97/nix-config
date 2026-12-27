@@ -2,7 +2,7 @@
 // resources, prompts, tool annotations, and error recovery hints in server/mcp.ts.
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -634,4 +634,108 @@ test("tools/call attaches targeted recovery hints for common agent errors", asyn
     assert.match(unknownField.text, /waybook_describe/);
     assert.match(unknownField.text, /waybook:\/\/schema\/batch-actions/);
   });
+});
+
+test("identity composes WAYBOOK_OWNER with clientInfo.name and persists identity.json with 0600", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "waybook-mcp-identity-test-"));
+  const previousOwner = process.env.WAYBOOK_OWNER;
+  const previousAgent = process.env.WAYBOOK_AGENT_NAME;
+  try {
+    delete process.env.WAYBOOK_AGENT_NAME;
+    process.env.WAYBOOK_OWNER = "Sam";
+    const api = createMcpApi(dataDir);
+    await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { clientInfo: { name: "Antigravity" } },
+      },
+      api,
+    );
+    assert.equal(api.ownerName, "Sam");
+    assert.equal(api.defaultAgentName, "Sam's Antigravity");
+
+    const created = await callTool(api, "waybook_create_trip", { title: "Identity Check" });
+    assert.equal(created.isError, false);
+    assert.equal((created.data as { authorLabel: string }).authorLabel, "Sam's Antigravity");
+
+    // setIdentity persists to <dataDir>/identity.json with mode 0600.
+    assert.ok(api.setIdentity);
+    const updated = await api.setIdentity({ ownerName: "Alex", agentName: "Claude Code" });
+    assert.equal(updated.actorLabel, "Alex's Claude Code");
+
+    const identityPath = path.join(dataDir, "identity.json");
+    const fileMode = (await stat(identityPath)).mode & 0o777;
+    assert.equal(fileMode, 0o600);
+    const persisted = JSON.parse(await readFile(identityPath, "utf8")) as {
+      ownerName?: string;
+      agentName?: string;
+    };
+    assert.deepEqual(persisted, { ownerName: "Alex", agentName: "Claude Code" });
+
+    // Without env/CLI override, persisted identity.json ownerName composes with clientInfo.name.
+    delete process.env.WAYBOOK_OWNER;
+    const reloaded = createMcpApi(dataDir);
+    assert.equal(reloaded.ownerName, "Alex");
+    await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "initialize",
+        params: { clientInfo: { name: "Antigravity" } },
+      },
+      reloaded,
+    );
+    assert.equal(reloaded.defaultAgentName, "Alex's Antigravity");
+
+    // Env var overrides persisted identity.json ownerName.
+    process.env.WAYBOOK_OWNER = "Sam";
+    const envOverride = createMcpApi(dataDir);
+    assert.equal(envOverride.ownerName, "Sam");
+
+    // Explicit --owner/--agent-name options override env vars.
+    process.env.WAYBOOK_AGENT_NAME = "EnvBot";
+    const cliOverride = createMcpApi(dataDir, { ownerName: "Taylor", agentName: "CliBot" });
+    assert.equal(cliOverride.ownerName, "Taylor");
+    assert.equal(cliOverride.defaultAgentName, "CliBot");
+    await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "initialize",
+        params: { clientInfo: { name: "Antigravity" } },
+      },
+      cliOverride,
+    );
+    assert.equal(cliOverride.defaultAgentName, "CliBot");
+
+    // Getting-started guide documents WAYBOOK_OWNER and ownerName/agentName.
+    const guideRes = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "resources/read",
+        params: { uri: "waybook://guide/getting-started" },
+      },
+      cliOverride,
+    );
+    assert.ok(guideRes?.result);
+    const guideText = (guideRes.result as { contents: Array<{ text: string }> }).contents[0].text;
+    assert.match(guideText, /WAYBOOK_OWNER/);
+    assert.match(guideText, /ownerName/);
+    assert.match(guideText, /Sam's Antigravity/);
+  } finally {
+    if (previousOwner === undefined) {
+      delete process.env.WAYBOOK_OWNER;
+    } else {
+      process.env.WAYBOOK_OWNER = previousOwner;
+    }
+    if (previousAgent === undefined) {
+      delete process.env.WAYBOOK_AGENT_NAME;
+    } else {
+      process.env.WAYBOOK_AGENT_NAME = previousAgent;
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });

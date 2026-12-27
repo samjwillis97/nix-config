@@ -64,6 +64,8 @@ interface WebMcpTarget {
 export interface RegisterWebMcpOptions {
   store: Store;
   sync?: WaybookSyncApi;
+  defaultAgentName?: string;
+  getOwnerName?: () => string | undefined;
   onMutation?: (event: WaybookToolMutation) => void;
   target?: {
     document?: unknown;
@@ -272,10 +274,18 @@ function buildToolRegistration(
 ): WebMcpToolRegistration {
   const execute = async (args: unknown): Promise<WebMcpToolResult> => {
     try {
+      const ownerName = options.getOwnerName?.()?.trim() || undefined;
+      const defaultAgentName = options.defaultAgentName?.trim() || undefined;
       const result = await executeWaybookTool(
         {
           store: options.store,
           ...(options.sync === undefined ? {} : { sync: options.sync }),
+          ...(defaultAgentName !== undefined
+            ? { defaultAgentName }
+            : ownerName !== undefined
+              ? { defaultAgentName: "Browser agent" }
+              : {}),
+          ...(ownerName === undefined ? {} : { ownerName }),
           onMutation: options.onMutation,
         },
         tool.name,

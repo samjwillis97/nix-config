@@ -75,6 +75,8 @@ type SyncPayload =
       tripId: string;
       trip: Trip;
       seenOpIds: string[];
+      author?: SyncAuthor;
+      authorLabel?: string;
     };
 
 interface PendingOp {
@@ -119,6 +121,8 @@ export interface SyncManagerOptions {
   onEvent?: (event: SyncEngineEvent) => void;
   // Called when the relay reports permanent revocation for a trip room.
   onRevoked?: (tripId: string) => void;
+  // Resolves the local human actor label for attribution when a node omits one.
+  getLocalAuthorLabel?: () => string | undefined;
 }
 
 interface JoinSharedTripInput {
@@ -302,6 +306,12 @@ function parsePayload(plaintext: string): SyncPayload | null {
 
     if (parsed.kind === SNAPSHOT_KIND && Array.isArray(parsed.seenOpIds)) {
       validateTrip(parsed.trip);
+      if (parsed.author !== undefined && parsed.author !== "user" && parsed.author !== "agent") {
+        return null;
+      }
+      if (parsed.authorLabel !== undefined && typeof parsed.authorLabel !== "string") {
+        return null;
+      }
       return parsed as unknown as SyncPayload;
     }
 
@@ -334,6 +344,15 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   const { store, agent, storage } = options;
   const runtimes = new Map<string, TripRuntime>();
   let captureTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function localAuthorLabel(): string | undefined {
+    const raw = options.getLocalAuthorLabel?.();
+    if (raw === undefined) {
+      return undefined;
+    }
+    const trimmed = raw.trim();
+    return trimmed === "" ? undefined : trimmed;
+  }
 
   function emitError(tripId: string, message: string): void {
     options.onEvent?.({ type: "error", tripId, message });
@@ -391,12 +410,20 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     // Restoring an old version moves the head without adding a node, so the
     // author of that old node did not make this change.
     if (head === undefined || head.snapshot.revision !== trip.revision) {
-      return { author: "user", label: RESTORE_LABEL };
+      const authorLabel = localAuthorLabel();
+      return {
+        author: "user",
+        ...(authorLabel === undefined ? {} : { authorLabel }),
+        label: RESTORE_LABEL,
+      };
     }
 
+    const author: SyncAuthor = head.author === "agent" ? "agent" : "user";
+    const authorLabel =
+      head.authorLabel?.trim() || (author === "agent" ? undefined : localAuthorLabel());
     return {
-      author: head.author === "agent" ? "agent" : "user",
-      ...(head.authorLabel === undefined ? {} : { authorLabel: head.authorLabel }),
+      author,
+      ...(authorLabel === undefined ? {} : { authorLabel }),
       label: head.label,
     };
   }
@@ -556,11 +583,14 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       return;
     }
 
+    const authorLabel = localAuthorLabel();
     const payload: SyncPayload = {
       kind: SNAPSHOT_KIND,
       tripId: config.tripId,
       trip: config.confirmed,
       seenOpIds: config.seenOpIds,
+      author: "user",
+      ...(authorLabel === undefined ? {} : { authorLabel }),
     };
     try {
       await client.compact(config.confirmedSeq, JSON.stringify(payload));
@@ -593,7 +623,8 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     config.pending = config.pending.filter((item) => !included.has(item.op.opId));
 
     const attribution: OpAttribution = {
-      author: "user",
+      author: payload.author === "agent" ? "agent" : "user",
+      ...(payload.authorLabel === undefined ? {} : { authorLabel: payload.authorLabel }),
       label: REMOTE_EDIT_LABEL,
     };
     const didChange = await writeView(runtime, captured, attribution);
@@ -847,10 +878,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       const runtime = start(config);
 
       // Queue the whole trip first; it uploads once the relay is reachable.
+      const initialAuthorLabel = localAuthorLabel();
       await enqueue(runtime, () =>
         pushOp(runtime, {
           opId: crypto.randomUUID(),
           author: "user",
+          ...(initialAuthorLabel === undefined ? {} : { authorLabel: initialAuthorLabel }),
           trip: validateTrip(trip),
         }),
       );
@@ -946,10 +979,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       }
 
       const runtime = start(newConfig);
+      const rotatedAuthorLabel = localAuthorLabel();
       await enqueue(runtime, () =>
         pushOp(runtime, {
           opId: crypto.randomUUID(),
           author: "user",
+          ...(rotatedAuthorLabel === undefined ? {} : { authorLabel: rotatedAuthorLabel }),
           trip: validateTrip(trip),
         }),
       );

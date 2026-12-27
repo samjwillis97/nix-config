@@ -1,14 +1,24 @@
 // Thin Node stdio JSON-RPC 2.0 adapter for the transport-agnostic Waybook
 // tool registry. Supports newline-delimited messages over stdin/stdout.
 
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { formatAgentActorLabel, sanitizeIdentityField } from "../src/identity.ts";
 import { WAYBOOK_TOOLS, executeWaybookTool } from "../src/toolRegistry.ts";
 import type {
   WaybookSyncApi,
+  WaybookToolApi,
   WaybookToolDefinition,
   WaybookToolMutation,
 } from "../src/toolRegistry.ts";
@@ -20,6 +30,12 @@ import { createSyncHost } from "./syncHost.ts";
 const SERVER_NAME = "waybook-mcp";
 const SERVER_VERSION = "1.0.0";
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+const OWNER_ENV = "WAYBOOK_OWNER";
+const AGENT_NAME_ENV = "WAYBOOK_AGENT_NAME";
+const IDENTITY_FILE = "identity.json";
+const PRIVATE_DIR_MODE = 0o700;
+const PRIVATE_FILE_MODE = 0o600;
+const DEFAULT_FALLBACK_AGENT_NAME = "mcp-agent";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const SUPPORTED_PROTOCOL_VERSION_SET: ReadonlySet<string> = new Set(SUPPORTED_PROTOCOL_VERSIONS);
 const JSON_RPC_VERSION = "2.0";
@@ -94,7 +110,11 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 - Use \`waybook_get_readiness\` and \`waybook_get_country_guide\` for prep, packing, and booking radar.
 - Run \`waybook_reality_check\` to audit closed days, tight transfers, deadlines, and unverified details (use filters if available).
 
-## 8. Passport stats, exports & backups
+## 8. Identity & shared-trip attribution
+- Set \`WAYBOOK_OWNER\` (e.g. \`Sam\`) and optionally \`WAYBOOK_AGENT_NAME\` (or start with \`--owner <name>\` / \`--agent-name <name>\`), or pass \`ownerName\` / \`agentName\` to \`waybook_join_trip\` / \`waybook_enable_sync\`.
+- Waybook persists these in \`identity.json\` and composes your MCP client name with your owner name so shared-trip History clearly shows e.g. \`"Sam's Antigravity"\` or \`"Sam's Claude Code"\`.
+
+## 9. Passport stats, exports & backups
 - \`waybook_get_passport\`: Waybook Passport stats (countries, cities, total route km, transport mode counts, booked percentage, and actual vs. planned spend).
 - \`waybook_get_expenses\`: actual vs. planned spend summary, per-traveler balances, and simplified settle-up transfers.
 - \`waybook_export_ics\`: calendar export (requires dated trip/days for events).
@@ -530,15 +550,142 @@ export interface McpApi {
   store: Store;
   dataDir?: string;
   defaultAgentName?: string;
+  ownerName?: string;
+  setIdentity?: WaybookToolApi["setIdentity"];
   fetchImpl?: PhotonFetch;
   sync?: WaybookSyncApi;
   onMutation?: (event: WaybookToolMutation) => void;
 }
 
-export function createMcpApi(dataDir?: string): McpApi {
+export interface CreateMcpApiOptions {
+  ownerName?: string;
+  agentName?: string;
+}
+
+interface PersistedMcpIdentity {
+  ownerName?: string;
+  agentName?: string;
+}
+
+interface McpIdentityState {
+  clientName?: string;
+  explicitAgentName?: string;
+}
+
+const identityStateMap = new WeakMap<McpApi, McpIdentityState>();
+
+function readPersistedIdentity(dataDir: string): PersistedMcpIdentity {
+  try {
+    const raw = readFileSync(path.join(dataDir, IDENTITY_FILE), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) {
+      return {};
+    }
+    const ownerName =
+      typeof parsed.ownerName === "string" ? sanitizeIdentityField(parsed.ownerName) : "";
+    const agentName =
+      typeof parsed.agentName === "string" ? sanitizeIdentityField(parsed.agentName) : "";
+    return {
+      ...(ownerName !== "" ? { ownerName } : {}),
+      ...(agentName !== "" ? { agentName } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedIdentity(dataDir: string, identity: PersistedMcpIdentity): void {
+  mkdirSync(dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const targetPath = path.join(dataDir, IDENTITY_FILE);
+  const tempPath = path.join(dataDir, `.${IDENTITY_FILE}.${process.pid}.${randomUUID()}.tmp`);
+  const payload: PersistedMcpIdentity = {};
+  if (identity.ownerName !== undefined && identity.ownerName !== "") {
+    payload.ownerName = identity.ownerName;
+  }
+  if (identity.agentName !== undefined && identity.agentName !== "") {
+    payload.agentName = identity.agentName;
+  }
+  writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: PRIVATE_FILE_MODE,
+  });
+  chmodSync(tempPath, PRIVATE_FILE_MODE);
+  renameSync(tempPath, targetPath);
+}
+
+export function createMcpApi(dataDir?: string, options: CreateMcpApiOptions = {}): McpApi {
   const store = new FileStore(dataDir);
   const sync = createSyncHost(store);
-  return { store, dataDir: store.dataDir, sync };
+  const persisted = readPersistedIdentity(store.dataDir);
+  const envOwner = sanitizeIdentityField(process.env[OWNER_ENV] ?? "");
+  const envAgentName = sanitizeIdentityField(process.env[AGENT_NAME_ENV] ?? "");
+  const explicitOwner =
+    options.ownerName !== undefined ? sanitizeIdentityField(options.ownerName) : envOwner;
+  const explicitAgentName =
+    options.agentName !== undefined ? sanitizeIdentityField(options.agentName) : envAgentName;
+
+  const ownerName = explicitOwner || persisted.ownerName || undefined;
+  const defaultAgentName = explicitAgentName || persisted.agentName || undefined;
+  const state: McpIdentityState = explicitAgentName !== "" ? { explicitAgentName } : {};
+
+  const api: McpApi = {
+    store,
+    dataDir: store.dataDir,
+    sync,
+    ...(ownerName === undefined ? {} : { ownerName }),
+    ...(defaultAgentName === undefined ? {} : { defaultAgentName }),
+  };
+
+  api.setIdentity = (input) => {
+    const currentPersisted = readPersistedIdentity(store.dataDir);
+    let nextOwner = api.ownerName;
+    let nextPersistedOwner = currentPersisted.ownerName;
+    if (input.ownerName !== undefined) {
+      const sanitizedOwner = sanitizeIdentityField(input.ownerName);
+      nextOwner = sanitizedOwner !== "" ? sanitizedOwner : undefined;
+      nextPersistedOwner = nextOwner;
+      api.ownerName = nextOwner;
+    }
+
+    let nextPersistedAgent = currentPersisted.agentName;
+    if (input.agentName !== undefined) {
+      const sanitizedAgent = sanitizeIdentityField(input.agentName);
+      if (sanitizedAgent !== "") {
+        state.explicitAgentName = sanitizedAgent;
+        api.defaultAgentName = sanitizedAgent;
+        nextPersistedAgent = sanitizedAgent;
+      } else {
+        delete state.explicitAgentName;
+        nextPersistedAgent = undefined;
+        api.defaultAgentName =
+          state.clientName !== undefined
+            ? formatAgentActorLabel(state.clientName, api.ownerName)
+            : undefined;
+      }
+    } else if (
+      input.ownerName !== undefined &&
+      state.explicitAgentName === undefined &&
+      state.clientName !== undefined
+    ) {
+      api.defaultAgentName = formatAgentActorLabel(state.clientName, api.ownerName);
+    }
+
+    writePersistedIdentity(store.dataDir, {
+      ...(nextPersistedOwner === undefined ? {} : { ownerName: nextPersistedOwner }),
+      ...(nextPersistedAgent === undefined ? {} : { agentName: nextPersistedAgent }),
+    });
+
+    const baseAgent = api.defaultAgentName ?? state.clientName ?? DEFAULT_FALLBACK_AGENT_NAME;
+    const actorLabel = formatAgentActorLabel(baseAgent, api.ownerName);
+    return {
+      ...(api.ownerName === undefined ? {} : { ownerName: api.ownerName }),
+      ...(api.defaultAgentName === undefined ? {} : { agentName: api.defaultAgentName }),
+      actorLabel,
+    };
+  };
+
+  identityStateMap.set(api, state);
+  return api;
 }
 
 function toMcpToolDescriptor(tool: WaybookToolDefinition) {
@@ -875,7 +1022,12 @@ export async function handleMcpRequest(msg: unknown, api: McpApi): Promise<JsonR
     ) {
       const clientName = params.clientInfo.name.trim();
       if (clientName !== "") {
-        api.defaultAgentName = clientName;
+        const state = identityStateMap.get(api);
+        if (state !== undefined) {
+          state.clientName = clientName;
+        }
+        api.defaultAgentName =
+          state?.explicitAgentName ?? formatAgentActorLabel(clientName, api.ownerName);
       }
     }
     return rpcResult(id, {
@@ -979,6 +1131,61 @@ function isMainModule(metaUrl: string): boolean {
   }
 }
 
+function parseIdentityFlags(argv: readonly string[]): {
+  ownerName?: string;
+  agentName?: string;
+  rest: string[];
+} {
+  let ownerName: string | undefined;
+  let agentName: string | undefined;
+  const rest: string[] = [];
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--owner") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing name after --owner");
+      }
+      ownerName = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--owner=")) {
+      const value = token.slice("--owner=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing name after --owner=");
+      }
+      ownerName = value;
+      continue;
+    }
+    if (token === "--agent-name") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing name after --agent-name");
+      }
+      agentName = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--agent-name=")) {
+      const value = token.slice("--agent-name=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing name after --agent-name=");
+      }
+      agentName = value;
+      continue;
+    }
+    rest.push(token);
+  }
+
+  return {
+    ...(ownerName === undefined ? {} : { ownerName }),
+    ...(agentName === undefined ? {} : { agentName }),
+    rest,
+  };
+}
+
 async function runCliCommand(argv: readonly string[]): Promise<boolean> {
   const command = argv[0];
   if (command === undefined) {
@@ -987,7 +1194,10 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
 
   if (command === "--help" || command === "-h" || command === "help") {
     process.stdout.write(
-      `Usage: waybook-mcp [command]\n\n` +
+      `Usage: waybook-mcp [options] [command]\n\n` +
+        `Options:\n` +
+        `  --owner <name>            Owner name for attribution (or WAYBOOK_OWNER)\n` +
+        `  --agent-name <name>       Agent name override (or WAYBOOK_AGENT_NAME)\n\n` +
         `Commands:\n` +
         `  (no args)                 Start MCP JSON-RPC server over stdio\n` +
         `  pair "<shareLink>" [--relay <url>]\n` +
@@ -1054,8 +1264,16 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
 }
 
 if (isMainModule(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const run = args.length > 0 ? runCliCommand(args).then(() => undefined) : runMcpStdio();
+  const { ownerName, agentName, rest } = parseIdentityFlags(process.argv.slice(2));
+  const run =
+    rest.length > 0
+      ? runCliCommand(rest).then(() => undefined)
+      : runMcpStdio(
+          createMcpApi(undefined, {
+            ...(ownerName === undefined ? {} : { ownerName }),
+            ...(agentName === undefined ? {} : { agentName }),
+          }),
+        );
   run.catch((error: unknown) => {
     console.error("Waybook MCP server failed", error);
     process.exitCode = 1;

@@ -33,6 +33,7 @@ export interface SyncHostOptions {
   defaultRelayUrl?: string;
   syncTimeoutMs?: number;
   readSyncTimeoutMs?: number;
+  getLocalAuthorLabel?: () => string | undefined;
 }
 
 export interface SyncHost extends WaybookSyncApi {
@@ -229,6 +230,7 @@ export function createSyncHost(store: FileStore, options: SyncHostOptions = {}):
         agent,
         storage,
         createSocket: options.createSocket,
+        getLocalAuthorLabel: options.getLocalAuthorLabel,
         onEvent: (event: SyncEngineEvent) => {
           if (event.type === "error") {
             errors.set(event.tripId, event.message);

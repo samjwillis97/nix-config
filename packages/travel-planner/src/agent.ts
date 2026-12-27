@@ -266,6 +266,7 @@ const SAMPLE_BATCH: Batch = {
 export interface AgentOptions {
   defaultAuthor?: UndoAuthor;
   defaultAuthorLabel?: string;
+  getDefaultAuthorLabel?: () => string | undefined;
 }
 
 export interface MutationMeta {
@@ -427,8 +428,12 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     return meta?.author ?? options.defaultAuthor ?? DEFAULT_AUTHOR;
   }
 
+  function defaultAuthorLabel(): string | undefined {
+    return options.getDefaultAuthorLabel?.() ?? options.defaultAuthorLabel;
+  }
+
   function resolveAuthorLabel(meta?: MutationMeta): string | undefined {
-    return meta?.authorLabel ?? options.defaultAuthorLabel;
+    return meta?.authorLabel ?? defaultAuthorLabel();
   }
 
   // Checks that the caller read the current revision before mutating a trip.
@@ -619,6 +624,11 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     if (revision === null) {
       await store.put(merged, null);
       const created = createUndoGraph(merged, resolveAuthor(meta));
+      const rootNode = created.nodes[created.headId];
+      const authorLabel = resolveAuthorLabel(meta);
+      if (rootNode !== undefined && authorLabel !== undefined) {
+        rootNode.authorLabel = authorLabel;
+      }
       graphs.set(merged.id, created);
       await persistGraph(merged.id, created);
       return structuredClone(merged);
@@ -803,7 +813,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     const authorLabel =
       proposalInput.authorLabel?.trim() ||
       meta?.authorLabel?.trim() ||
-      options.defaultAuthorLabel?.trim() ||
+      defaultAuthorLabel()?.trim() ||
       "Agent";
     const proposal: TripProposal = {
       id: proposalInput.id ?? globalThis.crypto.randomUUID(),

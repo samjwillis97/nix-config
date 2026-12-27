@@ -682,3 +682,126 @@ test("flush and syncNow capture local edits and push them promptly", async () =>
   await assertConverged([a, b], tripId, ["base", "flushed-note", "synced-now"]);
   suspendAll(a, b);
 });
+
+// Verifies getLocalAuthorLabel stamps initial share, local edits, and rotated rooms end-to-end.
+test("human authorLabel syncs across encrypted ops, rotation, and compaction", async () => {
+  const relay = new MemoryRelay();
+  const storeA = new MemoryStore();
+  const storageA = new MemoryStorage();
+  const agentA = createAgent(storeA);
+  let labelA: string | undefined = "Sam · iPhone";
+  const managerA = createSyncManager({
+    store: storeA,
+    agent: agentA,
+    storage: storageA,
+    createSocket: relay.createSocket,
+    getLocalAuthorLabel: () => labelA,
+  });
+
+  const storeB = new MemoryStore();
+  const storageB = new MemoryStorage();
+  const agentB = createAgent(storeB);
+  const eventsB: SyncEngineEvent[] = [];
+  const managerB = createSyncManager({
+    store: storeB,
+    agent: agentB,
+    storage: storageB,
+    createSocket: relay.createSocket,
+    onEvent: (event) => eventsB.push(event),
+  });
+
+  const storeC = new MemoryStore();
+  const storageC = new MemoryStorage();
+  const agentC = createAgent(storeC);
+  const managerC = createSyncManager({
+    store: storeC,
+    agent: agentC,
+    storage: storageC,
+    createSocket: relay.createSocket,
+  });
+  const storeD = new MemoryStore();
+  const storageD = new MemoryStorage();
+  const agentD = createAgent(storeD);
+  const managerD = createSyncManager({
+    store: storeD,
+    agent: agentD,
+    storage: storageD,
+    createSocket: relay.createSocket,
+  });
+
+  try {
+    const trip = await agentA.create("Attribution trip");
+    const tripId = trip.id;
+    await managerA.enableTripSync(trip, RELAY_URL);
+    await waitFor(() => managerA.getConfig(tripId)?.pending.length === 0, "first upload");
+    const link = managerA.getShareLink(tripId, "https://waybook.example") ?? "";
+    const parsed = parseShareLink(link.slice(link.indexOf("#")));
+    assert.ok(parsed);
+
+    await managerB.joinSharedTrip({
+      tripId: parsed.tripId,
+      shareKey: parsed.key,
+      relayUrl: RELAY_URL,
+    });
+    let graphB = await agentB.getHistoryGraph(tripId);
+    assert.equal(graphB.nodes[graphB.headId].authorLabel, "Sam · iPhone");
+
+    // Edit without an explicit authorLabel on the graph node falls back to getLocalAuthorLabel.
+    await edit(
+      { store: storeA, agent: agentA, storage: storageA, manager: managerA, events: [] },
+      tripId,
+      [addNote("from-iphone")],
+    );
+    await managerA.flush(tripId);
+    await waitFor(
+      () =>
+        eventsB.some(
+          (item) => item.type === "remote-applied" && item.authorLabel === "Sam · iPhone",
+        ),
+      "Sam · iPhone remote-applied event",
+    );
+    graphB = await agentB.getHistoryGraph(tripId);
+    assert.equal(graphB.nodes[graphB.headId].authorLabel, "Sam · iPhone");
+
+    // Rotate after updating the device label and verify the new room carries it.
+    labelA = "Sam · Mac";
+    const rotated = await managerA.rotateShareLink(tripId, "https://waybook.example");
+    await managerC.joinSharedTrip({
+      tripId,
+      shareKey: rotated.shareKey,
+      relayUrl: RELAY_URL,
+    });
+    const graphC = await agentC.getHistoryGraph(tripId);
+    assert.equal(graphC.nodes[graphC.headId].authorLabel, "Sam · Mac");
+
+    // Compaction snapshot preserves authorLabel for late joiners.
+    for (let i = 0; i <= COMPACT_EVERY_OPS; i += 1) {
+      const id = `compact-${i}`;
+      await edit(
+        { store: storeA, agent: agentA, storage: storageA, manager: managerA, events: [] },
+        tripId,
+        [addNote(id)],
+      );
+      await waitFor(
+        () => managerA.getConfig(tripId)?.confirmed?.entries.at(-1)?.id === id,
+        `edit ${id} to be confirmed`,
+      );
+    }
+    await waitFor(
+      () => (managerA.getConfig(tripId)?.compactedSeq ?? 0) > 0,
+      "snapshot compaction with attribution",
+    );
+    await managerD.joinSharedTrip({
+      tripId,
+      shareKey: rotated.shareKey,
+      relayUrl: RELAY_URL,
+    });
+    const graphD = await agentD.getHistoryGraph(tripId);
+    assert.equal(graphD.nodes[graphD.headId].authorLabel, "Sam · Mac");
+  } finally {
+    managerA.suspend();
+    managerB.suspend();
+    managerC.suspend();
+    managerD.suspend();
+  }
+});
