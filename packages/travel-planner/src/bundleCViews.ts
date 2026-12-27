@@ -23,6 +23,8 @@ import {
 import { computePassportStats, renderPassportCardSvg, type PassportCardTheme } from "./passport.ts";
 import { defaultMobileTab } from "./mobile/types.ts";
 import { encode } from "./store.ts";
+import { parseShareLink } from "./syncCrypto.ts";
+import type { SyncDeviceSummary } from "./syncEngine.ts";
 import type {
   Action,
   ChoiceVote,
@@ -306,35 +308,27 @@ export function buildToggledVotes(
   return next;
 }
 
-// Parses both `#share/<tripId>/<key>` and `#share/<tripId>/<key>?mode=view`.
+// Parses `#share/<tripId>/<key>` with optional `?mode=view` or `?owner=<ownerToken>`.
 export function parseShareLinkWithMode(
   hash: string,
-): { tripId: string; key: string; readOnly: boolean } | null {
-  const prefix = "#share/";
-  if (!hash.startsWith(prefix)) {
+): { tripId: string; key: string; readOnly: boolean; ownerToken?: string } | null {
+  const parsed = parseShareLink(hash);
+  if (parsed === null) {
     return null;
   }
   const queryIndex = hash.indexOf("?");
-  const routePart = queryIndex === -1 ? hash : hash.slice(0, queryIndex);
   const rawQuery = queryIndex === -1 ? "" : hash.slice(queryIndex + 1);
-  const remainder = routePart.slice(prefix.length);
-  const segments = remainder.split("/");
-  if (segments.length !== 2) {
-    return null;
-  }
-  let tripId: string;
-  let key: string;
-  try {
-    tripId = decodeURIComponent(segments[0]);
-    key = decodeURIComponent(segments[1]);
-  } catch {
-    return null;
-  }
-  if (tripId.length === 0 || key.length === 0) {
-    return null;
-  }
   const params = new URLSearchParams(rawQuery);
-  return { tripId, key, readOnly: params.get("mode") === "view" };
+  const readOnly = params.get("mode") === "view";
+  if (parsed.ownerToken !== undefined && !readOnly) {
+    return {
+      tripId: parsed.tripId,
+      key: parsed.key,
+      readOnly: false,
+      ownerToken: parsed.ownerToken,
+    };
+  }
+  return { tripId: parsed.tripId, key: parsed.key, readOnly };
 }
 
 export function isReadOnlyBannerText(source: ReadOnlySource): string {
@@ -860,6 +854,80 @@ export function renderShareIdentityCard<Msg, Props>(
       ),
       h.p.class("wb-bc-identity-note").children("Also used for Choice Group votes & named agents."),
     );
+}
+
+export function renderSeenDevicesSection<Msg, Props>(
+  h: BundleCBuilder<Msg, Props>,
+  devices: readonly SyncDeviceSummary[],
+) {
+  if (devices.length === 0) {
+    return null;
+  }
+  return h.section
+    .class("wb-bc-devices")
+    .attr("aria-label", "Active devices & agents")
+    .children(
+      h.span.class("wb-bc-section-title").children("Active devices & agents"),
+      h.div.class("wb-bc-devices-list").children(
+        devices.map((device) => {
+          const isAgent = device.author === "agent";
+          const label = device.label.trim() !== "" ? device.label.trim() : device.clientId;
+          return h.span
+            .key(`dev:${device.clientId}:${device.author}:${label}`)
+            .class("wb-bc-device-pill", isAgent && "is-agent")
+            .children(
+              isAgent
+                ? h.svg
+                    .class("wb-bc-device-icon")
+                    .attrs({
+                      width: "12",
+                      height: "12",
+                      viewBox: "0 0 16 16",
+                      fill: "none",
+                      stroke: "currentColor",
+                      "stroke-width": "1.5",
+                      "stroke-linecap": "round",
+                      "stroke-linejoin": "round",
+                      "aria-hidden": "true",
+                    })
+                    .children(
+                      h.path.attrs({
+                        d: "M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6Z",
+                      }),
+                    )
+                : null,
+              h.span.class("wb-bc-device-label").children(label),
+              device.isOwner === true ? h.span.class("wb-bc-device-owner").children("Owner") : null,
+            );
+        }),
+      ),
+    );
+}
+
+export function renderCoOwnerLinkDetails<Msg, Props>(
+  h: BundleCBuilder<Msg, Props>,
+  props: {
+    readonly coOwnerLink: string;
+    readonly disabled: boolean;
+    readonly onCopy: (text: string) => Msg;
+  },
+) {
+  return h.details.class("wb-bc-coowner").children(
+    h.summary("Add another own device (co-owner link)"),
+    h.div.class("wb-bc-coowner-body").children(
+      h.p
+        .class("wb-bc-coowner-note")
+        .children("Only for your own phone/laptop — grants revoke access"),
+      h.div.class("wb-bc-share-row").children(
+        h.button
+          .attr("type", "button")
+          .class("wb-bc-btn wb-bc-btn--small")
+          .disabled(props.disabled || props.coOwnerLink === "")
+          .on("click", props.onCopy(props.coOwnerLink))
+          .children("Copy co-owner link"),
+      ),
+    ),
+  );
 }
 
 export function renderJoinIdentityBanner<Msg, Props>(

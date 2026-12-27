@@ -48,9 +48,11 @@ import { computeBookingRadar } from "./readiness.ts";
 import {
   formatAgentOwnerSnippets,
   renderBudgetSplitModal,
+  renderCoOwnerLinkDetails,
   renderJoinIdentityBanner,
   renderPassportShareTab,
   renderReadOnlyBanner,
+  renderSeenDevicesSection,
   renderShareIdentityCard,
   renderShareTabBar,
   renderSnapshotShareTab,
@@ -160,11 +162,12 @@ const SYNC_RELAY_PLACEHOLDER = "wss://waybook.williscloud.org";
 const SYNC_RELAY_INPUT_LABEL = "Relay URL";
 const SYNC_ENABLE_LABEL = "Enable live sync & create link";
 const SYNC_COPY_LINK_LABEL = "Copy link";
-const SYNC_ROTATE_LINK_LABEL = "Rotate link";
+const SYNC_ROTATE_LINK_LABEL = "Replace share link";
 const SYNC_STOP_SHARING_LABEL = "Stop sharing for everyone";
 const SYNC_LEAVE_LABEL = "Leave shared trip";
 const SYNC_STOP_SHARING_HINT =
   "Wipes the relay mailbox and disconnects all peers. Local copies stay safe.";
+const SYNC_GUEST_OWNER_NOTE = "Only the trip owner can stop sharing for everyone.";
 const SYNC_INVITE_LINK_LABEL = "Invite link";
 const MIN_MULTI_PEER_COUNT = 2;
 
@@ -208,6 +211,14 @@ const SyncConnectionStateSchema = Schema.Literals([
   "offline",
   "error",
 ]);
+
+const SyncDeviceSummarySchema = Schema.Struct({
+  clientId: Schema.String,
+  label: Schema.String,
+  author: Schema.Literals(["user", "agent"]),
+  lastSeenAt: Schema.String,
+  isOwner: Schema.optional(Schema.Boolean),
+});
 
 const OfflinePackStatusSchema = Schema.Struct({
   tripId: Schema.String,
@@ -347,6 +358,9 @@ const State = Schema.Struct({
   syncError: Schema.String,
   syncRelayUrl: Schema.String,
   syncShareLink: Schema.String,
+  syncIsOwner: Schema.Boolean,
+  syncCoOwnerLink: Schema.String,
+  syncSeenDevices: Schema.Array(SyncDeviceSummarySchema),
   offlineMapStatus: Schema.NullOr(OfflinePackStatusSchema),
   offlineMapProgress: Schema.NullOr(OfflineTileProgressSchema),
   attachmentCounts: Schema.Array(AttachmentCountSchema),
@@ -1866,6 +1880,7 @@ export const App = Html.component({
                                   .on("click", Message.Copy({ text: s.syncShareLink }))
                                   .children(SYNC_COPY_LINK_LABEL),
                               ),
+                              renderSeenDevicesSection(h, s.syncSeenDevices),
                               h.div.class("wb-sync-actions").children(
                                 h.button
                                   .attr("type", "button")
@@ -1878,26 +1893,38 @@ export const App = Html.component({
                                     }),
                                   )
                                   .children("Copy view-only link"),
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--small")
-                                  .disabled(s.busy)
-                                  .on("click", Message.RotateSyncLink())
-                                  .children(SYNC_ROTATE_LINK_LABEL),
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--small")
-                                  .disabled(s.busy)
-                                  .on("click", Message.DisableSync())
-                                  .children(SYNC_LEAVE_LABEL),
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--small wb-sync-disable")
-                                  .disabled(s.busy)
-                                  .on("click", Message.StopSharingForEveryone())
-                                  .children(SYNC_STOP_SHARING_LABEL),
+                                s.syncIsOwner &&
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small")
+                                    .disabled(s.busy)
+                                    .on("click", Message.RotateSyncLink())
+                                    .children(SYNC_ROTATE_LINK_LABEL),
+                                !s.syncIsOwner &&
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small")
+                                    .disabled(s.busy)
+                                    .on("click", Message.DisableSync())
+                                    .children(SYNC_LEAVE_LABEL),
+                                s.syncIsOwner &&
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small wb-sync-disable")
+                                    .disabled(s.busy)
+                                    .on("click", Message.StopSharingForEveryone())
+                                    .children(SYNC_STOP_SHARING_LABEL),
                               ),
-                              h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
+                              s.syncIsOwner
+                                ? [
+                                    h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
+                                    renderCoOwnerLinkDetails(h, {
+                                      coOwnerLink: s.syncCoOwnerLink,
+                                      disabled: s.busy,
+                                      onCopy: (text) => Message.Copy({ text }),
+                                    }),
+                                  ]
+                                : h.p.class("wb-bc-guest-note").children(SYNC_GUEST_OWNER_NOTE),
                             )
                           : h.button
                               .attr("type", "button")

@@ -34,6 +34,7 @@ import {
   createSyncManager,
   defaultRelayUrlFromLocation,
   normalizeRelayUrl,
+  type SyncDeviceSummary,
   type SyncEngineEvent,
 } from "./syncEngine.ts";
 import { decodeReadOnlySnapshot, encodeReadOnlySnapshot, isReadOnlyShareHash } from "./passport.ts";
@@ -445,6 +446,9 @@ const initial: State = {
   syncError: "",
   syncRelayUrl: "",
   syncShareLink: "",
+  syncIsOwner: false,
+  syncCoOwnerLink: "",
+  syncSeenDevices: [],
   offlineMapStatus: null,
   offlineMapProgress: null,
   offlineMapBusy: false,
@@ -1241,6 +1245,27 @@ function run(store: Store) {
     }
   }
 
+  function sameSeenDevices(
+    left: readonly SyncDeviceSummary[],
+    right: readonly SyncDeviceSummary[],
+  ): boolean {
+    if (left.length !== right.length) {
+      return false;
+    }
+    for (let i = 0; i < left.length; i += 1) {
+      if (
+        left[i].clientId !== right[i].clientId ||
+        left[i].label !== right[i].label ||
+        left[i].author !== right[i].author ||
+        left[i].isOwner !== right[i].isOwner ||
+        left[i].lastSeenAt !== right[i].lastSeenAt
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // Builds the State patch that reflects the current trip's live sync configuration and status.
   function syncStatePatchForTrip(tripId: string): Partial<State> {
     if (tripId === EMPTY_TRIP_ID) {
@@ -1251,6 +1276,9 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncIsOwner: false,
+        syncCoOwnerLink: "",
+        syncSeenDevices: [],
       };
     }
     const config = syncManager.getConfig(tripId);
@@ -1263,9 +1291,17 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncIsOwner: false,
+        syncCoOwnerLink: "",
+        syncSeenDevices: [],
       };
     }
     const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    const syncIsOwner = syncManager.isTripOwner(tripId);
+    const syncCoOwnerLink = syncIsOwner
+      ? (syncManager.getCoOwnerLink(tripId, window.location.origin) ?? "")
+      : "";
+    const syncSeenDevices = syncManager.getSeenDevices(tripId);
     if (isSyncLeader) {
       const live = syncManager.getStatus(tripId);
       const prior = remoteSyncStatuses.get(tripId);
@@ -1278,6 +1314,9 @@ function run(store: Store) {
         syncPendingCount: live?.pendingCount ?? config.pending.length,
         syncError: live?.error ?? "",
         syncShareLink: shareLink,
+        syncIsOwner,
+        syncCoOwnerLink,
+        syncSeenDevices,
       };
     }
     const shared = remoteSyncStatuses.get(tripId);
@@ -1290,6 +1329,9 @@ function run(store: Store) {
         syncPendingCount: config.pending.length,
         syncError: "",
         syncShareLink: shareLink,
+        syncIsOwner,
+        syncCoOwnerLink,
+        syncSeenDevices,
       };
     }
     return {
@@ -1299,6 +1341,9 @@ function run(store: Store) {
       syncPendingCount: shared.pendingCount,
       syncError: shared.error,
       syncShareLink: shared.shareLink || shareLink,
+      syncIsOwner,
+      syncCoOwnerLink,
+      syncSeenDevices,
     };
   }
 
@@ -1312,7 +1357,10 @@ function run(store: Store) {
       (patch.syncPeerCount ?? 0) !== state.syncPeerCount ||
       (patch.syncPendingCount ?? 0) !== state.syncPendingCount ||
       (patch.syncError ?? "") !== state.syncError ||
-      (patch.syncShareLink ?? "") !== state.syncShareLink;
+      (patch.syncShareLink ?? "") !== state.syncShareLink ||
+      (patch.syncIsOwner ?? false) !== state.syncIsOwner ||
+      (patch.syncCoOwnerLink ?? "") !== state.syncCoOwnerLink ||
+      !sameSeenDevices(patch.syncSeenDevices ?? [], state.syncSeenDevices);
     if (changed) {
       set(patch);
     }
@@ -1610,12 +1658,13 @@ function run(store: Store) {
     }
   }
 
-  // Joins a shared trip from a #share/<tripId>/<key>[?mode=view] link and opens it locally.
+  // Joins a shared trip from a #share/<tripId>/<key>[?mode=view|?owner=<token>] link and opens it locally.
   // Preserves the secret #share fragment in the URL bar while offline or until saved.
   async function joinSharedTripFromHash(link: {
     tripId: string;
     key: string;
     readOnly?: boolean;
+    ownerToken?: string;
   }): Promise<void> {
     const readOnly = link.readOnly === true;
     preserveShareHash = true;
@@ -1651,6 +1700,7 @@ function run(store: Store) {
         tripId: link.tripId,
         shareKey: link.key,
         relayUrl,
+        ...(!readOnly && link.ownerToken !== undefined ? { ownerToken: link.ownerToken } : {}),
       });
       pendingShareJoinTripId = null;
       await refresh();

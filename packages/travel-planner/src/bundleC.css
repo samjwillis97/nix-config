@@ -1094,6 +1094,105 @@
   color: var(--wb-ink-2);
 }
 
+/* Share -> Live Sync active devices & co-owner link */
+.wb-bc-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wb-bc-devices-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wb-bc-device-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-paper);
+  color: var(--wb-ink-2);
+  font-family: var(--wb-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.wb-bc-device-pill.is-agent {
+  border-color: color-mix(in srgb, var(--wb-place) 32%, var(--wb-line-strong));
+  background: var(--wb-place-soft);
+  color: var(--wb-place);
+}
+
+.wb-bc-device-icon {
+  flex: 0 0 auto;
+  display: block;
+}
+
+.wb-bc-device-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-bc-device-owner {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-recessed);
+  color: var(--wb-muted);
+  font-family: var(--wb-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.wb-bc-coowner {
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-surface);
+  overflow: hidden;
+}
+
+.wb-bc-coowner > summary {
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--wb-ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.wb-bc-coowner > summary:hover {
+  background: var(--wb-hover);
+  color: var(--wb-ink);
+}
+
+.wb-bc-coowner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 11px 10px;
+}
+
+.wb-bc-coowner-note,
+.wb-bc-guest-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--wb-muted);
+}
+
 /* Quiet named-agent attribution hint inside Agent modal */
 .wb-agent-owner-hint {
   margin: 0;

@@ -651,6 +651,9 @@ const StreetMapMount = Mount.makeStream(
               } else if (layer.type === "line" && /boundary/i.test(id)) {
                 map.setPaintProperty(id, "line-color", "#435066");
                 map.setPaintProperty(id, "line-opacity", 0.72);
+              } else if (layer.type === "line" && /rail/i.test(id)) {
+                map.setPaintProperty(id, "line-color", "#1c2330");
+                map.setPaintProperty(id, "line-opacity", 0.24);
               } else if (
                 layer.type === "symbol" &&
                 /label_country|label_city|place_country|place_city|continent/i.test(id)

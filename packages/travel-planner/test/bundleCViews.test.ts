@@ -264,6 +264,22 @@ describe("bundleCViews pure helpers", () => {
       key: "key_2",
       readOnly: true,
     });
+    const validOwnerToken = "owner_token_0123456789ABCDEF";
+    assert.deepEqual(parseShareLinkWithMode(`#share/trip-1/abc123?owner=${validOwnerToken}`), {
+      tripId: "trip-1",
+      key: "abc123",
+      readOnly: false,
+      ownerToken: validOwnerToken,
+    });
+    assert.deepEqual(
+      parseShareLinkWithMode(`#share/trip-1/abc123?owner=${validOwnerToken}&mode=view`),
+      {
+        tripId: "trip-1",
+        key: "abc123",
+        readOnly: true,
+      },
+    );
+    assert.equal(parseShareLinkWithMode("#share/trip-1/abc123?owner=bad"), null);
     assert.equal(parseShareLinkWithMode("#/trip/123"), null);
     assert.equal(parseShareLinkWithMode("#share/only-one"), null);
 
