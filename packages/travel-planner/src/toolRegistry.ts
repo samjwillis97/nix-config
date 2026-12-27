@@ -4940,7 +4940,7 @@ async function handleUploadAttachment(api: WaybookToolApi, args: unknown): Promi
   let name: string;
   let dataUrlMime: string | undefined;
 
-  if (hasBase64) {
+  if (hasBase64 && contentBase64 !== undefined) {
     if (!explicitName) {
       throw new Error('Argument "name" is required when uploading with contentBase64.');
     }
@@ -4949,10 +4949,16 @@ async function handleUploadAttachment(api: WaybookToolApi, args: unknown): Promi
     dataUrlMime = decoded.dataUrlMime;
     name = sanitizeAttachmentName(explicitName);
   } else {
-    if (filePath.trim().length === 0) {
+    if (filePath === undefined || filePath.trim().length === 0) {
       throw new Error('Argument "filePath" must be a non-empty string.');
     }
-    const file = await api.readLocalFile!(filePath);
+    const readLocalFile = api.readLocalFile;
+    if (typeof readLocalFile !== "function") {
+      throw new Error(
+        "Reading local filePath is only supported in local stdio waybook-mcp. Pass contentBase64 instead.",
+      );
+    }
+    const file = await readLocalFile(filePath);
     if (file.bytes.byteLength <= 0) {
       throw new Error("File is empty and cannot be saved.");
     }
