@@ -1,4 +1,5 @@
 import type { Day, Entry, Kind, Mode, Place, Trip } from "./types.ts";
+import { isTransitDay } from "./dayLabels.ts";
 import {
   AREA_PALETTE,
   DAY_PALETTE,
@@ -45,6 +46,7 @@ const SHORT_LINK_WALK_KM = 3;
 const BRIDGING_LEG_CORRIDOR_KM = 35;
 const BRIDGING_LEG_CORRIDOR_RATIO = 0.4;
 const SAME_ENDPOINT_KM = 0.25;
+const BOOKEND_FLIGHT_MIN_KM = 1500;
 const DERIVED_LEG_PREFIX = "link:";
 const PIN_ROLE_STOP: ProjectedPinRole = "stop";
 const PIN_ROLE_STAY: ProjectedPinRole = "stay";
@@ -400,12 +402,119 @@ export function boundsOf(points: readonly WorldPoint[]): Bounds | null {
   return found ? { minX, minY, maxX, maxY } : null;
 }
 
-// Fit local visits without including far-away airports as extra waypoints.
+// Collects places anchored by non-flight entries or clearly in-trip legs so external hubs stand out.
+function buildInternalPlaceIds(
+  trip: Trip,
+  placeById: ReadonlyMap<string, Place>,
+  bucketDays: ReadonlySet<string>,
+  dayById: ReadonlyMap<string, Day>,
+  firstDayId: string | undefined,
+  lastDayId: string | undefined,
+): Set<string> {
+  const internal = new Set<string>();
+  for (const entry of trip.entries ?? []) {
+    if (entry.kind === ENTRY_KIND_GROUP) {
+      continue;
+    }
+    if (entry.kind === ENTRY_KIND_LEG && entry.mode === "flight") {
+      const day = entry.dayId !== undefined ? dayById.get(entry.dayId) : undefined;
+      if (day !== undefined && (bucketDays.has(day.id) || isTransitDay(trip, day))) {
+        continue;
+      }
+      const onBoundaryDay =
+        entry.dayId !== undefined && (entry.dayId === firstDayId || entry.dayId === lastDayId);
+      if (onBoundaryDay) {
+        const from = locatedPlaceFor(entry.placeId, placeById);
+        const to = locatedPlaceFor(entry.toPlaceId, placeById);
+        if (from && to && greatCircleDistanceKm(from.coord, to.coord) >= BOOKEND_FLIGHT_MIN_KM) {
+          continue;
+        }
+      }
+    }
+    if (entry.placeId !== undefined) {
+      internal.add(entry.placeId);
+    }
+    if (entry.toPlaceId !== undefined) {
+      internal.add(entry.toPlaceId);
+    }
+  }
+  return internal;
+}
+
+// Distinguishes long-haul arriving/departing hub flights from mid-trip regional flights.
+function isBookendFlight(
+  entry: Entry,
+  trip: Trip,
+  placeById: ReadonlyMap<string, Place>,
+  bucketDays: ReadonlySet<string>,
+): boolean {
+  if (entry.kind !== ENTRY_KIND_LEG || entry.mode !== "flight" || entry.dayId === undefined) {
+    return false;
+  }
+  const dayById = new Map<string, Day>();
+  const scheduledDays: Day[] = [];
+  for (const day of trip.days ?? []) {
+    dayById.set(day.id, day);
+    if (!bucketDays.has(day.id)) {
+      scheduledDays.push(day);
+    }
+  }
+  const day = dayById.get(entry.dayId);
+  if (!day) {
+    return false;
+  }
+  if (bucketDays.has(day.id) || isTransitDay(trip, day)) {
+    return true;
+  }
+  if (scheduledDays.length === 0) {
+    return false;
+  }
+  const firstDayId = scheduledDays[0].id;
+  const lastDayId = scheduledDays[scheduledDays.length - 1].id;
+  const isFirst = entry.dayId === firstDayId;
+  const isLast = entry.dayId === lastDayId;
+  if (!isFirst && !isLast) {
+    return false;
+  }
+  const from = locatedPlaceFor(entry.placeId, placeById);
+  const to = locatedPlaceFor(entry.toPlaceId, placeById);
+  if (!from || !to || greatCircleDistanceKm(from.coord, to.coord) < BOOKEND_FLIGHT_MIN_KM) {
+    return false;
+  }
+  const internalPlaceIds = buildInternalPlaceIds(
+    trip,
+    placeById,
+    bucketDays,
+    dayById,
+    firstDayId,
+    lastDayId,
+  );
+  if (isFirst && isLast) {
+    return (
+      (entry.placeId !== undefined && !internalPlaceIds.has(entry.placeId)) ||
+      (entry.toPlaceId !== undefined && !internalPlaceIds.has(entry.toPlaceId))
+    );
+  }
+  const outerPlaceId = isFirst ? entry.placeId : entry.toPlaceId;
+  return outerPlaceId !== undefined && !internalPlaceIds.has(outerPlaceId);
+}
+
+// Fit local visits without including far-away bookend airports while keeping mid-trip flights.
 export function mapTrip(trip: Trip, flights: boolean): Trip {
   if (flights || !trip.entries.some((e) => e.mode === "flight")) {
     return trip;
   }
-  const entries = trip.entries.filter((e) => e.mode !== "flight");
+  const placeById = new Map<string, Place>();
+  for (const place of trip.places ?? []) {
+    if (!placeById.has(place.id)) {
+      placeById.set(place.id, place);
+    }
+  }
+  const bucketDays = bucketDayIds(trip.days ?? []);
+  const entries = trip.entries.filter((e) => !isBookendFlight(e, trip, placeById, bucketDays));
+  if (entries.length === trip.entries.length) {
+    return trip;
+  }
   const used = new Set(entries.flatMap((e) => [e.placeId, e.toPlaceId]));
   const places = trip.places.filter((p) => used.has(p.id));
   if (!places.some((p) => locatePlace(p))) {
@@ -1033,7 +1142,7 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
     if (entryKind(entry) !== ENTRY_KIND_LEG) {
       continue;
     }
-    if (!showFlights && entry.mode === "flight") {
+    if (!showFlights && isBookendFlight(entry, trip, placeById, bucketDays)) {
       continue;
     }
     const from = locatedPlaceFor(entry.placeId, placeById);
