@@ -266,7 +266,10 @@ async function completeOAuthFlow(
   assert.equal(authGet.status, 200);
   const html = await authGet.text();
   assert.ok(!html.includes("<script"), "Consent page must contain zero inline scripts");
-  assert.ok(authGet.headers.get("content-security-policy")?.includes("default-src 'none'"));
+  const consentCsp = authGet.headers.get("content-security-policy") ?? "";
+  assert.ok(consentCsp.includes("default-src 'none'"));
+  assert.ok(consentCsp.includes("frame-ancestors 'none'"));
+  assert.equal(consentCsp.includes("form-action"), false);
   const formToken = extractFormToken(html);
 
   const authPost = await harness.callWorker("/oauth/authorize", {
@@ -1070,4 +1073,73 @@ test("remote /mcp uploads PDF attachment, fans out live to browser peer, downloa
     fetchImpl,
   });
   assert.equal(afterDelBlob, null);
+});
+
+test("OAuth consent omits form-action CSP, labels googleusercontent as Gemini, and accepts Basic client_id on /oauth/token", async () => {
+  const harness = createHarness();
+  const trip = makeSampleTrip();
+  const seeded = await seedSharedTrip(harness, trip);
+  const redirectUri = "https://oauth-redirect.googleusercontent.com/r/gemini-app";
+
+  const regRes = await harness.callWorker("/oauth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Google", redirect_uris: [redirectUri] }),
+  });
+  assert.equal(regRes.status, 201);
+  const { client_id: clientId, client_name: clientName } = (await regRes.json()) as {
+    client_id: string;
+    client_name: string;
+  };
+  assert.equal(clientName, "Gemini");
+
+  const codeVerifier = "basic-auth-verifier-abcdefghijklmnopqrstuvwxyz0123456789";
+  const codeChallenge = await sha256Base64Url(codeVerifier);
+  const authUrl =
+    `/oauth/authorize?response_type=code` +
+    `&client_id=${encodeURIComponent(clientId)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&code_challenge=${encodeURIComponent(codeChallenge)}` +
+    `&code_challenge_method=S256` +
+    `&state=st-g`;
+  const getRes = await harness.callWorker(authUrl);
+  assert.equal(getRes.status, 200);
+  const csp = getRes.headers.get("content-security-policy") ?? "";
+  assert.equal(csp.includes("form-action"), false);
+  const html = await getRes.text();
+  assert.match(html, /Connect Gemini/);
+  const formToken = extractFormToken(html);
+
+  const postRes = await harness.callWorker("/oauth/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      form_token: formToken,
+      share_link: seeded.shareLink,
+      owner_name: "Sam",
+    }),
+  });
+  assert.equal(postRes.status, 302);
+  const location = new URL(postRes.headers.get("location") ?? "");
+  const code = location.searchParams.get("code") ?? "";
+  assert.ok(code.length > 0);
+
+  // Token exchange with client_id supplied via HTTP Basic auth instead of form body.
+  const basic = Buffer.from(`${encodeURIComponent(clientId)}:`, "utf8").toString("base64");
+  const tokenRes = await harness.callWorker("/oauth/token", {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      authorization: `Basic ${basic}`,
+    },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      code_verifier: codeVerifier,
+    }),
+  });
+  assert.equal(tokenRes.status, 200);
+  const tokens = (await tokenRes.json()) as { access_token: string };
+  assert.ok(tokens.access_token.startsWith("wbmcp_v1."));
 });
