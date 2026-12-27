@@ -62,7 +62,7 @@ const REMOTE_EDIT_LABEL = "Synced edit";
 const JOINED_LABEL = "Joined shared trip";
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
 
-export type SyncAuthor = "user" | "agent";
+type SyncAuthor = "user" | "agent";
 
 export interface SyncDeviceSummary {
   clientId: string;
