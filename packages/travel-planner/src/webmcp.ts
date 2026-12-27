@@ -8,9 +8,18 @@ import type { Store } from "./store.ts";
 import {
   WAYBOOK_TOOLS,
   executeWaybookTool,
+  type WaybookSyncApi,
   type WaybookToolDefinition,
   type WaybookToolMutation,
 } from "./toolRegistry.ts";
+
+const SYNC_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  "waybook_enable_sync",
+  "waybook_join_trip",
+  "waybook_sync_status",
+  "waybook_sync_now",
+  "waybook_disable_sync",
+]);
 
 const DOCUMENT_MODEL_CONTEXT_SURFACE = "document.modelContext";
 const WINDOW_TOOL_MANAGER_SURFACE = "window.toolManager";
@@ -25,8 +34,9 @@ const PROMISE_THEN_PROPERTY = "then";
 const DISPOSER_METHOD_NAMES = ["abort", "dispose", "unregister"] as const;
 
 const TEXT_CONTENT_TYPE = "text";
-const JSON_INDENT = 2;
 const EMPTY_JSON_TEXT = "null";
+const STALE_REVISION_HINT =
+  " Re-read the trip with waybook_query_summary (or waybook_get_trip) to get the latest revision.";
 
 export type WebMcpSurface =
   | typeof DOCUMENT_MODEL_CONTEXT_SURFACE
@@ -53,6 +63,7 @@ interface WebMcpTarget {
 
 export interface RegisterWebMcpOptions {
   store: Store;
+  sync?: WaybookSyncApi;
   onMutation?: (event: WaybookToolMutation) => void;
   target?: {
     document?: unknown;
@@ -69,6 +80,8 @@ interface WebMcpHost {
 interface WebMcpToolAnnotations {
   readOnlyHint?: boolean;
   consequentialHint?: boolean;
+  destructiveHint?: boolean;
+  openWorldHint?: boolean;
 }
 
 interface WebMcpToolRegistration {
@@ -137,8 +150,12 @@ export function registerWaybookWebMcp(options: RegisterWebMcpOptions): WebMcpHan
   }
 
   const host = detection.host;
+  const toolsToRegister =
+    options.sync === undefined
+      ? WAYBOOK_TOOLS.filter((tool) => !SYNC_TOOL_NAMES.has(tool.name))
+      : WAYBOOK_TOOLS;
   const registered: RegistrationRecord[] = [];
-  for (const tool of WAYBOOK_TOOLS) {
+  for (const tool of toolsToRegister) {
     const registration = buildToolRegistration(options, tool);
     const outcome = registerWithAnnotationsFallback(host, registration);
     if (!outcome.ok) {
@@ -256,17 +273,25 @@ function buildToolRegistration(
   const execute = async (args: unknown): Promise<WebMcpToolResult> => {
     try {
       const result = await executeWaybookTool(
-        { store: options.store, onMutation: options.onMutation },
+        {
+          store: options.store,
+          ...(options.sync === undefined ? {} : { sync: options.sync }),
+          onMutation: options.onMutation,
+        },
         tool.name,
         args,
       );
-      const text = JSON.stringify(result, null, JSON_INDENT) ?? EMPTY_JSON_TEXT;
+      const text = JSON.stringify(result) ?? EMPTY_JSON_TEXT;
       return {
         content: [{ type: TEXT_CONTENT_TYPE, text }],
       };
     } catch (error) {
+      const message = errorMessage(error);
+      const text = message.toLowerCase().includes("stale revision")
+        ? `${message}${STALE_REVISION_HINT}`
+        : message;
       return {
-        content: [{ type: TEXT_CONTENT_TYPE, text: errorMessage(error) }],
+        content: [{ type: TEXT_CONTENT_TYPE, text }],
         isError: true,
       };
     }
@@ -295,6 +320,12 @@ function buildAnnotations(tool: WaybookToolDefinition): WebMcpToolAnnotations | 
   }
   if (tool.consequentialHint !== undefined) {
     annotations.consequentialHint = tool.consequentialHint;
+  }
+  if (tool.destructiveHint !== undefined) {
+    annotations.destructiveHint = tool.destructiveHint;
+  }
+  if (tool.openWorldHint !== undefined) {
+    annotations.openWorldHint = tool.openWorldHint;
   }
   if (Object.keys(annotations).length === 0) {
     return undefined;

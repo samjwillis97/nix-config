@@ -78,7 +78,56 @@ const PLACE_DEDUPE_DISTANCE_KM = 0.15;
 const MAX_STAY_OPTIONS = 8;
 const MAX_FLIGHT_OPTIONS = 8;
 const MAX_SUGGESTED_PLACES = 12;
-const MAX_PROPOSED_CHECKLIST_ITEMS = 25;
+const MAX_PROPOSED_CHECKLIST_ITEMS = 50;
+const DESCRIBE_TOPICS = [
+  "overview",
+  "batch",
+  "proposals",
+  "branching",
+  "readiness",
+  "exports",
+  "sync",
+] as const;
+type DescribeTopic = (typeof DESCRIBE_TOPICS)[number];
+const DESCRIBE_TOPIC_SET: ReadonlySet<string> = new Set<string>(DESCRIBE_TOPICS);
+const REALITY_SEVERITY_VALUES = ["all", "problems"] as const;
+const REALITY_SEVERITY_SET: ReadonlySet<string> = new Set<string>(REALITY_SEVERITY_VALUES);
+const BATCH_ACTION_OP_VALUES = [
+  "trip.edit",
+  "day.add",
+  "day.edit",
+  "day.move",
+  "day.delete",
+  "entry.add",
+  "entry.edit",
+  "entry.move",
+  "entry.delete",
+  "place.add",
+  "place.edit",
+  "place.delete",
+  "proposal.add",
+  "proposal.dismiss",
+  "checklist.add",
+  "checklist.edit",
+  "checklist.delete",
+] as const;
+const PROPOSAL_ACTION_OP_VALUES = [
+  "trip.edit",
+  "day.add",
+  "day.edit",
+  "day.move",
+  "day.delete",
+  "entry.add",
+  "entry.edit",
+  "entry.move",
+  "entry.delete",
+  "place.add",
+  "place.edit",
+  "place.delete",
+  "checklist.add",
+  "checklist.edit",
+  "checklist.delete",
+] as const;
 const SUMMARY_READINESS_PREVIEW_LIMIT = 12;
 const CHECKLIST_CATEGORY_VALUES = ["booking", "prep", "packing"] as const;
 const CHECKLIST_CATEGORY_SET: ReadonlySet<string> = new Set<string>(CHECKLIST_CATEGORY_VALUES);
@@ -87,13 +136,11 @@ const CHECKLIST_ID_PREFIX: Readonly<Record<ChecklistCategory, string>> = {
   prep: "prep",
   packing: "pack",
 };
-const FIELD_CARD_CATEGORY_VALUES = ["allergy", "dietary", "medical", "emergency"] as const;
 const SUGGESTED_PLACE_KIND_VALUES = ["visit", "meal", "note"] as const;
 const SUGGESTED_PLACE_KIND_SET: ReadonlySet<string> = new Set<string>(SUGGESTED_PLACE_KIND_VALUES);
 const DIACRITIC_PATTERN = /[\u0300-\u036f]/g;
 const ENTRY_KIND_VALUES: readonly Kind[] = ["note", "visit", "stay", "leg", "meal", "group"];
 const ENTRY_KIND_SET: ReadonlySet<string> = new Set<string>(ENTRY_KIND_VALUES);
-const DAY_KIND_VALUES = ["day", "bucket"] as const;
 const TRANSPORT_MODE_VALUES = [
   "walk",
   "cycle",
@@ -183,6 +230,8 @@ export interface WaybookToolDefinition {
   readOnlyHint?: boolean;
   consequentialHint?: boolean;
   destructiveHint?: boolean;
+  openWorldHint?: boolean;
+  idempotentHint?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -907,30 +956,27 @@ function summarizeTrip(trip: Trip): Record<string, unknown> {
   return summary;
 }
 
-const FX_RATE_ENTRY_SCHEMA = {
-  type: "object",
-  properties: {
-    rate: { type: "number", exclusiveMinimum: 0 },
-    source: { type: "string", enum: ["manual", "live"] },
-    updatedAt: { type: "string" },
-  },
-  required: ["rate", "source", "updatedAt"],
-  additionalProperties: false,
-};
-
-const DAY_SCHEMA = {
-  type: "object",
-  properties: {
-    id: { type: "string" },
-    title: { type: "string" },
-    date: { type: "string", description: "YYYY-MM-DD" },
-    note: { type: "string" },
-    kind: { type: "string", enum: DAY_KIND_VALUES },
-    flex: { type: "string" },
-  },
-  required: ["id", "title"],
-  additionalProperties: false,
-};
+function parseProposalSources(
+  record: Record<string, unknown>,
+): Array<{ label: string; url: string }> | undefined {
+  const raw = record.sources;
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error('Argument "sources" must be an array of { label, url } objects');
+  }
+  if (raw.length === 0) {
+    return undefined;
+  }
+  return raw.map((item, index) => {
+    const sourceRecord = asRecord(item, `Argument "sources[${index}]"`);
+    return {
+      label: requireString(sourceRecord, "label"),
+      url: requireString(sourceRecord, "url"),
+    };
+  });
+}
 
 const ENTRY_FIELDS_PROPERTIES = {
   kind: { type: "string", enum: ENTRY_KIND_VALUES },
@@ -963,288 +1009,76 @@ const ENTRY_FIELDS_PROPERTIES = {
   },
 };
 
-const PLACE_SCHEMA = {
-  type: "object",
-  properties: {
-    id: { type: "string" },
-    name: { type: "string" },
-    address: { type: "string" },
-    lat: { type: "number" },
-    lon: { type: "number" },
-    hoursNote: { type: "string" },
-    officialUrl: { type: "string" },
-    verifiedAt: { type: "string", description: "YYYY-MM-DD verification date" },
-    closedDays: {
-      type: "array",
-      items: { type: "integer", minimum: 0, maximum: 6 },
-      description: "Closed weekday ints (0=Sun..6=Sat)",
-    },
-  },
-  required: ["id", "name"],
-  additionalProperties: false,
-};
-
-const CHECKLIST_ITEM_SCHEMA = {
-  type: "object",
-  properties: {
-    id: { type: "string" },
-    text: { type: "string" },
-    category: { type: "string", enum: CHECKLIST_CATEGORY_VALUES },
-    done: { type: "boolean" },
-    dueDate: { type: "string", description: "YYYY-MM-DD" },
-    entryId: { type: "string" },
-    url: { type: "string" },
-    quantity: { type: "integer", minimum: 1 },
-    note: { type: "string" },
-  },
-  required: ["id", "text", "category", "done"],
-  additionalProperties: false,
-};
-
-const FIELD_CARD_SCHEMA = {
-  type: ["object", "null"],
-  properties: {
-    category: { type: "string", enum: FIELD_CARD_CATEGORY_VALUES },
-    headline: { type: "string" },
-    detail: { type: "string" },
-  },
-  required: ["category", "headline"],
-  additionalProperties: false,
-};
-
 const BATCH_ACTION_ITEM_SCHEMA = {
-  oneOf: [
-    {
-      type: "object",
-      properties: {
-        op: { const: "trip.edit" },
-        fields: {
-          type: "object",
-          properties: {
-            title: { type: "string" },
-            currency: { type: "string" },
-            startDate: { type: "string" },
-            window: { type: "string" },
-            source: { type: "string" },
-            fxRates: {
-              type: ["object", "null"],
-              additionalProperties: FX_RATE_ENTRY_SCHEMA,
-            },
-            fieldCard: FIELD_CARD_SCHEMA,
-          },
-          additionalProperties: false,
-        },
-      },
-      required: ["op", "fields"],
-      additionalProperties: false,
+  type: "object",
+  description:
+    'Action with `op` plus op-specific fields. Call waybook_describe({ topic: "batch" }) or read MCP resource waybook://schema/batch-actions for per-op field specs and examples; strict validation runs server-side.',
+  properties: {
+    op: {
+      type: "string",
+      enum: BATCH_ACTION_OP_VALUES,
+      description: "Batch action operation.",
     },
-    {
-      type: "object",
-      properties: {
-        op: { const: "day.add" },
-        day: DAY_SCHEMA,
-        beforeId: { type: "string" },
-      },
-      required: ["op", "day"],
-      additionalProperties: false,
+  },
+  required: ["op"],
+  additionalProperties: true,
+};
+
+const PROPOSAL_ACTION_ITEM_SCHEMA = {
+  type: "object",
+  description:
+    'Non-proposal action with `op` plus op-specific fields (proposal.add/dismiss forbidden). Call waybook_describe({ topic: "batch" }) or read waybook://schema/batch-actions for full field specs and examples.',
+  properties: {
+    op: {
+      type: "string",
+      enum: PROPOSAL_ACTION_OP_VALUES,
+      description: "Proposal action operation.",
     },
-    {
-      type: "object",
-      properties: {
-        op: { const: "day.edit" },
-        id: { type: "string" },
-        fields: {
-          type: "object",
-          properties: {
-            title: { type: "string" },
-            date: { type: "string" },
-            note: { type: "string" },
-            kind: { type: "string", enum: DAY_KIND_VALUES },
-            flex: { type: "string" },
-          },
-          additionalProperties: false,
-        },
+  },
+  required: ["op"],
+  additionalProperties: true,
+};
+
+const ROUTE_BRANCH_STOPS_SCHEMA = {
+  type: "array",
+  description: "Ordered replacement stops along the new route segment.",
+  items: {
+    type: "object",
+    properties: {
+      name: { type: "string", description: "City or stop name." },
+      lat: { type: "number", description: "Stop latitude (from waybook_search_places)." },
+      lon: { type: "number", description: "Stop longitude (from waybook_search_places)." },
+      nights: {
+        type: "number",
+        description: "Nights to stay at this stop (defaults to 1).",
       },
-      required: ["op", "id", "fields"],
-      additionalProperties: false,
     },
-    {
-      type: "object",
-      properties: {
-        op: { const: "day.move" },
-        id: { type: "string" },
-        beforeId: { type: "string" },
-      },
-      required: ["op", "id"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "day.delete" },
-        id: { type: "string" },
-      },
-      required: ["op", "id"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "entry.add" },
-        entry: {
-          type: "object",
-          properties: {
-            id: { type: "string" },
-            dayId: { type: "string" },
-            parentId: { type: "string" },
-            ...ENTRY_FIELDS_PROPERTIES,
-          },
-          required: ["id", "kind", "title"],
-          additionalProperties: false,
-        },
-        beforeId: { type: "string" },
-      },
-      required: ["op", "entry"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "entry.edit" },
-        id: { type: "string" },
-        fields: {
-          type: "object",
-          properties: ENTRY_FIELDS_PROPERTIES,
-          additionalProperties: false,
-        },
-      },
-      required: ["op", "id", "fields"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "entry.move" },
-        id: { type: "string" },
-        dayId: { type: "string" },
-        parentId: { type: "string" },
-        beforeId: { type: "string" },
-      },
-      required: ["op", "id"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "entry.delete" },
-        id: { type: "string" },
-      },
-      required: ["op", "id"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "place.add" },
-        place: PLACE_SCHEMA,
-      },
-      required: ["op", "place"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "place.edit" },
-        id: { type: "string" },
-        fields: {
-          type: "object",
-          properties: {
-            name: { type: "string" },
-            address: { type: "string" },
-            lat: { type: "number" },
-            lon: { type: "number" },
-            hoursNote: { type: "string" },
-            officialUrl: { type: "string" },
-            verifiedAt: { type: "string" },
-            closedDays: {
-              type: ["array", "null"],
-              items: { type: "integer", minimum: 0, maximum: 6 },
-            },
-          },
-          additionalProperties: false,
-        },
-      },
-      required: ["op", "id", "fields"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "place.delete" },
-        id: { type: "string" },
-      },
-      required: ["op", "id"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "checklist.add" },
-        item: CHECKLIST_ITEM_SCHEMA,
-      },
-      required: ["op", "item"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "checklist.edit" },
-        id: { type: "string" },
-        fields: {
-          type: "object",
-          properties: {
-            text: { type: "string" },
-            category: { type: "string", enum: CHECKLIST_CATEGORY_VALUES },
-            done: { type: "boolean" },
-            dueDate: { type: "string" },
-            entryId: { type: "string" },
-            url: { type: "string" },
-            quantity: { type: ["integer", "null"], minimum: 1 },
-            note: { type: "string" },
-          },
-          additionalProperties: false,
-        },
-      },
-      required: ["op", "id", "fields"],
-      additionalProperties: false,
-    },
-    {
-      type: "object",
-      properties: {
-        op: { const: "checklist.delete" },
-        id: { type: "string" },
-      },
-      required: ["op", "id"],
-      additionalProperties: false,
-    },
-  ],
+    required: ["name", "lat", "lon"],
+  },
 };
 
 const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_describe",
     description:
-      "Return Waybook's action schema, batch rules and a sample batch for local trip editing.",
+      "Return MCP-native Waybook workflow guides and schemas. Pass topic='batch' for full per-op action specs and a sample batch.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        topic: {
+          type: "string",
+          enum: DESCRIBE_TOPICS,
+          description:
+            "Guide topic: overview (default), batch, proposals, branching, readiness, exports, or sync.",
+        },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "waybook_list_trips",
     description:
-      "List summaries of all local Waybook trips, including each trip's ID and current revision.",
+      "List summaries of all local Waybook trips (ID and revision). Call waybook_describe for workflow guides and batch schemas.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -1333,7 +1167,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_search_places",
     description:
-      "Search for real-world place coordinates (lat/lon) using saved trip places and Photon geocoding. Use before detour or route-branch previews.",
+      "Search for real-world place coordinates (lat/lon) using saved trip places and Photon geocoding. Use before detour or route-branch previews; recommend limit >= 3 to disambiguate matching places.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1370,7 +1204,8 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_create_trip",
-    description: "Create a new blank local trip with an optional title, currency and trip window.",
+    description:
+      "Create a new blank local trip with optional title, currency, startDate and window. Call waybook_describe for workflow guides and batch schemas.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1378,6 +1213,10 @@ const TOOLS: WaybookToolDefinition[] = [
         currency: {
           type: "string",
           description: "Three-letter uppercase ISO currency code, e.g. JPY.",
+        },
+        startDate: {
+          type: "string",
+          description: "Optional ISO YYYY-MM-DD trip start date.",
         },
         window: {
           type: "string",
@@ -1542,9 +1381,26 @@ const TOOLS: WaybookToolDefinition[] = [
           type: "string",
           description: "Optional day ID where this suggestion should appear inline.",
         },
+        verifiedAt: {
+          type: "string",
+          description: "Optional ISO YYYY-MM-DD date when facts in this proposal were verified.",
+        },
+        sources: {
+          type: "array",
+          description: "Optional source citations backing this proposal.",
+          items: {
+            type: "object",
+            properties: {
+              label: { type: "string", description: "Short source title." },
+              url: { type: "string", description: "http(s) URL for the source." },
+            },
+            required: ["label", "url"],
+            additionalProperties: false,
+          },
+        },
         actions: {
           type: "array",
-          items: BATCH_ACTION_ITEM_SCHEMA,
+          items: PROPOSAL_ACTION_ITEM_SCHEMA,
         },
         agentName: {
           type: "string",
@@ -1558,13 +1414,14 @@ const TOOLS: WaybookToolDefinition[] = [
       required: ["tripId", "revision", "title", "actions"],
       additionalProperties: false,
     },
+    readOnlyHint: false,
     consequentialHint: false,
     destructiveHint: false,
   },
   {
     name: "waybook_propose_stay_options",
     description:
-      "Propose 1-8 hotel/stay options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Auto-reuses matching existing places.",
+      "Propose 1-8 hotel/stay options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Setting recommended selects activeOptionId on new groups (preserved on existing groups). Auto-reuses matching existing places.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1626,7 +1483,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_flight_options",
     description:
-      "Propose 1-8 flight options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Auto-reuses matching airport places.",
+      "Propose 1-8 flight options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Setting recommended selects activeOptionId on new groups (preserved on existing groups). Auto-reuses matching airport places.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1918,7 +1775,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_checklist",
     description:
-      "Propose 1-25 booking, prep, or packing checklist items as a reviewable inline suggestion card with automatic deduplication against existing items. To edit, check off, or delete existing checklist items, or set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard, use waybook_apply_batch or waybook_propose_batch (checklist.add, checklist.edit, checklist.delete).",
+      "Propose 1-50 booking, prep, or packing checklist items as a reviewable inline suggestion card with automatic deduplication against existing items. To edit, check off, or delete existing checklist items, or set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard, use waybook_apply_batch or waybook_propose_batch (checklist.add, checklist.edit, checklist.delete).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1964,7 +1821,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_reality_check",
     description:
-      "Audit active scheduled stops for closed-day conflicts, urgent/overdue booking or cancellation deadlines, and unverified/stale venue opening hours so an agent can verify and emit sourced proposals.",
+      'Audit active scheduled stops for closed-day conflicts, urgent/overdue deadlines, and unverified/stale venue opening hours. Pass severity="problems" and/or limit to keep responses compact and skip info-level unverified items when not needed.',
     inputSchema: {
       type: "object",
       properties: {
@@ -1976,6 +1833,18 @@ const TOOLS: WaybookToolDefinition[] = [
         staleDays: {
           type: "number",
           description: "Optional max age in days before verifiedAt is flagged stale (default 90).",
+        },
+        severity: {
+          type: "string",
+          enum: REALITY_SEVERITY_VALUES,
+          description:
+            'Issue filter: "all" (default, includes info-level unverified items) or "problems" (only error and warn issues).',
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "Optional max number of issues to return (full counts and truncatedCount are always returned).",
         },
       },
       required: ["tripId"],
@@ -2070,26 +1939,24 @@ const TOOLS: WaybookToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        tripId: { type: "string" },
+        tripId: { type: "string", description: "Trip ID to preview against." },
         mode: {
           type: "string",
           enum: ["replace-start", "splice", "replace-end"],
+          description:
+            "Segment to replace: replace-start removes days before rejoinDayId; splice replaces strictly intermediate days between fromDayId and rejoinDayId (both boundary days are KEPT); replace-end removes days after fromDayId.",
         },
-        stops: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              lat: { type: "number" },
-              lon: { type: "number" },
-              nights: { type: "number" },
-            },
-            required: ["name", "lat", "lon"],
-          },
+        stops: ROUTE_BRANCH_STOPS_SCHEMA,
+        fromDayId: {
+          type: "string",
+          description:
+            "Start anchor day ID (required for splice and replace-end). Kept intact as the departure anchor.",
         },
-        fromDayId: { type: "string" },
-        rejoinDayId: { type: "string" },
+        rejoinDayId: {
+          type: "string",
+          description:
+            "Rejoin anchor day ID (required for replace-start and splice). Kept intact as the rejoin anchor.",
+        },
       },
       required: ["tripId", "mode", "stops"],
       additionalProperties: false,
@@ -2098,32 +1965,36 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_apply_route_branch",
     description:
-      "Fork one attributed agent branch and apply a previewed multi-stop route branch atomically.",
+      "Auto-fork an attributed agent branch, switch activeBranch to it, and apply a previewed multi-stop route branch atomically. Use waybook_checkout back to the main branch tip / root node to keep main active.",
     inputSchema: {
       type: "object",
       properties: {
-        tripId: { type: "string" },
-        revision: { type: "number" },
+        tripId: { type: "string", description: "Trip ID to modify." },
+        revision: {
+          type: "number",
+          description: "Current expected trip revision for optimistic concurrency.",
+        },
         mode: {
           type: "string",
           enum: ["replace-start", "splice", "replace-end"],
+          description:
+            "Segment to replace: replace-start removes days before rejoinDayId; splice replaces strictly intermediate days between fromDayId and rejoinDayId (both boundary days are KEPT); replace-end removes days after fromDayId.",
         },
-        stops: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              lat: { type: "number" },
-              lon: { type: "number" },
-              nights: { type: "number" },
-            },
-            required: ["name", "lat", "lon"],
-          },
+        stops: ROUTE_BRANCH_STOPS_SCHEMA,
+        fromDayId: {
+          type: "string",
+          description:
+            "Start anchor day ID (required for splice and replace-end). Kept intact as the departure anchor.",
         },
-        fromDayId: { type: "string" },
-        rejoinDayId: { type: "string" },
-        agentName: { type: "string" },
+        rejoinDayId: {
+          type: "string",
+          description:
+            "Rejoin anchor day ID (required for replace-start and splice). Kept intact as the rejoin anchor.",
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
         includeTrip: {
           type: "boolean",
           description: "Include the full updated trip document in the response (default: false).",
@@ -2140,10 +2011,10 @@ const TOOLS: WaybookToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        tripId: { type: "string" },
+        tripId: { type: "string", description: "Trip ID whose undo graph to inspect." },
         includeSnapshots: {
           type: "boolean",
-          description: "Include full trip snapshots on timeline nodes when true.",
+          description: "Include full trip snapshots on timeline nodes when true (default: false).",
         },
       },
       required: ["tripId"],
@@ -2170,10 +2041,16 @@ const TOOLS: WaybookToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        tripId: { type: "string" },
-        name: { type: "string" },
-        fromNodeId: { type: "string" },
-        agentName: { type: "string" },
+        tripId: { type: "string", description: "Trip ID containing the history graph." },
+        name: { type: "string", description: "Unique name for the new branch." },
+        fromNodeId: {
+          type: "string",
+          description: "Optional undo node ID to branch from (defaults to the current headId).",
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
       },
       required: ["tripId", "name"],
       additionalProperties: false,
@@ -2181,14 +2058,25 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_checkout",
-    description: "Non-destructively check out an existing undo node and restore its trip snapshot.",
+    description:
+      "Non-destructively check out an existing undo node and restore its trip snapshot without deleting any branch or history node.",
     inputSchema: {
       type: "object",
       properties: {
-        tripId: { type: "string" },
-        revision: { type: "number" },
-        nodeId: { type: "string" },
-        agentName: { type: "string" },
+        tripId: { type: "string", description: "Trip ID to switch." },
+        revision: {
+          type: "number",
+          description: "Current expected trip revision for optimistic concurrency.",
+        },
+        nodeId: {
+          type: "string",
+          description:
+            "Target undo node ID from waybook_get_history (e.g. a branch tip or root node to return to main).",
+        },
+        agentName: {
+          type: "string",
+          description: "Optional human-readable agent name for attribution.",
+        },
         includeTrip: {
           type: "boolean",
           description: "Include the full restored trip document in the response (default: false).",
@@ -2204,9 +2092,15 @@ const TOOLS: WaybookToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        tripId: { type: "string" },
-        leftNodeId: { type: "string" },
-        rightNodeId: { type: "string" },
+        tripId: { type: "string", description: "Trip ID containing both undo nodes." },
+        leftNodeId: {
+          type: "string",
+          description: "Baseline undo node ID (deltas are computed as right - left).",
+        },
+        rightNodeId: {
+          type: "string",
+          description: "Candidate undo node ID (deltas are computed as right - left).",
+        },
       },
       required: ["tripId", "leftNodeId", "rightNodeId"],
       additionalProperties: false,
@@ -2358,33 +2252,225 @@ const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_apply_batch",
   "waybook_undo",
   "waybook_remove_trip",
+  "waybook_undo_last_agent",
+  "waybook_disable_sync",
+]);
+
+const NON_DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  "waybook_import_trip",
+  "waybook_join_trip",
+  "waybook_enable_sync",
   "waybook_apply_route_branch",
   "waybook_checkout",
-  "waybook_undo_last_agent",
+]);
+
+const OPEN_WORLD_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  "waybook_search_places",
+  "waybook_join_trip",
+  "waybook_enable_sync",
+  "waybook_sync_status",
+  "waybook_sync_now",
   "waybook_disable_sync",
 ]);
 
 export const WAYBOOK_TOOLS: readonly WaybookToolDefinition[] = TOOLS.map((tool) => {
   const definition: WaybookToolDefinition = { ...tool };
-  if (READ_ONLY_TOOL_NAMES.has(tool.name)) {
+  if (definition.readOnlyHint === undefined && READ_ONLY_TOOL_NAMES.has(tool.name)) {
     definition.readOnlyHint = true;
   }
-  if (CONSEQUENTIAL_TOOL_NAMES.has(tool.name)) {
+  if (definition.consequentialHint === undefined && CONSEQUENTIAL_TOOL_NAMES.has(tool.name)) {
     definition.consequentialHint = true;
   }
-  if (DESTRUCTIVE_TOOL_NAMES.has(tool.name)) {
-    definition.destructiveHint = true;
+  if (definition.destructiveHint === undefined) {
+    if (DESTRUCTIVE_TOOL_NAMES.has(tool.name)) {
+      definition.destructiveHint = true;
+    } else if (NON_DESTRUCTIVE_TOOL_NAMES.has(tool.name)) {
+      definition.destructiveHint = false;
+    }
+  }
+  if (definition.openWorldHint === undefined && OPEN_WORLD_TOOL_NAMES.has(tool.name)) {
+    definition.openWorldHint = true;
+  }
+  if (definition.idempotentHint === undefined && READ_ONLY_TOOL_NAMES.has(tool.name)) {
+    definition.idempotentHint = true;
   }
   return definition;
 });
 
-async function handleDescribe(api: WaybookToolApi): Promise<unknown> {
+function parseDescribeTopic(args: unknown): DescribeTopic {
+  if (args === undefined || args === null) {
+    return "overview";
+  }
+  const record = asRecord(args, "Tool arguments");
+  const raw = optionalString(record, "topic");
+  if (raw === undefined || raw.trim() === "") {
+    return "overview";
+  }
+  if (!DESCRIBE_TOPIC_SET.has(raw)) {
+    throw new Error(`Argument "topic" must be one of: ${DESCRIBE_TOPICS.join(", ")}`);
+  }
+  return raw as DescribeTopic;
+}
+
+async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const topic = parseDescribeTopic(args);
   const agent = createAgent(api.store);
   const described = agent.describe();
-  return {
-    ...described,
-    dataDir: api.dataDir,
+  const base = {
+    version: described.version,
+    name: described.name,
+    topic,
+    ...(api.dataDir !== undefined ? { dataDir: api.dataDir } : {}),
   };
+
+  switch (topic) {
+    case "batch":
+      return {
+        ...base,
+        scope: described.scope,
+        batch: described.batch,
+        rules: [
+          "Always pass the trip's current revision from the latest read or write response; stale revisions are rejected.",
+          "Use unique safe UUID-like IDs for new days, entries, places, proposals, and checklist items.",
+          "Empty string clears optional string fields; use entry.move (not entry.edit) to change dayId/parentId/order.",
+          "Parent and child entries must share the same dayId.",
+          "Inside waybook_propose_batch, proposal.add and proposal.dismiss are forbidden.",
+        ],
+        actions: described.actions,
+        sample: described.sample,
+      };
+    case "proposals":
+      return {
+        ...base,
+        summary:
+          "Proposals save reviewable inline suggestion cards without mutating the itinerary itself. Users accept or dismiss cards in the Waybook UI (agents can inspect via waybook_list_proposals or remove via waybook_dismiss_proposal).",
+        tools: {
+          waybook_propose_batch:
+            "Arbitrary validated edits (excluding proposal.add/dismiss). Pass verifiedAt (YYYY-MM-DD) and sources ([{ label, url }]) to persist provenance.",
+          waybook_propose_stay_options:
+            "1-8 stay options. 2+ options wrap in a Choice Group (kind: 'group'); recommended sets activeOptionId on new groups (preserved when appending via existingGroupId).",
+          waybook_propose_flight_options:
+            "1-8 flight options with offline airport lookup. Same Choice Group & existingGroupId semantics as stay options.",
+          waybook_propose_places:
+            "1-12 visits, meals or notes with automatic place deduplication; defaults to isIdea when dayId or time is omitted.",
+          waybook_propose_checklist:
+            "1-50 booking, prep, or packing checklist items with automatic deduplication against existing items.",
+          waybook_optimize_day_route:
+            "Reorders flexible mapped stops around pinned times, bookings, stays, and intercity legs; respects agentName for proposal authorLabel.",
+          waybook_list_proposals: "Inspect pending cards with computed change summaries.",
+          waybook_dismiss_proposal: "Remove a pending suggestion card by proposalId.",
+        },
+        choiceGroups:
+          "A Choice Group is an entry with kind='group' whose child entries share parentId=group.id; activeOptionId marks the currently selected option.",
+      };
+    case "branching":
+      return {
+        ...base,
+        summary:
+          "Every write appends to the persistent undo tree. Branching and checkout are non-destructive — no history node is ever deleted.",
+        routeBranchModes: {
+          "replace-start":
+            "Replaces scheduled days strictly before rejoinDayId (rejoinDayId is kept).",
+          splice:
+            "Replaces strictly intermediate days between fromDayId and rejoinDayId (BOTH boundary days are KEPT).",
+          "replace-end": "Replaces scheduled days strictly after fromDayId (fromDayId is kept).",
+        },
+        tools: {
+          waybook_preview_detour:
+            "Rank inserting one candidate city (use waybook_search_places for lat/lon first).",
+          waybook_preview_route_branch:
+            "Dry-run a multi-stop route branch before modifying history.",
+          waybook_apply_route_branch:
+            "Auto-forks a named branch, switches activeBranch to it, and applies the branch. Call waybook_checkout back to the main branch tip / root node to keep main active.",
+          waybook_get_history: "Inspect headId, activeBranch, branches map, and timeline nodes.",
+          waybook_checkpoint: "Record a named milestone node on the current branch.",
+          waybook_fork_branch: "Create a named branch at fromNodeId (defaults to current headId).",
+          waybook_checkout: "Non-destructively switch head to any existing undo node.",
+          waybook_compare_branches: "Compare two undo nodes as right - left metric deltas.",
+          waybook_undo: "Revert the last applied batch on the current revision.",
+          waybook_undo_last_agent:
+            "Restore the snapshot before the latest agent edit on the current branch.",
+        },
+      };
+    case "readiness":
+      return {
+        ...base,
+        workflow: [
+          "1. Start with waybook_query_summary for readiness counts, booking radar preview, and per-day daylight.",
+          "2. Drill in with waybook_get_readiness (full radar, checklist, suggestedPrepItems, suggestedPackingItems, fieldCard).",
+          "3. Audit venues and deadlines with waybook_reality_check (pass severity='problems' and limit to stay compact).",
+          "4. Propose fixes via waybook_propose_checklist (up to 50 items), waybook_optimize_day_route, or waybook_propose_batch (include verifiedAt and sources when verifying venues).",
+          "5. Edit/check off checklist items or set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard with waybook_apply_batch or waybook_propose_batch.",
+          "6. Use waybook_get_country_guide for offline emergency numbers, plugs, water safety, tipping, transit notes, and phrases.",
+        ],
+      };
+    case "exports":
+      return {
+        ...base,
+        tools: {
+          waybook_export_trip:
+            "Export a versioned Waybook backup JSON string for lossless round-trip import.",
+          waybook_import_trip: "Import a Waybook backup JSON string as a new trip with fresh IDs.",
+          waybook_export_ics:
+            "Export scheduled dated entries as RFC 5545 .ics calendar text (undated trips return eventCount: 0 with a warning suggesting startDate or day dates).",
+          waybook_export_gpx: "Export mapped stops and daily routes as GPX 1.1 XML.",
+          waybook_duplicate_trip: "Clone an existing trip into a new trip with fresh IDs.",
+        },
+      };
+    case "sync":
+      return {
+        ...base,
+        availability:
+          "Sync tools require a configured E2EE relay runtime (e.g. local MCP server). They are omitted in WebMCP browser sessions without sync configured.",
+        tools: {
+          waybook_join_trip:
+            "Pair this data directory with an E2EE share link and pull from the relay.",
+          waybook_enable_sync: "Enable E2EE relay sync for a local trip and return its share link.",
+          waybook_sync_status: "Check sync state without exposing share keys.",
+          waybook_sync_now: "Pull remote edits and flush pending local edits immediately.",
+          waybook_disable_sync:
+            "Disconnect locally (keeps local trip copy). Set revokeForEveryone=true to wipe the relay mailbox and kick all peers.",
+        },
+      };
+    case "overview":
+    default:
+      return {
+        ...base,
+        scope:
+          "Trips are addressed by explicit tripId and sequential revision. Read the revision returned by every write; stale revisions are rejected.",
+        cheapReads: [
+          "waybook_list_trips",
+          "waybook_query_summary (compact outlines, budget, gaps, readiness, daylight, history pointer)",
+          "waybook_get_day / waybook_get_entries / waybook_list_places / waybook_resolve",
+          "waybook_search_places (use limit >= 3 before detour/route-branch previews)",
+          "Avoid waybook_get_trip unless you need the full JSON document.",
+        ],
+        safetyLadder: [
+          "Prefer waybook_propose_* for non-destructive reviewable cards accepted in the Waybook UI (use verifiedAt + sources on waybook_propose_batch).",
+          "Use waybook_preview_batch to dry-run edits, then waybook_apply_batch for direct revision-checked writes.",
+          "Thread the returned revision into each subsequent write; revert with waybook_undo or waybook_undo_last_agent.",
+        ],
+        choiceGroups:
+          "2+ options in waybook_propose_stay_options or waybook_propose_flight_options create a kind='group' entry (recommended selects activeOptionId on new groups; pass existingGroupId to append).",
+        branching:
+          "waybook_preview_route_branch -> waybook_apply_route_branch (auto-forks & switches activeBranch; use waybook_checkout to return to main) -> waybook_compare_branches (right - left).",
+        readiness:
+          "waybook_get_readiness, waybook_reality_check (severity='problems', limit), waybook_propose_checklist (max 50), waybook_optimize_day_route, waybook_get_country_guide.",
+        exports:
+          "waybook_export_trip, waybook_import_trip, waybook_export_ics, waybook_export_gpx.",
+        topics: {
+          batch:
+            "Full canonical ACTION_DOCS (all 17 ops), batch rules, and sample batch (also MCP resource waybook://schema/batch-actions).",
+          proposals: "Suggestion cards, provenance, Choice Groups, and UI acceptance.",
+          branching:
+            "Route branch modes (including splice boundaries), undo tree, and comparisons.",
+          readiness:
+            "Booking radar, reality check filters, checklists, fieldCard, and route optimization.",
+          exports: "Backup JSON, ICS calendar, GPX routes, and trip duplication.",
+          sync: "E2EE relay pairing, status, manual sync, and revocation.",
+        },
+      };
+  }
 }
 
 async function handleListTrips(api: WaybookToolApi): Promise<unknown> {
@@ -2553,11 +2639,15 @@ async function handleCreateTrip(api: WaybookToolApi, args: unknown): Promise<unk
   const record = asRecord(args, "Tool arguments");
   const title = optionalString(record, "title");
   const currency = optionalString(record, "currency");
+  const startDate = optionalString(record, "startDate");
   const window = optionalString(record, "window");
   const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
   const base = createTrip(title);
   if (currency !== undefined) {
     base.currency = currency;
+  }
+  if (startDate !== undefined && startDate.trim() !== "") {
+    base.startDate = startDate.trim();
   }
   if (window !== undefined) {
     base.window = window;
@@ -2922,6 +3012,8 @@ async function handleProposeBatch(api: WaybookToolApi, args: unknown): Promise<u
   const title = requireString(record, "title");
   const rationale = optionalString(record, "rationale");
   const targetDayId = optionalString(record, "targetDayId");
+  const verifiedAt = optionalString(record, "verifiedAt");
+  const sources = parseProposalSources(record);
   const rawActions = record.actions;
   if (!Array.isArray(rawActions)) {
     throw new Error('Argument "actions" must be an array');
@@ -2943,6 +3035,8 @@ async function handleProposeBatch(api: WaybookToolApi, args: unknown): Promise<u
       actions: rawActions as Action[],
       ...(rationale === undefined ? {} : { rationale }),
       ...(targetDayId === undefined ? {} : { targetDayId }),
+      ...(verifiedAt === undefined ? {} : { verifiedAt }),
+      ...(sources === undefined ? {} : { sources }),
     },
     mutationMeta(agentName),
   );
@@ -3019,9 +3113,11 @@ async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Pro
     };
   });
 
+  const existingPlaceIds = new Set(before.places.map((place) => place.id));
   const placesPool = before.places.map((place) => ({ ...place }));
   const actions: Action[] = [];
-  let reusedPlaces = 0;
+  let reusedExistingPlaces = 0;
+  let createdPlaces = 0;
 
   const useNewGroup = existingGroupId === undefined && parsedOptions.length >= 2;
   const parentId = existingGroupId ?? (useNewGroup ? globalThis.crypto.randomUUID() : undefined);
@@ -3051,7 +3147,11 @@ async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Pro
       ...(option.lon === undefined ? {} : { lon: option.lon }),
     });
     if (resolved.reused) {
-      reusedPlaces += 1;
+      if (existingPlaceIds.has(resolved.placeId)) {
+        reusedExistingPlaces += 1;
+      }
+    } else {
+      createdPlaces += 1;
     }
 
     const entry: Entry = {
@@ -3118,7 +3218,11 @@ async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Pro
     proposalId: proposal.id,
     title: proposal.title,
     optionCount: parsedOptions.length,
-    reusedPlaces,
+    ...(parentId !== undefined ? { groupId: parentId } : {}),
+    appendedToExistingGroup: existingGroupId !== undefined,
+    reusedPlaces: reusedExistingPlaces,
+    reusedExistingPlaces,
+    createdPlaces,
     previewSummary: previewChanges.map((item) => item.summary),
     author: attribution.author,
     authorLabel: attribution.authorLabel,
@@ -3190,9 +3294,11 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
     };
   });
 
+  const existingPlaceIds = new Set(before.places.map((place) => place.id));
   const placesPool = before.places.map((place) => ({ ...place }));
   const actions: Action[] = [];
-  let reusedPlaces = 0;
+  let reusedExistingPlaces = 0;
+  let createdPlaces = 0;
 
   const useNewGroup = existingGroupId === undefined && parsedOptions.length >= 2;
   const parentId = existingGroupId ?? (useNewGroup ? globalThis.crypto.randomUUID() : undefined);
@@ -3243,7 +3349,11 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
       fromAlternates,
     );
     if (fromResolved.reused) {
-      reusedPlaces += 1;
+      if (existingPlaceIds.has(fromResolved.placeId)) {
+        reusedExistingPlaces += 1;
+      }
+    } else {
+      createdPlaces += 1;
     }
 
     const toPlaceName = formatAirportPlaceName(toEndpoint.name, toEndpoint.code);
@@ -3259,7 +3369,11 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
       toAlternates,
     );
     if (toResolved.reused) {
-      reusedPlaces += 1;
+      if (existingPlaceIds.has(toResolved.placeId)) {
+        reusedExistingPlaces += 1;
+      }
+    } else {
+      createdPlaces += 1;
     }
 
     const stopsLabel = formatStopsLabel(option.stops);
@@ -3357,7 +3471,11 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
     proposalId: proposal.id,
     title: proposal.title,
     optionCount: parsedOptions.length,
-    reusedPlaces,
+    ...(parentId !== undefined ? { groupId: parentId } : {}),
+    appendedToExistingGroup: existingGroupId !== undefined,
+    reusedPlaces: reusedExistingPlaces,
+    reusedExistingPlaces,
+    createdPlaces,
     previewSummary: previewChanges.map((item) => item.summary),
     author: attribution.author,
     authorLabel: attribution.authorLabel,
@@ -3649,12 +3767,18 @@ async function handleExportIcs(api: WaybookToolApi, args: unknown): Promise<unkn
   const tripId = requireString(record, "tripId");
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
-  return {
+  const eventCount = countIcsEvents(trip);
+  const result: Record<string, unknown> = {
     tripId,
     filename: sanitizeExportFilename(trip.title, "ics"),
-    eventCount: countIcsEvents(trip),
+    eventCount,
     ics: exportTripToIcs(trip),
   };
+  if (eventCount === 0) {
+    result.warning =
+      "No calendar events exported because this trip has no dated/scheduled entries. Set trip.startDate or individual day/entry dates, then export again.";
+  }
+  return result;
 }
 
 async function handleOptimizeDayRoute(api: WaybookToolApi, args: unknown): Promise<unknown> {
@@ -3664,6 +3788,7 @@ async function handleOptimizeDayRoute(api: WaybookToolApi, args: unknown): Promi
   const shouldPropose = optionalBoolean(record, "propose") ?? true;
   const requestedRevision =
     record.revision !== undefined ? requireRevision(record, "revision") : undefined;
+  const explicitAgentName = optionalString(record, "agentName")?.trim() || undefined;
   const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
 
   await bestEffortSyncBeforeRead(api, tripId);
@@ -3693,6 +3818,9 @@ async function handleOptimizeDayRoute(api: WaybookToolApi, args: unknown): Promi
   }
 
   const proposal = buildRouteOptimizationProposal(opt);
+  if (explicitAgentName !== undefined) {
+    proposal.authorLabel = explicitAgentName;
+  }
   const applied = await agent.apply(
     {
       tripId,
@@ -3904,6 +4032,15 @@ async function handleRealityCheck(api: WaybookToolApi, args: unknown): Promise<u
     typeof record.staleDays === "number" && Number.isFinite(record.staleDays)
       ? record.staleDays
       : undefined;
+  const rawSeverity = optionalString(record, "severity") ?? "all";
+  if (!REALITY_SEVERITY_SET.has(rawSeverity)) {
+    throw new Error('Argument "severity" must be one of "all" or "problems"');
+  }
+  const severity = rawSeverity as "all" | "problems";
+  const limit = optionalInteger(record, "limit");
+  if (limit !== undefined && limit <= 0) {
+    throw new Error('Argument "limit" must be a positive integer');
+  }
 
   await bestEffortSyncBeforeRead(api, tripId);
   const agent = createAgent(api.store);
@@ -3913,12 +4050,33 @@ async function handleRealityCheck(api: WaybookToolApi, args: unknown): Promise<u
     ...(staleDays !== undefined ? { staleDays } : {}),
   });
 
+  const counts = {
+    total: check.issues.length,
+    error: 0,
+    warn: 0,
+    info: 0,
+  };
+  for (const issue of check.issues) {
+    counts[issue.severity] += 1;
+  }
+
+  const filtered =
+    severity === "problems"
+      ? check.issues.filter((issue) => issue.severity === "error" || issue.severity === "warn")
+      : check.issues;
+  const issues = limit !== undefined ? filtered.slice(0, limit) : filtered;
+  const truncatedCount = Math.max(0, filtered.length - issues.length);
+
   return {
     tripId: trip.id,
     revision: trip.revision,
     todayIso,
     staleDays: staleDays ?? 90,
-    ...check,
+    severity,
+    counts,
+    truncatedCount,
+    summary: check.summary,
+    issues,
   };
 }
 

@@ -20,7 +20,17 @@ import type { HistoryRecord, Store } from "./store.ts";
 import { applyPatch, diffTrips } from "./tripPatch.ts";
 import { describeChanges, summarizeChanges } from "./changes.ts";
 import type { ChangeItem } from "./changes.ts";
-import type { Action, Batch, Day, Entry, Id, Place, Trip, TripProposal } from "./types.ts";
+import type {
+  Action,
+  Batch,
+  Day,
+  Entry,
+  Id,
+  Place,
+  ProposalSource,
+  Trip,
+  TripProposal,
+} from "./types.ts";
 
 interface ActionDoc {
   op: Action["op"];
@@ -265,6 +275,8 @@ export interface ProposalInput {
   rationale?: string;
   targetDayId?: Id;
   createdAt?: string;
+  verifiedAt?: string;
+  sources?: readonly ProposalSource[];
   actions: Action[];
 }
 
@@ -799,6 +811,12 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     }
     if (proposalInput.targetDayId !== undefined && proposalInput.targetDayId.trim() !== "") {
       proposal.targetDayId = proposalInput.targetDayId;
+    }
+    if (proposalInput.verifiedAt !== undefined && proposalInput.verifiedAt.trim() !== "") {
+      proposal.verifiedAt = proposalInput.verifiedAt.trim();
+    }
+    if (proposalInput.sources !== undefined && proposalInput.sources.length > 0) {
+      proposal.sources = structuredClone(proposalInput.sources) as ProposalSource[];
     }
     const previewTrip = propose(current, {
       tripId,
