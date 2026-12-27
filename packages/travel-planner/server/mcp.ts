@@ -30,12 +30,19 @@ import {
 } from "../src/mcpCore.ts";
 import { WAYBOOK_TOOLS } from "../src/toolRegistry.ts";
 import { FileStore } from "./fileStore.ts";
+import { startMcpHttpServer } from "./http.ts";
 import { createSyncHost } from "./syncHost.ts";
 
 export { handleMcpRequest, type McpApi } from "../src/mcpCore.ts";
 
 const OWNER_ENV = "WAYBOOK_OWNER";
 const AGENT_NAME_ENV = "WAYBOOK_AGENT_NAME";
+const HTTP_HOST_ENV = "WAYBOOK_HTTP_HOST";
+const HTTP_PORT_ENV = "WAYBOOK_HTTP_PORT";
+const HTTP_TOKEN_ENV = "WAYBOOK_HTTP_TOKEN";
+const HTTP_BASE_URL_ENV = "WAYBOOK_HTTP_BASE_URL";
+const DEFAULT_HTTP_HOST = "127.0.0.1";
+const DEFAULT_HTTP_PORT = 4182;
 const IDENTITY_FILE = "identity.json";
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
@@ -222,17 +229,45 @@ function isMainModule(metaUrl: string): boolean {
   }
 }
 
-function parseIdentityFlags(argv: readonly string[]): {
+interface ParsedCliFlags {
   ownerName?: string;
   agentName?: string;
+  http: boolean;
+  httpHost?: string;
+  httpPort?: string;
+  httpToken?: string;
+  httpBaseUrl?: string;
   rest: string[];
-} {
+}
+
+function parsePort(rawPort: string, sourceLabel: string): number {
+  const trimmed = rawPort.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid port "${rawPort}" from ${sourceLabel}; expected integer 0..65535`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65535) {
+    throw new Error(`Invalid port "${rawPort}" from ${sourceLabel}; expected integer 0..65535`);
+  }
+  return parsed;
+}
+
+function parseCliFlags(argv: readonly string[]): ParsedCliFlags {
   let ownerName: string | undefined;
   let agentName: string | undefined;
+  let http = false;
+  let httpHost: string | undefined;
+  let httpPort: string | undefined;
+  let httpToken: string | undefined;
+  let httpBaseUrl: string | undefined;
   const rest: string[] = [];
 
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
+    if (token === "--http") {
+      http = true;
+      continue;
+    }
     if (token === "--owner") {
       const value = argv[index + 1];
       if (!value || value.trim() === "") {
@@ -267,14 +302,136 @@ function parseIdentityFlags(argv: readonly string[]): {
       agentName = value;
       continue;
     }
+    if (token === "--host") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing host after --host");
+      }
+      httpHost = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--host=")) {
+      const value = token.slice("--host=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing host after --host=");
+      }
+      httpHost = value;
+      continue;
+    }
+    if (token === "--port") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing port after --port");
+      }
+      httpPort = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--port=")) {
+      const value = token.slice("--port=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing port after --port=");
+      }
+      httpPort = value;
+      continue;
+    }
+    if (token === "--token") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing secret after --token");
+      }
+      httpToken = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--token=")) {
+      const value = token.slice("--token=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing secret after --token=");
+      }
+      httpToken = value;
+      continue;
+    }
+    if (token === "--base-url") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing URL after --base-url");
+      }
+      httpBaseUrl = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--base-url=")) {
+      const value = token.slice("--base-url=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing URL after --base-url=");
+      }
+      httpBaseUrl = value;
+      continue;
+    }
     rest.push(token);
   }
 
   return {
     ...(ownerName === undefined ? {} : { ownerName }),
     ...(agentName === undefined ? {} : { agentName }),
+    http,
+    ...(httpHost === undefined ? {} : { httpHost }),
+    ...(httpPort === undefined ? {} : { httpPort }),
+    ...(httpToken === undefined ? {} : { httpToken }),
+    ...(httpBaseUrl === undefined ? {} : { httpBaseUrl }),
     rest,
   };
+}
+
+async function runMcpHttpCli(flags: ParsedCliFlags): Promise<void> {
+  const host = (flags.httpHost ?? process.env[HTTP_HOST_ENV] ?? DEFAULT_HTTP_HOST).trim();
+  const envPort = process.env[HTTP_PORT_ENV];
+  const port =
+    flags.httpPort !== undefined
+      ? parsePort(flags.httpPort, "--port")
+      : envPort !== undefined && envPort.trim() !== ""
+        ? parsePort(envPort, HTTP_PORT_ENV)
+        : DEFAULT_HTTP_PORT;
+  const rawToken = flags.httpToken ?? process.env[HTTP_TOKEN_ENV];
+  const token = rawToken !== undefined && rawToken.trim() !== "" ? rawToken : undefined;
+  const rawBaseUrl = flags.httpBaseUrl ?? process.env[HTTP_BASE_URL_ENV];
+  const baseUrl = rawBaseUrl !== undefined && rawBaseUrl.trim() !== "" ? rawBaseUrl : undefined;
+
+  const api = createMcpApi(undefined, {
+    ...(flags.ownerName === undefined ? {} : { ownerName: flags.ownerName }),
+    ...(flags.agentName === undefined ? {} : { agentName: flags.agentName }),
+  });
+  const handle = await startMcpHttpServer({
+    api,
+    host,
+    port,
+    ...(token === undefined ? {} : { token }),
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+  });
+
+  const authLabel = token !== undefined ? "bearer" : "loopback-only";
+  const publicSuffix =
+    baseUrl !== undefined ? ` public=${baseUrl.trim().replace(/\/+$/, "")}/mcp` : "";
+  process.stderr.write(
+    `Waybook MCP HTTP server listening on ${handle.url}/mcp (auth=${authLabel}${publicSuffix})\n`,
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    let shuttingDown = false;
+    const onSignal = (): void => {
+      if (shuttingDown) {
+        return;
+      }
+      shuttingDown = true;
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      handle.close().then(resolve, reject);
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+  });
 }
 
 async function runCliCommand(argv: readonly string[]): Promise<boolean> {
@@ -288,7 +445,12 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
       `Usage: waybook-mcp [options] [command]\n\n` +
         `Options:\n` +
         `  --owner <name>            Owner name for attribution (or WAYBOOK_OWNER)\n` +
-        `  --agent-name <name>       Agent name override (or WAYBOOK_AGENT_NAME)\n\n` +
+        `  --agent-name <name>       Agent name override (or WAYBOOK_AGENT_NAME)\n` +
+        `  --http                    Start Streamable HTTP MCP server instead of stdio\n` +
+        `  --host <host>             HTTP bind host (or WAYBOOK_HTTP_HOST, default: 127.0.0.1)\n` +
+        `  --port <port>             HTTP bind port 0..65535 (or WAYBOOK_HTTP_PORT, default: 4182)\n` +
+        `  --token <secret>          Bearer token for HTTP auth (or WAYBOOK_HTTP_TOKEN)\n` +
+        `  --base-url <url>          Public base URL behind tunnel (or WAYBOOK_HTTP_BASE_URL)\n\n` +
         `Commands:\n` +
         `  (no args)                 Start MCP JSON-RPC server over stdio\n` +
         `  pair "<shareLink>" [--relay <url>]\n` +
@@ -355,16 +517,18 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
 }
 
 if (isMainModule(import.meta.url)) {
-  const { ownerName, agentName, rest } = parseIdentityFlags(process.argv.slice(2));
+  const flags = parseCliFlags(process.argv.slice(2));
   const run =
-    rest.length > 0
-      ? runCliCommand(rest).then(() => undefined)
-      : runMcpStdio(
-          createMcpApi(undefined, {
-            ...(ownerName === undefined ? {} : { ownerName }),
-            ...(agentName === undefined ? {} : { agentName }),
-          }),
-        );
+    flags.rest.length > 0
+      ? runCliCommand(flags.rest).then(() => undefined)
+      : flags.http
+        ? runMcpHttpCli(flags)
+        : runMcpStdio(
+            createMcpApi(undefined, {
+              ...(flags.ownerName === undefined ? {} : { ownerName: flags.ownerName }),
+              ...(flags.agentName === undefined ? {} : { agentName: flags.agentName }),
+            }),
+          );
   run.catch((error: unknown) => {
     console.error("Waybook MCP server failed", error);
     process.exitCode = 1;
