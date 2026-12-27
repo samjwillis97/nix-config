@@ -1,5 +1,6 @@
 import { computeDayLabels } from "./dayLabels.ts";
-import { dayDate, formatCost, tripBudget, warnings } from "./model.ts";
+import { dayDate, tripBudget, warnings } from "./model.ts";
+import { formatBudgetStripMeta } from "./bundleCViews.ts";
 import type { Day, Entry, Id } from "./types.ts";
 import { resolveScope } from "./outline/actions.ts";
 import { createCaptureRenderers } from "./outline/capture.ts";
@@ -106,6 +107,7 @@ export const LivingOutline = LivingOutlineComponent.make({
       return LivingOutlineMessage.StartedEditEntry({ id: entryId, cursor });
     };
     const budget = tripBudget(trip);
+    const budgetMeta = formatBudgetStripMeta(trip);
     const tripWarningList = warnings(trip);
     const dayLabels = computeDayLabels(trip);
     const normalDays = trip.days.filter((day) => !isBucketDay(day));
@@ -153,17 +155,25 @@ export const LivingOutline = LivingOutlineComponent.make({
     const topbar = h.div.class("wb-out__topbar").children(
       h.div.class("wb-out__summary-row").children(
         h.div.class("wb-out__summary").children(
-          h.span
-            .class("wb-out__budget-booked")
-            .children(`Booked ${formatCost(trip, budget.bookedMinor)}`),
-          h.span
-            .class("wb-out__budget-planned")
-            .children(`Planned ${formatCost(trip, budget.plannedMinor)}`),
-          budget.ideasMinor > 0
-            ? h.span
-                .class("wb-out__budget-ideas")
-                .children(`Ideas ${formatCost(trip, budget.ideasMinor)}`)
-            : null,
+          h.button
+            .attr("type", "button")
+            .class("wb-out__summary-btn")
+            .attr("title", "Open budget, actual spend, and group split")
+            .attr("aria-label", "Open budget and group split")
+            .on("click", LivingOutlineMessage.ClickedOpenBudget())
+            .children(
+              h.span.class("wb-out__budget-booked").children(budgetMeta.bookedLabel),
+              h.span.class("wb-out__budget-planned").children(budgetMeta.plannedLabel),
+              budgetMeta.ideasLabel !== ""
+                ? h.span.class("wb-out__budget-ideas").children(budgetMeta.ideasLabel)
+                : null,
+              budgetMeta.showActual
+                ? h.span.class("wb-out__budget-actual").children(budgetMeta.actualLabel)
+                : null,
+              budgetMeta.showSettleUp
+                ? h.span.class("wb-out__settle-chip").children(budgetMeta.settleUpLabel)
+                : null,
+            ),
           windowLabel !== "" ? h.span.class("wb-out__window").children(windowLabel) : null,
           tripWarningList.length > 0
             ? h.span

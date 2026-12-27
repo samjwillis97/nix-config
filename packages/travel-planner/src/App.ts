@@ -45,6 +45,14 @@ import {
 } from "./bundleAViews.ts";
 import { renderReadinessModal } from "./bundleBViews.ts";
 import { computeBookingRadar } from "./readiness.ts";
+import {
+  renderBudgetSplitModal,
+  renderPassportShareTab,
+  renderReadOnlyBanner,
+  renderShareTabBar,
+  renderSnapshotShareTab,
+} from "./bundleCViews.ts";
+import { toReadOnlyShareUrl } from "./passport.ts";
 
 const LocationFields = {
   lat: Schema.Number,
@@ -267,6 +275,17 @@ const TicketModalSchema = Schema.Struct({
 const FieldGuideTabSchema = Schema.Literals(["countries", "card"]);
 const FieldCardCategorySchema = Schema.Literals(["allergy", "dietary", "medical", "emergency"]);
 const ReadinessTabSchema = Schema.Literals(["radar", "prep", "packing", "reality"]);
+const BudgetTabSchema = Schema.Literals(["budget", "split"]);
+const ShareTabSchema = Schema.Literals(["live", "snapshot", "passport"]);
+const PassportThemeSchema = Schema.Literals(["light", "dark"]);
+const ReadOnlySourceSchema = Schema.Literals(["", "snapshot", "share"]);
+const QuickExpenseDraftSchema = Schema.Struct({
+  title: Schema.String,
+  amount: Schema.String,
+  currency: Schema.String,
+  paidBy: Schema.String,
+  splitEqually: Schema.Boolean,
+});
 
 function localTodayIso(): string {
   const now = new Date();
@@ -357,6 +376,19 @@ const State = Schema.Struct({
   readinessStatus: Schema.String,
   offlineMapBusy: Schema.Boolean,
   offlineMapError: Schema.String,
+  budgetTab: BudgetTabSchema,
+  budgetQuickExpense: QuickExpenseDraftSchema,
+  budgetNewTravelerName: Schema.String,
+  budgetStatus: Schema.String,
+  shareTab: ShareTabSchema,
+  snapshotStripNotes: Schema.Boolean,
+  snapshotUrl: Schema.String,
+  snapshotEncodedBytes: Schema.Number,
+  snapshotTooLarge: Schema.Boolean,
+  snapshotError: Schema.String,
+  passportTheme: PassportThemeSchema,
+  readOnlySource: ReadOnlySourceSchema,
+  readOnlyTrip: Schema.NullOr(TripData),
 });
 export type State = typeof State.Type;
 
@@ -392,6 +424,30 @@ export const Message = UiSchema.TaggedEnum({
   ReadinessGeneratePacking: {},
   ReadinessExportIcs: {},
   ReadinessJumpToEntry: { entryId: Schema.String },
+  OpenBudget: { tab: Schema.optional(BudgetTabSchema) },
+  BudgetTab: { tab: BudgetTabSchema },
+  BudgetQuickExpenseChange: {
+    title: Schema.optional(Schema.String),
+    amount: Schema.optional(Schema.String),
+    currency: Schema.optional(Schema.String),
+    paidBy: Schema.optional(Schema.String),
+    splitEqually: Schema.optional(Schema.Boolean),
+  },
+  BudgetSubmitQuickExpense: {},
+  BudgetUpdateActualCost: { entryId: Schema.String, rawAmount: Schema.String },
+  BudgetNewTravelerName: { value: Schema.String },
+  BudgetAddTraveler: {},
+  BudgetRemoveTraveler: { travelerId: Schema.String },
+  VoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
+  ShareTab: { tab: ShareTabSchema },
+  SnapshotStripNotes: { checked: Schema.Boolean },
+  GenerateSnapshotLink: {},
+  DownloadSnapshotJson: {},
+  PassportTheme: { theme: PassportThemeSchema },
+  DownloadPassportPng: {},
+  DownloadPassportSvg: {},
+  SaveReadOnlyCopy: {},
+  ExitReadOnly: {},
   OptimizeRoute: { dayId: Schema.String },
   OpenTicket: { entryId: Schema.String },
   OpenTicketFromDrawer: { refText: Schema.String, sourceUrl: Schema.String },
@@ -544,7 +600,8 @@ export const App = Html.component({
   update: ($, message) => $.set(null).emit(message),
   view: (h) => {
     const s = h.props;
-    const trip = s.trips.find((t) => t.id === s.id);
+    const isReadOnly = s.readOnlySource !== "";
+    const trip = s.readOnlyTrip ?? s.trips.find((t) => t.id === s.id);
     const mapped = trip && mapTrip(trip, s.flights);
     const hasFlights =
       Boolean(trip) && (mapped !== trip || trip!.entries.some((e) => e.mode === "flight"));
@@ -770,7 +827,12 @@ export const App = Html.component({
     );
 
     return h.div
-      .class("wb-shell", trip && "wb-shell--trip", trip && `is-m-tab-${s.mobileTab}`)
+      .class(
+        "wb-shell",
+        trip && "wb-shell--trip",
+        trip && `is-m-tab-${s.mobileTab}`,
+        isReadOnly && "is-readonly",
+      )
       .children(
         h.header.class("wb-header", trip && "has-trip").children(
           h.div
@@ -1187,6 +1249,14 @@ export const App = Html.component({
                             ),
                           icon("M5 12h14m-6-6 6 6-6 6", 15),
                         ),
+                    isReadOnly &&
+                      s.readOnlySource !== "" &&
+                      renderReadOnlyBanner(h, {
+                        source: s.readOnlySource,
+                        busy: s.busy,
+                        onSaveCopy: Message.SaveReadOnlyCopy(),
+                        onExit: Message.ExitReadOnly(),
+                      }),
                     showBranchBanner &&
                       s.historyGraph !== null &&
                       mainBranchNodeId !== undefined &&
@@ -1271,6 +1341,9 @@ export const App = Html.component({
                             OptimizeRoute: ({ dayId }) => Message.OptimizeRoute({ dayId }),
                             ActiveScrollDay: ({ dayId }) => Message.ActiveScrollDay({ dayId }),
                             HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
+                            OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
+                            VoteOption: ({ entryId, vote }) =>
+                              Message.VoteOption({ entryId, vote }),
                           },
                         })
                       : TravelDay(h, {
@@ -1598,6 +1671,7 @@ export const App = Html.component({
           s.dialog !== "commands" &&
           s.dialog !== "field-guide" &&
           s.dialog !== "readiness" &&
+          s.dialog !== "budget" &&
           trip &&
           modal
             .class("wb-dialog")
@@ -1609,77 +1683,112 @@ export const App = Html.component({
                   .attrs({ "data-wb-sync-settings": "" })
                   .children(
                     modalHeader(SYNC_SECTION_TITLE),
-                    h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
-                    syncSettingsError !== "" &&
-                      h.p
-                        .class("wb-dialog-hint wb-sync-error")
-                        .attr("role", "alert")
-                        .children(syncSettingsError),
-                    s.syncEnabled
-                      ? h.div.class("wb-sync-active").children(
+                    renderShareTabBar(h, s.shareTab, (tab) => Message.ShareTab({ tab })),
+                    s.shareTab === "live" &&
+                      h.div.class("wb-bc-share-pane").children(
+                        h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
+                        syncSettingsError !== "" &&
                           h.p
-                            .class("wb-sync-status-line")
-                            .attr("role", "status")
-                            .children(syncStatusDetail),
-                          h.div.class("wb-sync-link").children(
+                            .class("wb-dialog-hint wb-sync-error")
+                            .attr("role", "alert")
+                            .children(syncSettingsError),
+                        s.syncEnabled
+                          ? h.div.class("wb-sync-active").children(
+                              h.p
+                                .class("wb-sync-status-line")
+                                .attr("role", "status")
+                                .children(syncStatusDetail),
+                              h.div.class("wb-sync-link").children(
+                                h.input
+                                  .attr("type", "text")
+                                  .attr("readonly", "")
+                                  .attr("aria-label", SYNC_INVITE_LINK_LABEL)
+                                  .attr("spellcheck", "false")
+                                  .value(s.syncShareLink),
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-btn wb-btn--primary wb-btn--small")
+                                  .disabled(s.busy || s.syncShareLink === "")
+                                  .on("click", Message.Copy({ text: s.syncShareLink }))
+                                  .children(SYNC_COPY_LINK_LABEL),
+                              ),
+                              h.div.class("wb-sync-actions").children(
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-btn wb-btn--small")
+                                  .disabled(s.busy || s.syncShareLink === "")
+                                  .on(
+                                    "click",
+                                    Message.Copy({
+                                      text: toReadOnlyShareUrl(s.syncShareLink),
+                                    }),
+                                  )
+                                  .children("Copy view-only link"),
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-btn wb-btn--small")
+                                  .disabled(s.busy)
+                                  .on("click", Message.RotateSyncLink())
+                                  .children(SYNC_ROTATE_LINK_LABEL),
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-btn wb-btn--small")
+                                  .disabled(s.busy)
+                                  .on("click", Message.DisableSync())
+                                  .children(SYNC_LEAVE_LABEL),
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-btn wb-btn--small wb-sync-disable")
+                                  .disabled(s.busy)
+                                  .on("click", Message.StopSharingForEveryone())
+                                  .children(SYNC_STOP_SHARING_LABEL),
+                              ),
+                              h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
+                            )
+                          : h.button
+                              .attr("type", "button")
+                              .class("wb-btn wb-btn--primary")
+                              .disabled(s.busy)
+                              .on("click", Message.EnableSync())
+                              .children(SYNC_ENABLE_LABEL),
+                        h.details.class("wb-sync-advanced").children(
+                          h.summary("Advanced"),
+                          h.label.class("wb-sync-relay").children(
+                            h.span(SYNC_RELAY_INPUT_LABEL),
                             h.input
                               .attr("type", "text")
-                              .attr("readonly", "")
-                              .attr("aria-label", SYNC_INVITE_LINK_LABEL)
+                              .attr("inputmode", "url")
+                              .attr("autocomplete", "off")
                               .attr("spellcheck", "false")
-                              .value(s.syncShareLink),
-                            h.button
-                              .attr("type", "button")
-                              .class("wb-btn wb-btn--primary wb-btn--small")
-                              .disabled(s.busy || s.syncShareLink === "")
-                              .on("click", Message.Copy({ text: s.syncShareLink }))
-                              .children(SYNC_COPY_LINK_LABEL),
+                              .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
+                              .attr("disabled", s.busy || s.syncEnabled ? "" : undefined)
+                              .value(s.syncRelayUrl)
+                              .on("input", ({ value }) => Message.SyncRelayUrl({ url: value })),
                           ),
-                          h.div
-                            .class("wb-sync-actions")
-                            .children(
-                              h.button
-                                .attr("type", "button")
-                                .class("wb-btn wb-btn--small")
-                                .disabled(s.busy)
-                                .on("click", Message.RotateSyncLink())
-                                .children(SYNC_ROTATE_LINK_LABEL),
-                              h.button
-                                .attr("type", "button")
-                                .class("wb-btn wb-btn--small")
-                                .disabled(s.busy)
-                                .on("click", Message.DisableSync())
-                                .children(SYNC_LEAVE_LABEL),
-                              h.button
-                                .attr("type", "button")
-                                .class("wb-btn wb-btn--small wb-sync-disable")
-                                .disabled(s.busy)
-                                .on("click", Message.StopSharingForEveryone())
-                                .children(SYNC_STOP_SHARING_LABEL),
-                            ),
-                          h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
-                        )
-                      : h.button
-                          .attr("type", "button")
-                          .class("wb-btn wb-btn--primary")
-                          .disabled(s.busy)
-                          .on("click", Message.EnableSync())
-                          .children(SYNC_ENABLE_LABEL),
-                    h.details.class("wb-sync-advanced").children(
-                      h.summary("Advanced"),
-                      h.label.class("wb-sync-relay").children(
-                        h.span(SYNC_RELAY_INPUT_LABEL),
-                        h.input
-                          .attr("type", "text")
-                          .attr("inputmode", "url")
-                          .attr("autocomplete", "off")
-                          .attr("spellcheck", "false")
-                          .attr("placeholder", SYNC_RELAY_PLACEHOLDER)
-                          .attr("disabled", s.busy || s.syncEnabled ? "" : undefined)
-                          .value(s.syncRelayUrl)
-                          .on("input", ({ value }) => Message.SyncRelayUrl({ url: value })),
+                        ),
                       ),
-                    ),
+                    s.shareTab === "snapshot" &&
+                      renderSnapshotShareTab(h, {
+                        stripNotes: s.snapshotStripNotes,
+                        url: s.snapshotUrl,
+                        encodedBytes: s.snapshotEncodedBytes,
+                        tooLargeForUrl: s.snapshotTooLarge,
+                        busy: s.busy,
+                        error: s.snapshotError,
+                        onToggleStripNotes: (checked) => Message.SnapshotStripNotes({ checked }),
+                        onGenerate: Message.GenerateSnapshotLink(),
+                        onCopyUrl: (url) => Message.Copy({ text: url }),
+                        onDownloadJson: Message.DownloadSnapshotJson(),
+                      }),
+                    s.shareTab === "passport" &&
+                      renderPassportShareTab(h, {
+                        trip,
+                        theme: s.passportTheme,
+                        busy: s.busy,
+                        onSelectTheme: (theme) => Message.PassportTheme({ theme }),
+                        onDownloadPng: Message.DownloadPassportPng(),
+                        onDownloadSvg: Message.DownloadPassportSvg(),
+                      }),
                     s.saved !== "" &&
                       h.p.class("wb-dialog-hint").attr("role", "status").children(s.saved),
                     h.footer(button("Done", Message.Close())),
@@ -2314,6 +2423,27 @@ export const App = Html.component({
               s.dialog !== "share" && errorBanner,
             ),
         trip && renderPrintDossier(h, trip),
+        trip &&
+          s.dialog === "budget" &&
+          renderBudgetSplitModal(h, {
+            trip,
+            tab: s.budgetTab,
+            quickExpense: s.budgetQuickExpense,
+            newTravelerName: s.budgetNewTravelerName,
+            busy: s.busy,
+            readOnly: isReadOnly,
+            statusMessage: s.budgetStatus,
+            onClose: Message.Close(),
+            onSelectTab: (tab) => Message.BudgetTab({ tab }),
+            onQuickExpenseChange: (patch) => Message.BudgetQuickExpenseChange(patch),
+            onSubmitQuickExpense: Message.BudgetSubmitQuickExpense(),
+            onUpdateActualCost: (entryId, rawAmount) =>
+              Message.BudgetUpdateActualCost({ entryId, rawAmount }),
+            onNewTravelerNameChange: (value) => Message.BudgetNewTravelerName({ value }),
+            onAddTraveler: Message.BudgetAddTraveler(),
+            onRemoveTraveler: (travelerId) => Message.BudgetRemoveTraveler({ travelerId }),
+            onCopySettleUp: (text) => Message.Copy({ text }),
+          }),
         trip &&
           s.dialog === "readiness" &&
           renderReadinessModal(h, {

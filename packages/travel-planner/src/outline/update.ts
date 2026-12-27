@@ -2425,4 +2425,9 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
 
   HoveredEntry: ($, { entryId }) =>
     $.set($.model).emit(LivingOutlineEvents.HoverEntry({ entryId })),
+
+  ClickedOpenBudget: ($) => $.set($.model).emit(LivingOutlineEvents.OpenBudget()),
+
+  ClickedVoteOption: ($, { entryId, vote }) =>
+    $.set($.model).emit(LivingOutlineEvents.VoteOption({ entryId, vote })),
 });

@@ -5,6 +5,7 @@ import "./style.css";
 import "./mobile.css";
 import "./bundleA.css";
 import "./bundleB.css";
+import "./bundleC.css";
 import "./print.css";
 import { Effect } from "effect";
 import { BrowserHost } from "effect/ui/html";
@@ -16,7 +17,7 @@ import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
 import { describeChanges } from "./changes.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
-import { openStore, type Store } from "./store.ts";
+import { encode, openStore, type Store } from "./store.ts";
 import { registerWaybookWebMcp } from "./webmcp.ts";
 import type { WaybookToolMutation } from "./toolRegistry.ts";
 import { fetchLiveFxRates, parseDecimalInput } from "./fx.ts";
@@ -35,7 +36,21 @@ import {
   normalizeRelayUrl,
   type SyncEngineEvent,
 } from "./syncEngine.ts";
-import { parseShareLink } from "./syncCrypto.ts";
+import { decodeReadOnlySnapshot, encodeReadOnlySnapshot, isReadOnlyShareHash } from "./passport.ts";
+import {
+  buildQuickExpenseAction,
+  buildToggledVotes,
+  buildTravelerAddAction,
+  buildTravelerRemoveAction,
+  downloadPassportPng,
+  downloadPassportSvg,
+  downloadSnapshotJson,
+  parseMoneyMinor,
+  parseShareLinkWithMode,
+  readVoterName,
+  resolveDefaultVoterName,
+  writeVoterName,
+} from "./bundleCViews.ts";
 import { defaultMobileTab } from "./mobile/types.ts";
 import {
   countGpxWaypoints,
@@ -361,6 +376,8 @@ const closed = {
   fxRows: [] as State["fxRows"],
   fxBusy: false,
   readinessStatus: "",
+  budgetStatus: "",
+  snapshotError: "",
 };
 
 const initial: State = {
@@ -436,12 +453,34 @@ const initial: State = {
   readinessTab: "radar",
   readinessDraftText: "",
   readinessStatus: "",
+  budgetTab: "budget",
+  budgetQuickExpense: {
+    title: "",
+    amount: "",
+    currency: "",
+    paidBy: "",
+    splitEqually: true,
+  },
+  budgetNewTravelerName: "",
+  budgetStatus: "",
+  shareTab: "live",
+  snapshotStripNotes: false,
+  snapshotUrl: "",
+  snapshotEncodedBytes: 0,
+  snapshotTooLarge: false,
+  snapshotError: "",
+  passportTheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+  readOnlySource: "",
+  readOnlyTrip: null,
 };
 
 function run(store: Store) {
   container.replaceChildren();
-  // Every state change rewrites the hash, so read an invite link before the first.
-  const initialShareLink = parseShareLink(window.location.hash);
+  // Every state change rewrites the hash, so read an invite/snapshot link before the first.
+  const initialHash = window.location.hash;
+  const initialSnapshotHash =
+    initialHash.startsWith("#snapshot/") && isReadOnlyShareHash(initialHash) ? initialHash : null;
+  const initialShareLink = parseShareLinkWithMode(initialHash);
   const api = createAgent(store);
   window.waybook = api;
   let state = initial;
@@ -794,7 +833,7 @@ function run(store: Store) {
     }
   }
 
-  const current = () => state.trips.find((t) => t.id === state.id);
+  const current = () => state.readOnlyTrip ?? state.trips.find((t) => t.id === state.id);
 
   document.addEventListener("focusin", (event) => {
     if (event.target instanceof HTMLElement && event.target !== document.body) {
@@ -1044,7 +1083,9 @@ function run(store: Store) {
     }
     const nextTrip = trips.find((t) => t.id === state.id);
     const pendingShareJoin = pendingShareJoinTripId === state.id;
-    const removed = state.id !== "" && nextTrip === undefined && !pendingShareJoin;
+    const viewingSnapshot = state.readOnlySource === "snapshot" && state.readOnlyTrip !== null;
+    const removed =
+      state.id !== "" && nextTrip === undefined && !pendingShareJoin && !viewingSnapshot;
     const revisionChanged = current()?.revision !== nextTrip?.revision;
     const scopeValid =
       state.scopeId === "" ||
@@ -1504,9 +1545,48 @@ function run(store: Store) {
     history.replaceState(null, "", nextHash);
   }
 
-  // Joins a shared trip from a #share/<tripId>/<key> link and opens it locally.
+  // Opens a self-contained #snapshot/<payload> in memory without overwriting local trips.
+  async function openSnapshotFromHash(hash: string): Promise<void> {
+    preserveShareHash = true;
+    set({
+      ...closed,
+      busy: true,
+      mode: "plan",
+      scopeId: "",
+      scrollDayId: "",
+      hoveredEntryId: "",
+      selectedId: "",
+      focus: null,
+      mapOpen: false,
+      saved: "",
+      savedAgentEdit: false,
+      readOnlySource: "snapshot",
+      readOnlyTrip: null,
+    });
+    try {
+      const snapshotTrip = await decodeReadOnlySnapshot(hash);
+      set({
+        id: snapshotTrip.id,
+        readOnlySource: "snapshot",
+        readOnlyTrip: snapshotTrip,
+        busy: false,
+        error: "",
+      });
+    } catch (error) {
+      preserveShareHash = false;
+      set({ readOnlySource: "", readOnlyTrip: null, busy: false });
+      fail(error);
+    }
+  }
+
+  // Joins a shared trip from a #share/<tripId>/<key>[?mode=view] link and opens it locally.
   // Preserves the secret #share fragment in the URL bar while offline or until saved.
-  async function joinSharedTripFromHash(link: { tripId: string; key: string }): Promise<void> {
+  async function joinSharedTripFromHash(link: {
+    tripId: string;
+    key: string;
+    readOnly?: boolean;
+  }): Promise<void> {
+    const readOnly = link.readOnly === true;
     preserveShareHash = true;
     pendingShareJoinTripId = link.tripId;
     set({
@@ -1521,6 +1601,8 @@ function run(store: Store) {
       mapOpen: false,
       saved: "",
       savedAgentEdit: false,
+      readOnlySource: readOnly ? "share" : "",
+      readOnlyTrip: null,
     });
     try {
       if (navigator.onLine === false) {
@@ -1544,10 +1626,21 @@ function run(store: Store) {
       if (!state.trips.some((trip) => trip.id === link.tripId)) {
         throw new Error(SYNC_JOIN_MISSING_TRIP_ERROR);
       }
-      preserveShareHash = false;
-      replaceShareHash(link.tripId);
-      open(link.tripId);
-      notify(SHARE_NOTICE_JOINING);
+      if (readOnly) {
+        // Keep read-only view mode & URL fragment; edits are blocked locally.
+        set({
+          readOnlySource: "share",
+          readOnlyTrip: null,
+          id: link.tripId,
+          mode: "plan",
+        });
+        notify("Opened read-only shared trip");
+      } else {
+        preserveShareHash = false;
+        replaceShareHash(link.tripId);
+        open(link.tripId);
+        notify(SHARE_NOTICE_JOINING);
+      }
       broadcastSyncStatus(link.tripId);
       updateSyncStateFromManager();
     } catch (error) {
@@ -1592,10 +1685,52 @@ function run(store: Store) {
       ...closed,
       dialog: "share",
       draftTrip: trip,
+      shareTab: state.readOnlySource === "snapshot" ? "passport" : "live",
+      snapshotUrl: "",
+      snapshotEncodedBytes: 0,
+      snapshotTooLarge: false,
+      snapshotError: "",
+      passportTheme: state.dark ? "dark" : "light",
       syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
-    focusSyncSettingsSection();
+    if (state.readOnlySource !== "snapshot") {
+      focusSyncSettingsSection();
+    }
+  }
+
+  function openBudgetDialog(tab: "budget" | "split" = "budget"): void {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    set({
+      ...closed,
+      dialog: "budget",
+      draftTrip: trip,
+      budgetTab: tab,
+      budgetQuickExpense: {
+        title: "",
+        amount: "",
+        currency: trip.currency,
+        paidBy: trip.travelers?.[0]?.id ?? "",
+        splitEqually: true,
+      },
+      budgetNewTravelerName: "",
+      budgetStatus: "",
+    });
+  }
+
+  async function applyBudgetActions(actions: Action[], statusNotice: string): Promise<void> {
+    const trip = current();
+    if (!trip || state.readOnlySource !== "") {
+      return;
+    }
+    await api.apply({ tripId: trip.id, revision: trip.revision, actions });
+    await refresh();
+    markSaved();
+    set({ budgetStatus: statusNotice });
   }
 
   function openSettingsDialog(): void {
@@ -2998,7 +3133,11 @@ function run(store: Store) {
         closeTicketModal();
         return;
       }
-      if (state.dialog === "field-guide" || state.dialog === "readiness") {
+      if (
+        state.dialog === "field-guide" ||
+        state.dialog === "readiness" ||
+        state.dialog === "budget"
+      ) {
         event.preventDefault();
         set(closed);
         restoreDialogFocus();
@@ -3088,6 +3227,46 @@ function run(store: Store) {
     }
     if (state.busy) {
       return;
+    }
+    // Block mutating actions cleanly when viewing a read-only snapshot or shared trip.
+    if (state.readOnlySource !== "") {
+      switch (event._tag) {
+        case "Commit":
+        case "Save":
+        case "SaveSettings":
+        case "Remove":
+        case "ConfirmRemove":
+        case "Undo":
+        case "UndoLastAgent":
+        case "Apply":
+        case "AcceptProposal":
+        case "TryProposalOnBranch":
+        case "DismissProposal":
+        case "OptimizeRoute":
+        case "QuickSave":
+        case "Add":
+        case "StartTitleEdit":
+        case "CommitTitleEdit":
+        case "MobileCaptureAdd":
+        case "MobileCapturePaste":
+        case "BudgetSubmitQuickExpense":
+        case "BudgetUpdateActualCost":
+        case "BudgetAddTraveler":
+        case "BudgetRemoveTraveler":
+        case "VoteOption":
+        case "EnableSync":
+        case "RotateSyncLink":
+        case "StopSharingForEveryone":
+        case "ReadinessAddItem":
+        case "ReadinessToggleItem":
+        case "ReadinessDeleteItem":
+        case "ReadinessGeneratePrep":
+        case "ReadinessGeneratePacking":
+          notify("Read-only view — save a copy to edit");
+          return;
+        default:
+          break;
+      }
     }
     switch (event._tag) {
       case "Clear":
@@ -3506,6 +3685,229 @@ function run(store: Store) {
       case "OpenReadiness":
         openReadinessDialog(event.tab ?? "radar");
         return;
+      case "OpenBudget":
+        openBudgetDialog(event.tab ?? "budget");
+        return;
+      case "BudgetTab":
+        set({ budgetTab: event.tab, budgetStatus: "" });
+        return;
+      case "BudgetQuickExpenseChange":
+        set({
+          budgetQuickExpense: {
+            title: event.title ?? state.budgetQuickExpense.title,
+            amount: event.amount ?? state.budgetQuickExpense.amount,
+            currency: event.currency ?? state.budgetQuickExpense.currency,
+            paidBy: event.paidBy ?? state.budgetQuickExpense.paidBy,
+            splitEqually: event.splitEqually ?? state.budgetQuickExpense.splitEqually,
+          },
+          budgetStatus: "",
+        });
+        return;
+      case "BudgetSubmitQuickExpense": {
+        if (!trip) {
+          return;
+        }
+        const built = buildQuickExpenseAction(trip, state.budgetQuickExpense, state.scopeId);
+        if (built.error !== undefined || built.action === undefined) {
+          set({ budgetStatus: built.error ?? "Check expense fields." });
+          return;
+        }
+        const action = built.action;
+        runAction(async () => {
+          await applyBudgetActions([action], "Added expense");
+          set({
+            budgetQuickExpense: {
+              ...state.budgetQuickExpense,
+              title: "",
+              amount: "",
+            },
+          });
+        });
+        return;
+      }
+      case "BudgetUpdateActualCost": {
+        if (!trip) {
+          return;
+        }
+        const existing = trip.entries.find((e) => e.id === event.entryId);
+        if (!existing) {
+          return;
+        }
+        const entryCurrency = existing.costCurrency ?? trip.currency;
+        const parsed = parseMoneyMinor(event.rawAmount, entryCurrency);
+        if (parsed.error !== undefined) {
+          set({ budgetStatus: parsed.error });
+          return;
+        }
+        if (parsed.value === existing.actualCostMinor) {
+          return;
+        }
+        runAction(() =>
+          applyBudgetActions(
+            [
+              {
+                op: "entry.edit",
+                id: existing.id,
+                fields: {
+                  actualCostMinor: parsed.value ?? null,
+                } as Partial<Omit<Entry, "id" | "dayId" | "parentId">>,
+              },
+            ],
+            parsed.value === undefined ? "Cleared actual spend" : "Updated actual spend",
+          ),
+        );
+        return;
+      }
+      case "BudgetNewTravelerName":
+        set({ budgetNewTravelerName: event.value, budgetStatus: "" });
+        return;
+      case "BudgetAddTraveler": {
+        if (!trip) {
+          return;
+        }
+        const built = buildTravelerAddAction(trip, state.budgetNewTravelerName);
+        if (built.error !== undefined || built.action === undefined) {
+          set({ budgetStatus: built.error ?? "Enter a traveler name." });
+          return;
+        }
+        const action = built.action;
+        runAction(async () => {
+          await applyBudgetActions([action], "Added traveler");
+          set({ budgetNewTravelerName: "" });
+        });
+        return;
+      }
+      case "BudgetRemoveTraveler": {
+        if (!trip) {
+          return;
+        }
+        runAction(() =>
+          applyBudgetActions(
+            [buildTravelerRemoveAction(trip, event.travelerId)],
+            "Removed traveler",
+          ),
+        );
+        return;
+      }
+      case "VoteOption": {
+        if (!trip) {
+          return;
+        }
+        const existing = trip.entries.find((e) => e.id === event.entryId);
+        if (!existing) {
+          return;
+        }
+        let voterName = readVoterName();
+        if (voterName === "") {
+          const fallback = resolveDefaultVoterName(trip, "");
+          const entered = window.prompt("Your name for option votes:", fallback);
+          if (entered === null || entered.trim() === "") {
+            return;
+          }
+          voterName = writeVoterName(entered);
+        }
+        const nextVotes = buildToggledVotes(existing.votes, voterName, event.vote);
+        runAction(async () => {
+          await api.apply({
+            tripId: trip.id,
+            revision: trip.revision,
+            actions: [
+              {
+                op: "entry.edit",
+                id: existing.id,
+                fields: { votes: nextVotes },
+              },
+            ],
+          });
+          await refresh();
+          markSaved();
+        });
+        return;
+      }
+      case "ShareTab":
+        set({ shareTab: event.tab, snapshotError: "" });
+        return;
+      case "SnapshotStripNotes":
+        set({
+          snapshotStripNotes: event.checked,
+          snapshotUrl: "",
+          snapshotEncodedBytes: 0,
+          snapshotTooLarge: false,
+          snapshotError: "",
+        });
+        return;
+      case "GenerateSnapshotLink": {
+        if (!trip) {
+          return;
+        }
+        runAction(async () => {
+          const encoded = await encodeReadOnlySnapshot(trip, {
+            stripNotes: state.snapshotStripNotes,
+          });
+          const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${encoded.hash}`;
+          set({
+            snapshotUrl: encoded.tooLargeForUrl ? "" : fullUrl,
+            snapshotEncodedBytes: encoded.encodedBytes,
+            snapshotTooLarge: encoded.tooLargeForUrl,
+            snapshotError: "",
+          });
+        });
+        return;
+      }
+      case "DownloadSnapshotJson": {
+        if (!trip) {
+          return;
+        }
+        downloadSnapshotJson(trip, state.snapshotStripNotes);
+        notify("Downloaded read-only JSON snapshot");
+        return;
+      }
+      case "PassportTheme":
+        set({ passportTheme: event.theme });
+        return;
+      case "DownloadPassportSvg": {
+        if (!trip) {
+          return;
+        }
+        downloadPassportSvg(trip, state.passportTheme);
+        notify("Downloaded Waybook Passport SVG");
+        return;
+      }
+      case "DownloadPassportPng": {
+        if (!trip) {
+          return;
+        }
+        runAction(async () => {
+          await downloadPassportPng(trip, state.passportTheme);
+          notify("Downloaded Waybook Passport PNG");
+        });
+        return;
+      }
+      case "SaveReadOnlyCopy": {
+        if (!trip) {
+          return;
+        }
+        runAction(async () => {
+          const imported = await api.importTrip(encode(trip));
+          preserveShareHash = false;
+          set({ readOnlySource: "", readOnlyTrip: null });
+          await add(imported);
+          notify(`Saved copy "${imported.title}" to Waybook`);
+        });
+        return;
+      }
+      case "ExitReadOnly": {
+        preserveShareHash = false;
+        set({
+          ...closed,
+          id: "",
+          readOnlySource: "",
+          readOnlyTrip: null,
+          scopeId: "",
+          selectedId: "",
+        });
+        return;
+      }
       case "ReadinessTab":
         set({ readinessTab: event.tab, readinessDraftText: "", readinessStatus: "" });
         return;
@@ -3960,7 +4362,12 @@ function run(store: Store) {
   }
 
   function applyLocationHash() {
-    const shareLink = parseShareLink(window.location.hash);
+    const hash = window.location.hash;
+    if (hash.startsWith("#snapshot/") && isReadOnlyShareHash(hash)) {
+      void openSnapshotFromHash(hash);
+      return;
+    }
+    const shareLink = parseShareLinkWithMode(hash);
     if (shareLink !== null) {
       void joinSharedTripFromHash(shareLink);
       return;
@@ -4089,7 +4496,9 @@ function run(store: Store) {
             scheduleBridgeSync();
           }
         });
-        if (initialShareLink !== null) {
+        if (initialSnapshotHash !== null) {
+          void openSnapshotFromHash(initialSnapshotHash);
+        } else if (initialShareLink !== null) {
           void joinSharedTripFromHash(initialShareLink);
         } else {
           void refresh().catch(fail);

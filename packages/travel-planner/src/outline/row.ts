@@ -4,6 +4,7 @@ import { tokenizeMentions } from "../mentions.ts";
 import { getEntryClosedDayWarning } from "../realityCheck.ts";
 import { normalizeSoftTime, parseMapUrl } from "../recognize.ts";
 import { closedDayBadgeLabel } from "../uiShared.ts";
+import { summarizeVotes } from "../bundleCViews.ts";
 import type { SmartToken } from "../smartTime.ts";
 import { computeLegTiming } from "../timezones.ts";
 import {
@@ -261,6 +262,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         : transitModeLabel(entry.mode)
       : "";
     const hasFacts =
+      options?.inGroup !== undefined ||
       isStay ||
       isLeg ||
       timeLabel !== "" ||
@@ -895,6 +897,39 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                     .attr("title", clash.hint !== "" ? clash.hint : clash.label)
                     .children(clash.label),
                 ),
+                options?.inGroup !== undefined
+                  ? (() => {
+                      const summary = summarizeVotes(entry.votes);
+                      return h.span.class("wb-bc-votes").children(
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-bc-vote-btn is-up", summary.upCount > 0 && "is-active")
+                          .attr("title", summary.upTooltip)
+                          .attr("aria-label", summary.upTooltip)
+                          .on(
+                            "click",
+                            LivingOutlineMessage.ClickedVoteOption({
+                              entryId: entry.id,
+                              vote: "up",
+                            }),
+                          )
+                          .children(summary.upCount > 0 ? `+1 ${summary.upCount}` : "+1"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-bc-vote-btn is-veto", summary.vetoCount > 0 && "is-active")
+                          .attr("title", summary.vetoTooltip)
+                          .attr("aria-label", summary.vetoTooltip)
+                          .on(
+                            "click",
+                            LivingOutlineMessage.ClickedVoteOption({
+                              entryId: entry.id,
+                              vote: "veto",
+                            }),
+                          )
+                          .children(summary.vetoCount > 0 ? `✕ ${summary.vetoCount}` : "✕"),
+                      );
+                    })()
+                  : null,
               )
             : null,
           actionStrip,
