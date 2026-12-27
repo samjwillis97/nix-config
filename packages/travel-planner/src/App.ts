@@ -46,9 +46,12 @@ import {
 import { renderReadinessModal } from "./bundleBViews.ts";
 import { computeBookingRadar } from "./readiness.ts";
 import {
+  formatAgentOwnerSnippets,
   renderBudgetSplitModal,
+  renderJoinIdentityBanner,
   renderPassportShareTab,
   renderReadOnlyBanner,
+  renderShareIdentityCard,
   renderShareTabBar,
   renderSnapshotShareTab,
 } from "./bundleCViews.ts";
@@ -119,8 +122,6 @@ const FX_SOURCE_LABELS: Record<string, string> = {
 };
 
 const MCP_SERVER_PATH = "packages/travel-planner/server/mcp.ts";
-const MCP_STDIO_COMMAND = `node ${MCP_SERVER_PATH}`;
-const CLAUDE_MCP_COMMAND = `claude mcp add waybook -- node ${MCP_SERVER_PATH}`;
 const BRIDGE_COMMAND = "npm run bridge";
 const BRIDGE_ORIGIN_LABEL = "http://127.0.0.1:4181";
 const SIGN_POSITIVE = "+";
@@ -135,7 +136,6 @@ const FX_UPDATED_FORMAT = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
 });
 const CURRENCY_DATALIST_ID = "wb-currency-list";
-const WAYBOOK_MCP_PAIR_COMMAND = "waybook-mcp pair";
 
 function formatFxDate(raw: string): string {
   const parsed = new Date(raw);
@@ -167,18 +167,6 @@ const SYNC_STOP_SHARING_HINT =
   "Wipes the relay mailbox and disconnects all peers. Local copies stay safe.";
 const SYNC_INVITE_LINK_LABEL = "Invite link";
 const MIN_MULTI_PEER_COUNT = 2;
-const OPENCODE_JSON_SNIPPET = JSON.stringify(
-  {
-    mcp: {
-      waybook: {
-        type: "local",
-        command: ["node", MCP_SERVER_PATH],
-      },
-    },
-  },
-  null,
-  2,
-);
 
 const ChangeItemSchema = Schema.Struct({
   id: Schema.String,
@@ -390,6 +378,12 @@ const State = Schema.Struct({
   passportTheme: PassportThemeSchema,
   readOnlySource: ReadOnlySourceSchema,
   readOnlyTrip: Schema.NullOr(TripData),
+  identityPersonName: Schema.String,
+  identityDeviceName: Schema.String,
+  showJoinIdentityPrompt: Schema.Boolean,
+  joinIdentityNameDraft: Schema.String,
+  joinIdentityDeviceDraft: Schema.String,
+  joinIdentityAddToSplit: Schema.Boolean,
 });
 export type State = typeof State.Type;
 
@@ -449,6 +443,13 @@ export const Message = UiSchema.TaggedEnum({
   DownloadPassportSvg: {},
   SaveReadOnlyCopy: {},
   ExitReadOnly: {},
+  IdentityPersonName: { value: Schema.String },
+  IdentityDeviceName: { value: Schema.String },
+  JoinIdentityName: { value: Schema.String },
+  JoinIdentityDevice: { value: Schema.String },
+  JoinIdentityAddToSplit: { checked: Schema.Boolean },
+  SaveJoinIdentity: {},
+  DismissJoinIdentity: {},
   OptimizeRoute: { dayId: Schema.String },
   OpenTicket: { entryId: Schema.String },
   OpenTicketFromDrawer: { refText: Schema.String, sourceUrl: Schema.String },
@@ -1277,6 +1278,21 @@ export const App = Html.component({
                         onSaveCopy: Message.SaveReadOnlyCopy(),
                         onExit: Message.ExitReadOnly(),
                       }),
+                    !isReadOnly &&
+                      s.showJoinIdentityPrompt &&
+                      renderJoinIdentityBanner(h, {
+                        trip,
+                        personName: s.joinIdentityNameDraft,
+                        deviceName: s.joinIdentityDeviceDraft,
+                        addToSplit: s.joinIdentityAddToSplit,
+                        busy: s.busy,
+                        onPersonNameChange: (value) => Message.JoinIdentityName({ value }),
+                        onDeviceNameChange: (value) => Message.JoinIdentityDevice({ value }),
+                        onToggleAddToSplit: (checked) =>
+                          Message.JoinIdentityAddToSplit({ checked }),
+                        onSave: Message.SaveJoinIdentity(),
+                        onDismiss: Message.DismissJoinIdentity(),
+                      }),
                     showBranchBanner &&
                       s.historyGraph !== null &&
                       mainBranchNodeId !== undefined &&
@@ -1708,6 +1724,13 @@ export const App = Html.component({
                     s.shareTab === "live" &&
                       h.div.class("wb-bc-share-pane").children(
                         h.p.class("wb-dialog-hint").children(SYNC_EXPLANATION),
+                        renderShareIdentityCard(h, {
+                          personName: s.identityPersonName,
+                          deviceName: s.identityDeviceName,
+                          disabled: s.busy,
+                          onPersonNameChange: (value) => Message.IdentityPersonName({ value }),
+                          onDeviceNameChange: (value) => Message.IdentityDeviceName({ value }),
+                        }),
                         syncSettingsError !== "" &&
                           h.p
                             .class("wb-dialog-hint wb-sync-error")
@@ -2284,163 +2307,178 @@ export const App = Html.component({
                   h.footer(closeBtn, button("Delete trip", Message.ConfirmRemove(), true)),
                 ),
               s.dialog === "agent" &&
-                h.div.class("wb-agent-dialog").children(
-                  modalHeader("Connect an AI agent"),
-                  h.p
-                    .class("wb-dialog-intro")
-                    .children(
-                      "Connect Antigravity, Claude Code, or OpenCode using waybook-mcp so your assistant can plan alongside you with full undo history.",
-                    ),
-                  h.section.class("wb-agent-connect").children(
-                    h.h3("Quick setup (Antigravity, Claude Code & OpenCode)"),
+                (() => {
+                  const agentSnippets = formatAgentOwnerSnippets(
+                    s.identityPersonName,
+                    MCP_SERVER_PATH,
+                  );
+                  return h.div.class("wb-agent-dialog").children(
+                    modalHeader("Connect an AI agent"),
                     h.p
-                      .class("wb-dialog-hint")
+                      .class("wb-dialog-intro")
                       .children(
-                        "Pair your local CLI once to link this trip. All agent edits stay in History and can be undone in one click.",
+                        "Connect Antigravity, Claude Code, or OpenCode using waybook-mcp so your assistant can plan alongside you with full undo history.",
                       ),
-                    h.div.class("wb-code-block").children(
-                      h.div.class("wb-code-head").children(
-                        h.span.class("wb-code-label").children("Pair waybook-mcp"),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-btn wb-btn--small")
-                          .on("click", Message.Copy({ text: WAYBOOK_MCP_PAIR_COMMAND }))
-                          .children("Copy"),
-                      ),
-                      h.pre(WAYBOOK_MCP_PAIR_COMMAND),
-                    ),
-                    h.div.class("wb-code-block").children(
-                      h.div.class("wb-code-head").children(
-                        h.span.class("wb-code-label").children("Claude Code MCP command"),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-btn wb-btn--small")
-                          .on("click", Message.Copy({ text: CLAUDE_MCP_COMMAND }))
-                          .children("Copy"),
-                      ),
-                      h.pre(CLAUDE_MCP_COMMAND),
-                    ),
-                    h.div.class("wb-code-block").children(
-                      h.div.class("wb-code-head").children(
-                        h.span.class("wb-code-label").children("opencode.json snippet"),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-btn wb-btn--small")
-                          .on("click", Message.Copy({ text: OPENCODE_JSON_SNIPPET }))
-                          .children("Copy"),
-                      ),
-                      h.pre(OPENCODE_JSON_SNIPPET),
-                      h.p.class("wb-code-note").children(`Stdio server: ${MCP_STDIO_COMMAND}`),
-                    ),
-                  ),
-                  h.details.class("wb-agent-raw").children(
-                    h.summary("Manual JSON & developer tools"),
-                    h.section.class("wb-webmcp").children(
-                      h.h3("In-browser tools (WebMCP)"),
+                    agentSnippets.hint !== "" &&
+                      h.p.class("wb-agent-owner-hint").children(agentSnippets.hint),
+                    h.section.class("wb-agent-connect").children(
+                      h.h3("Quick setup (Antigravity, Claude Code & OpenCode)"),
                       h.p
                         .class("wb-dialog-hint")
-                        .attr("role", "status")
                         .children(
-                          s.webmcpStatus.supported
-                            ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface}.`
-                            : "Not supported by this browser yet. Use waybook-mcp above for Antigravity, Claude Code, and OpenCode.",
+                          "Pair your local CLI once to link this trip. All agent edits stay in History and can be undone in one click.",
                         ),
-                    ),
-                    h.div.class("wb-bridge-panel").children(
-                      h.div.class("wb-bridge-status").children(
-                        h.span
-                          .class("wb-bridge-dot", s.bridgeConnected && "is-live")
-                          .attr("aria-hidden", "true"),
-                        h.span
-                          .class("wb-bridge-status-label")
-                          .attr("role", "status")
-                          .children(
-                            s.bridgeConnected
-                              ? `Bridge live · ${BRIDGE_ORIGIN_LABEL}`
-                              : s.bridgeError !== ""
-                                ? s.bridgeError
-                                : "Bridge offline",
-                          ),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-btn wb-btn--small")
-                          .disabled(s.bridgeBusy)
-                          .on("click", Message.ToggleBridge())
-                          .children(
-                            s.bridgeBusy
-                              ? "Checking…"
-                              : s.bridgeConnected
-                                ? "Disconnect"
-                                : "Connect local bridge",
-                          ),
-                      ),
                       h.div.class("wb-code-block").children(
                         h.div.class("wb-code-head").children(
-                          h.span
-                            .class("wb-code-label")
-                            .children("Live sync bridge (in packages/travel-planner)"),
+                          h.span.class("wb-code-label").children("Pair waybook-mcp"),
                           h.button
                             .attr("type", "button")
                             .class("wb-btn wb-btn--small")
-                            .on("click", Message.Copy({ text: BRIDGE_COMMAND }))
+                            .on("click", Message.Copy({ text: agentSnippets.pairCommand }))
                             .children("Copy"),
                         ),
-                        h.pre(BRIDGE_COMMAND),
+                        h.pre(agentSnippets.pairCommand),
+                      ),
+                      h.div.class("wb-code-block").children(
+                        h.div.class("wb-code-head").children(
+                          h.span.class("wb-code-label").children("Claude Code MCP command"),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .on("click", Message.Copy({ text: agentSnippets.claudeCommand }))
+                            .children("Copy"),
+                        ),
+                        h.pre(agentSnippets.claudeCommand),
+                      ),
+                      h.div.class("wb-code-block").children(
+                        h.div.class("wb-code-head").children(
+                          h.span.class("wb-code-label").children("opencode.json snippet"),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .on("click", Message.Copy({ text: agentSnippets.opencodeJson }))
+                            .children("Copy"),
+                        ),
+                        h.pre(agentSnippets.opencodeJson),
+                        h.p
+                          .class("wb-code-note")
+                          .children(`Stdio server: ${agentSnippets.stdioCommand}`),
                       ),
                     ),
-                    h.p
-                      .class("wb-dialog-hint")
-                      .children(
-                        "Console API: run window.waybook.describe() in DevTools to inspect available methods and action schemas.",
+                    h.details.class("wb-agent-raw").children(
+                      h.summary("Manual JSON & developer tools"),
+                      h.section.class("wb-webmcp").children(
+                        h.h3("In-browser tools (WebMCP)"),
+                        h.p
+                          .class("wb-dialog-hint")
+                          .attr("role", "status")
+                          .children(
+                            s.webmcpStatus.supported
+                              ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface}.`
+                              : "Not supported by this browser yet. Use waybook-mcp above for Antigravity, Claude Code, and OpenCode.",
+                          ),
                       ),
-                    s.previewItems.length > 0 &&
-                      h.div
-                        .class("wb-agent-preview")
-                        .attr("aria-live", "polite")
+                      h.div.class("wb-bridge-panel").children(
+                        h.div.class("wb-bridge-status").children(
+                          h.span
+                            .class("wb-bridge-dot", s.bridgeConnected && "is-live")
+                            .attr("aria-hidden", "true"),
+                          h.span
+                            .class("wb-bridge-status-label")
+                            .attr("role", "status")
+                            .children(
+                              s.bridgeConnected
+                                ? `Bridge live · ${BRIDGE_ORIGIN_LABEL}`
+                                : s.bridgeError !== ""
+                                  ? s.bridgeError
+                                  : "Bridge offline",
+                            ),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .disabled(s.bridgeBusy)
+                            .on("click", Message.ToggleBridge())
+                            .children(
+                              s.bridgeBusy
+                                ? "Checking…"
+                                : s.bridgeConnected
+                                  ? "Disconnect"
+                                  : "Connect local bridge",
+                            ),
+                        ),
+                        h.div.class("wb-code-block").children(
+                          h.div.class("wb-code-head").children(
+                            h.span
+                              .class("wb-code-label")
+                              .children("Live sync bridge (in packages/travel-planner)"),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-btn wb-btn--small")
+                              .on("click", Message.Copy({ text: BRIDGE_COMMAND }))
+                              .children("Copy"),
+                          ),
+                          h.pre(BRIDGE_COMMAND),
+                        ),
+                      ),
+                      h.p
+                        .class("wb-dialog-hint")
                         .children(
-                          h.h3("Proposed changes"),
-                          h.ul(
-                            s.previewItems.map((item) =>
-                              h.li
-                                .key(item.id)
-                                .class(`wb-change wb-change--${item.kind}`)
-                                .children(
-                                  h.span.class("wb-change-badge").children(item.kind),
-                                  h.span
-                                    .class("wb-change-body")
-                                    .children(
-                                      h.span.class("wb-change-summary").children(item.summary),
-                                      item.detail &&
-                                        h.span.class("wb-change-detail").children(item.detail),
-                                    ),
-                                ),
+                          "Console API: run window.waybook.describe() in DevTools to inspect available methods and action schemas.",
+                        ),
+                      s.previewItems.length > 0 &&
+                        h.div
+                          .class("wb-agent-preview")
+                          .attr("aria-live", "polite")
+                          .children(
+                            h.h3("Proposed changes"),
+                            h.ul(
+                              s.previewItems.map((item) =>
+                                h.li
+                                  .key(item.id)
+                                  .class(`wb-change wb-change--${item.kind}`)
+                                  .children(
+                                    h.span.class("wb-change-badge").children(item.kind),
+                                    h.span
+                                      .class("wb-change-body")
+                                      .children(
+                                        h.span.class("wb-change-summary").children(item.summary),
+                                        item.detail &&
+                                          h.span.class("wb-change-detail").children(item.detail),
+                                      ),
+                                  ),
+                              ),
                             ),
                           ),
+                      h.label(
+                        "Proposal JSON",
+                        h.textarea
+                          .attr("rows", "8")
+                          .attr("spellcheck", "false")
+                          .attr("placeholder", "Paste a Waybook batch here…")
+                          .value(s.json)
+                          .on("input", ({ value }) => Message.Draft({ key: "json", value })),
+                      ),
+                      h.div
+                        .class("wb-dialog-tools")
+                        .children(
+                          button("Preview", Message.Preview()),
+                          button(
+                            "Apply changes",
+                            Message.Apply(),
+                            true,
+                            s.previewItems.length === 0,
+                          ),
                         ),
-                    h.label(
-                      "Proposal JSON",
-                      h.textarea
-                        .attr("rows", "8")
-                        .attr("spellcheck", "false")
-                        .attr("placeholder", "Paste a Waybook batch here…")
-                        .value(s.json)
-                        .on("input", ({ value }) => Message.Draft({ key: "json", value })),
+                      h.details
+                        .class("wb-agent-raw")
+                        .children(
+                          h.summary("Inspect current trip JSON"),
+                          h.pre(JSON.stringify(trip, null, 2)),
+                        ),
                     ),
-                    h.div
-                      .class("wb-dialog-tools")
-                      .children(
-                        button("Preview", Message.Preview()),
-                        button("Apply changes", Message.Apply(), true, s.previewItems.length === 0),
-                      ),
-                    h.details
-                      .class("wb-agent-raw")
-                      .children(
-                        h.summary("Inspect current trip JSON"),
-                        h.pre(JSON.stringify(trip, null, 2)),
-                      ),
-                  ),
-                  h.footer(button("Done", Message.Close())),
-                ),
+                    h.footer(button("Done", Message.Close())),
+                  );
+                })(),
               s.dialog !== "share" && errorBanner,
             ),
         trip && renderPrintDossier(h, trip),

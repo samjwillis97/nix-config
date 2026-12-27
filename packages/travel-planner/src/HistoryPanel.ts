@@ -26,6 +26,7 @@ const COMPARE_EMPTY_HINT = "Check any two versions above to compare deltas.";
 const CLEAR_COMPARE_LABEL = "Clear compare";
 const AGENT_AUTHOR = "agent";
 const SYSTEM_AUTHOR = "system";
+const USER_AUTHOR = "user";
 const AGENT_BADGE_FALLBACK = "Agent";
 const SYSTEM_BADGE_LABEL = "System";
 const UNDO_LAST_AGENT_LABEL = "Undo last agent edit";
@@ -497,6 +498,15 @@ export const HistoryPanel = Html.component({
           .class("wb-history__author-badge", "wb-history__author-badge--system")
           .attr("title", "System change")
           .children(SYSTEM_BADGE_LABEL);
+      }
+      if (node.author === USER_AUTHOR) {
+        const label = node.authorLabel?.trim() ?? "";
+        if (label !== "") {
+          return h.span
+            .class("wb-history__author-badge", "wb-history-node__person")
+            .attr("title", `${AGENT_BADGE_HINT_PREFIX}${label}`)
+            .children(label);
+        }
       }
       return null;
     };

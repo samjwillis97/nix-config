@@ -7,9 +7,12 @@ import {
   buildTravelerAddAction,
   buildTravelerRemoveAction,
   diffEntrySpendFields,
+  formatAgentOwnerSnippets,
   formatBudgetStripMeta,
   formatByteSize,
+  formatIdentityPreviewLabel,
   formatMoneyInput,
+  formatRemoteHumanSyncNotice,
   formatSignedMoney,
   formatVarianceLabel,
   isReadOnlyBannerText,
@@ -17,6 +20,7 @@ import {
   parseShareLinkWithMode,
   readVoterName,
   resolveDefaultVoterName,
+  shouldShowAddMeToSplit,
   summarizeVotes,
   writeVoterName,
   type StorageLike,
@@ -272,5 +276,60 @@ describe("bundleCViews pure helpers", () => {
     );
     assert.equal(formatByteSize(512), "512 B");
     assert.equal(formatByteSize(2048), "2.0 KB");
+  });
+
+  it("formats identity preview, remote sync notices, split check, and owner MCP snippets", () => {
+    assert.equal(formatIdentityPreviewLabel({ personName: "Sam", deviceName: "Mac" }), "Sam · Mac");
+    assert.equal(formatIdentityPreviewLabel({ personName: "", deviceName: "iPhone" }), "iPhone");
+    assert.equal(formatIdentityPreviewLabel({ personName: "", deviceName: "" }), "This device");
+
+    assert.equal(
+      formatRemoteHumanSyncNotice("Sam · iPhone", "Synced change from peer"),
+      "Updated by Sam · iPhone",
+    );
+    assert.equal(
+      formatRemoteHumanSyncNotice("   ", "Synced change from peer"),
+      "Synced change from peer",
+    );
+    assert.equal(
+      formatRemoteHumanSyncNotice(undefined, "Synced change from peer"),
+      "Synced change from peer",
+    );
+
+    const trip = makeTrip();
+    assert.equal(shouldShowAddMeToSplit(trip, ""), true);
+    assert.equal(shouldShowAddMeToSplit(trip, "Jordan"), true);
+    assert.equal(shouldShowAddMeToSplit(trip, "sam"), false);
+    assert.equal(shouldShowAddMeToSplit(makeTrip({ travelers: [] }), "Jordan"), false);
+
+    const bare = formatAgentOwnerSnippets("", "packages/travel-planner/server/mcp.ts");
+    assert.equal(bare.hint, "");
+    assert.equal(bare.pairCommand, "waybook-mcp pair");
+    assert.equal(
+      bare.claudeCommand,
+      "claude mcp add waybook -- node packages/travel-planner/server/mcp.ts",
+    );
+
+    const named = formatAgentOwnerSnippets("  Sam  ", "packages/travel-planner/server/mcp.ts");
+    assert.equal(named.ownerName, "Sam");
+    assert.equal(named.hint, "Agents sign edits as Sam's <agent>");
+    assert.equal(named.pairCommand, 'WAYBOOK_OWNER="Sam" waybook-mcp pair');
+    assert.equal(
+      named.claudeCommand,
+      'claude mcp add waybook -- node packages/travel-planner/server/mcp.ts --owner "Sam"',
+    );
+    assert.equal(named.stdioCommand, 'node packages/travel-planner/server/mcp.ts --owner "Sam"');
+    const parsedOpenCode = JSON.parse(named.opencodeJson) as {
+      mcp: { waybook: { command: string[] } };
+    };
+    assert.deepEqual(parsedOpenCode.mcp.waybook.command, [
+      "node",
+      "packages/travel-planner/server/mcp.ts",
+      "--owner",
+      "Sam",
+    ]);
+
+    const possessiveS = formatAgentOwnerSnippets("Chris", "packages/travel-planner/server/mcp.ts");
+    assert.equal(possessiveS.hint, "Agents sign edits as Chris' <agent>");
   });
 });

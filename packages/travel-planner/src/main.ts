@@ -38,6 +38,7 @@ import {
 } from "./syncEngine.ts";
 import { decodeReadOnlySnapshot, encodeReadOnlySnapshot, isReadOnlyShareHash } from "./passport.ts";
 import {
+  VOTER_NAME_STORAGE_KEY,
   buildQuickExpenseAction,
   buildToggledVotes,
   buildTravelerAddAction,
@@ -45,13 +46,22 @@ import {
   downloadPassportPng,
   downloadPassportSvg,
   downloadSnapshotJson,
+  formatRemoteHumanSyncNotice,
   parseMoneyMinor,
   parseShareLinkWithMode,
   readVoterName,
   resolveDefaultVoterName,
+  shouldShowAddMeToSplit,
   writeVoterName,
   type ShareModalTab,
 } from "./bundleCViews.ts";
+import {
+  detectDefaultDeviceName,
+  formatHumanActorLabel,
+  readDeviceIdentity,
+  writeDeviceIdentity,
+  type DeviceIdentity,
+} from "./identity.ts";
 import { defaultMobileTab } from "./mobile/types.ts";
 import {
   countGpxWaypoints,
@@ -151,8 +161,7 @@ const SYNC_REVOKED_SELF_NOTICE = "Stopped sharing for everyone. Your local copy 
 const SYNC_LEFT_NOTICE = "Left shared trip. Your local copy is safe.";
 const SYNC_ROTATED_NOTICE = "Rotated share link and wiped the old relay mailbox.";
 const REMOTE_SYNC_NOTICE = "Synced change from peer";
-const REMOTE_AGENT_SYNC_PREFIX = "Agent (";
-const REMOTE_AGENT_SYNC_SUFFIX = ") updated this trip";
+const REMOTE_AGENT_SYNC_PREFIX = "Updated by ";
 const SYNC_JOIN_OFFLINE_ERROR =
   "Can't join the encrypted shared trip while offline. Reconnect and open the invite link again.";
 const SYNC_JOIN_NO_RELAY_ERROR =
@@ -473,6 +482,12 @@ const initial: State = {
   passportTheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
   readOnlySource: "",
   readOnlyTrip: null,
+  identityPersonName: "",
+  identityDeviceName: "",
+  showJoinIdentityPrompt: false,
+  joinIdentityNameDraft: "",
+  joinIdentityDeviceDraft: "",
+  joinIdentityAddToSplit: true,
 };
 
 function run(store: Store) {
@@ -482,9 +497,19 @@ function run(store: Store) {
   const initialSnapshotHash =
     initialHash.startsWith("#snapshot/") && isReadOnlyShareHash(initialHash) ? initialHash : null;
   const initialShareLink = parseShareLinkWithMode(initialHash);
-  const api = createAgent(store);
+  let currentIdentity: DeviceIdentity = readDeviceIdentity(
+    window.localStorage,
+    detectDefaultDeviceName(navigator.userAgent, navigator.platform),
+  );
+  const api = createAgent(store, {
+    getDefaultAuthorLabel: () => formatHumanActorLabel(currentIdentity),
+  });
   window.waybook = api;
-  let state = initial;
+  let state: State = {
+    ...initial,
+    identityPersonName: currentIdentity.personName,
+    identityDeviceName: currentIdentity.deviceName,
+  };
   let render = (_state: State) => {};
   let readVersion = 0;
   let savedTimer: number | undefined;
@@ -1313,10 +1338,10 @@ function run(store: Store) {
     if (event.author === AGENT_AUTHOR) {
       const rawLabel = event.authorLabel ?? "";
       const agent = rawLabel.trim() === "" ? AGENT_LABEL_FALLBACK : rawLabel.trim();
-      notify(`${REMOTE_AGENT_SYNC_PREFIX}${agent}${REMOTE_AGENT_SYNC_SUFFIX}`);
+      notify(`${REMOTE_AGENT_SYNC_PREFIX}${agent}`);
       return;
     }
-    notify(REMOTE_SYNC_NOTICE);
+    notify(formatRemoteHumanSyncNotice(event.authorLabel, REMOTE_SYNC_NOTICE));
   }
 
   // Reacts to status, error, and remote-edit events from the sync engine.
@@ -1363,6 +1388,7 @@ function run(store: Store) {
     store,
     agent: api,
     storage: window.localStorage,
+    getLocalAuthorLabel: () => formatHumanActorLabel(currentIdentity),
     onEvent: handleSyncEngineEvent,
     onRevoked: handleRoomRevoked,
   });
@@ -1640,6 +1666,14 @@ function run(store: Store) {
         preserveShareHash = false;
         replaceShareHash(link.tripId);
         open(link.tripId);
+        if (currentIdentity.personName.trim() === "") {
+          set({
+            showJoinIdentityPrompt: true,
+            joinIdentityNameDraft: "",
+            joinIdentityDeviceDraft: currentIdentity.deviceName,
+            joinIdentityAddToSplit: true,
+          });
+        }
         notify(SHARE_NOTICE_JOINING);
       }
       broadcastSyncStatus(link.tripId);
@@ -1694,6 +1728,8 @@ function run(store: Store) {
       snapshotTooLarge: false,
       snapshotError: "",
       passportTheme: state.dark ? "dark" : "light",
+      identityPersonName: currentIdentity.personName,
+      identityDeviceName: currentIdentity.deviceName,
       syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
@@ -2304,6 +2340,7 @@ function run(store: Store) {
       vaultError: "",
       ticketModal: null,
       fieldCardFullscreen: false,
+      showJoinIdentityPrompt: false,
     });
     window.scrollTo(0, 0);
     void syncHistoryGraph(targetTrip ?? null);
@@ -3918,9 +3955,85 @@ function run(store: Store) {
           id: "",
           readOnlySource: "",
           readOnlyTrip: null,
+          showJoinIdentityPrompt: false,
           scopeId: "",
           selectedId: "",
         });
+        return;
+      }
+      case "IdentityPersonName": {
+        currentIdentity = writeDeviceIdentity(
+          window.localStorage,
+          { personName: event.value, deviceName: currentIdentity.deviceName },
+          VOTER_NAME_STORAGE_KEY,
+        );
+        set({ identityPersonName: event.value });
+        return;
+      }
+      case "IdentityDeviceName": {
+        currentIdentity = writeDeviceIdentity(
+          window.localStorage,
+          { personName: currentIdentity.personName, deviceName: event.value },
+          VOTER_NAME_STORAGE_KEY,
+        );
+        set({ identityDeviceName: event.value });
+        return;
+      }
+      case "JoinIdentityName":
+        set({ joinIdentityNameDraft: event.value });
+        return;
+      case "JoinIdentityDevice":
+        set({ joinIdentityDeviceDraft: event.value });
+        return;
+      case "JoinIdentityAddToSplit":
+        set({ joinIdentityAddToSplit: event.checked });
+        return;
+      case "DismissJoinIdentity":
+        set({ showJoinIdentityPrompt: false });
+        return;
+      case "SaveJoinIdentity": {
+        const nextIdentity = writeDeviceIdentity(
+          window.localStorage,
+          {
+            personName: state.joinIdentityNameDraft,
+            deviceName: state.joinIdentityDeviceDraft,
+          },
+          VOTER_NAME_STORAGE_KEY,
+        );
+        if (nextIdentity.personName === "") {
+          return;
+        }
+        currentIdentity = nextIdentity;
+        const shouldAddTraveler =
+          trip !== undefined &&
+          state.readOnlySource === "" &&
+          state.joinIdentityAddToSplit &&
+          shouldShowAddMeToSplit(trip, nextIdentity.personName);
+        set({
+          identityPersonName: nextIdentity.personName,
+          identityDeviceName: nextIdentity.deviceName,
+          showJoinIdentityPrompt: false,
+        });
+        if (shouldAddTraveler && trip) {
+          const added = buildTravelerAddAction(trip, nextIdentity.personName);
+          if (added.action !== undefined) {
+            const addAction = added.action;
+            runAction(async () => {
+              await api.apply({
+                tripId: trip.id,
+                revision: trip.revision,
+                actions: [addAction],
+              });
+              await refresh();
+              markSaved();
+              notify(
+                `Saved as ${formatHumanActorLabel(nextIdentity) ?? nextIdentity.personName} and added to Group Split`,
+              );
+            });
+            return;
+          }
+        }
+        notify(`Edits show as ${formatHumanActorLabel(nextIdentity) ?? nextIdentity.personName}`);
         return;
       }
       case "ReadinessTab":
@@ -4435,6 +4548,7 @@ function run(store: Store) {
   // Register browser-native WebMCP tools for in-tab agents; edits refresh the UI and offer Undo.
   const webmcp = registerWaybookWebMcp({
     store,
+    getOwnerName: () => currentIdentity.personName.trim() || undefined,
     onMutation: (event: WaybookToolMutation) => {
       void handleWebMcpMutation(event).catch(fail);
     },

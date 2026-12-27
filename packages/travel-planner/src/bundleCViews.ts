@@ -14,6 +14,12 @@ import {
   type SpendSummary,
 } from "./expenses.ts";
 import { COMMON_CURRENCIES, currencyDigits, formatMoney, parseDecimalInput } from "./fx.ts";
+import {
+  formatAgentActorLabel,
+  formatHumanActorLabel,
+  sanitizeIdentityField,
+  type DeviceIdentity,
+} from "./identity.ts";
 import { computePassportStats, renderPassportCardSvg, type PassportCardTheme } from "./passport.ts";
 import { encode } from "./store.ts";
 import type {
@@ -93,6 +99,36 @@ export interface ReadOnlyBannerProps<Msg> {
   readonly busy: boolean;
   readonly onSaveCopy: Msg;
   readonly onExit: Msg;
+}
+
+export interface ShareIdentityCardProps<Msg> {
+  readonly personName: string;
+  readonly deviceName: string;
+  readonly disabled: boolean;
+  readonly onPersonNameChange: (value: string) => Msg;
+  readonly onDeviceNameChange: (value: string) => Msg;
+}
+
+export interface JoinIdentityBannerProps<Msg> {
+  readonly trip: Trip;
+  readonly personName: string;
+  readonly deviceName: string;
+  readonly addToSplit: boolean;
+  readonly busy: boolean;
+  readonly onPersonNameChange: (value: string) => Msg;
+  readonly onDeviceNameChange: (value: string) => Msg;
+  readonly onToggleAddToSplit: (checked: boolean) => Msg;
+  readonly onSave: Msg;
+  readonly onDismiss: Msg;
+}
+
+export interface AgentOwnerSnippets {
+  readonly ownerName: string;
+  readonly hint: string;
+  readonly pairCommand: string;
+  readonly claudeCommand: string;
+  readonly opencodeJson: string;
+  readonly stdioCommand: string;
 }
 
 export interface VoteSummary {
@@ -300,6 +336,84 @@ export function isReadOnlyBannerText(source: ReadOnlySource): string {
   return source === "snapshot"
     ? "Viewing read-only snapshot · Save a copy to edit"
     : "Viewing read-only shared trip · Save a copy to edit";
+}
+
+// Formats the quiet preview label for the Share -> Live Sync identity card.
+export function formatIdentityPreviewLabel(
+  identity: Partial<DeviceIdentity> | null | undefined,
+): string {
+  return formatHumanActorLabel(identity) ?? "This device";
+}
+
+// Returns true when the trip already uses Group Split travelers and does not
+// already include personName (case-insensitive).
+export function shouldShowAddMeToSplit(trip: Trip, personName: string): boolean {
+  const travelers = trip.travelers ?? [];
+  if (travelers.length === 0) {
+    return false;
+  }
+  const normalized = sanitizeIdentityField(personName).toLowerCase();
+  if (normalized === "") {
+    return true;
+  }
+  return !travelers.some((traveler) => traveler.name.trim().toLowerCase() === normalized);
+}
+
+// Formats the remote sync toast for human edits, falling back only when label is empty.
+export function formatRemoteHumanSyncNotice(
+  authorLabel: string | undefined,
+  fallback: string,
+): string {
+  const trimmed = authorLabel?.trim() ?? "";
+  return trimmed === "" ? fallback : `Updated by ${trimmed}`;
+}
+
+function escapeDoubleQuotedShell(value: string): string {
+  return value.replace(/(["\\$`])/g, "\\$1");
+}
+
+// Builds copyable waybook-mcp snippets, attaching owner attribution when configured.
+export function formatAgentOwnerSnippets(
+  rawOwnerName: string,
+  mcpServerPath: string,
+): AgentOwnerSnippets {
+  const ownerName = sanitizeIdentityField(rawOwnerName);
+  const hasOwner = ownerName !== "";
+  const quotedOwner = hasOwner ? escapeDoubleQuotedShell(ownerName) : "";
+  const pairCommand = hasOwner
+    ? `WAYBOOK_OWNER="${quotedOwner}" waybook-mcp pair`
+    : "waybook-mcp pair";
+  const claudeCommand = hasOwner
+    ? `claude mcp add waybook -- node ${mcpServerPath} --owner "${quotedOwner}"`
+    : `claude mcp add waybook -- node ${mcpServerPath}`;
+  const stdioCommand = hasOwner
+    ? `node ${mcpServerPath} --owner "${quotedOwner}"`
+    : `node ${mcpServerPath}`;
+  const opencodeJson = JSON.stringify(
+    {
+      mcp: {
+        waybook: {
+          type: "local",
+          command: hasOwner
+            ? ["node", mcpServerPath, "--owner", ownerName]
+            : ["node", mcpServerPath],
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const hint = hasOwner
+    ? `Agents sign edits as ${formatAgentActorLabel("<agent>", ownerName)}`
+    : "";
+  return {
+    ownerName,
+    hint,
+    pairCommand,
+    claudeCommand,
+    opencodeJson,
+    stdioCommand,
+  };
 }
 
 function currencyChoicesForTrip(trip: Trip, selected: string): string[] {
@@ -692,6 +806,116 @@ export function renderReadOnlyBanner<Msg, Props>(
             .on("click", props.onExit)
             .children("Exit"),
         ),
+    );
+}
+
+export function renderShareIdentityCard<Msg, Props>(
+  h: BundleCBuilder<Msg, Props>,
+  props: ShareIdentityCardProps<Msg>,
+) {
+  const preview = formatIdentityPreviewLabel({
+    personName: props.personName,
+    deviceName: props.deviceName,
+  });
+  return h.section
+    .class("wb-bc-identity-card")
+    .attr("aria-label", "Your name and device")
+    .children(
+      h.div
+        .class("wb-bc-identity-head")
+        .children(
+          h.span.class("wb-bc-section-title").children("Your name & device"),
+          h.span.class("wb-bc-identity-preview").children(`Edits show as: ${preview}`),
+        ),
+      h.div.class("wb-bc-identity-fields").children(
+        h.label.class("wb-bc-identity-field").children(
+          h.span.class("wb-bc-identity-label").children("Your name"),
+          h.input
+            .attr("type", "text")
+            .attr("placeholder", "e.g. Sam")
+            .attr("maxlength", "40")
+            .attr("autocomplete", "given-name")
+            .disabled(props.disabled)
+            .class("wb-bc-input")
+            .value(props.personName)
+            .on("input", ({ value }) => props.onPersonNameChange(value)),
+        ),
+        h.label.class("wb-bc-identity-field").children(
+          h.span.class("wb-bc-identity-label").children("This device"),
+          h.input
+            .attr("type", "text")
+            .attr("placeholder", "e.g. Mac")
+            .attr("maxlength", "40")
+            .attr("autocomplete", "off")
+            .disabled(props.disabled)
+            .class("wb-bc-input")
+            .value(props.deviceName)
+            .on("input", ({ value }) => props.onDeviceNameChange(value)),
+        ),
+      ),
+      h.p.class("wb-bc-identity-note").children("Also used for Choice Group votes & named agents."),
+    );
+}
+
+export function renderJoinIdentityBanner<Msg, Props>(
+  h: BundleCBuilder<Msg, Props>,
+  props: JoinIdentityBannerProps<Msg>,
+) {
+  const showSplitOption = shouldShowAddMeToSplit(props.trip, props.personName);
+  const trimmedName = sanitizeIdentityField(props.personName);
+  return h.form
+    .class("wb-bc-join-banner")
+    .attr("role", "region")
+    .attr("aria-label", "Set your name for this shared trip")
+    .on("submit", props.onSave)
+    .children(
+      h.div
+        .class("wb-bc-join-banner__head")
+        .children(
+          h.span
+            .class("wb-bc-join-banner__title")
+            .children("Joined shared trip · Who's editing on this device?"),
+          h.button
+            .attr("type", "button")
+            .class("wb-bc-join-banner__dismiss")
+            .attr("aria-label", "Dismiss identity prompt")
+            .on("click", props.onDismiss)
+            .children("×"),
+        ),
+      h.div.class("wb-bc-join-banner__row").children(
+        h.input
+          .attr("type", "text")
+          .attr("placeholder", "Your name")
+          .attr("aria-label", "Your name")
+          .attr("maxlength", "40")
+          .attr("autocomplete", "given-name")
+          .class("wb-bc-input")
+          .value(props.personName)
+          .on("input", ({ value }) => props.onPersonNameChange(value)),
+        h.input
+          .attr("type", "text")
+          .attr("placeholder", "This device")
+          .attr("aria-label", "This device")
+          .attr("maxlength", "40")
+          .attr("autocomplete", "off")
+          .class("wb-bc-input")
+          .value(props.deviceName)
+          .on("input", ({ value }) => props.onDeviceNameChange(value)),
+        h.button
+          .attr("type", "submit")
+          .class("wb-bc-btn wb-bc-btn--primary wb-bc-btn--small")
+          .disabled(props.busy || trimmedName === "")
+          .children("Save"),
+      ),
+      showSplitOption
+        ? h.label.class("wb-bc-check wb-bc-join-banner__check").children(
+            h.input
+              .attr("type", "checkbox")
+              .checked(props.addToSplit)
+              .on("change", ({ checked }) => props.onToggleAddToSplit(checked)),
+            h.span.children("Add me to Group Split"),
+          )
+        : null,
     );
 }
 
