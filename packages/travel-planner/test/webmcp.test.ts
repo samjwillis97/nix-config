@@ -390,6 +390,48 @@ test("registers sync tools when a sync API is supplied", async () => {
   assert.equal(statusRes.content[0].text, '{"count":0,"trips":[]}');
 });
 
+test("getOwnerName signs WebMCP mutations as Sam's Browser agent or custom agent", async () => {
+  const host = new FakeHost();
+  const mutations: WaybookToolMutation[] = [];
+  let owner: string | undefined = "Sam";
+  registerWaybookWebMcp({
+    store: new MemoryStore(),
+    getOwnerName: () => owner,
+    onMutation: (event) => mutations.push(event),
+    target: { document: { modelContext: host } },
+  });
+
+  const createTool = host.tools.get("waybook_create_trip");
+  assert.ok(createTool);
+  const created = await createTool.execute({ title: "WebMCP Identity Trip" });
+  const trip = JSON.parse(created.content[0].text) as { trip: Trip; authorLabel: string };
+  assert.equal(trip.authorLabel, "Sam's Browser agent");
+  assert.equal(mutations[0]?.authorLabel, "Sam's Browser agent");
+
+  const applyTool = host.tools.get("waybook_apply_batch");
+  assert.ok(applyTool);
+  const edited = await applyTool.execute({
+    tripId: trip.trip.id,
+    revision: trip.trip.revision,
+    agentName: "Copilot",
+    actions: [{ op: "trip.edit", fields: { window: "June" } }],
+  });
+  const editedPayload = JSON.parse(edited.content[0].text) as {
+    revision: number;
+    authorLabel: string;
+  };
+  assert.equal(editedPayload.authorLabel, "Sam's Copilot");
+
+  owner = undefined;
+  const noOwner = await applyTool.execute({
+    tripId: trip.trip.id,
+    revision: editedPayload.revision,
+    actions: [{ op: "trip.edit", fields: { window: "July" } }],
+  });
+  const noOwnerPayload = JSON.parse(noOwner.content[0].text) as { authorLabel: string };
+  assert.equal(noOwnerPayload.authorLabel, "mcp-agent");
+});
+
 // A draft host that rejects optional annotations still receives every tool via
 // a clean retry without the annotations field.
 test("retries registration without annotations when the host rejects them", () => {

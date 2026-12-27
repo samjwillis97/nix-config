@@ -564,6 +564,16 @@
   letter-spacing: 0.02em;
 }
 
+.wb-history-node__person {
+  max-width: 160px;
+  border-color: var(--wb-line);
+  background: var(--wb-surface);
+  color: var(--wb-ink-2);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
 .wb-history__node-meta {
   margin: 2px 0 0;
   font-family: var(--wb-font-mono);

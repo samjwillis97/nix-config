@@ -312,3 +312,93 @@ test("describeChanges formats checklist additions and updates cleanly without [o
   assert.ok(singularDiff);
   assert.match(singularDiff.summary, /checklist: 2 → 1 item\b/);
 });
+
+test("describeChanges formats Bundle C fields cleanly without [object Object]", () => {
+  const before = pricedTrip();
+  const after = change(before, [
+    {
+      op: "trip.edit",
+      fields: {
+        travelers: [
+          { id: "t-alice", name: "Alice" },
+          { id: "t-bob", name: "Bob" },
+          { id: "t-carol", name: "Carol" },
+        ],
+      },
+    },
+    {
+      op: "entry.edit",
+      id: "e1",
+      fields: {
+        actualCostMinor: 18550,
+        paidBy: "t-alice",
+        splitMode: "exact",
+        splitAmong: [
+          { travelerId: "t-alice", amountMinor: 10000 },
+          { travelerId: "t-bob", amountMinor: 5000 },
+          { travelerId: "t-carol", amountMinor: 3550 },
+        ],
+        votes: { Alice: "up", Bob: "veto" },
+      },
+    },
+  ]);
+
+  const items = describeChanges(before, after);
+  const tripEdit = items.find((item) => item.id === "trip-fields");
+  assert.ok(tripEdit);
+  assert.doesNotMatch(tripEdit.summary, /\[object Object\]/);
+  assert.match(tripEdit.summary, /travelers: 0 → 3 travelers/);
+
+  const entryEdit = items.find((item) => item.id === "entry-edit-e1");
+  assert.ok(entryEdit);
+  assert.doesNotMatch(entryEdit.summary, /\[object Object\]/);
+  assert.match(entryEdit.summary, /actual cost: \(empty\) → €185\.50/);
+  assert.match(entryEdit.summary, /paid by: \(empty\) → Alice/);
+  assert.match(entryEdit.summary, /split mode: \(empty\) → exact/);
+  assert.match(entryEdit.summary, /split among: 0 → 3 travelers/);
+  assert.match(entryEdit.summary, /votes: 0 → 2 votes/);
+
+  // Same-count updates show readable details rather than "2 → 2" or "[object Object]".
+  const edited = change(after, [
+    {
+      op: "trip.edit",
+      fields: {
+        travelers: [
+          { id: "t-alice", name: "Alicia" },
+          { id: "t-bob", name: "Bob" },
+          { id: "t-carol", name: "Carol" },
+        ],
+      },
+    },
+    {
+      op: "entry.edit",
+      id: "e1",
+      fields: {
+        votes: { Alice: "up", Bob: "up" },
+        splitAmong: [
+          { travelerId: "t-alice", amountMinor: 8550 },
+          { travelerId: "t-bob", amountMinor: 5000 },
+          { travelerId: "t-carol", amountMinor: 5000 },
+        ],
+      },
+    },
+  ]);
+  const sameCountItems = describeChanges(after, edited);
+  const travelerRename = sameCountItems.find((item) => item.id === "trip-fields");
+  assert.ok(travelerRename);
+  assert.doesNotMatch(travelerRename.summary, /\[object Object\]/);
+  assert.match(travelerRename.summary, /travelers: Alice, Bob, Carol → Alicia, Bob, Carol/);
+
+  const entryUpdate = sameCountItems.find((item) => item.id === "entry-edit-e1");
+  assert.ok(entryUpdate);
+  assert.doesNotMatch(entryUpdate.summary, /\[object Object\]/);
+  assert.match(entryUpdate.summary, /votes: Alice: up, Bob: veto → Alice: up, Bob: up/);
+  assert.match(entryUpdate.summary, /split among:.*Alicia €85\.50/);
+
+  // Reordered vote keys produce no spurious diff.
+  const reorderedVotes: Trip = {
+    ...edited,
+    entries: [{ ...edited.entries[0], votes: { Bob: "up", Alice: "up" } }],
+  };
+  assert.deepEqual(describeChanges(edited, reorderedVotes), []);
+});

@@ -1,14 +1,24 @@
 // Thin Node stdio JSON-RPC 2.0 adapter for the transport-agnostic Waybook
 // tool registry. Supports newline-delimited messages over stdin/stdout.
 
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { formatAgentActorLabel, sanitizeIdentityField } from "../src/identity.ts";
 import { WAYBOOK_TOOLS, executeWaybookTool } from "../src/toolRegistry.ts";
 import type {
   WaybookSyncApi,
+  WaybookToolApi,
   WaybookToolDefinition,
   WaybookToolMutation,
 } from "../src/toolRegistry.ts";
@@ -20,6 +30,12 @@ import { createSyncHost } from "./syncHost.ts";
 const SERVER_NAME = "waybook-mcp";
 const SERVER_VERSION = "1.0.0";
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+const OWNER_ENV = "WAYBOOK_OWNER";
+const AGENT_NAME_ENV = "WAYBOOK_AGENT_NAME";
+const IDENTITY_FILE = "identity.json";
+const PRIVATE_DIR_MODE = 0o700;
+const PRIVATE_FILE_MODE = 0o600;
+const DEFAULT_FALLBACK_AGENT_NAME = "mcp-agent";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const SUPPORTED_PROTOCOL_VERSION_SET: ReadonlySet<string> = new Set(SUPPORTED_PROTOCOL_VERSIONS);
 const JSON_RPC_VERSION = "2.0";
@@ -61,8 +77,8 @@ A Waybook trip contains \`days\`, \`entries\`, \`places\`, \`proposals\`, \`chec
 - Avoid \`waybook_get_trip\` unless you genuinely need every raw field across the entire trip.
 - For quick lookups, read the live resource \`${TRIP_SUMMARY_TEMPLATE_URI}\`.
 
-## 2. Choice Groups
-A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\` pointing to the group), such as alternative hotels or flights. Set \`activeOptionId\` to mark the chosen option, or leave it unset when comparing options so the user decides.
+## 2. Choice Groups & votes
+A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\` pointing to the group), such as alternative hotels or flights. Set \`activeOptionId\` to mark the chosen option, or leave it unset when comparing options so the user decides. Record traveler votes on options with \`votes\` (\`Record<voter, "up" | "veto">\`).
 
 ## 3. Safety ladder & revisions
 - On existing user trips, prefer non-destructive proposal cards: \`waybook_propose_stay_options\`, \`waybook_propose_flight_options\`, \`waybook_propose_places\`, \`waybook_propose_checklist\`, \`waybook_propose_batch\`, and \`waybook_optimize_day_route\`. Users accept or dismiss cards in the UI.
@@ -74,10 +90,12 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 - Call \`waybook_search_places\` (use \`limit >= 3\`) before adding detours or new venues so coordinates and existing trip places are grounded accurately.
 - Attach provenance when proposing verified facts or external recommendations: \`verifiedAt\` (\`YYYY-MM-DD\`) and \`sources\` (\`[{ label, url }]\`). On places, record \`hoursNote\`, \`officialUrl\`, \`verifiedAt\`, and \`closedDays\` (\`0\`=Sun..6=Sat).
 
-## 5. Dates, money, FX & time zones
+## 5. Dates, money, actual spend, group splits, FX & time zones
 - Costs use **integer minor units** (e.g. \`18500\` = \`185.00\` USD/EUR; zero-decimal currencies like JPY use whole units).
 - Set \`costCurrency\` and optionally \`fxRateFixed\` per entry, or maintain trip-level \`fxRates\` (\`1 unit foreign = rate units trip.currency\`).
-- Pass \`""\` (empty string) to clear optional string fields in \`*.edit\` ops; pass \`null\` for \`fxRates\`, \`fieldCard\`, \`fxRateFixed\`, \`closedDays\`, or \`quantity\`.
+- For actual spend and group splitting: declare \`travelers\` (\`[{ id, name }]\`) on the trip (returned in \`waybook_query_summary\`), then set \`actualCostMinor\`, \`paidBy\`, \`splitMode\` (\`"equal" | "exact" | "percent"\`), and \`splitAmong\` (\`[{ travelerId, amountMinor?, percent? }]\`) on entries.
+- Inspect actual vs. planned spend, per-traveler balances, and simplified settle-up transfers with \`waybook_get_expenses\` (compact preview is also included in \`waybook_query_summary.spend\`).
+- Pass \`""\` (empty string) to clear optional string fields in \`*.edit\` ops; pass \`null\` for \`fxRates\`, \`fieldCard\`, \`fxRateFixed\`, \`closedDays\`, \`quantity\`, \`actualCostMinor\`, \`travelers\`, \`splitAmong\`, or \`votes\`.
 - Use IANA time zones (e.g. \`Asia/Tokyo\`, \`Europe/Belgrade\`) for \`zone\` / \`endZone\`.
 - **Undated trips** (no \`startDate\` and no day \`date\`) disable daylight calculations, closed-day checks, booking deadlines, and \`.ics\` calendar events.
 
@@ -92,7 +110,14 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 - Use \`waybook_get_readiness\` and \`waybook_get_country_guide\` for prep, packing, and booking radar.
 - Run \`waybook_reality_check\` to audit closed days, tight transfers, deadlines, and unverified details (use filters if available).
 
-## 8. Exports & backups
+## 8. Identity & shared-trip attribution
+- Set \`WAYBOOK_OWNER\` (e.g. \`Sam\`) and optionally \`WAYBOOK_AGENT_NAME\` (or start with \`--owner <name>\` / \`--agent-name <name>\`), or pass \`ownerName\` / \`agentName\` to \`waybook_join_trip\` / \`waybook_enable_sync\`.
+- Waybook persists these in \`identity.json\` and composes your MCP client name with your owner name so shared-trip History clearly shows e.g. \`"Sam's Antigravity"\` or \`"Sam's Claude Code"\`.
+- Revoking a shared room for everyone (\`waybook_disable_sync\` with \`revokeForEveryone: true\`) is cryptographically owner-only: the creating device binds an \`ownerToken\` hash on the relay at room creation, and only the owner (or a device paired via a co-owner link) can revoke or rotate the room. Guests can always disconnect locally without affecting other collaborators.
+
+## 9. Passport stats, exports & backups
+- \`waybook_get_passport\`: Waybook Passport stats (countries, cities, total route km, transport mode counts, booked percentage, and actual vs. planned spend).
+- \`waybook_get_expenses\`: actual vs. planned spend summary, per-traveler balances, and simplified settle-up transfers.
 - \`waybook_export_ics\`: calendar export (requires dated trip/days for events).
 - \`waybook_export_gpx\`: GPX route/waypoints for maps and offline navigation.
 - \`waybook_export_trip\`: full JSON backup (re-importable via \`waybook_import_trip\`).
@@ -107,7 +132,7 @@ const BATCH_ACTIONS_SCHEMA = {
       "Integer minor units (e.g. 18500 = 185.00). Use whole units for zero-decimal currencies like JPY.",
     clearOptionalString: 'Pass "" (empty string) to clear optional string fields in *.edit ops.',
     clearOptionalStructured:
-      "Pass null to clear fxRates, fieldCard, fxRateFixed, closedDays (or []), or quantity.",
+      "Pass null to clear fxRates, fieldCard, fxRateFixed, closedDays (or []), quantity, actualCostMinor, travelers (or []), splitAmong (or []), or votes (or {}).",
     ids: "Non-empty safe string IDs (UUIDs recommended). References must exist in the trip or earlier in the same batch.",
     proposals:
       "proposal.add actions array must be non-empty and cannot contain proposal.add or proposal.dismiss.",
@@ -128,6 +153,7 @@ const BATCH_ACTIONS_SCHEMA = {
           'Record<ISO, { rate: number > 0, source: "manual" | "live", updatedAt: ISO timestamp }>, or null to clear',
         fieldCard:
           '{ category: "allergy" | "dietary" | "medical" | "emergency", headline: string, detail?: string }, or null to clear',
+        travelers: "Array<{ id, name }>, or null/[] to clear",
       },
       example: {
         op: "trip.edit",
@@ -186,7 +212,7 @@ const BATCH_ACTIONS_SCHEMA = {
       optional: ["beforeId"],
       fields: {
         entry:
-          "{ id, kind: 'note'|'visit'|'stay'|'leg'|'meal'|'group', title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
+          "{ id, kind: 'note'|'visit'|'stay'|'leg'|'meal'|'group', title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, actualCostMinor?, paidBy?, splitMode?, splitAmong?, votes?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
       },
       example: {
         op: "entry.add",
@@ -229,6 +255,11 @@ const BATCH_ACTIONS_SCHEMA = {
         costMinor: "integer minor units",
         costCurrency: 'ISO currency code, or "" to clear',
         fxRateFixed: "number > 0, or null to clear",
+        actualCostMinor: "non-negative integer minor units, or null to clear",
+        paidBy: 'traveler ID, or "" to clear',
+        splitMode: 'equal | exact | percent, or "" to clear',
+        splitAmong: "Array<{ travelerId, amountMinor?, percent? }>, or null/[] to clear",
+        votes: "Record<voter, 'up' | 'veto'>, or null/{} to clear",
         durationMin: "integer minutes",
         activeOptionId: 'child entry ID, or "" to clear',
         source: 'string, or "" to clear',
@@ -520,15 +551,142 @@ export interface McpApi {
   store: Store;
   dataDir?: string;
   defaultAgentName?: string;
+  ownerName?: string;
+  setIdentity?: WaybookToolApi["setIdentity"];
   fetchImpl?: PhotonFetch;
   sync?: WaybookSyncApi;
   onMutation?: (event: WaybookToolMutation) => void;
 }
 
-export function createMcpApi(dataDir?: string): McpApi {
+export interface CreateMcpApiOptions {
+  ownerName?: string;
+  agentName?: string;
+}
+
+interface PersistedMcpIdentity {
+  ownerName?: string;
+  agentName?: string;
+}
+
+interface McpIdentityState {
+  clientName?: string;
+  explicitAgentName?: string;
+}
+
+const identityStateMap = new WeakMap<McpApi, McpIdentityState>();
+
+function readPersistedIdentity(dataDir: string): PersistedMcpIdentity {
+  try {
+    const raw = readFileSync(path.join(dataDir, IDENTITY_FILE), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) {
+      return {};
+    }
+    const ownerName =
+      typeof parsed.ownerName === "string" ? sanitizeIdentityField(parsed.ownerName) : "";
+    const agentName =
+      typeof parsed.agentName === "string" ? sanitizeIdentityField(parsed.agentName) : "";
+    return {
+      ...(ownerName !== "" ? { ownerName } : {}),
+      ...(agentName !== "" ? { agentName } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedIdentity(dataDir: string, identity: PersistedMcpIdentity): void {
+  mkdirSync(dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const targetPath = path.join(dataDir, IDENTITY_FILE);
+  const tempPath = path.join(dataDir, `.${IDENTITY_FILE}.${process.pid}.${randomUUID()}.tmp`);
+  const payload: PersistedMcpIdentity = {};
+  if (identity.ownerName !== undefined && identity.ownerName !== "") {
+    payload.ownerName = identity.ownerName;
+  }
+  if (identity.agentName !== undefined && identity.agentName !== "") {
+    payload.agentName = identity.agentName;
+  }
+  writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: PRIVATE_FILE_MODE,
+  });
+  chmodSync(tempPath, PRIVATE_FILE_MODE);
+  renameSync(tempPath, targetPath);
+}
+
+export function createMcpApi(dataDir?: string, options: CreateMcpApiOptions = {}): McpApi {
   const store = new FileStore(dataDir);
   const sync = createSyncHost(store);
-  return { store, dataDir: store.dataDir, sync };
+  const persisted = readPersistedIdentity(store.dataDir);
+  const envOwner = sanitizeIdentityField(process.env[OWNER_ENV] ?? "");
+  const envAgentName = sanitizeIdentityField(process.env[AGENT_NAME_ENV] ?? "");
+  const explicitOwner =
+    options.ownerName !== undefined ? sanitizeIdentityField(options.ownerName) : envOwner;
+  const explicitAgentName =
+    options.agentName !== undefined ? sanitizeIdentityField(options.agentName) : envAgentName;
+
+  const ownerName = explicitOwner || persisted.ownerName || undefined;
+  const defaultAgentName = explicitAgentName || persisted.agentName || undefined;
+  const state: McpIdentityState = explicitAgentName !== "" ? { explicitAgentName } : {};
+
+  const api: McpApi = {
+    store,
+    dataDir: store.dataDir,
+    sync,
+    ...(ownerName === undefined ? {} : { ownerName }),
+    ...(defaultAgentName === undefined ? {} : { defaultAgentName }),
+  };
+
+  api.setIdentity = (input) => {
+    const currentPersisted = readPersistedIdentity(store.dataDir);
+    let nextOwner = api.ownerName;
+    let nextPersistedOwner = currentPersisted.ownerName;
+    if (input.ownerName !== undefined) {
+      const sanitizedOwner = sanitizeIdentityField(input.ownerName);
+      nextOwner = sanitizedOwner !== "" ? sanitizedOwner : undefined;
+      nextPersistedOwner = nextOwner;
+      api.ownerName = nextOwner;
+    }
+
+    let nextPersistedAgent = currentPersisted.agentName;
+    if (input.agentName !== undefined) {
+      const sanitizedAgent = sanitizeIdentityField(input.agentName);
+      if (sanitizedAgent !== "") {
+        state.explicitAgentName = sanitizedAgent;
+        api.defaultAgentName = sanitizedAgent;
+        nextPersistedAgent = sanitizedAgent;
+      } else {
+        delete state.explicitAgentName;
+        nextPersistedAgent = undefined;
+        api.defaultAgentName =
+          state.clientName !== undefined
+            ? formatAgentActorLabel(state.clientName, api.ownerName)
+            : undefined;
+      }
+    } else if (
+      input.ownerName !== undefined &&
+      state.explicitAgentName === undefined &&
+      state.clientName !== undefined
+    ) {
+      api.defaultAgentName = formatAgentActorLabel(state.clientName, api.ownerName);
+    }
+
+    writePersistedIdentity(store.dataDir, {
+      ...(nextPersistedOwner === undefined ? {} : { ownerName: nextPersistedOwner }),
+      ...(nextPersistedAgent === undefined ? {} : { agentName: nextPersistedAgent }),
+    });
+
+    const baseAgent = api.defaultAgentName ?? state.clientName ?? DEFAULT_FALLBACK_AGENT_NAME;
+    const actorLabel = formatAgentActorLabel(baseAgent, api.ownerName);
+    return {
+      ...(api.ownerName === undefined ? {} : { ownerName: api.ownerName }),
+      ...(api.defaultAgentName === undefined ? {} : { agentName: api.defaultAgentName }),
+      actorLabel,
+    };
+  };
+
+  identityStateMap.set(api, state);
+  return api;
 }
 
 function toMcpToolDescriptor(tool: WaybookToolDefinition) {
@@ -865,7 +1023,12 @@ export async function handleMcpRequest(msg: unknown, api: McpApi): Promise<JsonR
     ) {
       const clientName = params.clientInfo.name.trim();
       if (clientName !== "") {
-        api.defaultAgentName = clientName;
+        const state = identityStateMap.get(api);
+        if (state !== undefined) {
+          state.clientName = clientName;
+        }
+        api.defaultAgentName =
+          state?.explicitAgentName ?? formatAgentActorLabel(clientName, api.ownerName);
       }
     }
     return rpcResult(id, {
@@ -969,6 +1132,61 @@ function isMainModule(metaUrl: string): boolean {
   }
 }
 
+function parseIdentityFlags(argv: readonly string[]): {
+  ownerName?: string;
+  agentName?: string;
+  rest: string[];
+} {
+  let ownerName: string | undefined;
+  let agentName: string | undefined;
+  const rest: string[] = [];
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--owner") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing name after --owner");
+      }
+      ownerName = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--owner=")) {
+      const value = token.slice("--owner=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing name after --owner=");
+      }
+      ownerName = value;
+      continue;
+    }
+    if (token === "--agent-name") {
+      const value = argv[index + 1];
+      if (!value || value.trim() === "") {
+        throw new Error("Missing name after --agent-name");
+      }
+      agentName = value;
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--agent-name=")) {
+      const value = token.slice("--agent-name=".length);
+      if (value.trim() === "") {
+        throw new Error("Missing name after --agent-name=");
+      }
+      agentName = value;
+      continue;
+    }
+    rest.push(token);
+  }
+
+  return {
+    ...(ownerName === undefined ? {} : { ownerName }),
+    ...(agentName === undefined ? {} : { agentName }),
+    rest,
+  };
+}
+
 async function runCliCommand(argv: readonly string[]): Promise<boolean> {
   const command = argv[0];
   if (command === undefined) {
@@ -977,7 +1195,10 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
 
   if (command === "--help" || command === "-h" || command === "help") {
     process.stdout.write(
-      `Usage: waybook-mcp [command]\n\n` +
+      `Usage: waybook-mcp [options] [command]\n\n` +
+        `Options:\n` +
+        `  --owner <name>            Owner name for attribution (or WAYBOOK_OWNER)\n` +
+        `  --agent-name <name>       Agent name override (or WAYBOOK_AGENT_NAME)\n\n` +
         `Commands:\n` +
         `  (no args)                 Start MCP JSON-RPC server over stdio\n` +
         `  pair "<shareLink>" [--relay <url>]\n` +
@@ -1044,8 +1265,16 @@ async function runCliCommand(argv: readonly string[]): Promise<boolean> {
 }
 
 if (isMainModule(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const run = args.length > 0 ? runCliCommand(args).then(() => undefined) : runMcpStdio();
+  const { ownerName, agentName, rest } = parseIdentityFlags(process.argv.slice(2));
+  const run =
+    rest.length > 0
+      ? runCliCommand(rest).then(() => undefined)
+      : runMcpStdio(
+          createMcpApi(undefined, {
+            ...(ownerName === undefined ? {} : { ownerName }),
+            ...(agentName === undefined ? {} : { agentName }),
+          }),
+        );
   run.catch((error: unknown) => {
     console.error("Waybook MCP server failed", error);
     process.exitCode = 1;

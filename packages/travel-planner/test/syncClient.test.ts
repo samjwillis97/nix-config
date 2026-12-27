@@ -686,3 +686,66 @@ test("blind sync client heartbeat detects missing pong and closes dead socket", 
     client.disconnect();
   }
 });
+
+// ownerToken is forwarded in hello and revoke frames only when configured.
+test("blind sync client sends ownerToken in hello and revoke only when provided", async () => {
+  const ownerToken = "owner_1234567890abcdef1234567890abcdef";
+  const sockets: FakeSocket[] = [];
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    ownerToken,
+    clientId: CLIENT_ID,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+  });
+
+  try {
+    await client.connect();
+    sockets[0].open();
+    const hello = sockets[0].sentFrames()[0];
+    assert.equal(hello.type, "hello");
+    assert.equal(hello.type === "hello" ? hello.ownerToken : undefined, ownerToken);
+
+    sockets[0].receive(SYNC_REPLY);
+    await waitFor(() => client.getStatus().state === "synced", "owner synced");
+    assert.equal(await client.revoke(), true);
+    const revoke = sockets[0].sentFrames().at(-1);
+    assert.equal(revoke?.type, "revoke");
+    assert.equal(revoke?.type === "revoke" ? revoke.ownerToken : undefined, ownerToken);
+  } finally {
+    client.disconnect();
+  }
+
+  // Guest client without ownerToken omits the field from both hello and revoke.
+  const guestSockets: FakeSocket[] = [];
+  const guest = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: PEER_CLIENT_ID,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      guestSockets.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+  });
+  try {
+    await guest.connect();
+    guestSockets[0].open();
+    const guestHello = guestSockets[0].sentFrames()[0];
+    assert.equal("ownerToken" in guestHello, false);
+    guestSockets[0].receive(SYNC_REPLY);
+    await waitFor(() => guest.getStatus().state === "synced", "guest synced");
+    assert.equal(await guest.revoke(), true);
+    const guestRevoke = guestSockets[0].sentFrames().at(-1);
+    assert.ok(guestRevoke);
+    assert.equal("ownerToken" in guestRevoke, false);
+  } finally {
+    guest.disconnect();
+  }
+});

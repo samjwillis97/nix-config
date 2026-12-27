@@ -56,6 +56,7 @@ const ACTION_DOCS: ActionDoc[] = [
         "Record<ISO currency code, { rate: positive number, source: 'manual' | 'live', updatedAt: ISO timestamp }>, or null to clear",
       fieldCard:
         "{ category: 'allergy' | 'dietary' | 'medical' | 'emergency', headline, detail? }, or null to clear",
+      travelers: "Array<{ id, name }>, or null/[] to clear",
     },
   },
   {
@@ -99,7 +100,7 @@ const ACTION_DOCS: ActionDoc[] = [
     optional: ["beforeId"],
     fields: {
       entry:
-        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
+        "{ id, kind, title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, actualCostMinor?, paidBy?, splitMode?, splitAmong?, votes?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
     },
   },
   {
@@ -129,6 +130,11 @@ const ACTION_DOCS: ActionDoc[] = [
       costMinor: "integer minor units",
       costCurrency: "ISO currency code, or empty string to clear",
       fxRateFixed: "positive number, or null to clear",
+      actualCostMinor: "non-negative integer minor units, or null to clear",
+      paidBy: "traveler ID, or empty string to clear",
+      splitMode: "equal | exact | percent, or empty string to clear",
+      splitAmong: "Array<{ travelerId, amountMinor?, percent? }>, or null/[] to clear",
+      votes: "Record<voter, 'up' | 'veto'>, or null/{} to clear",
       durationMin: "integer minutes",
       activeOptionId: "child entry ID, or empty string to clear",
       source: "string, or empty string to clear",
@@ -260,6 +266,7 @@ const SAMPLE_BATCH: Batch = {
 export interface AgentOptions {
   defaultAuthor?: UndoAuthor;
   defaultAuthorLabel?: string;
+  getDefaultAuthorLabel?: () => string | undefined;
 }
 
 export interface MutationMeta {
@@ -421,8 +428,12 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     return meta?.author ?? options.defaultAuthor ?? DEFAULT_AUTHOR;
   }
 
+  function defaultAuthorLabel(): string | undefined {
+    return options.getDefaultAuthorLabel?.() ?? options.defaultAuthorLabel;
+  }
+
   function resolveAuthorLabel(meta?: MutationMeta): string | undefined {
-    return meta?.authorLabel ?? options.defaultAuthorLabel;
+    return meta?.authorLabel ?? defaultAuthorLabel();
   }
 
   // Checks that the caller read the current revision before mutating a trip.
@@ -613,6 +624,11 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     if (revision === null) {
       await store.put(merged, null);
       const created = createUndoGraph(merged, resolveAuthor(meta));
+      const rootNode = created.nodes[created.headId];
+      const authorLabel = resolveAuthorLabel(meta);
+      if (rootNode !== undefined && authorLabel !== undefined) {
+        rootNode.authorLabel = authorLabel;
+      }
       graphs.set(merged.id, created);
       await persistGraph(merged.id, created);
       return structuredClone(merged);
@@ -797,7 +813,7 @@ export function createAgent(store: Store, options: AgentOptions = {}) {
     const authorLabel =
       proposalInput.authorLabel?.trim() ||
       meta?.authorLabel?.trim() ||
-      options.defaultAuthorLabel?.trim() ||
+      defaultAuthorLabel()?.trim() ||
       "Agent";
     const proposal: TripProposal = {
       id: proposalInput.id ?? globalThis.crypto.randomUUID(),

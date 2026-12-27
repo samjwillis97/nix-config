@@ -210,7 +210,7 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
 
     await page.getByRole("button", { name: "Open example" }).click();
     await page
-      .getByRole("button", { name: "Try a city" })
+      .getByRole("button", { name: "Trip actions" })
       .waitFor({ state: "visible", timeout: 15_000 });
     await checkNoHorizontalOverflow(page, "desktop example trip");
 
@@ -379,8 +379,9 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     );
     await page.keyboard.press("Escape");
 
-    // Verify Try a city panel opens and History panel opens.
-    await page.getByRole("button", { name: "Try a city" }).click();
+    // Verify Try a city panel opens (from the ⋯ Trip actions menu) and History panel opens.
+    await page.getByRole("button", { name: "Trip actions" }).click();
+    await page.getByRole("menuitem", { name: "Try a city" }).click();
     await page.waitForTimeout(300);
     await page.getByRole("button", { name: "History", exact: true }).click();
     await page.waitForTimeout(300);
@@ -1263,9 +1264,35 @@ async function runRevocationTest(
       { timeout: SYNC_TIMEOUT_MS, polling: 150 },
     );
 
-    // Device A rotates the share link -> wipes old room, kicks Device B, creates new key.
+    // Guest Device B must NOT see owner-only controls in Share dialog.
+    await pageB.getByRole("button", { name: /^Share$/i }).click();
+    await pageB
+      .locator("dialog[aria-label='share']")
+      .waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(
+      await pageB.getByRole("button", { name: "Stop sharing for everyone" }).count(),
+      0,
+      "Guest Device B must not see 'Stop sharing for everyone'",
+    );
+    assert.equal(
+      await pageB.getByRole("button", { name: "Replace share link" }).count(),
+      0,
+      "Guest Device B must not see 'Replace share link'",
+    );
+    await pageB
+      .getByRole("button", { name: "Leave shared trip" })
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await pageB
+      .getByText("Only the trip owner can stop sharing for everyone.")
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await pageB.getByRole("button", { name: "Done" }).click();
+    await pageB
+      .locator("dialog[aria-label='share']")
+      .waitFor({ state: "detached", timeout: 10_000 });
+
+    // Device A replaces the share link -> wipes old room, kicks Device B, creates new key.
     await pageA.getByRole("button", { name: /^Share$/i }).click();
-    await pageA.getByRole("button", { name: "Rotate link" }).click();
+    await pageA.getByRole("button", { name: "Replace share link" }).click();
     await pageA.waitForFunction(
       (prevLink) => {
         const input = document.querySelector<HTMLInputElement>("input[aria-label='Invite link']");

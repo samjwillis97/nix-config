@@ -2694,8 +2694,14 @@ test("bundle A read-only MCP tools export ics/gpx and return country guides", as
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 46);
-    for (const name of ["waybook_export_ics", "waybook_export_gpx", "waybook_get_country_guide"]) {
+    assert.equal(tools.length, 48);
+    for (const name of [
+      "waybook_export_ics",
+      "waybook_export_gpx",
+      "waybook_get_country_guide",
+      "waybook_get_expenses",
+      "waybook_get_passport",
+    ]) {
       const def = tools.find((tool) => tool.name === name);
       assert.ok(def, `missing tool ${name}`);
       assert.equal(def.annotations?.readOnlyHint, true, `${name} should be read-only`);
@@ -2786,7 +2792,7 @@ test("bundle B MCP tools optimize day routes, return readiness, and run reality 
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 46);
+    assert.equal(tools.length, 48);
     for (const tool of tools) {
       assert.equal(typeof tool.annotations?.readOnlyHint, "boolean", `${tool.name} readOnlyHint`);
       assert.equal(

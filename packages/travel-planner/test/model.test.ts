@@ -1887,3 +1887,276 @@ test("proposal.add and proposal.dismiss validate, persist, and clean up targetDa
     /targetDayId/i,
   );
 });
+
+test("Bundle C: travelers, actualCostMinor, paidBy, splitMode, splitAmong, and votes validate, clear, and duplicate", () => {
+  const base = run(createTrip("Group trip"), [
+    { op: "trip.edit", fields: { currency: "EUR" } },
+    { op: "day.add", day: { id: "d1", title: "Day 1" } },
+  ]);
+
+  // Add travelers (with whitespace trimmed) and an entry with all Bundle C fields.
+  const populated = run(base, [
+    {
+      op: "trip.edit",
+      fields: {
+        travelers: [
+          { id: "t-alice", name: "  Alice  " },
+          { id: "t-bob", name: "Bob" },
+        ],
+      },
+    },
+    {
+      op: "entry.add",
+      entry: {
+        id: "e-hotel",
+        kind: "stay",
+        title: "Hotel option",
+        dayId: "d1",
+        costMinor: 20000,
+        actualCostMinor: 18550,
+        paidBy: "t-alice",
+        splitMode: "exact",
+        splitAmong: [
+          { travelerId: "t-alice", amountMinor: 10000 },
+          { travelerId: "t-bob", amountMinor: 8550 },
+        ],
+        votes: { "  Alice  ": "up", Bob: "veto" },
+      },
+    },
+    {
+      op: "entry.add",
+      entry: {
+        id: "e-free",
+        kind: "visit",
+        title: "Comped museum",
+        dayId: "d1",
+        actualCostMinor: 0,
+        splitMode: "percent",
+        splitAmong: [
+          { travelerId: "t-alice", percent: 0 },
+          { travelerId: "t-bob", percent: 100 },
+        ],
+      },
+    },
+  ]);
+
+  assert.deepEqual(populated.travelers, [
+    { id: "t-alice", name: "Alice" },
+    { id: "t-bob", name: "Bob" },
+  ]);
+  const hotel = populated.entries.find((e) => e.id === "e-hotel")!;
+  assert.equal(hotel.actualCostMinor, 18550);
+  assert.equal(hotel.paidBy, "t-alice");
+  assert.equal(hotel.splitMode, "exact");
+  assert.deepEqual(hotel.splitAmong, [
+    { travelerId: "t-alice", amountMinor: 10000 },
+    { travelerId: "t-bob", amountMinor: 8550 },
+  ]);
+  assert.deepEqual(hotel.votes, { Alice: "up", Bob: "veto" });
+
+  // Zero actualCostMinor and 0/100 percents are preserved.
+  const free = populated.entries.find((e) => e.id === "e-free")!;
+  assert.equal(free.actualCostMinor, 0);
+  assert.deepEqual(free.splitAmong, [
+    { travelerId: "t-alice", percent: 0 },
+    { travelerId: "t-bob", percent: 100 },
+  ]);
+
+  // duplicateTrip preserves traveler IDs and deep-clones Bundle C entry fields.
+  const copy = duplicateTrip(populated);
+  assert.deepEqual(copy.travelers, populated.travelers);
+  const copyHotel = copy.entries.find((e) => e.title === "Hotel option")!;
+  assert.equal(copyHotel.actualCostMinor, 18550);
+  assert.equal(copyHotel.paidBy, "t-alice");
+  assert.equal(copyHotel.splitMode, "exact");
+  assert.deepEqual(copyHotel.splitAmong, hotel.splitAmong);
+  assert.deepEqual(copyHotel.votes, hotel.votes);
+  assert.notEqual(copyHotel.splitAmong, hotel.splitAmong);
+  assert.notEqual(copyHotel.votes, hotel.votes);
+
+  // Clear optional fields using empty string / empty array / empty object / null.
+  const clearedByEmpty = run(populated, [
+    { op: "trip.edit", fields: { travelers: [] } },
+    {
+      op: "entry.edit",
+      id: "e-hotel",
+      fields: {
+        actualCostMinor: null as never,
+        paidBy: "",
+        splitMode: "" as never,
+        splitAmong: [],
+        votes: {},
+      },
+    },
+  ]);
+  assert.equal(Object.hasOwn(clearedByEmpty, "travelers"), false);
+  const clearedHotel = clearedByEmpty.entries.find((e) => e.id === "e-hotel")!;
+  for (const field of ["actualCostMinor", "paidBy", "splitMode", "splitAmong", "votes"]) {
+    assert.equal(Object.hasOwn(clearedHotel, field), false, `${field} should be cleared`);
+  }
+
+  // Clear travelers, splitAmong, and votes via null.
+  const clearedByNull = run(populated, [
+    { op: "trip.edit", fields: { travelers: null as never } },
+    {
+      op: "entry.edit",
+      id: "e-hotel",
+      fields: { splitAmong: null as never, votes: null as never },
+    },
+  ]);
+  assert.equal(Object.hasOwn(clearedByNull, "travelers"), false);
+  const nullHotel = clearedByNull.entries.find((e) => e.id === "e-hotel")!;
+  assert.equal(Object.hasOwn(nullHotel, "splitAmong"), false);
+  assert.equal(Object.hasOwn(nullHotel, "votes"), false);
+
+  // Invalid inputs are rejected cleanly.
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "trip.edit",
+          fields: {
+            travelers: [
+              { id: "dup", name: "Alice" },
+              { id: "dup", name: "Bob" },
+            ],
+          },
+        },
+      ]),
+    /Duplicate traveler ID/i,
+  );
+  assert.throws(
+    () => run(base, [{ op: "trip.edit", fields: { travelers: [{ id: "t1", name: "   " }] } }]),
+    /non-empty string/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "trip.edit",
+          fields: { travelers: [{ id: "t1", name: "Alice", extra: true }] as never },
+        },
+      ]),
+    /Unknown field/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: { id: "e-bad-cost", kind: "visit", title: "Bad", actualCostMinor: -1 },
+        },
+      ]),
+    /non-negative integer/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: { id: "e-bad-cost-float", kind: "visit", title: "Bad", actualCostMinor: 12.5 },
+        },
+      ]),
+    /non-negative integer/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: { id: "e-bad-paid", kind: "visit", title: "Bad", paidBy: "bad id!" },
+        },
+      ]),
+    /Invalid ID/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: { id: "e-bad-mode", kind: "visit", title: "Bad", splitMode: "even" as never },
+        },
+      ]),
+    /equal, exact, percent/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: {
+            id: "e-bad-split-dup",
+            kind: "visit",
+            title: "Bad",
+            splitAmong: [{ travelerId: "t1" }, { travelerId: "t1" }],
+          },
+        },
+      ]),
+    /Duplicate travelerId/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: {
+            id: "e-bad-pct",
+            kind: "visit",
+            title: "Bad",
+            splitAmong: [{ travelerId: "t1", percent: 101 }],
+          },
+        },
+      ]),
+    /between 0 and 100/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: {
+            id: "e-bad-vote",
+            kind: "visit",
+            title: "Bad",
+            votes: { Alice: "maybe" as never },
+          },
+        },
+      ]),
+    /up, veto/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: {
+            id: "e-blank-voter",
+            kind: "visit",
+            title: "Bad",
+            votes: { "   ": "up" },
+          },
+        },
+      ]),
+    /non-empty strings/i,
+  );
+  assert.throws(
+    () =>
+      run(base, [
+        {
+          op: "entry.add",
+          entry: {
+            id: "e-dup-voter",
+            kind: "visit",
+            title: "Bad",
+            votes: { Alice: "up", " Alice ": "veto" },
+          },
+        },
+      ]),
+    /Duplicate voter/i,
+  );
+  // Setting actualCostMinor to 0 via entry.edit works (not treated as falsy/clear).
+  const editedZero = run(populated, [
+    { op: "entry.edit", id: "e-hotel", fields: { actualCostMinor: 0 } },
+  ]);
+  assert.equal(editedZero.entries.find((e) => e.id === "e-hotel")!.actualCostMinor, 0);
+});

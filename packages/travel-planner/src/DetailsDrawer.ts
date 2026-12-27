@@ -13,7 +13,18 @@ import {
   deriveFlightSearchContext,
   deriveStaySearchContext,
 } from "./travelLinks.ts";
-import type { Action, Entry, Id, Kind, Mode, Place, Trip } from "./types.ts";
+import type {
+  Action,
+  Entry,
+  ExpenseSplit,
+  Id,
+  Kind,
+  Mode,
+  Place,
+  SplitMode,
+  Trip,
+} from "./types.ts";
+import { diffEntrySpendFields, formatMoneyInput, parseMoneyMinor } from "./bundleCViews.ts";
 import { Actions, EntryData, TripData } from "./ui.ts";
 import {
   FoundPlaceSchema,
@@ -238,6 +249,7 @@ const PlaceDraftSchema = Schema.Struct({
   closedDays: Schema.Array(Schema.Number),
   query: Schema.String,
   manualOpen: Schema.Boolean,
+  editing: Schema.Boolean,
   remote: RemoteStateSchema,
 });
 type PlaceDraft = typeof PlaceDraftSchema.Type;
@@ -273,6 +285,12 @@ const TextFieldSchema = Schema.Literals([
 ] as const);
 const TimeFieldSchema = Schema.Literals(TIME_FIELD_VALUES);
 
+const SplitEntryDraftSchema = Schema.Struct({
+  travelerId: Schema.String,
+  checked: Schema.Boolean,
+  value: Schema.String,
+});
+
 const DrawerModelSchema = Schema.Struct({
   title: Schema.String,
   kind: KindSchema,
@@ -296,6 +314,10 @@ const DrawerModelSchema = Schema.Struct({
   cost: Schema.String,
   costCurrency: Schema.String,
   fxRateFixed: Schema.String,
+  actualCost: Schema.String,
+  paidBy: Schema.String,
+  splitMode: Schema.String,
+  splitEntries: Schema.Array(SplitEntryDraftSchema),
   booked: Schema.Boolean,
   done: Schema.Boolean,
   source: Schema.String,
@@ -312,6 +334,11 @@ const DrawerMessage = UiSchema.TaggedEnum({
   RevealedProperty: { key: Schema.String },
   UpdatedCostCurrency: { currency: Schema.String },
   UpdatedFxRateFixed: { value: Schema.String },
+  UpdatedActualCost: { value: Schema.String },
+  UpdatedPaidBy: { value: Schema.String },
+  UpdatedSplitMode: { mode: Schema.String },
+  ToggledSplitTraveler: { travelerId: Schema.String, checked: Schema.Boolean },
+  UpdatedSplitValue: { travelerId: Schema.String, value: Schema.String },
   ClickedLockLiveRate: {},
   ClickedUseLiveRate: {},
   NormalizedTime: { key: TimeFieldSchema },
@@ -350,6 +377,8 @@ const DrawerMessage = UiSchema.TaggedEnum({
   ToggledPlaceClosedDay: { slot: SlotSchema, day: Schema.Number },
   MarkedPlaceVerifiedToday: { slot: SlotSchema },
   ToggledManualPlace: { slot: SlotSchema },
+  StartedEditingPlace: { slot: SlotSchema },
+  StoppedEditingPlace: { slot: SlotSchema },
   ClearedPlace: { slot: SlotSchema },
   ClickedClose: {},
   ClickedDelete: {},
@@ -428,6 +457,7 @@ function emptyPlaceDraft(newId: Id): PlaceDraft {
     closedDays: [],
     query: "",
     manualOpen: false,
+    editing: true,
     remote: RemoteStateSchema.Idle(),
   };
 }
@@ -446,6 +476,7 @@ function draftFromPlace(place: Place, newId: Id): PlaceDraft {
     closedDays: place.closedDays ? [...place.closedDays] : [],
     query: "",
     manualOpen: false,
+    editing: false,
     remote: RemoteStateSchema.Idle(),
   };
 }
@@ -510,6 +541,32 @@ function initialModel(trip: Trip, entry: Entry): DrawerModel {
         : costInput(entry.costMinor, entry.costCurrency ?? trip.currency),
     costCurrency: entry.costCurrency ?? trip.currency,
     fxRateFixed: entry.fxRateFixed === undefined ? "" : String(entry.fxRateFixed),
+    actualCost: formatMoneyInput(entry.actualCostMinor, entry.costCurrency ?? trip.currency),
+    paidBy: entry.paidBy ?? "",
+    splitMode: entry.splitMode ?? "equal",
+    splitEntries: (() => {
+      const existingSplits = new Map(
+        (entry.splitAmong ?? []).map((split) => [split.travelerId, split]),
+      );
+      const hasExplicitSplits = existingSplits.size > 0;
+      const mode = entry.splitMode ?? "equal";
+      const currency = entry.costCurrency ?? trip.currency;
+      return (trip.travelers ?? []).map((traveler) => {
+        const split = existingSplits.get(traveler.id);
+        return {
+          travelerId: traveler.id,
+          checked: hasExplicitSplits ? split !== undefined : true,
+          value:
+            split === undefined
+              ? ""
+              : mode === "exact"
+                ? formatMoneyInput(split.amountMinor, currency)
+                : mode === "percent" && split.percent !== undefined
+                  ? String(split.percent)
+                  : "",
+        };
+      });
+    })(),
     booked: entry.booked === true,
     done: entry.done === true,
     source: entry.source ?? "",
@@ -1230,6 +1287,52 @@ function buildActions(
       targetFxRateFixed = fixed.value;
     }
   }
+  const parsedActualCost = parseMoneyMinor(m.actualCost, costCurrency);
+  if (parsedActualCost.error !== undefined) {
+    errors.actualCost = parsedActualCost.error;
+  }
+  const activeSplitMode: SplitMode | undefined =
+    m.splitMode === "exact" || m.splitMode === "percent" || m.splitMode === "equal"
+      ? m.splitMode
+      : undefined;
+  const checkedSplits = m.splitEntries.filter((row) => row.checked);
+  const allTravelersChecked =
+    m.splitEntries.length > 0 && checkedSplits.length === m.splitEntries.length;
+  let targetSplitAmong: ExpenseSplit[] | undefined;
+  if (checkedSplits.length > 0) {
+    if (activeSplitMode === "exact") {
+      const built: ExpenseSplit[] = [];
+      for (const row of checkedSplits) {
+        const parsedShare = parseMoneyMinor(row.value, costCurrency);
+        if (parsedShare.error !== undefined) {
+          errors.actualCost = parsedShare.error;
+        }
+        built.push({
+          travelerId: row.travelerId,
+          ...(parsedShare.value !== undefined ? { amountMinor: parsedShare.value } : {}),
+        });
+      }
+      targetSplitAmong = built;
+    } else if (activeSplitMode === "percent") {
+      targetSplitAmong = checkedSplits.map((row) => {
+        const pct = parseDecimalInput(row.value);
+        return {
+          travelerId: row.travelerId,
+          ...(pct !== null && pct >= 0 && pct <= 100 ? { percent: pct } : {}),
+        };
+      });
+    } else if (!allTravelersChecked || (existing?.splitAmong?.length ?? 0) > 0) {
+      targetSplitAmong = checkedSplits.map((row) => ({ travelerId: row.travelerId }));
+    }
+  }
+  const targetPaidBy = m.paidBy.trim() !== "" ? m.paidBy.trim() : undefined;
+  const shouldStoreSplitMode =
+    targetSplitAmong !== undefined ||
+    targetPaidBy !== undefined ||
+    activeSplitMode === "exact" ||
+    activeSplitMode === "percent" ||
+    existing?.splitMode !== undefined;
+  const targetSplitMode = shouldStoreSplitMode ? activeSplitMode : undefined;
   const source = check(
     m.source,
     "source",
@@ -1324,6 +1427,18 @@ function buildActions(
     if (targetFxRateFixed !== undefined) {
       next.fxRateFixed = targetFxRateFixed;
     }
+    if (parsedActualCost.value !== undefined) {
+      next.actualCostMinor = parsedActualCost.value;
+    }
+    if (targetPaidBy !== undefined) {
+      next.paidBy = targetPaidBy;
+    }
+    if (targetSplitMode !== undefined) {
+      next.splitMode = targetSplitMode;
+    }
+    if (targetSplitAmong !== undefined) {
+      next.splitAmong = targetSplitAmong;
+    }
     if (m.booked) {
       next.booked = true;
     }
@@ -1374,6 +1489,16 @@ function buildActions(
   }
   if (targetFxRateFixed !== existing.fxRateFixed) {
     (fields as Record<string, unknown>).fxRateFixed = targetFxRateFixed ?? null;
+    changed = true;
+  }
+  const spendDiff = diffEntrySpendFields(existing, {
+    actualCostMinor: parsedActualCost.value,
+    paidBy: targetPaidBy,
+    splitMode: targetSplitMode,
+    splitAmong: targetSplitAmong,
+  });
+  if (spendDiff.changed) {
+    Object.assign(fields, spendDiff.fields);
     changed = true;
   }
   if (m.booked !== (existing.booked === true)) {
@@ -1547,6 +1672,25 @@ export const DetailsDrawer = Html.component({
         fxRateFixed: value,
         errors: dropErrors($.model.errors, ["fxRateFixed"]),
       }),
+    UpdatedActualCost: ($, { value }) =>
+      $.evolve({
+        actualCost: value,
+        errors: dropErrors($.model.errors, ["actualCost"]),
+      }),
+    UpdatedPaidBy: ($, { value }) => $.evolve({ paidBy: value }),
+    UpdatedSplitMode: ($, { mode }) => $.evolve({ splitMode: mode }),
+    ToggledSplitTraveler: ($, { travelerId, checked }) =>
+      $.evolve({
+        splitEntries: $.model.splitEntries.map((row) =>
+          row.travelerId === travelerId ? { ...row, checked } : row,
+        ),
+      }),
+    UpdatedSplitValue: ($, { travelerId, value }) =>
+      $.evolve({
+        splitEntries: $.model.splitEntries.map((row) =>
+          row.travelerId === travelerId ? { ...row, value } : row,
+        ),
+      }),
     ClickedLockLiveRate: ($) => {
       const live = $.props.trip.fxRates?.[$.model.costCurrency];
       if (live === undefined) {
@@ -1666,6 +1810,7 @@ export const DetailsDrawer = Html.component({
           lon: String(result.lon),
           query: "",
           manualOpen: false,
+          editing: false,
           remote: RemoteStateSchema.Idle(),
         })),
         errors: dropErrors($.model.errors, placeErrKeys(slot)),
@@ -1682,6 +1827,7 @@ export const DetailsDrawer = Html.component({
           lon: String(lon),
           query: "",
           manualOpen: true,
+          editing: false,
           remote: RemoteStateSchema.Idle(),
         })),
         errors: dropErrors($.model.errors, placeErrKeys(slot)),
@@ -1708,6 +1854,22 @@ export const DetailsDrawer = Html.component({
           ...d,
           manualOpen: !d.manualOpen,
           selection: !d.manualOpen && d.selection === NO_PLACE ? NEW_PLACE : d.selection,
+        })),
+      ),
+    StartedEditingPlace: ($, { slot }) =>
+      $.set(
+        updateSlot($.model, slot, (d) => ({
+          ...d,
+          editing: true,
+        })),
+      ).run(HtmlCommand.focus(PropertyInputRef.at(slot), silent)),
+    StoppedEditingPlace: ($, { slot }) =>
+      $.set(
+        updateSlot($.model, slot, (d) => ({
+          ...d,
+          editing: false,
+          query: "",
+          remote: RemoteStateSchema.Idle(),
         })),
       ),
     ClearedPlace: ($, { slot }) =>
@@ -2012,6 +2174,8 @@ export const DetailsDrawer = Html.component({
             errEl(`${slot}.${field}`),
           );
 
+      const isLinked = d.selection !== NO_PLACE;
+      const showPicker = !isLinked || d.editing;
       return h.div.class("wb-drawer__place-slot").children(
         h.div.class("wb-drawer__section-head").children(
           h.span.class("wb-drawer__label").children(label),
@@ -2021,7 +2185,7 @@ export const DetailsDrawer = Html.component({
             .on("click", DrawerMessage.ToggledManualPlace({ slot }))
             .children(d.manualOpen ? "Hide coordinates" : "Coordinates"),
         ),
-        d.selection !== NO_PLACE &&
+        isLinked &&
           h.div
             .class("wb-drawer__linked-place")
             .children(
@@ -2031,52 +2195,69 @@ export const DetailsDrawer = Html.component({
                   h.p.class("wb-drawer__linked-name").children(d.name.trim() || "Untitled place"),
                   h.p.class("wb-drawer__linked-meta").children(meta || "No coordinates yet"),
                 ),
+              h.div
+                .class("wb-drawer__linked-actions")
+                .children(
+                  d.editing
+                    ? h.button
+                        .attr("type", "button")
+                        .class("wb-drawer__text-btn")
+                        .on("click", DrawerMessage.StoppedEditingPlace({ slot }))
+                        .children("Done")
+                    : h.button
+                        .attr("type", "button")
+                        .class("wb-drawer__text-btn")
+                        .on("click", DrawerMessage.StartedEditingPlace({ slot }))
+                        .children("Change"),
+                  h.button
+                    .attr("type", "button")
+                    .class("wb-drawer__text-btn")
+                    .on("click", DrawerMessage.ClearedPlace({ slot }))
+                    .children("Clear"),
+                ),
+            ),
+        showPicker &&
+          h.div.class("wb-drawer__geo-bar").children(
+            h.div.class("wb-drawer__geo-input-wrap").children(
+              h.input
+                .class("wb-drawer__input wb-drawer__geo-input")
+                .attrs({
+                  id: fid(`${slot}-query`),
+                  type: "search",
+                  placeholder: "Search places or paste Maps URL…",
+                  autocomplete: "off",
+                  "aria-label": `Search ${label.toLowerCase()}`,
+                })
+                .value(d.query)
+                .ref(PropertyInputRef.at(slot))
+                .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
+                .on("keydown", ({ key, ctrl, meta, composing }) =>
+                  !composing && key === "Enter" && !ctrl && !meta
+                    ? DrawerMessage.RequestedPhoton({ slot })
+                    : undefined,
+                ),
               h.button
                 .attr("type", "button")
-                .class("wb-drawer__text-btn")
-                .on("click", DrawerMessage.ClearedPlace({ slot }))
-                .children("Clear"),
+                .class("wb-drawer__geo-clear", d.query === "" && "wb-drawer__geo-clear--hidden")
+                .attrs({
+                  "aria-label": d.query === "" ? undefined : `Clear ${label.toLowerCase()} search`,
+                  "aria-hidden": d.query === "" ? "true" : undefined,
+                  title: d.query === "" ? undefined : "Clear search",
+                  tabindex: d.query === "" ? "-1" : undefined,
+                })
+                .disabled(d.query === "")
+                .on("click", DrawerMessage.UpdatedPlaceQuery({ slot, query: "" }))
+                .children(svgIcon("M4 4l8 8M12 4l-8 8")),
             ),
-        h.div.class("wb-drawer__geo-bar").children(
-          h.div.class("wb-drawer__geo-input-wrap").children(
-            h.input
-              .class("wb-drawer__input wb-drawer__geo-input")
-              .attrs({
-                id: fid(`${slot}-query`),
-                type: "search",
-                placeholder: "Search places or paste Maps URL…",
-                autocomplete: "off",
-                "aria-label": `Search ${label.toLowerCase()}`,
-              })
-              .value(d.query)
-              .ref(PropertyInputRef.at(slot))
-              .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
-              .on("keydown", ({ key, ctrl, meta, composing }) =>
-                !composing && key === "Enter" && !ctrl && !meta
-                  ? DrawerMessage.RequestedPhoton({ slot })
-                  : undefined,
-              ),
             h.button
               .attr("type", "button")
-              .class("wb-drawer__geo-clear", d.query === "" && "wb-drawer__geo-clear--hidden")
-              .attrs({
-                "aria-label": d.query === "" ? undefined : `Clear ${label.toLowerCase()} search`,
-                "aria-hidden": d.query === "" ? "true" : undefined,
-                title: d.query === "" ? undefined : "Clear search",
-                tabindex: d.query === "" ? "-1" : undefined,
-              })
-              .disabled(d.query === "")
-              .on("click", DrawerMessage.UpdatedPlaceQuery({ slot, query: "" }))
-              .children(svgIcon("M4 4l8 8M12 4l-8 8")),
+              .class("wb-drawer__photon-btn")
+              .disabled(busy || loading || trimmed === "")
+              .on("click", DrawerMessage.RequestedPhoton({ slot }))
+              .children(loading ? "Searching…" : "Search online"),
           ),
-          h.button
-            .attr("type", "button")
-            .class("wb-drawer__photon-btn")
-            .disabled(busy || loading || trimmed === "")
-            .on("click", DrawerMessage.RequestedPhoton({ slot }))
-            .children(loading ? "Searching…" : "Search online"),
-        ),
-        urlHit !== null &&
+        showPicker &&
+          urlHit !== null &&
           h.div.class("wb-drawer__url-hint").children(
             h.span.children(`Link found: ${formatCoords(urlHit.lat, urlHit.lon)}`),
             h.button
@@ -2093,9 +2274,14 @@ export const DetailsDrawer = Html.component({
               )
               .children("Use coords"),
           ),
-        remoteErr !== "" && h.p.class("wb-drawer__error").attr("role", "alert").children(remoteErr),
-        emptyRemote && h.p.class("wb-drawer__hint").children("No Photon matches for that query."),
-        results.length > 0 &&
+        showPicker &&
+          remoteErr !== "" &&
+          h.p.class("wb-drawer__error").attr("role", "alert").children(remoteErr),
+        showPicker &&
+          emptyRemote &&
+          h.p.class("wb-drawer__hint").children("No Photon matches for that query."),
+        showPicker &&
+          results.length > 0 &&
           h.ul
             .class("wb-drawer__results")
             .attrs({ role: "listbox", "aria-label": `${label} matches` })
@@ -2128,7 +2314,8 @@ export const DetailsDrawer = Html.component({
                   ),
               ),
             ),
-        trip.places.length > 0 &&
+        showPicker &&
+          trip.places.length > 0 &&
           h.div.class("wb-drawer__place-foot").children(
             h.select
               .class("wb-drawer__select")
@@ -2851,6 +3038,143 @@ export const DetailsDrawer = Html.component({
                       .key("cost-section")
                       .class("wb-drawer__section")
                       .children(costField, fxRow),
+                  (() => {
+                    const travelers = trip.travelers ?? [];
+                    const hasSpendState =
+                      entry.actualCostMinor !== undefined ||
+                      entry.paidBy !== undefined ||
+                      (entry.splitAmong?.length ?? 0) > 0;
+                    const splitMode =
+                      model.splitMode === "exact" || model.splitMode === "percent"
+                        ? model.splitMode
+                        : "equal";
+                    return h.details
+                      .key(`spend-split:${entry.id}`)
+                      .class("wb-bc-drawer-spend")
+                      .attr("open", hasSpendState ? "" : undefined)
+                      .children(
+                        h.summary.children(
+                          h.span.children("Spend & Split"),
+                          h.span
+                            .class("wb-bc-pill")
+                            .children(
+                              hasSpendState
+                                ? "Active"
+                                : travelers.length > 0
+                                  ? `${travelers.length} travelers`
+                                  : "Optional",
+                            ),
+                        ),
+                        h.div.class("wb-bc-drawer-spend-body").children(
+                          h.div.class("wb-drawer__row wb-drawer__row--auto").children(
+                            h.div.class("wb-drawer__field").children(
+                              h.label
+                                .class("wb-drawer__label")
+                                .attr("for", fid("actualCost"))
+                                .children(`Actual spend (${costCurrency})`),
+                              h.input
+                                .class("wb-drawer__input wb-drawer__input--mono")
+                                .attrs({
+                                  id: fid("actualCost"),
+                                  type: "text",
+                                  inputmode: "decimal",
+                                  placeholder: "e.g. 42.50",
+                                })
+                                .value(model.actualCost)
+                                .on("input", ({ value }) =>
+                                  DrawerMessage.UpdatedActualCost({ value }),
+                                ),
+                              errEl("actualCost"),
+                            ),
+                            h.div.class("wb-drawer__field").children(
+                              h.label
+                                .class("wb-drawer__label")
+                                .attr("for", fid("paidBy"))
+                                .children("Paid by"),
+                              h.select
+                                .class("wb-drawer__select")
+                                .attr("id", fid("paidBy"))
+                                .value(model.paidBy)
+                                .on("change", ({ value }) => DrawerMessage.UpdatedPaidBy({ value }))
+                                .children(
+                                  h.option.attr("value", "").children("Unassigned"),
+                                  travelers.map((t) =>
+                                    h.option
+                                      .key(`dpb:${t.id}`)
+                                      .attr("value", t.id)
+                                      .children(t.name),
+                                  ),
+                                ),
+                            ),
+                          ),
+                          travelers.length > 0 &&
+                            h.div.class("wb-drawer__field").children(
+                              h.label
+                                .class("wb-drawer__label")
+                                .attr("for", fid("splitMode"))
+                                .children("Split mode"),
+                              h.select
+                                .class("wb-drawer__select")
+                                .attr("id", fid("splitMode"))
+                                .value(splitMode)
+                                .on("change", ({ value }) =>
+                                  DrawerMessage.UpdatedSplitMode({ mode: value }),
+                                )
+                                .children(
+                                  h.option.attr("value", "equal").children("Equal"),
+                                  h.option.attr("value", "exact").children("Exact"),
+                                  h.option.attr("value", "percent").children("Percent"),
+                                ),
+                            ),
+                          travelers.length > 0 &&
+                            h.div.class("wb-bc-split-list").children(
+                              travelers.map((t) => {
+                                const rowState = model.splitEntries.find(
+                                  (item) => item.travelerId === t.id,
+                                ) ?? { travelerId: t.id, checked: true, value: "" };
+                                return h.div
+                                  .key(`dsplit:${t.id}`)
+                                  .class("wb-bc-split-item")
+                                  .children(
+                                    h.label.class("wb-bc-check").children(
+                                      h.input
+                                        .attr("type", "checkbox")
+                                        .checked(rowState.checked)
+                                        .on("change", ({ checked }) =>
+                                          DrawerMessage.ToggledSplitTraveler({
+                                            travelerId: t.id,
+                                            checked,
+                                          }),
+                                        ),
+                                      h.span.children(t.name),
+                                    ),
+                                    splitMode !== "equal" && rowState.checked
+                                      ? h.input
+                                          .attr("type", "text")
+                                          .attr("inputmode", "decimal")
+                                          .attr(
+                                            "placeholder",
+                                            splitMode === "percent" ? "%" : costCurrency,
+                                          )
+                                          .attr(
+                                            "aria-label",
+                                            `${t.name} ${splitMode === "percent" ? "percent" : "amount"}`,
+                                          )
+                                          .class("wb-bc-input wb-bc-input--mono")
+                                          .value(rowState.value)
+                                          .on("input", ({ value }) =>
+                                            DrawerMessage.UpdatedSplitValue({
+                                              travelerId: t.id,
+                                              value,
+                                            }),
+                                          )
+                                      : null,
+                                  );
+                              }),
+                            ),
+                        ),
+                      );
+                  })(),
                   showStatus &&
                     h.div.key("status-section").class("wb-drawer__section").children(statusField),
                   (showSource || showNote) &&

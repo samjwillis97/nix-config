@@ -2,6 +2,7 @@
 // The share key lives exclusively in the URL fragment and is never sent to the relay.
 
 const SHARE_KEY_BYTES = 32;
+const OWNER_TOKEN_BYTES = 32;
 const ROOM_ID_BYTES = 24;
 const AUTH_TOKEN_BYTES = 32;
 const NONCE_BYTES = 12;
@@ -11,6 +12,7 @@ const LENGTH_PREFIX_BYTES = 4;
 const PADDING_BUCKET_BYTES = 256;
 const BASE64_PAD_MOD = 4;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+const OWNER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const MAX_CACHED_KEYS = 64;
 const MIN_COMPRESS_BYTES = 512;
 const MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
@@ -236,6 +238,18 @@ export function generateShareKey(): string {
   return bytesToBase64Url(bytes);
 }
 
+// Generates a fresh 32-byte owner token encoded as base64url to authorize room revocation.
+export function generateOwnerToken(): string {
+  const bytes = new Uint8Array(OWNER_TOKEN_BYTES);
+  crypto.getRandomValues(bytes);
+  return bytesToBase64Url(bytes);
+}
+
+// Hashes an owner token with SHA-256 as unpadded base64url (matching relay hashAuthToken).
+export async function hashOwnerToken(ownerToken: string): Promise<string> {
+  return sha256Base64Url(ownerToken);
+}
+
 // Pads plaintext to 256-byte buckets after a 4-byte big-endian length prefix so ciphertext length hides small edits.
 function padPlaintext(plainBytes: Uint8Array): Uint8Array<ArrayBuffer> {
   const totalBytes = LENGTH_PREFIX_BYTES + plainBytes.length;
@@ -331,13 +345,29 @@ export function buildShareLink(origin: string, tripId: string, shareKey: string)
   return `${origin}/${SHARE_HASH_PREFIX}${encodedTripId}/${encodedKey}`;
 }
 
-// Parses an exact "#share/<encodedTripId>/<encodedKey>" fragment, returning null for anything malformed.
-export function parseShareLink(hash: string): { tripId: string; key: string } | null {
+// Builds a co-owner share URL with both the share key and owner token inside the URL fragment.
+export function buildOwnerShareLink(
+  origin: string,
+  tripId: string,
+  shareKey: string,
+  ownerToken: string,
+): string {
+  return `${buildShareLink(origin, tripId, shareKey)}?owner=${encodeURIComponent(ownerToken)}`;
+}
+
+// Parses "#share/<encodedTripId>/<encodedKey>" (plus optional "?owner=<token>" or "?mode=view"),
+// returning null for anything malformed.
+export function parseShareLink(
+  hash: string,
+): { tripId: string; key: string; ownerToken?: string } | null {
   if (!hash.startsWith(SHARE_HASH_PREFIX)) {
     return null;
   }
 
-  const remainder = hash.slice(SHARE_HASH_PREFIX.length);
+  const queryIndex = hash.indexOf("?");
+  const routePart = queryIndex === -1 ? hash : hash.slice(0, queryIndex);
+  const rawQuery = queryIndex === -1 ? "" : hash.slice(queryIndex + 1);
+  const remainder = routePart.slice(SHARE_HASH_PREFIX.length);
   const segments = remainder.split("/");
   if (segments.length !== 2) {
     return null;
@@ -354,6 +384,18 @@ export function parseShareLink(hash: string): { tripId: string; key: string } | 
 
   if (tripId.length === 0 || key.length === 0) {
     return null;
+  }
+
+  if (rawQuery.length > 0) {
+    const params = new URLSearchParams(rawQuery);
+    if (params.has("owner")) {
+      const ownerToken = params.get("owner") ?? "";
+      if (!OWNER_TOKEN_PATTERN.test(ownerToken)) {
+        return null;
+      }
+
+      return { tripId, key, ownerToken };
+    }
   }
 
   return { tripId, key };

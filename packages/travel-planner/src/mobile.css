@@ -353,20 +353,92 @@
   margin-top: 4px;
 }
 
-/* Trip budget summary inside Overview sheet */
+/* Clickable trip budget & split summary card inside Overview sheet */
+.wb-m-budget-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-md);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.wb-m-budget-card:hover,
+.wb-m-budget-card:active {
+  border-color: var(--wb-line-strong);
+  background: var(--wb-hover);
+}
+
+.wb-m-budget-card:focus-visible {
+  outline: none;
+  box-shadow: var(--wb-focus-ring);
+}
+
+.wb-m-budget-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.wb-m-budget-card__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wb-m-budget-card__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--wb-r-pill);
+  border: 1px solid var(--wb-line-strong);
+  background: var(--wb-paper);
+  color: var(--wb-ink-2);
+  font: 600 11px/1.35 var(--wb-font-mono);
+  white-space: nowrap;
+}
+
+.wb-m-budget-card__pill.is-action {
+  border-color: transparent;
+  background: var(--wb-place-soft);
+  color: var(--wb-action);
+  font-family: var(--wb-font-sans);
+}
+
+.wb-m-budget-card__cue {
+  flex-shrink: 0;
+  margin-left: auto;
+  font: 500 12px/1.2 var(--wb-font-sans);
+  color: var(--wb-muted);
+  white-space: nowrap;
+}
+
 .wb-m-budget-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  gap: 6px;
+  width: 100%;
 }
 
 .wb-m-budget-cell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
-  border-radius: var(--wb-r-md);
-  background: var(--wb-surface);
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--wb-r-sm);
+  background: var(--wb-paper);
   border: 1px solid var(--wb-line);
 }
 

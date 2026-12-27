@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   GZIP_ENVELOPE_PREFIX,
   SHARE_HASH_PREFIX,
+  buildOwnerShareLink,
   buildShareLink,
   compressPlaintext,
   decompressPlaintext,
@@ -12,7 +13,9 @@ import {
   deriveAuthToken,
   deriveRoomId,
   encryptEnvelope,
+  generateOwnerToken,
   generateShareKey,
+  hashOwnerToken,
   parseShareLink,
   sha256Base64Url,
 } from "../src/syncCrypto.ts";
@@ -20,10 +23,12 @@ import {
   AUTH_TOKEN_PATTERN,
   CLIENT_ID_PATTERN,
   MAX_CIPHERTEXT_CHARS,
+  OWNER_TOKEN_PATTERN,
   ROOM_ID_PATTERN,
   SYNC_PROTOCOL_VERSION,
   WS_CLOSE_CODE_REVOKED,
   isValidAuthToken,
+  isValidOwnerToken,
   isValidRoomId,
   parseClientFrame,
   parseServerFrame,
@@ -606,4 +611,107 @@ test("parseClientFrame and parseServerFrame handle revoke, authToken, and revoke
     type: "revoked",
   });
   assert.equal(WS_CLOSE_CODE_REVOKED, 4001);
+});
+
+// Verifies ownerToken generation, hashing, co-owner link round-trip, and protocol validation.
+test("generateOwnerToken, hashOwnerToken, buildOwnerShareLink, and ownerToken frames", async () => {
+  const tokenA = generateOwnerToken();
+  const tokenB = generateOwnerToken();
+  assert.notEqual(tokenA, tokenB);
+  assert.match(tokenA, OWNER_TOKEN_PATTERN);
+  assert.equal(decodeBase64Url(tokenA).length, 32);
+  assert.equal(isValidOwnerToken(tokenA), true);
+  assert.equal(isValidOwnerToken("short"), false);
+  assert.equal(isValidOwnerToken("bad!token_1234567890"), false);
+
+  const digest = await hashOwnerToken(tokenA);
+  assert.equal(digest, await sha256Base64Url(tokenA));
+  assert.notEqual(digest, tokenA);
+
+  const origin = "https://waybook.example";
+  const shareKey = generateShareKey();
+  const coOwnerLink = buildOwnerShareLink(origin, "trip-1", shareKey, tokenA);
+  const fragmentIndex = coOwnerLink.indexOf("#");
+  assert.equal(coOwnerLink.slice(0, fragmentIndex), `${origin}/`);
+  assert.equal(coOwnerLink.slice(0, fragmentIndex).includes(tokenA), false);
+
+  const fragment = coOwnerLink.slice(fragmentIndex);
+  assert.deepEqual(parseShareLink(fragment), {
+    tripId: "trip-1",
+    key: shareKey,
+    ownerToken: tokenA,
+  });
+  assert.deepEqual(parseShareLink(`#share/trip-1/${shareKey}?mode=view`), {
+    tripId: "trip-1",
+    key: shareKey,
+  });
+  assert.deepEqual(parseShareLink(`#share/trip-1/${shareKey}?mode=view&owner=${tokenA}`), {
+    tripId: "trip-1",
+    key: shareKey,
+    ownerToken: tokenA,
+  });
+  assert.equal(parseShareLink(`#share/trip-1/${shareKey}?owner=bad!`), null);
+  assert.equal(parseShareLink(`#share/trip-1/${shareKey}?owner=`), null);
+
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  assert.deepEqual(
+    parseClientFrame(
+      JSON.stringify({
+        type: "hello",
+        protocol: 1,
+        clientId: SAMPLE_CLIENT_ID,
+        lastSeq: 0,
+        authToken,
+        ownerToken: tokenA,
+      }),
+    ),
+    {
+      type: "hello",
+      protocol: 1,
+      clientId: SAMPLE_CLIENT_ID,
+      lastSeq: 0,
+      authToken,
+      ownerToken: tokenA,
+    },
+  );
+  assert.deepEqual(
+    parseClientFrame(
+      JSON.stringify({
+        type: "revoke",
+        clientId: SAMPLE_CLIENT_ID,
+        authToken,
+        ownerToken: tokenA,
+      }),
+    ),
+    {
+      type: "revoke",
+      clientId: SAMPLE_CLIENT_ID,
+      authToken,
+      ownerToken: tokenA,
+    },
+  );
+  assert.equal(
+    parseClientFrame(
+      JSON.stringify({
+        type: "hello",
+        protocol: 1,
+        clientId: SAMPLE_CLIENT_ID,
+        lastSeq: 0,
+        authToken,
+        ownerToken: "bad!",
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseClientFrame(
+      JSON.stringify({
+        type: "revoke",
+        clientId: SAMPLE_CLIENT_ID,
+        authToken,
+        ownerToken: "bad!",
+      }),
+    ),
+    null,
+  );
 });

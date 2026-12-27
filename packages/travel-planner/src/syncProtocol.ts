@@ -7,6 +7,7 @@ export const MAX_CIPHERTEXT_CHARS = 240_000;
 export const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 export const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const AUTH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+export const OWNER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 
 export const WS_CLOSE_CODE_REVOKED = 4001;
 export const WS_CLOSE_REASON_REVOKED = "Room revoked";
@@ -26,6 +27,7 @@ export type ClientFrame =
       clientId: string;
       lastSeq: number;
       authToken?: string;
+      ownerToken?: string;
     }
   | {
       type: "push";
@@ -41,7 +43,7 @@ export type ClientFrame =
       ciphertext: string;
       authToken?: string;
     }
-  | { type: "revoke"; clientId: string; authToken: string }
+  | { type: "revoke"; clientId: string; authToken: string; ownerToken?: string }
   | { type: "ping" };
 
 export interface RelayMessageItem {
@@ -138,6 +140,11 @@ export function isValidAuthToken(authToken: string): boolean {
   return typeof authToken === "string" && AUTH_TOKEN_PATTERN.test(authToken);
 }
 
+// Returns true when an owner token matches the 16-128 character base64url pattern.
+export function isValidOwnerToken(ownerToken: string): boolean {
+  return typeof ownerToken === "string" && OWNER_TOKEN_PATTERN.test(ownerToken);
+}
+
 // Reads an optional auth token, returning undefined when absent and null when malformed.
 function parseOptionalAuthToken(value: unknown): string | undefined | null {
   if (value === undefined) {
@@ -145,6 +152,15 @@ function parseOptionalAuthToken(value: unknown): string | undefined | null {
   }
 
   return typeof value === "string" && AUTH_TOKEN_PATTERN.test(value) ? value : null;
+}
+
+// Reads an optional owner token, returning undefined when absent and null when malformed.
+function parseOptionalOwnerToken(value: unknown): string | undefined | null {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return typeof value === "string" && OWNER_TOKEN_PATTERN.test(value) ? value : null;
 }
 
 // Parses and validates a client-to-relay frame, returning null for malformed, unknown, or oversized frames.
@@ -186,12 +202,18 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return null;
     }
 
+    const ownerToken = parseOptionalOwnerToken(parsed.ownerToken);
+    if (ownerToken === null) {
+      return null;
+    }
+
     return {
       type: "hello",
       protocol: SYNC_PROTOCOL_VERSION,
       clientId: parsed.clientId,
       lastSeq: parsed.lastSeq,
       ...(authToken === undefined ? {} : { authToken }),
+      ...(ownerToken === undefined ? {} : { ownerToken }),
     };
   }
 
@@ -258,10 +280,16 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return null;
     }
 
+    const ownerToken = parseOptionalOwnerToken(parsed.ownerToken);
+    if (ownerToken === null) {
+      return null;
+    }
+
     return {
       type: "revoke",
       clientId: parsed.clientId,
       authToken: parsed.authToken,
+      ...(ownerToken === undefined ? {} : { ownerToken }),
     };
   }
 

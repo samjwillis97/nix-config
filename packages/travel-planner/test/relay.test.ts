@@ -19,6 +19,7 @@ import {
   type RelayEnv,
   type SqlLike,
 } from "../relay/index.ts";
+import { hashOwnerToken } from "../src/syncCrypto.ts";
 import {
   MAX_CIPHERTEXT_CHARS,
   RELAY_ERROR_MAILBOX_FULL,
@@ -609,4 +610,158 @@ test("withSecurityHeaders adds CSP and security headers to responses", () => {
   assert.equal(secured.headers.get("x-content-type-options"), "nosniff");
   assert.equal(secured.headers.get("referrer-policy"), "no-referrer");
   assert.equal(secured.headers.get("x-frame-options"), "DENY");
+});
+
+// Tests immutable owner_hash binding on creation, owner-only revoke, and legacy room compatibility.
+test("TripMailbox binds owner_hash immutably and rejects guest revoke without ownerToken", async () => {
+  const owner = new MockRelaySocket();
+  const guest = new MockRelaySocket();
+  const sql = new MemorySql();
+  const core = new BlindMailboxCore(sql);
+  let alarmDeleted = false;
+  const { mailbox } = makeMailbox({
+    sockets: [owner, guest],
+    sql,
+    onDeleteAlarm: () => {
+      alarmDeleted = true;
+    },
+  });
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  const ownerToken = "ownr_1234567890abcdef1234567890abcdef";
+  const spoofToken = "spof_1234567890abcdef1234567890abcdef";
+
+  assert.equal(await hashOwnerToken(ownerToken), await hashAuthToken(ownerToken));
+
+  // Owner creates brand-new room with authToken + ownerToken.
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "owner",
+      lastSeq: 0,
+      authToken,
+      ownerToken,
+    }),
+  );
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "push",
+      clientId: "owner",
+      localId: "l1",
+      ciphertext: "trip-cipher",
+      authToken,
+    }),
+  );
+
+  // Second hello with a different ownerToken cannot overwrite owner_hash.
+  await mailbox.webSocketMessage(
+    guest as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "guest",
+      lastSeq: 0,
+      authToken,
+      ownerToken: spoofToken,
+    }),
+  );
+  assert.equal(core.getOwnerHash(), await hashAuthToken(ownerToken));
+
+  // Guest revoke missing ownerToken is rejected; room remains intact and peers stay open.
+  await mailbox.webSocketMessage(
+    guest as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "guest",
+      authToken,
+    }),
+  );
+  const missingErr = guest.sent.at(-1);
+  assert.equal(missingErr?.type, "error");
+  assert.equal(missingErr?.type === "error" && missingErr.code, RELAY_ERROR_UNAUTHORIZED);
+  assert.match(missingErr?.type === "error" ? missingErr.message : "", /Only the trip owner/);
+  assert.equal(alarmDeleted, false);
+  assert.equal(core.readSync(0).items.length, 1);
+  assert.equal(owner.readyState, 1);
+  assert.equal(guest.readyState, 1);
+
+  // Guest revoke with wrong ownerToken is also rejected.
+  await mailbox.webSocketMessage(
+    guest as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "guest",
+      authToken,
+      ownerToken: spoofToken,
+    }),
+  );
+  const wrongErr = guest.sent.at(-1);
+  assert.equal(wrongErr?.type, "error");
+  assert.equal(wrongErr?.type === "error" && wrongErr.code, RELAY_ERROR_UNAUTHORIZED);
+  assert.equal(alarmDeleted, false);
+  assert.equal(core.readSync(0).items.length, 1);
+
+  // Owner revoke with matching ownerToken wipes room + owner_hash and disconnects all sockets.
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "owner",
+      authToken,
+      ownerToken,
+    }),
+  );
+  assert.equal(alarmDeleted, true);
+  assert.equal(core.getOwnerHash(), undefined);
+  assert.equal(core.getAuthHash(), undefined);
+  assert.equal(core.readSync(0).items.length, 0);
+  assert.equal(owner.closedCode, WS_CLOSE_CODE_REVOKED);
+  assert.equal(guest.closedCode, WS_CLOSE_CODE_REVOKED);
+});
+
+// Tests that a late hello cannot hijack owner_hash on a legacy room that already has auth_hash.
+test("TripMailbox prevents claiming owner_hash on an already-claimed legacy room", async () => {
+  const legacyOwner = new MockRelaySocket();
+  const latePeer = new MockRelaySocket();
+  const sql = new MemorySql();
+  const core = new BlindMailboxCore(sql);
+  const { mailbox } = makeMailbox({ sockets: [legacyOwner, latePeer], sql });
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  const hijackToken = "hijk_1234567890abcdef1234567890abcdef";
+
+  await mailbox.webSocketMessage(
+    legacyOwner as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "legacy",
+      lastSeq: 0,
+      authToken,
+    }),
+  );
+  await mailbox.webSocketMessage(
+    latePeer as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "late",
+      lastSeq: 0,
+      authToken,
+      ownerToken: hijackToken,
+    }),
+  );
+  assert.equal(core.getOwnerHash(), undefined);
+
+  // Legacy room still allows revoke with valid authToken.
+  await mailbox.webSocketMessage(
+    legacyOwner as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "legacy",
+      authToken,
+    }),
+  );
+  assert.equal(legacyOwner.closedCode, WS_CLOSE_CODE_REVOKED);
 });

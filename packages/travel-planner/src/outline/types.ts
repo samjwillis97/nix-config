@@ -374,6 +374,8 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   OptimizeRoute: { dayId: Schema.String },
   ActiveScrollDay: { dayId: Schema.String },
   HoverEntry: { entryId: Schema.String },
+  OpenBudget: {},
+  VoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 
 export const LivingOutlineMessage = UiSchema.TaggedEnum({
@@ -544,6 +546,8 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   },
   ActiveScrollDayChanged: { dayId: Schema.String },
   HoveredEntry: { entryId: Schema.String },
+  ClickedOpenBudget: {},
+  ClickedVoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 
 export type LivingOutlineMessageValue = typeof LivingOutlineMessage.Type;

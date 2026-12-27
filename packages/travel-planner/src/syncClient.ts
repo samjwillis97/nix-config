@@ -75,6 +75,7 @@ export interface BlindSyncClientOptions {
   timing?: SyncTiming;
   relayUrl: string;
   shareKey: string;
+  ownerToken?: string;
   clientId: string;
   lastSeq?: number;
   outbox?: OutboxItem[];
@@ -336,7 +337,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
     return true;
   }
 
-  // Sends a hello handshake frame with the derived room auth token.
+  // Sends a hello handshake frame with the derived room auth token (and optional owner token on creation).
   function sendHello(target: WebSocketLike, authToken: string): boolean {
     hasSynced = false;
     bufferedEvents = [];
@@ -346,6 +347,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
       clientId: options.clientId,
       lastSeq: status.lastSeq,
       authToken,
+      ...(options.ownerToken === undefined ? {} : { ownerToken: options.ownerToken }),
     });
   }
 
@@ -811,6 +813,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
         type: "revoke",
         clientId: options.clientId,
         authToken,
+        ...(options.ownerToken === undefined ? {} : { ownerToken: options.ownerToken }),
       });
     },
 

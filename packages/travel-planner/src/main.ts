@@ -5,6 +5,7 @@ import "./style.css";
 import "./mobile.css";
 import "./bundleA.css";
 import "./bundleB.css";
+import "./bundleC.css";
 import "./print.css";
 import { Effect } from "effect";
 import { BrowserHost } from "effect/ui/html";
@@ -16,7 +17,7 @@ import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
 import { describeChanges } from "./changes.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
-import { openStore, type Store } from "./store.ts";
+import { encode, openStore, type Store } from "./store.ts";
 import { registerWaybookWebMcp } from "./webmcp.ts";
 import type { WaybookToolMutation } from "./toolRegistry.ts";
 import { fetchLiveFxRates, parseDecimalInput } from "./fx.ts";
@@ -33,10 +34,36 @@ import {
   createSyncManager,
   defaultRelayUrlFromLocation,
   normalizeRelayUrl,
+  type SyncDeviceSummary,
   type SyncEngineEvent,
 } from "./syncEngine.ts";
-import { parseShareLink } from "./syncCrypto.ts";
-import { defaultMobileTab } from "./mobile/types.ts";
+import { decodeReadOnlySnapshot, encodeReadOnlySnapshot, isReadOnlyShareHash } from "./passport.ts";
+import {
+  VOTER_NAME_STORAGE_KEY,
+  buildQuickExpenseAction,
+  buildToggledVotes,
+  buildTravelerAddAction,
+  buildTravelerRemoveAction,
+  downloadPassportPng,
+  downloadPassportSvg,
+  downloadSnapshotJson,
+  formatRemoteHumanSyncNotice,
+  parseMoneyMinor,
+  parseShareLinkWithMode,
+  readVoterName,
+  resolveDefaultVoterName,
+  shouldDefaultMobileToToday,
+  shouldShowAddMeToSplit,
+  writeVoterName,
+  type ShareModalTab,
+} from "./bundleCViews.ts";
+import {
+  detectDefaultDeviceName,
+  formatHumanActorLabel,
+  readDeviceIdentity,
+  writeDeviceIdentity,
+  type DeviceIdentity,
+} from "./identity.ts";
 import {
   countGpxWaypoints,
   countIcsEvents,
@@ -135,8 +162,7 @@ const SYNC_REVOKED_SELF_NOTICE = "Stopped sharing for everyone. Your local copy 
 const SYNC_LEFT_NOTICE = "Left shared trip. Your local copy is safe.";
 const SYNC_ROTATED_NOTICE = "Rotated share link and wiped the old relay mailbox.";
 const REMOTE_SYNC_NOTICE = "Synced change from peer";
-const REMOTE_AGENT_SYNC_PREFIX = "Agent (";
-const REMOTE_AGENT_SYNC_SUFFIX = ") updated this trip";
+const REMOTE_AGENT_SYNC_PREFIX = "Updated by ";
 const SYNC_JOIN_OFFLINE_ERROR =
   "Can't join the encrypted shared trip while offline. Reconnect and open the invite link again.";
 const SYNC_JOIN_NO_RELAY_ERROR =
@@ -361,6 +387,8 @@ const closed = {
   fxRows: [] as State["fxRows"],
   fxBusy: false,
   readinessStatus: "",
+  budgetStatus: "",
+  snapshotError: "",
 };
 
 const initial: State = {
@@ -372,6 +400,7 @@ const initial: State = {
   online: navigator.onLine,
   street: navigator.onLine && localStorage.getItem("waybook-map") !== "atlas",
   mapOpen: false,
+  mastMenuOpen: false,
   mode: initialLocation.mode,
   mobileTab: initialLocation.mode === "travel" ? "today" : "plan",
   mobileOverflowOpen: false,
@@ -417,6 +446,9 @@ const initial: State = {
   syncError: "",
   syncRelayUrl: "",
   syncShareLink: "",
+  syncIsOwner: false,
+  syncCoOwnerLink: "",
+  syncSeenDevices: [],
   offlineMapStatus: null,
   offlineMapProgress: null,
   offlineMapBusy: false,
@@ -436,15 +468,53 @@ const initial: State = {
   readinessTab: "radar",
   readinessDraftText: "",
   readinessStatus: "",
+  budgetTab: "budget",
+  budgetQuickExpense: {
+    title: "",
+    amount: "",
+    currency: "",
+    paidBy: "",
+    splitEqually: true,
+  },
+  budgetNewTravelerName: "",
+  budgetStatus: "",
+  shareTab: "live",
+  snapshotStripNotes: false,
+  snapshotUrl: "",
+  snapshotEncodedBytes: 0,
+  snapshotTooLarge: false,
+  snapshotError: "",
+  passportTheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+  readOnlySource: "",
+  readOnlyTrip: null,
+  identityPersonName: "",
+  identityDeviceName: "",
+  showJoinIdentityPrompt: false,
+  joinIdentityNameDraft: "",
+  joinIdentityDeviceDraft: "",
+  joinIdentityAddToSplit: true,
 };
 
 function run(store: Store) {
   container.replaceChildren();
-  // Every state change rewrites the hash, so read an invite link before the first.
-  const initialShareLink = parseShareLink(window.location.hash);
-  const api = createAgent(store);
+  // Every state change rewrites the hash, so read an invite/snapshot link before the first.
+  const initialHash = window.location.hash;
+  const initialSnapshotHash =
+    initialHash.startsWith("#snapshot/") && isReadOnlyShareHash(initialHash) ? initialHash : null;
+  const initialShareLink = parseShareLinkWithMode(initialHash);
+  let currentIdentity: DeviceIdentity = readDeviceIdentity(
+    window.localStorage,
+    detectDefaultDeviceName(navigator.userAgent, navigator.platform),
+  );
+  const api = createAgent(store, {
+    getDefaultAuthorLabel: () => formatHumanActorLabel(currentIdentity),
+  });
   window.waybook = api;
-  let state = initial;
+  let state: State = {
+    ...initial,
+    identityPersonName: currentIdentity.personName,
+    identityDeviceName: currentIdentity.deviceName,
+  };
   let render = (_state: State) => {};
   let readVersion = 0;
   let savedTimer: number | undefined;
@@ -585,6 +655,7 @@ function run(store: Store) {
     set({
       ...closed,
       dialog: "readiness",
+      mastMenuOpen: false,
       mobileOverflowOpen: false,
       readinessTab: tab,
       readinessDraftText: "",
@@ -794,7 +865,7 @@ function run(store: Store) {
     }
   }
 
-  const current = () => state.trips.find((t) => t.id === state.id);
+  const current = () => state.readOnlyTrip ?? state.trips.find((t) => t.id === state.id);
 
   document.addEventListener("focusin", (event) => {
     if (event.target instanceof HTMLElement && event.target !== document.body) {
@@ -1044,7 +1115,9 @@ function run(store: Store) {
     }
     const nextTrip = trips.find((t) => t.id === state.id);
     const pendingShareJoin = pendingShareJoinTripId === state.id;
-    const removed = state.id !== "" && nextTrip === undefined && !pendingShareJoin;
+    const viewingSnapshot = state.readOnlySource === "snapshot" && state.readOnlyTrip !== null;
+    const removed =
+      state.id !== "" && nextTrip === undefined && !pendingShareJoin && !viewingSnapshot;
     const revisionChanged = current()?.revision !== nextTrip?.revision;
     const scopeValid =
       state.scopeId === "" ||
@@ -1094,7 +1167,9 @@ function run(store: Store) {
       if (initializedMobileTabTripId !== nextTrip.id) {
         initializedMobileTabTripId = nextTrip.id;
         if (state.mode !== "travel") {
-          const nextMobileTab = defaultMobileTab(nextTrip, localTodayIso());
+          const nextMobileTab = shouldDefaultMobileToToday(nextTrip, localTodayIso())
+            ? "today"
+            : "plan";
           set(
             nextMobileTab === "today" && window.innerWidth <= 800
               ? { mobileTab: nextMobileTab, mode: "travel" }
@@ -1170,6 +1245,27 @@ function run(store: Store) {
     }
   }
 
+  function sameSeenDevices(
+    left: readonly SyncDeviceSummary[],
+    right: readonly SyncDeviceSummary[],
+  ): boolean {
+    if (left.length !== right.length) {
+      return false;
+    }
+    for (let i = 0; i < left.length; i += 1) {
+      if (
+        left[i].clientId !== right[i].clientId ||
+        left[i].label !== right[i].label ||
+        left[i].author !== right[i].author ||
+        left[i].isOwner !== right[i].isOwner ||
+        left[i].lastSeenAt !== right[i].lastSeenAt
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // Builds the State patch that reflects the current trip's live sync configuration and status.
   function syncStatePatchForTrip(tripId: string): Partial<State> {
     if (tripId === EMPTY_TRIP_ID) {
@@ -1180,6 +1276,9 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncIsOwner: false,
+        syncCoOwnerLink: "",
+        syncSeenDevices: [],
       };
     }
     const config = syncManager.getConfig(tripId);
@@ -1192,9 +1291,17 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncIsOwner: false,
+        syncCoOwnerLink: "",
+        syncSeenDevices: [],
       };
     }
     const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    const syncIsOwner = syncManager.isTripOwner(tripId);
+    const syncCoOwnerLink = syncIsOwner
+      ? (syncManager.getCoOwnerLink(tripId, window.location.origin) ?? "")
+      : "";
+    const syncSeenDevices = syncManager.getSeenDevices(tripId);
     if (isSyncLeader) {
       const live = syncManager.getStatus(tripId);
       const prior = remoteSyncStatuses.get(tripId);
@@ -1207,6 +1314,9 @@ function run(store: Store) {
         syncPendingCount: live?.pendingCount ?? config.pending.length,
         syncError: live?.error ?? "",
         syncShareLink: shareLink,
+        syncIsOwner,
+        syncCoOwnerLink,
+        syncSeenDevices,
       };
     }
     const shared = remoteSyncStatuses.get(tripId);
@@ -1219,6 +1329,9 @@ function run(store: Store) {
         syncPendingCount: config.pending.length,
         syncError: "",
         syncShareLink: shareLink,
+        syncIsOwner,
+        syncCoOwnerLink,
+        syncSeenDevices,
       };
     }
     return {
@@ -1228,6 +1341,9 @@ function run(store: Store) {
       syncPendingCount: shared.pendingCount,
       syncError: shared.error,
       syncShareLink: shared.shareLink || shareLink,
+      syncIsOwner,
+      syncCoOwnerLink,
+      syncSeenDevices,
     };
   }
 
@@ -1241,7 +1357,10 @@ function run(store: Store) {
       (patch.syncPeerCount ?? 0) !== state.syncPeerCount ||
       (patch.syncPendingCount ?? 0) !== state.syncPendingCount ||
       (patch.syncError ?? "") !== state.syncError ||
-      (patch.syncShareLink ?? "") !== state.syncShareLink;
+      (patch.syncShareLink ?? "") !== state.syncShareLink ||
+      (patch.syncIsOwner ?? false) !== state.syncIsOwner ||
+      (patch.syncCoOwnerLink ?? "") !== state.syncCoOwnerLink ||
+      !sameSeenDevices(patch.syncSeenDevices ?? [], state.syncSeenDevices);
     if (changed) {
       set(patch);
     }
@@ -1271,10 +1390,10 @@ function run(store: Store) {
     if (event.author === AGENT_AUTHOR) {
       const rawLabel = event.authorLabel ?? "";
       const agent = rawLabel.trim() === "" ? AGENT_LABEL_FALLBACK : rawLabel.trim();
-      notify(`${REMOTE_AGENT_SYNC_PREFIX}${agent}${REMOTE_AGENT_SYNC_SUFFIX}`);
+      notify(`${REMOTE_AGENT_SYNC_PREFIX}${agent}`);
       return;
     }
-    notify(REMOTE_SYNC_NOTICE);
+    notify(formatRemoteHumanSyncNotice(event.authorLabel, REMOTE_SYNC_NOTICE));
   }
 
   // Reacts to status, error, and remote-edit events from the sync engine.
@@ -1321,6 +1440,7 @@ function run(store: Store) {
     store,
     agent: api,
     storage: window.localStorage,
+    getLocalAuthorLabel: () => formatHumanActorLabel(currentIdentity),
     onEvent: handleSyncEngineEvent,
     onRevoked: handleRoomRevoked,
   });
@@ -1504,9 +1624,49 @@ function run(store: Store) {
     history.replaceState(null, "", nextHash);
   }
 
-  // Joins a shared trip from a #share/<tripId>/<key> link and opens it locally.
+  // Opens a self-contained #snapshot/<payload> in memory without overwriting local trips.
+  async function openSnapshotFromHash(hash: string): Promise<void> {
+    preserveShareHash = true;
+    set({
+      ...closed,
+      busy: true,
+      mode: "plan",
+      scopeId: "",
+      scrollDayId: "",
+      hoveredEntryId: "",
+      selectedId: "",
+      focus: null,
+      mapOpen: false,
+      saved: "",
+      savedAgentEdit: false,
+      readOnlySource: "snapshot",
+      readOnlyTrip: null,
+    });
+    try {
+      const snapshotTrip = await decodeReadOnlySnapshot(hash);
+      set({
+        id: snapshotTrip.id,
+        readOnlySource: "snapshot",
+        readOnlyTrip: snapshotTrip,
+        busy: false,
+        error: "",
+      });
+    } catch (error) {
+      preserveShareHash = false;
+      set({ readOnlySource: "", readOnlyTrip: null, busy: false });
+      fail(error);
+    }
+  }
+
+  // Joins a shared trip from a #share/<tripId>/<key>[?mode=view|?owner=<token>] link and opens it locally.
   // Preserves the secret #share fragment in the URL bar while offline or until saved.
-  async function joinSharedTripFromHash(link: { tripId: string; key: string }): Promise<void> {
+  async function joinSharedTripFromHash(link: {
+    tripId: string;
+    key: string;
+    readOnly?: boolean;
+    ownerToken?: string;
+  }): Promise<void> {
+    const readOnly = link.readOnly === true;
     preserveShareHash = true;
     pendingShareJoinTripId = link.tripId;
     set({
@@ -1521,6 +1681,8 @@ function run(store: Store) {
       mapOpen: false,
       saved: "",
       savedAgentEdit: false,
+      readOnlySource: readOnly ? "share" : "",
+      readOnlyTrip: null,
     });
     try {
       if (navigator.onLine === false) {
@@ -1538,16 +1700,36 @@ function run(store: Store) {
         tripId: link.tripId,
         shareKey: link.key,
         relayUrl,
+        ...(!readOnly && link.ownerToken !== undefined ? { ownerToken: link.ownerToken } : {}),
       });
       pendingShareJoinTripId = null;
       await refresh();
       if (!state.trips.some((trip) => trip.id === link.tripId)) {
         throw new Error(SYNC_JOIN_MISSING_TRIP_ERROR);
       }
-      preserveShareHash = false;
-      replaceShareHash(link.tripId);
-      open(link.tripId);
-      notify(SHARE_NOTICE_JOINING);
+      if (readOnly) {
+        // Keep read-only view mode & URL fragment; edits are blocked locally.
+        set({
+          readOnlySource: "share",
+          readOnlyTrip: null,
+          id: link.tripId,
+          mode: "plan",
+        });
+        notify("Opened read-only shared trip");
+      } else {
+        preserveShareHash = false;
+        replaceShareHash(link.tripId);
+        open(link.tripId);
+        if (currentIdentity.personName.trim() === "") {
+          set({
+            showJoinIdentityPrompt: true,
+            joinIdentityNameDraft: "",
+            joinIdentityDeviceDraft: currentIdentity.deviceName,
+            joinIdentityAddToSplit: true,
+          });
+        }
+        notify(SHARE_NOTICE_JOINING);
+      }
       broadcastSyncStatus(link.tripId);
       updateSyncStateFromManager();
     } catch (error) {
@@ -1580,7 +1762,7 @@ function run(store: Store) {
     });
   }
 
-  function openShareDialog(): void {
+  function openShareDialog(initialTab?: ShareModalTab): void {
     const trip = current();
     if (!trip) {
       return;
@@ -1588,14 +1770,60 @@ function run(store: Store) {
     captureDialogFocus();
     const savedRelay = syncManager.getConfig(trip.id)?.relayUrl ?? "";
     const syncPatch = syncStatePatchForTrip(trip.id);
+    const shareTab: ShareModalTab =
+      initialTab ?? (state.readOnlySource === "snapshot" ? "passport" : "live");
     set({
       ...closed,
       dialog: "share",
       draftTrip: trip,
+      shareTab,
+      snapshotUrl: "",
+      snapshotEncodedBytes: 0,
+      snapshotTooLarge: false,
+      snapshotError: "",
+      passportTheme: state.dark ? "dark" : "light",
+      identityPersonName: currentIdentity.personName,
+      identityDeviceName: currentIdentity.deviceName,
       syncRelayUrl: savedRelay !== "" ? savedRelay : defaultRelayUrlFromLocation(window.location),
       ...syncPatch,
     });
-    focusSyncSettingsSection();
+    if (shareTab === "live" && state.readOnlySource !== "snapshot") {
+      focusSyncSettingsSection();
+    }
+  }
+
+  function openBudgetDialog(tab: "budget" | "split" = "budget"): void {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    captureDialogFocus();
+    set({
+      ...closed,
+      dialog: "budget",
+      draftTrip: trip,
+      budgetTab: tab,
+      budgetQuickExpense: {
+        title: "",
+        amount: "",
+        currency: trip.currency,
+        paidBy: trip.travelers?.[0]?.id ?? "",
+        splitEqually: true,
+      },
+      budgetNewTravelerName: "",
+      budgetStatus: "",
+    });
+  }
+
+  async function applyBudgetActions(actions: Action[], statusNotice: string): Promise<void> {
+    const trip = current();
+    if (!trip || state.readOnlySource !== "") {
+      return;
+    }
+    await api.apply({ tripId: trip.id, revision: trip.revision, actions });
+    await refresh();
+    markSaved();
+    set({ budgetStatus: statusNotice });
   }
 
   function openSettingsDialog(): void {
@@ -2128,7 +2356,8 @@ function run(store: Store) {
     revokeTicketObjectUrls(state.ticketModal);
     lastLoadedOfflineTripId = id;
     const targetTrip = state.trips.find((t) => t.id === id);
-    const nextMobileTab = targetTrip ? defaultMobileTab(targetTrip, localTodayIso()) : "plan";
+    const nextMobileTab =
+      targetTrip && shouldDefaultMobileToToday(targetTrip, localTodayIso()) ? "today" : "plan";
     initializedMobileTabTripId = targetTrip ? id : "";
     const nextMode: Mode =
       nextMobileTab === "today" && window.innerWidth <= 800 ? "travel" : "plan";
@@ -2142,6 +2371,7 @@ function run(store: Store) {
       gapFilter: "all",
       mode: nextMode,
       mobileTab: nextMobileTab,
+      mastMenuOpen: false,
       mobileOverflowOpen: false,
       mobileCaptureMode: null,
       mobileMapCardId: "",
@@ -2166,6 +2396,7 @@ function run(store: Store) {
       vaultError: "",
       ticketModal: null,
       fieldCardFullscreen: false,
+      showJoinIdentityPrompt: false,
     });
     window.scrollTo(0, 0);
     void syncHistoryGraph(targetTrip ?? null);
@@ -2913,6 +3144,15 @@ function run(store: Store) {
       case "open-readiness":
         openReadinessDialog("radar");
         return;
+      case "open-budget":
+        openBudgetDialog("budget");
+        return;
+      case "open-share":
+        openShareDialog();
+        return;
+      case "open-passport":
+        openShareDialog("passport");
+        return;
       case "optimize-route": {
         const trip = current();
         if (!trip) {
@@ -2988,6 +3228,11 @@ function run(store: Store) {
       return;
     }
     if (event.key === "Escape") {
+      if (state.mastMenuOpen) {
+        event.preventDefault();
+        set({ mastMenuOpen: false });
+        return;
+      }
       if (state.fieldCardFullscreen) {
         event.preventDefault();
         set({ fieldCardFullscreen: false });
@@ -2998,7 +3243,11 @@ function run(store: Store) {
         closeTicketModal();
         return;
       }
-      if (state.dialog === "field-guide" || state.dialog === "readiness") {
+      if (
+        state.dialog === "field-guide" ||
+        state.dialog === "readiness" ||
+        state.dialog === "budget"
+      ) {
         event.preventDefault();
         set(closed);
         restoreDialogFocus();
@@ -3089,6 +3338,46 @@ function run(store: Store) {
     if (state.busy) {
       return;
     }
+    // Block mutating actions cleanly when viewing a read-only snapshot or shared trip.
+    if (state.readOnlySource !== "") {
+      switch (event._tag) {
+        case "Commit":
+        case "Save":
+        case "SaveSettings":
+        case "Remove":
+        case "ConfirmRemove":
+        case "Undo":
+        case "UndoLastAgent":
+        case "Apply":
+        case "AcceptProposal":
+        case "TryProposalOnBranch":
+        case "DismissProposal":
+        case "OptimizeRoute":
+        case "QuickSave":
+        case "Add":
+        case "StartTitleEdit":
+        case "CommitTitleEdit":
+        case "MobileCaptureAdd":
+        case "MobileCapturePaste":
+        case "BudgetSubmitQuickExpense":
+        case "BudgetUpdateActualCost":
+        case "BudgetAddTraveler":
+        case "BudgetRemoveTraveler":
+        case "VoteOption":
+        case "EnableSync":
+        case "RotateSyncLink":
+        case "StopSharingForEveryone":
+        case "ReadinessAddItem":
+        case "ReadinessToggleItem":
+        case "ReadinessDeleteItem":
+        case "ReadinessGeneratePrep":
+        case "ReadinessGeneratePacking":
+          notify("Read-only view — save a copy to edit");
+          return;
+        default:
+          break;
+      }
+    }
     switch (event._tag) {
       case "Clear":
         if (state.focus) {
@@ -3122,11 +3411,13 @@ function run(store: Store) {
         return;
       case "MobileTab": {
         closeMapPopups();
+        initializedMobileTabTripId = state.id;
         const nextMode: Mode =
           event.tab === "today" ? "travel" : event.tab === "plan" ? "plan" : state.mode;
         set({
           mobileTab: event.tab,
           mode: nextMode,
+          mastMenuOpen: false,
           mobileOverflowOpen: false,
           mobileCaptureMode: null,
           mapOpen: event.tab === "map",
@@ -3136,12 +3427,55 @@ function run(store: Store) {
         });
         return;
       }
+      case "ToggleMastMenu":
+        set({ mastMenuOpen: event.open });
+        return;
+      case "MastMenuAction": {
+        const fromReadiness = state.dialog === "readiness";
+        set(fromReadiness ? { ...closed, mastMenuOpen: false } : { mastMenuOpen: false });
+        if (fromReadiness) {
+          restoreDialogFocus();
+        }
+        switch (event.action) {
+          case "maybe":
+            openMaybePanel();
+            return;
+          case "import":
+            openPasteImportDialog();
+            return;
+          case "budget":
+            openBudgetDialog("budget");
+            return;
+          case "gaps":
+            set({
+              gapFilter: fromReadiness || state.gapFilter !== "gaps" ? "gaps" : "all",
+              ...(window.innerWidth <= 800
+                ? { mobileTab: "plan" as const, mode: "plan" as const, mapOpen: false }
+                : {}),
+            });
+            return;
+          case "unbooked":
+            set({
+              gapFilter: fromReadiness || state.gapFilter !== "unbooked" ? "unbooked" : "all",
+              ...(window.innerWidth <= 800
+                ? { mobileTab: "plan" as const, mode: "plan" as const, mapOpen: false }
+                : {}),
+            });
+            return;
+          case "settings":
+            openSettingsDialog();
+            return;
+        }
+      }
       case "MobileToggleOverflow":
         set({ mobileOverflowOpen: event.open });
         return;
       case "MobileOverflowAction": {
         set({ mobileOverflowOpen: false });
         switch (event.action) {
+          case "budget":
+            openBudgetDialog("budget");
+            return;
           case "maybe":
             openMaybePanel();
             return;
@@ -3427,7 +3761,7 @@ function run(store: Store) {
         runAction(() => submitPasteImport());
         return;
       case "StartTitleEdit":
-        if (trip) {
+        if (trip && state.readOnlySource === "") {
           set({ editingTitle: true, titleDraft: trip.title });
           focusSelector(".wb-trip-title-input", true);
         }
@@ -3506,6 +3840,305 @@ function run(store: Store) {
       case "OpenReadiness":
         openReadinessDialog(event.tab ?? "radar");
         return;
+      case "OpenBudget":
+        openBudgetDialog(event.tab ?? "budget");
+        return;
+      case "BudgetTab":
+        set({ budgetTab: event.tab, budgetStatus: "" });
+        return;
+      case "BudgetQuickExpenseChange":
+        set({
+          budgetQuickExpense: {
+            title: event.title ?? state.budgetQuickExpense.title,
+            amount: event.amount ?? state.budgetQuickExpense.amount,
+            currency: event.currency ?? state.budgetQuickExpense.currency,
+            paidBy: event.paidBy ?? state.budgetQuickExpense.paidBy,
+            splitEqually: event.splitEqually ?? state.budgetQuickExpense.splitEqually,
+          },
+          budgetStatus: "",
+        });
+        return;
+      case "BudgetSubmitQuickExpense": {
+        if (!trip) {
+          return;
+        }
+        const built = buildQuickExpenseAction(trip, state.budgetQuickExpense, state.scopeId);
+        if (built.error !== undefined || built.action === undefined) {
+          set({ budgetStatus: built.error ?? "Check expense fields." });
+          return;
+        }
+        const action = built.action;
+        runAction(async () => {
+          await applyBudgetActions([action], "Added expense");
+          set({
+            budgetQuickExpense: {
+              ...state.budgetQuickExpense,
+              title: "",
+              amount: "",
+            },
+          });
+        });
+        return;
+      }
+      case "BudgetUpdateActualCost": {
+        if (!trip) {
+          return;
+        }
+        const existing = trip.entries.find((e) => e.id === event.entryId);
+        if (!existing) {
+          return;
+        }
+        const entryCurrency = existing.costCurrency ?? trip.currency;
+        const parsed = parseMoneyMinor(event.rawAmount, entryCurrency);
+        if (parsed.error !== undefined) {
+          set({ budgetStatus: parsed.error });
+          return;
+        }
+        if (parsed.value === existing.actualCostMinor) {
+          return;
+        }
+        runAction(() =>
+          applyBudgetActions(
+            [
+              {
+                op: "entry.edit",
+                id: existing.id,
+                fields: {
+                  actualCostMinor: parsed.value ?? null,
+                } as Partial<Omit<Entry, "id" | "dayId" | "parentId">>,
+              },
+            ],
+            parsed.value === undefined ? "Cleared actual spend" : "Updated actual spend",
+          ),
+        );
+        return;
+      }
+      case "BudgetNewTravelerName":
+        set({ budgetNewTravelerName: event.value, budgetStatus: "" });
+        return;
+      case "BudgetAddTraveler": {
+        if (!trip) {
+          return;
+        }
+        const built = buildTravelerAddAction(trip, state.budgetNewTravelerName);
+        if (built.error !== undefined || built.action === undefined) {
+          set({ budgetStatus: built.error ?? "Enter a traveler name." });
+          return;
+        }
+        const action = built.action;
+        runAction(async () => {
+          await applyBudgetActions([action], "Added traveler");
+          set({ budgetNewTravelerName: "" });
+        });
+        return;
+      }
+      case "BudgetRemoveTraveler": {
+        if (!trip) {
+          return;
+        }
+        runAction(() =>
+          applyBudgetActions(
+            [buildTravelerRemoveAction(trip, event.travelerId)],
+            "Removed traveler",
+          ),
+        );
+        return;
+      }
+      case "VoteOption": {
+        if (!trip) {
+          return;
+        }
+        const existing = trip.entries.find((e) => e.id === event.entryId);
+        if (!existing) {
+          return;
+        }
+        let voterName = readVoterName();
+        if (voterName === "") {
+          const fallback = resolveDefaultVoterName(trip, "");
+          const entered = window.prompt("Your name for option votes:", fallback);
+          if (entered === null || entered.trim() === "") {
+            return;
+          }
+          voterName = writeVoterName(entered);
+        }
+        const nextVotes = buildToggledVotes(existing.votes, voterName, event.vote);
+        runAction(async () => {
+          await api.apply({
+            tripId: trip.id,
+            revision: trip.revision,
+            actions: [
+              {
+                op: "entry.edit",
+                id: existing.id,
+                fields: { votes: nextVotes },
+              },
+            ],
+          });
+          await refresh();
+          markSaved();
+        });
+        return;
+      }
+      case "ShareTab":
+        set({ shareTab: event.tab, snapshotError: "" });
+        return;
+      case "SnapshotStripNotes":
+        set({
+          snapshotStripNotes: event.checked,
+          snapshotUrl: "",
+          snapshotEncodedBytes: 0,
+          snapshotTooLarge: false,
+          snapshotError: "",
+        });
+        return;
+      case "GenerateSnapshotLink": {
+        if (!trip) {
+          return;
+        }
+        runAction(async () => {
+          const encoded = await encodeReadOnlySnapshot(trip, {
+            stripNotes: state.snapshotStripNotes,
+          });
+          const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${encoded.hash}`;
+          set({
+            snapshotUrl: encoded.tooLargeForUrl ? "" : fullUrl,
+            snapshotEncodedBytes: encoded.encodedBytes,
+            snapshotTooLarge: encoded.tooLargeForUrl,
+            snapshotError: "",
+          });
+        });
+        return;
+      }
+      case "DownloadSnapshotJson": {
+        if (!trip) {
+          return;
+        }
+        downloadSnapshotJson(trip, state.snapshotStripNotes);
+        notify("Downloaded read-only JSON snapshot");
+        return;
+      }
+      case "PassportTheme":
+        set({ passportTheme: event.theme });
+        return;
+      case "DownloadPassportSvg": {
+        if (!trip) {
+          return;
+        }
+        downloadPassportSvg(trip, state.passportTheme);
+        notify("Downloaded Waybook Passport SVG");
+        return;
+      }
+      case "DownloadPassportPng": {
+        if (!trip) {
+          return;
+        }
+        runAction(async () => {
+          await downloadPassportPng(trip, state.passportTheme);
+          notify("Downloaded Waybook Passport PNG");
+        });
+        return;
+      }
+      case "SaveReadOnlyCopy": {
+        if (!trip) {
+          return;
+        }
+        runAction(async () => {
+          const imported = await api.importTrip(encode(trip));
+          preserveShareHash = false;
+          set({ readOnlySource: "", readOnlyTrip: null });
+          await add(imported);
+          notify(`Saved copy "${imported.title}" to Waybook`);
+        });
+        return;
+      }
+      case "ExitReadOnly": {
+        preserveShareHash = false;
+        set({
+          ...closed,
+          id: "",
+          readOnlySource: "",
+          readOnlyTrip: null,
+          showJoinIdentityPrompt: false,
+          scopeId: "",
+          selectedId: "",
+        });
+        return;
+      }
+      case "IdentityPersonName": {
+        currentIdentity = writeDeviceIdentity(
+          window.localStorage,
+          { personName: event.value, deviceName: currentIdentity.deviceName },
+          VOTER_NAME_STORAGE_KEY,
+        );
+        set({ identityPersonName: event.value });
+        return;
+      }
+      case "IdentityDeviceName": {
+        currentIdentity = writeDeviceIdentity(
+          window.localStorage,
+          { personName: currentIdentity.personName, deviceName: event.value },
+          VOTER_NAME_STORAGE_KEY,
+        );
+        set({ identityDeviceName: event.value });
+        return;
+      }
+      case "JoinIdentityName":
+        set({ joinIdentityNameDraft: event.value });
+        return;
+      case "JoinIdentityDevice":
+        set({ joinIdentityDeviceDraft: event.value });
+        return;
+      case "JoinIdentityAddToSplit":
+        set({ joinIdentityAddToSplit: event.checked });
+        return;
+      case "DismissJoinIdentity":
+        set({ showJoinIdentityPrompt: false });
+        return;
+      case "SaveJoinIdentity": {
+        const nextIdentity = writeDeviceIdentity(
+          window.localStorage,
+          {
+            personName: state.joinIdentityNameDraft,
+            deviceName: state.joinIdentityDeviceDraft,
+          },
+          VOTER_NAME_STORAGE_KEY,
+        );
+        if (nextIdentity.personName === "") {
+          return;
+        }
+        currentIdentity = nextIdentity;
+        const shouldAddTraveler =
+          trip !== undefined &&
+          state.readOnlySource === "" &&
+          state.joinIdentityAddToSplit &&
+          shouldShowAddMeToSplit(trip, nextIdentity.personName);
+        set({
+          identityPersonName: nextIdentity.personName,
+          identityDeviceName: nextIdentity.deviceName,
+          showJoinIdentityPrompt: false,
+        });
+        if (shouldAddTraveler && trip) {
+          const added = buildTravelerAddAction(trip, nextIdentity.personName);
+          if (added.action !== undefined) {
+            const addAction = added.action;
+            runAction(async () => {
+              await api.apply({
+                tripId: trip.id,
+                revision: trip.revision,
+                actions: [addAction],
+              });
+              await refresh();
+              markSaved();
+              notify(
+                `Saved as ${formatHumanActorLabel(nextIdentity) ?? nextIdentity.personName} and added to Group Split`,
+              );
+            });
+            return;
+          }
+        }
+        notify(`Edits show as ${formatHumanActorLabel(nextIdentity) ?? nextIdentity.personName}`);
+        return;
+      }
       case "ReadinessTab":
         set({ readinessTab: event.tab, readinessDraftText: "", readinessStatus: "" });
         return;
@@ -3960,7 +4593,12 @@ function run(store: Store) {
   }
 
   function applyLocationHash() {
-    const shareLink = parseShareLink(window.location.hash);
+    const hash = window.location.hash;
+    if (hash.startsWith("#snapshot/") && isReadOnlyShareHash(hash)) {
+      void openSnapshotFromHash(hash);
+      return;
+    }
+    const shareLink = parseShareLinkWithMode(hash);
     if (shareLink !== null) {
       void joinSharedTripFromHash(shareLink);
       return;
@@ -4013,6 +4651,7 @@ function run(store: Store) {
   // Register browser-native WebMCP tools for in-tab agents; edits refresh the UI and offer Undo.
   const webmcp = registerWaybookWebMcp({
     store,
+    getOwnerName: () => currentIdentity.personName.trim() || undefined,
     onMutation: (event: WaybookToolMutation) => {
       void handleWebMcpMutation(event).catch(fail);
     },
@@ -4049,6 +4688,20 @@ function run(store: Store) {
         render = root.setProps;
         window.addEventListener("hashchange", applyLocationHash);
         window.addEventListener("keydown", handleGlobalKeydown);
+        document.addEventListener(
+          "pointerdown",
+          (event) => {
+            if (!state.mastMenuOpen) {
+              return;
+            }
+            const target = event.target;
+            if (target instanceof Element && target.closest(".wb-mast-menu-wrap") !== null) {
+              return;
+            }
+            set({ mastMenuOpen: false });
+          },
+          { capture: true },
+        );
         // Opening the mobile map sheet only on explicit @place mention taps avoids hijacking row edits.
         container.addEventListener("click", (event) => {
           if (window.innerWidth > 800 || current() === undefined) {
@@ -4089,7 +4742,9 @@ function run(store: Store) {
             scheduleBridgeSync();
           }
         });
-        if (initialShareLink !== null) {
+        if (initialSnapshotHash !== null) {
+          void openSnapshotFromHash(initialSnapshotHash);
+        } else if (initialShareLink !== null) {
           void joinSharedTripFromHash(initialShareLink);
         } else {
           void refresh().catch(fail);

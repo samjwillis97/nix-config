@@ -634,3 +634,89 @@ test("IndexedDbStore deleteGraph and remove delete graph:<tripId> records", asyn
     });
   }
 });
+
+test("backup round-trips Bundle C fields, nulls them when absent, and decodes legacy v1 backups", () => {
+  const trip: Trip = {
+    id: TRIP_ID,
+    revision: 3,
+    title: "Group trip",
+    currency: "EUR",
+    travelers: [
+      { id: "t-alice", name: "Alice" },
+      { id: "t-bob", name: "Bob" },
+    ],
+    days: [{ id: DAY_ID, title: "Day 1" }],
+    entries: [
+      {
+        id: VISIT_ID,
+        kind: "stay",
+        title: "Ryokan",
+        dayId: DAY_ID,
+        actualCostMinor: 0,
+        paidBy: "t-alice",
+        splitMode: "exact",
+        splitAmong: [
+          { travelerId: "t-alice", amountMinor: 0 },
+          { travelerId: "t-bob", amountMinor: 0 },
+        ],
+        votes: { Alice: "up", Bob: "veto" },
+      },
+    ],
+    places: [],
+  };
+
+  const encoded = encode(trip);
+  const wire = JSON.parse(encoded) as {
+    trip: { travelers: unknown; entries: Array<Record<string, unknown>> };
+  };
+  assert.deepEqual(wire.trip.travelers, trip.travelers);
+  assert.equal(wire.trip.entries[0].actualCostMinor, 0);
+  assert.equal(wire.trip.entries[0].paidBy, "t-alice");
+  assert.equal(wire.trip.entries[0].splitMode, "exact");
+  assert.deepEqual(wire.trip.entries[0].splitAmong, trip.entries[0].splitAmong);
+  assert.deepEqual(wire.trip.entries[0].votes, trip.entries[0].votes);
+  assert.deepEqual(decode(encoded), validateTrip(trip));
+
+  // Absent Bundle C fields encode as explicit nulls and decode as omitted.
+  const minimal: Trip = {
+    id: TRIP_ID,
+    revision: 1,
+    title: "Minimal",
+    currency: "EUR",
+    days: [],
+    entries: [{ id: NOTE_ID, kind: "note", title: "Idea" }],
+    places: [],
+  };
+  const minimalWire = JSON.parse(encode(minimal)) as {
+    trip: { travelers: unknown; entries: Array<Record<string, unknown>> };
+  };
+  assert.equal(minimalWire.trip.travelers, null);
+  for (const key of ["actualCostMinor", "paidBy", "splitMode", "splitAmong", "votes"]) {
+    assert.equal(minimalWire.trip.entries[0][key], null, `${key} should be null on the wire`);
+  }
+  const decodedMinimal = decode(encode(minimal));
+  assert.equal(Object.hasOwn(decodedMinimal, "travelers"), false);
+  for (const key of ["actualCostMinor", "paidBy", "splitMode", "splitAmong", "votes"]) {
+    assert.equal(Object.hasOwn(decodedMinimal.entries[0], key), false);
+  }
+
+  // Legacy v1 backup omitting Bundle C fields entirely still decodes cleanly.
+  const legacyJson = JSON.stringify({
+    version: 1,
+    trip: {
+      id: TRIP_ID,
+      revision: 1,
+      title: "Legacy",
+      currency: "EUR",
+      startDate: null,
+      source: null,
+      days: [],
+      entries: [{ id: NOTE_ID, kind: "note", title: "Old note" }],
+      places: [],
+    },
+  });
+  const decodedLegacy = decode(legacyJson);
+  assert.equal(decodedLegacy.title, "Legacy");
+  assert.equal(Object.hasOwn(decodedLegacy, "travelers"), false);
+  assert.equal(Object.hasOwn(decodedLegacy.entries[0], "votes"), false);
+});

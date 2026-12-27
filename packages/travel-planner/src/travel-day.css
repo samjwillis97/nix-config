@@ -152,6 +152,11 @@
   overflow-wrap: anywhere;
 }
 
+.td-guide-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .td-offline-badge {
   display: inline-flex;
   align-items: center;

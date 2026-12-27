@@ -346,3 +346,146 @@ test("provenance, deadlines, proposal sources, and checklist items merge concurr
   const clearedChecklist = applyPatch(base, diffTrips(base, { ...base, checklist: undefined }));
   assert.equal(clearedChecklist.checklist, undefined);
 });
+
+test("Bundle C: travelers merge concurrently and entry votes merge per voter key", () => {
+  const base: Trip = {
+    ...tripWith([note("hotel", { kind: "stay", title: "Hotel A" })]),
+    travelers: [{ id: "t-alice", name: "Alice" }],
+  };
+
+  // Concurrent traveler additions from the same base both survive.
+  const bobAdded: Trip = {
+    ...base,
+    travelers: [...base.travelers!, { id: "t-bob", name: "Bob" }],
+  };
+  const carolAdded: Trip = {
+    ...base,
+    travelers: [...base.travelers!, { id: "t-carol", name: "Carol" }],
+  };
+  const mergedTravelers = applyPatch(
+    applyPatch(base, JSON.parse(JSON.stringify(diffTrips(base, bobAdded)))),
+    JSON.parse(JSON.stringify(diffTrips(base, carolAdded))),
+  );
+  assert.deepEqual(mergedTravelers.travelers, [
+    { id: "t-alice", name: "Alice" },
+    { id: "t-carol", name: "Carol" },
+    { id: "t-bob", name: "Bob" },
+  ]);
+
+  // Concurrent rename of Alice + rename of Bob both survive.
+  const aliceRenamed: Trip = {
+    ...mergedTravelers,
+    travelers: [
+      { id: "t-alice", name: "Alicia" },
+      mergedTravelers.travelers![1],
+      mergedTravelers.travelers![2],
+    ],
+  };
+  const bobRenamed: Trip = {
+    ...mergedTravelers,
+    travelers: [
+      mergedTravelers.travelers![0],
+      mergedTravelers.travelers![1],
+      { id: "t-bob", name: "Robert" },
+    ],
+  };
+  const mergedRenames = applyPatch(
+    applyPatch(mergedTravelers, diffTrips(mergedTravelers, aliceRenamed)),
+    diffTrips(mergedTravelers, bobRenamed),
+  );
+  assert.deepEqual(mergedRenames.travelers, [
+    { id: "t-alice", name: "Alicia" },
+    { id: "t-carol", name: "Carol" },
+    { id: "t-bob", name: "Robert" },
+  ]);
+
+  // Clearing all travelers removes the property cleanly.
+  const clearedTravelers = applyPatch(
+    mergedRenames,
+    diffTrips(mergedRenames, { ...mergedRenames, travelers: undefined }),
+  );
+  assert.equal(Object.hasOwn(clearedTravelers, "travelers"), false);
+
+  // Two companions voting concurrently on the same entry NEVER overwrite each other.
+  const aliceVotes: Trip = {
+    ...base,
+    entries: [{ ...base.entries[0], votes: { Alice: "up" } }],
+  };
+  const bobVotes: Trip = {
+    ...base,
+    entries: [{ ...base.entries[0], votes: { Bob: "veto" } }],
+  };
+  const mergedVotes = applyPatch(
+    applyPatch(base, JSON.parse(JSON.stringify(diffTrips(base, aliceVotes)))),
+    JSON.parse(JSON.stringify(diffTrips(base, bobVotes))),
+  );
+  assert.deepEqual(mergedVotes.entries[0].votes, { Alice: "up", Bob: "veto" });
+
+  // Concurrent vote flip (Alice up -> veto) and removal (Bob removed) merge cleanly.
+  const aliceFlips: Trip = {
+    ...mergedVotes,
+    entries: [{ ...mergedVotes.entries[0], votes: { Alice: "veto", Bob: "veto" } }],
+  };
+  const bobClears: Trip = {
+    ...mergedVotes,
+    entries: [{ ...mergedVotes.entries[0], votes: { Alice: "up" } }],
+  };
+  const afterConcurrentVoteEdit = applyPatch(
+    applyPatch(mergedVotes, diffTrips(mergedVotes, aliceFlips)),
+    diffTrips(mergedVotes, bobClears),
+  );
+  assert.deepEqual(afterConcurrentVoteEdit.entries[0].votes, { Alice: "veto" });
+
+  // Clearing Alice's vote concurrently with Carol voting keeps Carol's vote.
+  const aliceCleared: Trip = {
+    ...afterConcurrentVoteEdit,
+    entries: [{ ...afterConcurrentVoteEdit.entries[0], votes: undefined }],
+  };
+  const carolVotes: Trip = {
+    ...afterConcurrentVoteEdit,
+    entries: [{ ...afterConcurrentVoteEdit.entries[0], votes: { Alice: "veto", Carol: "up" } }],
+  };
+  const afterClearAndAdd = applyPatch(
+    applyPatch(afterConcurrentVoteEdit, diffTrips(afterConcurrentVoteEdit, aliceCleared)),
+    diffTrips(afterConcurrentVoteEdit, carolVotes),
+  );
+  assert.deepEqual(afterClearAndAdd.entries[0].votes, { Carol: "up" });
+
+  // Removing the final vote deletes the votes property.
+  const noVotes = applyPatch(
+    afterClearAndAdd,
+    diffTrips(afterClearAndAdd, {
+      ...afterClearAndAdd,
+      entries: [{ ...afterClearAndAdd.entries[0], votes: undefined }],
+    }),
+  );
+  assert.equal(Object.hasOwn(noVotes.entries[0], "votes"), false);
+
+  // actualCostMinor (including 0), paidBy, splitMode, and splitAmong round-trip cleanly.
+  const withExpense: Trip = {
+    ...base,
+    entries: [
+      {
+        ...base.entries[0],
+        actualCostMinor: 0,
+        paidBy: "t-alice",
+        splitMode: "equal",
+        splitAmong: [{ travelerId: "t-alice" }, { travelerId: "t-bob" }],
+      },
+    ],
+  };
+  const expensePatch = JSON.parse(JSON.stringify(diffTrips(base, withExpense)));
+  const appliedExpense = applyPatch(base, expensePatch);
+  assert.equal(appliedExpense.entries[0].actualCostMinor, 0);
+  assert.equal(appliedExpense.entries[0].paidBy, "t-alice");
+  assert.equal(appliedExpense.entries[0].splitMode, "equal");
+  assert.deepEqual(appliedExpense.entries[0].splitAmong, [
+    { travelerId: "t-alice" },
+    { travelerId: "t-bob" },
+  ]);
+
+  const clearedExpense = applyPatch(appliedExpense, diffTrips(appliedExpense, base));
+  for (const field of ["actualCostMinor", "paidBy", "splitMode", "splitAmong"]) {
+    assert.equal(Object.hasOwn(clearedExpense.entries[0], field), false);
+  }
+});

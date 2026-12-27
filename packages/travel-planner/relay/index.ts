@@ -70,6 +70,7 @@ const ERROR_CODE_ROUTING = "ROUTING_ERROR";
 const META_SNAPSHOT_SEQ = "snapshot_seq";
 const META_SNAPSHOT_CIPHERTEXT = "snapshot_ciphertext";
 const META_AUTH_HASH = "auth_hash";
+const META_OWNER_HASH = "owner_hash";
 const META_LAST_ACTIVE_AT = "last_active_at";
 const META_ALARM_SCHEDULED_AT = "alarm_scheduled_at";
 
@@ -359,6 +360,31 @@ export class BlindMailboxCore {
   // Verifies a candidate hash against the stored auth hash in constant time.
   verifyAuthHash(candidateHash: string): boolean {
     const stored = this.getAuthHash();
+    if (stored === undefined) {
+      return false;
+    }
+
+    return timingSafeEqualString(stored, candidateHash);
+  }
+
+  // Reads the stored SHA-256 owner token digest, or undefined for rooms without an owner bound.
+  getOwnerHash(): string | undefined {
+    return this.#readMeta(META_OWNER_HASH);
+  }
+
+  // Binds an owner token hash immutably on brand-new room creation. Returns true if set.
+  setOwnerHashIfUnset(hash: string): boolean {
+    if (this.getOwnerHash() !== undefined) {
+      return false;
+    }
+
+    this.#sql.exec(UPSERT_META_SQL, META_OWNER_HASH, hash);
+    return true;
+  }
+
+  // Verifies a candidate hash against the stored owner hash in constant time.
+  verifyOwnerHash(candidateHash: string): boolean {
+    const stored = this.getOwnerHash();
     if (stored === undefined) {
       return false;
     }
@@ -750,6 +776,8 @@ export class TripMailbox {
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "hello" }>,
   ): Promise<void> {
+    const isUnclaimedRoom =
+      this.#core.getAuthHash() === undefined && this.#core.getOwnerHash() === undefined;
     const authorized = await this.#authorizeFrame(frame.authToken, {
       allowClaim: true,
     });
@@ -757,6 +785,12 @@ export class TripMailbox {
       this.#sendError(socket, RELAY_ERROR_UNAUTHORIZED, "Invalid or missing room auth token");
       return;
     }
+
+    if (isUnclaimedRoom && frame.authToken !== undefined && frame.ownerToken !== undefined) {
+      const ownerDigest = await hashAuthToken(frame.ownerToken);
+      this.#core.setOwnerHashIfUnset(ownerDigest);
+    }
+
     const result = this.#core.readSync(frame.lastSeq);
     const peerCount = this.#peerCount();
     const syncFrame: ServerFrame = {
@@ -848,7 +882,8 @@ export class TripMailbox {
     this.#broadcast({ type: "compacted", snapshotSeq: frame.snapshotSeq }, undefined, true);
   }
 
-  // Authenticates revoke, wipes all room data, notifies every socket, and closes with 4001.
+  // Authenticates revoke (plus ownerToken when bound), wipes all room data,
+  // notifies every socket, and closes with 4001.
   async #handleRevoke(
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "revoke" }>,
@@ -860,6 +895,28 @@ export class TripMailbox {
     if (!authorized) {
       this.#sendError(socket, RELAY_ERROR_UNAUTHORIZED, "Invalid or missing room auth token");
       return;
+    }
+
+    const storedOwnerHash = this.#core.getOwnerHash();
+    if (storedOwnerHash !== undefined) {
+      if (frame.ownerToken === undefined) {
+        this.#sendError(
+          socket,
+          RELAY_ERROR_UNAUTHORIZED,
+          "Only the trip owner can stop sharing for everyone",
+        );
+        return;
+      }
+
+      const ownerDigest = await hashAuthToken(frame.ownerToken);
+      if (!this.#core.verifyOwnerHash(ownerDigest)) {
+        this.#sendError(
+          socket,
+          RELAY_ERROR_UNAUTHORIZED,
+          "Only the trip owner can stop sharing for everyone",
+        );
+        return;
+      }
     }
 
     this.#core.wipe();

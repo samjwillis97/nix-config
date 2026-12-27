@@ -636,6 +636,7 @@ test("ACTION_DOCS matches model fields and SAMPLE_BATCH starts at revision 1", (
   const tripEdit = described.actions.find((a) => a.op === "trip.edit");
   assert.ok(tripEdit?.fields?.fxRates);
   assert.ok(tripEdit?.fields?.fieldCard);
+  assert.ok(tripEdit?.fields?.travelers);
   assert.match(described.workflow, /waybook_query_summary/);
   assert.match(described.workflow, /waybook_get_readiness/);
   assert.match(described.workflow, /waybook_reality_check/);
@@ -647,12 +648,22 @@ test("ACTION_DOCS matches model fields and SAMPLE_BATCH starts at revision 1", (
   assert.match(entryAdd?.fields?.entry ?? "", /isIdea/);
   assert.match(entryAdd?.fields?.entry ?? "", /costCurrency/);
   assert.match(entryAdd?.fields?.entry ?? "", /fxRateFixed/);
+  assert.match(entryAdd?.fields?.entry ?? "", /actualCostMinor/);
+  assert.match(entryAdd?.fields?.entry ?? "", /paidBy/);
+  assert.match(entryAdd?.fields?.entry ?? "", /splitMode/);
+  assert.match(entryAdd?.fields?.entry ?? "", /splitAmong/);
+  assert.match(entryAdd?.fields?.entry ?? "", /votes/);
 
   const entryEdit = described.actions.find((a) => a.op === "entry.edit");
   assert.match(entryEdit?.fields?.mode ?? "", /\bcycle\b/);
   assert.ok(entryEdit?.fields?.isIdea);
   assert.ok(entryEdit?.fields?.costCurrency);
   assert.ok(entryEdit?.fields?.fxRateFixed);
+  assert.ok(entryEdit?.fields?.actualCostMinor);
+  assert.ok(entryEdit?.fields?.paidBy);
+  assert.ok(entryEdit?.fields?.splitMode);
+  assert.ok(entryEdit?.fields?.splitAmong);
+  assert.ok(entryEdit?.fields?.votes);
 });
 
 test("adopt skips un-rebaseable undo snapshots instead of throwing post-write", async () => {

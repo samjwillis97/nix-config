@@ -10,6 +10,7 @@ import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import type { DayDisplayLabel } from "./dayLabels.ts";
 import { formatBranchLabel, previewDetour, previewRouteBranch } from "./detour.ts";
 import type { BranchMode, DetourCandidate, RouteBranchInput, RouteBranchStop } from "./detour.ts";
+import { computeBalances, computeSpendSummary, formatSettleUpText } from "./expenses.ts";
 import {
   countGpxWaypoints,
   countIcsEvents,
@@ -20,6 +21,7 @@ import {
 import { convertMinor, formatMoney } from "./fx.ts";
 import { checkDraftClashes, timelineGaps } from "./gaps.ts";
 import type { GapKind, TimelineGap } from "./gaps.ts";
+import { formatAgentActorLabel } from "./identity.ts";
 import { distanceKm } from "./mapsLinks.ts";
 import {
   createTrip,
@@ -31,6 +33,7 @@ import {
   validateTrip,
   warnings as tripWarnings,
 } from "./model.ts";
+import { computePassportStats } from "./passport.ts";
 import {
   mergeSearchResults,
   photonAttributionUrl,
@@ -197,6 +200,8 @@ export interface SyncTripStatusSummary {
   state: string;
   confirmedSeq: number;
   pendingCount: number;
+  isOwner?: boolean;
+  devices?: Array<{ label: string; author: "user" | "agent"; lastSeenAt: string }>;
   error?: string;
 }
 
@@ -218,6 +223,13 @@ export interface WaybookToolApi {
   store: Store;
   dataDir?: string;
   defaultAgentName?: string;
+  ownerName?: string;
+  setIdentity?: (input: {
+    ownerName?: string;
+    agentName?: string;
+  }) =>
+    | Promise<{ ownerName?: string; agentName?: string; actorLabel: string }>
+    | { ownerName?: string; agentName?: string; actorLabel: string };
   fetchImpl?: PhotonFetch;
   sync?: WaybookSyncApi;
   onMutation?: (event: WaybookToolMutation) => void;
@@ -321,18 +333,28 @@ function optionalAgentName(
   record: Record<string, unknown>,
   fallback?: Record<string, unknown>,
   sessionDefault?: string,
+  ownerName?: string,
 ): string {
   const raw =
     optionalString(record, "agentName") ??
     (fallback !== undefined ? optionalString(fallback, "agentName") : undefined);
-  if (raw !== undefined) {
-    const trimmed = raw.trim();
-    if (trimmed !== "") {
-      return trimmed;
-    }
+  let base: string;
+  if (raw !== undefined && raw.trim() !== "") {
+    base = raw.trim();
+  } else {
+    const fallbackTrimmed = sessionDefault?.trim();
+    base = fallbackTrimmed && fallbackTrimmed !== "" ? fallbackTrimmed : DEFAULT_AGENT_NAME;
   }
-  const fallbackTrimmed = sessionDefault?.trim();
-  return fallbackTrimmed && fallbackTrimmed !== "" ? fallbackTrimmed : DEFAULT_AGENT_NAME;
+  return formatAgentActorLabel(base, ownerName);
+}
+
+function currentActorLabel(api: WaybookToolApi): string | undefined {
+  const hasConfiguredIdentity =
+    Boolean(api.ownerName?.trim()) || Boolean(api.defaultAgentName?.trim());
+  if (!hasConfiguredIdentity) {
+    return undefined;
+  }
+  return formatAgentActorLabel(api.defaultAgentName ?? DEFAULT_AGENT_NAME, api.ownerName);
 }
 
 function optionalNonNegativeInteger(
@@ -682,7 +704,7 @@ function optionalLabel(
 function agentFor(api: WaybookToolApi, args: unknown): Agent {
   const record = isRecord(args) ? args : {};
   const source = isRecord(record.batch) ? record.batch : record;
-  const authorLabel = optionalAgentName(record, source, api.defaultAgentName);
+  const authorLabel = optionalAgentName(record, source, api.defaultAgentName, api.ownerName);
   return createAgent(api.store, {
     defaultAuthor: AGENT_AUTHOR,
     defaultAuthorLabel: authorLabel,
@@ -1669,6 +1691,38 @@ const TOOLS: WaybookToolDefinition[] = [
     },
   },
   {
+    name: "waybook_get_expenses",
+    description:
+      "Get actual vs. planned spend summary, per-traveler balances, and simplified minimum debt transfers (settle-up) for a trip.",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to compute spend and balances for." },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_get_passport",
+    description:
+      "Get Waybook Passport trip stats: countries, cities, total route km, transport mode counts, booked percentage, and actual vs. planned spend.",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to compute passport stats for." },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "waybook_export_trip",
     description: "Export a trip as a versioned Waybook backup JSON string for round-trip import.",
     inputSchema: {
@@ -2141,6 +2195,15 @@ const TOOLS: WaybookToolDefinition[] = [
           type: "string",
           description: "Optional relay URL override (derived from shareLink origin when omitted).",
         },
+        ownerName: {
+          type: "string",
+          description:
+            "Optional owner name (e.g. 'Sam') so shared-trip History signs edits as \"Sam's <agent>\".",
+        },
+        agentName: {
+          type: "string",
+          description: "Optional agent name override (e.g. 'Antigravity' or 'Claude Code').",
+        },
       },
       required: ["shareLink"],
       additionalProperties: false,
@@ -2157,6 +2220,15 @@ const TOOLS: WaybookToolDefinition[] = [
           type: "string",
           description: "Optional relay URL (defaults to WAYBOOK_RELAY_URL environment variable).",
         },
+        ownerName: {
+          type: "string",
+          description:
+            "Optional owner name (e.g. 'Sam') so shared-trip History signs edits as \"Sam's <agent>\".",
+        },
+        agentName: {
+          type: "string",
+          description: "Optional agent name override (e.g. 'Antigravity' or 'Claude Code').",
+        },
       },
       required: ["tripId"],
       additionalProperties: false,
@@ -2164,7 +2236,8 @@ const TOOLS: WaybookToolDefinition[] = [
   },
   {
     name: "waybook_sync_status",
-    description: "Inspect sync status for one or all paired trips without exposing share keys.",
+    description:
+      "Inspect sync status for one or all paired trips (including isOwner and active devices) without exposing share keys or owner tokens.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2188,7 +2261,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_disable_sync",
     description:
-      "Disconnect this device from a synced trip and remove its local sync record (keeps local trip data). When revokeForEveryone is true, also revokes the shared room on the relay and disconnects all peers.",
+      "Disconnect this device from a synced trip and remove its local sync record (keeps local trip data). When revokeForEveryone is true (owner/co-owner only), also revokes the shared room on the relay and disconnects all peers.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2199,7 +2272,7 @@ const TOOLS: WaybookToolDefinition[] = [
         revokeForEveryone: {
           type: "boolean",
           description:
-            "When true, stop sharing for everyone by wiping the relay mailbox and kicking all peers (local trip copies remain safe).",
+            "When true (owner or co-owner link required), stop sharing for everyone by wiping the relay mailbox and kicking all peers (local trip copies remain safe).",
         },
       },
       required: ["tripId"],
@@ -2220,6 +2293,8 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_query_summary",
   "waybook_preview_batch",
   "waybook_list_proposals",
+  "waybook_get_expenses",
+  "waybook_get_passport",
   "waybook_export_trip",
   "waybook_export_ics",
   "waybook_export_gpx",
@@ -2335,6 +2410,7 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "Empty string clears optional string fields; use entry.move (not entry.edit) to change dayId/parentId/order.",
           "Parent and child entries must share the same dayId.",
           "Inside waybook_propose_batch, proposal.add and proposal.dismiss are forbidden.",
+          "For group spend & voting: declare trip.travelers ([{ id, name }]), then set entry actualCostMinor, paidBy, splitMode ('equal'|'exact'|'percent'), splitAmong ([{ travelerId, amountMinor?, percent? }]), and Choice Group option votes (Record<voter, 'up'|'veto'>).",
         ],
         actions: described.actions,
         sample: described.sample,
@@ -2401,13 +2477,18 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "3. Audit venues and deadlines with waybook_reality_check (pass severity='problems' and limit to stay compact).",
           "4. Propose fixes via waybook_propose_checklist (up to 50 items), waybook_optimize_day_route, or waybook_propose_batch (include verifiedAt and sources when verifying venues).",
           "5. Edit/check off checklist items or set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard with waybook_apply_batch or waybook_propose_batch.",
-          "6. Use waybook_get_country_guide for offline emergency numbers, plugs, water safety, tipping, transit notes, and phrases.",
+          "6. Track actual vs. planned spend and group settle-up via waybook_get_expenses (using trip.travelers and entry actualCostMinor, paidBy, splitMode, splitAmong, plus Choice Group votes).",
+          "7. Use waybook_get_country_guide for offline emergency numbers, plugs, water safety, tipping, transit notes, and phrases.",
         ],
       };
     case "exports":
       return {
         ...base,
         tools: {
+          waybook_get_passport:
+            "Get Waybook Passport trip stats (countries, cities, route km, transport mode counts, booked %, and actual vs. planned spend).",
+          waybook_get_expenses:
+            "Get actual vs. planned spend summary, per-traveler balances, and simplified settle-up transfers.",
           waybook_export_trip:
             "Export a versioned Waybook backup JSON string for lossless round-trip import.",
           waybook_import_trip: "Import a Waybook backup JSON string as a new trip with fresh IDs.",
@@ -2422,14 +2503,18 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
         ...base,
         availability:
           "Sync tools require a configured E2EE relay runtime (e.g. local MCP server). They are omitted in WebMCP browser sessions without sync configured.",
+        identity:
+          'Pass optional ownerName / agentName on waybook_join_trip or waybook_enable_sync (or configure WAYBOOK_OWNER / WAYBOOK_AGENT_NAME / --owner / --agent-name) so shared-trip History labels agent edits as "<Owner>\'s <Agent>".',
         tools: {
           waybook_join_trip:
-            "Pair this data directory with an E2EE share link and pull from the relay.",
-          waybook_enable_sync: "Enable E2EE relay sync for a local trip and return its share link.",
-          waybook_sync_status: "Check sync state without exposing share keys.",
+            "Pair this data directory with an E2EE share link and pull from the relay. Accepts optional ownerName and agentName to persist attribution identity.",
+          waybook_enable_sync:
+            "Enable E2EE relay sync for a local trip and return its share link. Accepts optional ownerName and agentName to persist attribution identity.",
+          waybook_sync_status:
+            "Check sync state (including isOwner and active devices) without exposing share keys or owner tokens (includes actorLabel when identity is configured).",
           waybook_sync_now: "Pull remote edits and flush pending local edits immediately.",
           waybook_disable_sync:
-            "Disconnect locally (keeps local trip copy). Set revokeForEveryone=true to wipe the relay mailbox and kick all peers.",
+            "Disconnect locally (keeps local trip copy). Set revokeForEveryone=true (owner/co-owner only) to wipe the relay mailbox and kick all peers.",
         },
       };
     case "overview":
@@ -2440,7 +2525,9 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "Trips are addressed by explicit tripId and sequential revision. Read the revision returned by every write; stale revisions are rejected.",
         cheapReads: [
           "waybook_list_trips",
-          "waybook_query_summary (compact outlines, budget, gaps, readiness, daylight, history pointer)",
+          "waybook_query_summary (compact outlines, budget, spend, travelers, gaps, readiness, daylight, history pointer)",
+          "waybook_get_expenses (actual vs. planned spend, per-traveler balances, simplified settle-up)",
+          "waybook_get_passport (countries, cities, km, transport counts, booked %, spend)",
           "waybook_get_day / waybook_get_entries / waybook_list_places / waybook_resolve",
           "waybook_search_places (use limit >= 3 before detour/route-branch previews)",
           "Avoid waybook_get_trip unless you need the full JSON document.",
@@ -2451,22 +2538,27 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "Thread the returned revision into each subsequent write; revert with waybook_undo or waybook_undo_last_agent.",
         ],
         choiceGroups:
-          "2+ options in waybook_propose_stay_options or waybook_propose_flight_options create a kind='group' entry (recommended selects activeOptionId on new groups; pass existingGroupId to append).",
+          "2+ options in waybook_propose_stay_options or waybook_propose_flight_options create a kind='group' entry (recommended selects activeOptionId on new groups; pass existingGroupId to append). Record group preferences via entry votes (Record<voter, 'up'|'veto'>).",
+        expenses:
+          "Declare trip.travelers ([{ id, name }]), record entry actualCostMinor, paidBy, splitMode ('equal'|'exact'|'percent'), and splitAmong; inspect totals and simplified transfers with waybook_get_expenses.",
         branching:
           "waybook_preview_route_branch -> waybook_apply_route_branch (auto-forks & switches activeBranch; use waybook_checkout to return to main) -> waybook_compare_branches (right - left).",
         readiness:
-          "waybook_get_readiness, waybook_reality_check (severity='problems', limit), waybook_propose_checklist (max 50), waybook_optimize_day_route, waybook_get_country_guide.",
+          "waybook_get_readiness, waybook_get_expenses, waybook_reality_check (severity='problems', limit), waybook_propose_checklist (max 50), waybook_optimize_day_route, waybook_get_country_guide.",
         exports:
-          "waybook_export_trip, waybook_import_trip, waybook_export_ics, waybook_export_gpx.",
+          "waybook_get_passport, waybook_get_expenses, waybook_export_trip, waybook_import_trip, waybook_export_ics, waybook_export_gpx.",
+        identity:
+          'Configure ownerName/agentName via waybook_join_trip, waybook_enable_sync, WAYBOOK_OWNER / WAYBOOK_AGENT_NAME, or --owner / --agent-name so shared-trip History shows "<Owner>\'s <Agent>".',
         topics: {
           batch:
-            "Full canonical ACTION_DOCS (all 17 ops), batch rules, and sample batch (also MCP resource waybook://schema/batch-actions).",
-          proposals: "Suggestion cards, provenance, Choice Groups, and UI acceptance.",
+            "Full canonical ACTION_DOCS (all 17 ops, including travelers, actualCostMinor, paidBy, splitMode, splitAmong, votes), batch rules, and sample batch (also MCP resource waybook://schema/batch-actions).",
+          proposals: "Suggestion cards, provenance, Choice Groups, votes, and UI acceptance.",
           branching:
             "Route branch modes (including splice boundaries), undo tree, and comparisons.",
           readiness:
-            "Booking radar, reality check filters, checklists, fieldCard, and route optimization.",
-          exports: "Backup JSON, ICS calendar, GPX routes, and trip duplication.",
+            "Booking radar, actual vs. planned spend, reality check filters, checklists, fieldCard, and route optimization.",
+          exports:
+            "Waybook Passport stats, expenses/settle-up, backup JSON, ICS calendar, GPX routes, and trip duplication.",
           sync: "E2EE relay pairing, status, manual sync, and revocation.",
         },
       };
@@ -2641,7 +2733,7 @@ async function handleCreateTrip(api: WaybookToolApi, args: unknown): Promise<unk
   const currency = optionalString(record, "currency");
   const startDate = optionalString(record, "startDate");
   const window = optionalString(record, "window");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const base = createTrip(title);
   if (currency !== undefined) {
     base.currency = currency;
@@ -2669,7 +2761,7 @@ async function handleCreateTrip(api: WaybookToolApi, args: unknown): Promise<unk
 async function handleDuplicateTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const copy = await agent.duplicate(tripId, mutationMeta(agentName));
@@ -2698,7 +2790,7 @@ async function handleRemoveTrip(api: WaybookToolApi, args: unknown): Promise<unk
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const agent = agentFor(api, args);
   await agent.remove(tripId, revision);
   notifyMutation(api, {
@@ -2827,6 +2919,18 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
   const budget = tripBudget(trip);
+  const spendSummary = computeSpendSummary(trip);
+  const balances = computeBalances(trip);
+  const spend = {
+    actualMinor: spendSummary.actualMinor,
+    estimatedOnActualizedMinor: spendSummary.estimatedOnActualizedMinor,
+    varianceOnActualizedMinor: spendSummary.varianceOnActualizedMinor,
+    actualizedCount: spendSummary.actualizedCount,
+    travelerCount: balances.travelers.length,
+    totalSharedMinor: balances.totalSharedMinor,
+    transferCount: balances.transfers.length,
+  };
+  const travelers = trip.travelers ?? [];
   const formattedBudget = {
     booked: formatCost(trip, budget.bookedMinor),
     planned: formatCost(trip, budget.plannedMinor),
@@ -2888,6 +2992,8 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     dayLabels: dayLabelList(trip),
     budget,
     formattedBudget,
+    spend,
+    travelers,
     days,
     gaps,
     readiness,
@@ -2970,7 +3076,7 @@ async function handleApplyBatch(api: WaybookToolApi, args: unknown): Promise<unk
   const batch = parseBatchArguments(args);
   const record = asRecord(args, "Tool arguments");
   const source = isRecord(record.batch) ? record.batch : record;
-  const agentName = optionalAgentName(record, source, api.defaultAgentName);
+  const agentName = optionalAgentName(record, source, api.defaultAgentName, api.ownerName);
   const label = optionalLabel(record, source);
   const includeTrip =
     optionalBoolean(record, "includeTrip") === true ||
@@ -3018,7 +3124,7 @@ async function handleProposeBatch(api: WaybookToolApi, args: unknown): Promise<u
   if (!Array.isArray(rawActions)) {
     throw new Error('Argument "actions" must be an array');
   }
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
@@ -3079,7 +3185,7 @@ async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Pro
   const checkOut = optionalString(record, "checkOut");
   const existingGroupId = optionalString(record, "existingGroupId");
   const rawOptions = requireArray(record, "options", 1, MAX_STAY_OPTIONS);
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
 
   const agent = agentFor(api, args);
@@ -3245,7 +3351,7 @@ async function handleProposeFlightOptions(api: WaybookToolApi, args: unknown): P
   const rationale = optionalString(record, "rationale");
   const existingGroupId = optionalString(record, "existingGroupId");
   const rawOptions = requireArray(record, "options", 1, MAX_FLIGHT_OPTIONS);
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
 
   const agent = agentFor(api, args);
@@ -3498,7 +3604,7 @@ async function handleProposePlaces(api: WaybookToolApi, args: unknown): Promise<
   const rationale = optionalString(record, "rationale");
   const asIdeasArg = optionalBoolean(record, "asIdeas");
   const rawPlaces = requireArray(record, "places", 1, MAX_SUGGESTED_PLACES);
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
 
   const agent = agentFor(api, args);
@@ -3681,7 +3787,7 @@ async function handleDismissProposal(api: WaybookToolApi, args: unknown): Promis
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
   const proposalId = requireString(record, "proposalId");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
@@ -3723,7 +3829,7 @@ async function handleUndo(api: WaybookToolApi, args: unknown): Promise<unknown> 
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
@@ -3752,6 +3858,35 @@ async function handleUndo(api: WaybookToolApi, args: unknown): Promise<unknown> 
     result.syncWarning = syncWarning;
   }
   return result;
+}
+
+async function handleGetExpenses(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const spend = computeSpendSummary(trip);
+  const balances = computeBalances(trip);
+  return {
+    tripId: trip.id,
+    currency: trip.currency,
+    spend,
+    balances,
+    settleUpText: formatSettleUpText(trip, balances),
+  };
+}
+
+async function handleGetPassport(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  return {
+    tripId: trip.id,
+    passport: computePassportStats(trip),
+  };
 }
 
 async function handleExportTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
@@ -3789,7 +3924,7 @@ async function handleOptimizeDayRoute(api: WaybookToolApi, args: unknown): Promi
   const requestedRevision =
     record.revision !== undefined ? requireRevision(record, "revision") : undefined;
   const explicitAgentName = optionalString(record, "agentName")?.trim() || undefined;
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
 
   await bestEffortSyncBeforeRead(api, tripId);
   const agent = agentFor(api, args);
@@ -3819,7 +3954,7 @@ async function handleOptimizeDayRoute(api: WaybookToolApi, args: unknown): Promi
 
   const proposal = buildRouteOptimizationProposal(opt);
   if (explicitAgentName !== undefined) {
-    proposal.authorLabel = explicitAgentName;
+    proposal.authorLabel = formatAgentActorLabel(explicitAgentName, api.ownerName);
   }
   const applied = await agent.apply(
     {
@@ -3909,7 +4044,7 @@ async function handleProposeChecklist(api: WaybookToolApi, args: unknown): Promi
   const titleArg = optionalString(record, "title");
   const rationale = optionalString(record, "rationale");
   const rawItems = requireArray(record, "items", 1, MAX_PROPOSED_CHECKLIST_ITEMS);
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
 
   const agent = agentFor(api, args);
@@ -4119,7 +4254,7 @@ async function handleGetCountryGuide(api: WaybookToolApi, args: unknown): Promis
 async function handleImportTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const json = requireString(record, "json");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const agent = agentFor(api, args);
   const trip = await agent.importTrip(json, mutationMeta(agentName));
   const graph = await persistAgentRootGraph(api, trip, agentName);
@@ -4188,7 +4323,7 @@ async function handleApplyRouteBranch(api: WaybookToolApi, args: unknown): Promi
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
   const input = parseRouteBranchInput(record);
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
@@ -4258,7 +4393,7 @@ async function handleCheckpoint(api: WaybookToolApi, args: unknown): Promise<unk
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const label = requireString(record, "label");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const agent = agentFor(api, args);
   const graph = await agent.checkpoint(tripId, label, mutationMeta(agentName));
   const attribution = attributionForGraph(graph, agentName);
@@ -4278,7 +4413,7 @@ async function handleForkBranch(api: WaybookToolApi, args: unknown): Promise<unk
   const tripId = requireString(record, "tripId");
   const name = requireString(record, "name");
   const fromNodeId = optionalString(record, "fromNodeId");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const agent = agentFor(api, args);
   const graph = await agent.forkBranch(tripId, name, fromNodeId, mutationMeta(agentName));
   const attribution = attributionForGraph(graph, agentName);
@@ -4298,7 +4433,7 @@ async function handleCheckout(api: WaybookToolApi, args: unknown): Promise<unkno
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
   const nodeId = requireString(record, "nodeId");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
@@ -4343,7 +4478,7 @@ async function handleUndoLastAgent(api: WaybookToolApi, args: unknown): Promise<
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const revision = requireRevision(record, "revision");
-  const agentName = optionalAgentName(record, undefined, api.defaultAgentName);
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
   const includeTrip = optionalBoolean(record, "includeTrip") === true;
   const agent = agentFor(api, args);
   const before = await agent.read(tripId);
@@ -4374,26 +4509,46 @@ async function handleUndoLastAgent(api: WaybookToolApi, args: unknown): Promise<
   return result;
 }
 
+async function applyOptionalSyncIdentity(
+  api: WaybookToolApi,
+  record: Record<string, unknown>,
+): Promise<string | undefined> {
+  const ownerName = optionalString(record, "ownerName");
+  const agentName = optionalString(record, "agentName");
+  if ((ownerName !== undefined || agentName !== undefined) && api.setIdentity !== undefined) {
+    const updated = await api.setIdentity({
+      ...(ownerName === undefined ? {} : { ownerName }),
+      ...(agentName === undefined ? {} : { agentName }),
+    });
+    return updated.actorLabel;
+  }
+  return currentActorLabel(api);
+}
+
 async function handleJoinTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const shareLink = requireString(record, "shareLink");
   const relayUrl = optionalString(record, "relayUrl");
+  const actorLabel = await applyOptionalSyncIdentity(api, record);
   const sync = requireSyncApi(api);
-  return sync.joinTrip({
+  const summary = await sync.joinTrip({
     shareLink,
     ...(relayUrl === undefined ? {} : { relayUrl }),
   });
+  return actorLabel !== undefined ? { ...summary, actorLabel } : summary;
 }
 
 async function handleEnableSync(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
   const relayUrl = optionalString(record, "relayUrl");
+  const actorLabel = await applyOptionalSyncIdentity(api, record);
   const sync = requireSyncApi(api);
-  return sync.enableSync({
+  const summary = await sync.enableSync({
     tripId,
     ...(relayUrl === undefined ? {} : { relayUrl }),
   });
+  return actorLabel !== undefined ? { ...summary, actorLabel } : summary;
 }
 
 async function handleSyncStatus(api: WaybookToolApi, args: unknown): Promise<unknown> {
@@ -4401,7 +4556,12 @@ async function handleSyncStatus(api: WaybookToolApi, args: unknown): Promise<unk
   const tripId = optionalString(record, "tripId");
   const sync = requireSyncApi(api);
   const trips = sync.getStatus(tripId);
-  return { count: trips.length, trips };
+  const actorLabel = currentActorLabel(api);
+  return {
+    count: trips.length,
+    trips,
+    ...(actorLabel === undefined ? {} : { actorLabel }),
+  };
 }
 
 async function handleSyncNow(api: WaybookToolApi, args: unknown): Promise<unknown> {
@@ -4452,6 +4612,8 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_list_proposals: handleListProposals,
   waybook_dismiss_proposal: handleDismissProposal,
   waybook_undo: handleUndo,
+  waybook_get_expenses: handleGetExpenses,
+  waybook_get_passport: handleGetPassport,
   waybook_export_trip: handleExportTrip,
   waybook_export_ics: handleExportIcs,
   waybook_export_gpx: handleExportGpx,
