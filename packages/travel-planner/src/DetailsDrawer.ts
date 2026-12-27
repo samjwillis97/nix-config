@@ -249,6 +249,7 @@ const PlaceDraftSchema = Schema.Struct({
   closedDays: Schema.Array(Schema.Number),
   query: Schema.String,
   manualOpen: Schema.Boolean,
+  editing: Schema.Boolean,
   remote: RemoteStateSchema,
 });
 type PlaceDraft = typeof PlaceDraftSchema.Type;
@@ -376,6 +377,8 @@ const DrawerMessage = UiSchema.TaggedEnum({
   ToggledPlaceClosedDay: { slot: SlotSchema, day: Schema.Number },
   MarkedPlaceVerifiedToday: { slot: SlotSchema },
   ToggledManualPlace: { slot: SlotSchema },
+  StartedEditingPlace: { slot: SlotSchema },
+  StoppedEditingPlace: { slot: SlotSchema },
   ClearedPlace: { slot: SlotSchema },
   ClickedClose: {},
   ClickedDelete: {},
@@ -454,6 +457,7 @@ function emptyPlaceDraft(newId: Id): PlaceDraft {
     closedDays: [],
     query: "",
     manualOpen: false,
+    editing: true,
     remote: RemoteStateSchema.Idle(),
   };
 }
@@ -472,6 +476,7 @@ function draftFromPlace(place: Place, newId: Id): PlaceDraft {
     closedDays: place.closedDays ? [...place.closedDays] : [],
     query: "",
     manualOpen: false,
+    editing: false,
     remote: RemoteStateSchema.Idle(),
   };
 }
@@ -1805,6 +1810,7 @@ export const DetailsDrawer = Html.component({
           lon: String(result.lon),
           query: "",
           manualOpen: false,
+          editing: false,
           remote: RemoteStateSchema.Idle(),
         })),
         errors: dropErrors($.model.errors, placeErrKeys(slot)),
@@ -1821,6 +1827,7 @@ export const DetailsDrawer = Html.component({
           lon: String(lon),
           query: "",
           manualOpen: true,
+          editing: false,
           remote: RemoteStateSchema.Idle(),
         })),
         errors: dropErrors($.model.errors, placeErrKeys(slot)),
@@ -1847,6 +1854,22 @@ export const DetailsDrawer = Html.component({
           ...d,
           manualOpen: !d.manualOpen,
           selection: !d.manualOpen && d.selection === NO_PLACE ? NEW_PLACE : d.selection,
+        })),
+      ),
+    StartedEditingPlace: ($, { slot }) =>
+      $.set(
+        updateSlot($.model, slot, (d) => ({
+          ...d,
+          editing: true,
+        })),
+      ).cmd(HtmlCommand.focus(PropertyInputRef.at(slot), silent)),
+    StoppedEditingPlace: ($, { slot }) =>
+      $.set(
+        updateSlot($.model, slot, (d) => ({
+          ...d,
+          editing: false,
+          query: "",
+          remote: RemoteStateSchema.Idle(),
         })),
       ),
     ClearedPlace: ($, { slot }) =>
@@ -2151,6 +2174,8 @@ export const DetailsDrawer = Html.component({
             errEl(`${slot}.${field}`),
           );
 
+      const isLinked = d.selection !== NO_PLACE;
+      const showPicker = !isLinked || d.editing;
       return h.div.class("wb-drawer__place-slot").children(
         h.div.class("wb-drawer__section-head").children(
           h.span.class("wb-drawer__label").children(label),
@@ -2160,7 +2185,7 @@ export const DetailsDrawer = Html.component({
             .on("click", DrawerMessage.ToggledManualPlace({ slot }))
             .children(d.manualOpen ? "Hide coordinates" : "Coordinates"),
         ),
-        d.selection !== NO_PLACE &&
+        isLinked &&
           h.div
             .class("wb-drawer__linked-place")
             .children(
@@ -2170,52 +2195,69 @@ export const DetailsDrawer = Html.component({
                   h.p.class("wb-drawer__linked-name").children(d.name.trim() || "Untitled place"),
                   h.p.class("wb-drawer__linked-meta").children(meta || "No coordinates yet"),
                 ),
+              h.div
+                .class("wb-drawer__linked-actions")
+                .children(
+                  d.editing
+                    ? h.button
+                        .attr("type", "button")
+                        .class("wb-drawer__text-btn")
+                        .on("click", DrawerMessage.StoppedEditingPlace({ slot }))
+                        .children("Done")
+                    : h.button
+                        .attr("type", "button")
+                        .class("wb-drawer__text-btn")
+                        .on("click", DrawerMessage.StartedEditingPlace({ slot }))
+                        .children("Change"),
+                  h.button
+                    .attr("type", "button")
+                    .class("wb-drawer__text-btn")
+                    .on("click", DrawerMessage.ClearedPlace({ slot }))
+                    .children("Clear"),
+                ),
+            ),
+        showPicker &&
+          h.div.class("wb-drawer__geo-bar").children(
+            h.div.class("wb-drawer__geo-input-wrap").children(
+              h.input
+                .class("wb-drawer__input wb-drawer__geo-input")
+                .attrs({
+                  id: fid(`${slot}-query`),
+                  type: "search",
+                  placeholder: "Search places or paste Maps URL…",
+                  autocomplete: "off",
+                  "aria-label": `Search ${label.toLowerCase()}`,
+                })
+                .value(d.query)
+                .ref(PropertyInputRef.at(slot))
+                .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
+                .on("keydown", ({ key, ctrl, meta, composing }) =>
+                  !composing && key === "Enter" && !ctrl && !meta
+                    ? DrawerMessage.RequestedPhoton({ slot })
+                    : undefined,
+                ),
               h.button
                 .attr("type", "button")
-                .class("wb-drawer__text-btn")
-                .on("click", DrawerMessage.ClearedPlace({ slot }))
-                .children("Clear"),
+                .class("wb-drawer__geo-clear", d.query === "" && "wb-drawer__geo-clear--hidden")
+                .attrs({
+                  "aria-label": d.query === "" ? undefined : `Clear ${label.toLowerCase()} search`,
+                  "aria-hidden": d.query === "" ? "true" : undefined,
+                  title: d.query === "" ? undefined : "Clear search",
+                  tabindex: d.query === "" ? "-1" : undefined,
+                })
+                .disabled(d.query === "")
+                .on("click", DrawerMessage.UpdatedPlaceQuery({ slot, query: "" }))
+                .children(svgIcon("M4 4l8 8M12 4l-8 8")),
             ),
-        h.div.class("wb-drawer__geo-bar").children(
-          h.div.class("wb-drawer__geo-input-wrap").children(
-            h.input
-              .class("wb-drawer__input wb-drawer__geo-input")
-              .attrs({
-                id: fid(`${slot}-query`),
-                type: "search",
-                placeholder: "Search places or paste Maps URL…",
-                autocomplete: "off",
-                "aria-label": `Search ${label.toLowerCase()}`,
-              })
-              .value(d.query)
-              .ref(PropertyInputRef.at(slot))
-              .on("input", ({ value }) => DrawerMessage.UpdatedPlaceQuery({ slot, query: value }))
-              .on("keydown", ({ key, ctrl, meta, composing }) =>
-                !composing && key === "Enter" && !ctrl && !meta
-                  ? DrawerMessage.RequestedPhoton({ slot })
-                  : undefined,
-              ),
             h.button
               .attr("type", "button")
-              .class("wb-drawer__geo-clear", d.query === "" && "wb-drawer__geo-clear--hidden")
-              .attrs({
-                "aria-label": d.query === "" ? undefined : `Clear ${label.toLowerCase()} search`,
-                "aria-hidden": d.query === "" ? "true" : undefined,
-                title: d.query === "" ? undefined : "Clear search",
-                tabindex: d.query === "" ? "-1" : undefined,
-              })
-              .disabled(d.query === "")
-              .on("click", DrawerMessage.UpdatedPlaceQuery({ slot, query: "" }))
-              .children(svgIcon("M4 4l8 8M12 4l-8 8")),
+              .class("wb-drawer__photon-btn")
+              .disabled(busy || loading || trimmed === "")
+              .on("click", DrawerMessage.RequestedPhoton({ slot }))
+              .children(loading ? "Searching…" : "Search online"),
           ),
-          h.button
-            .attr("type", "button")
-            .class("wb-drawer__photon-btn")
-            .disabled(busy || loading || trimmed === "")
-            .on("click", DrawerMessage.RequestedPhoton({ slot }))
-            .children(loading ? "Searching…" : "Search online"),
-        ),
-        urlHit !== null &&
+        showPicker &&
+          urlHit !== null &&
           h.div.class("wb-drawer__url-hint").children(
             h.span.children(`Link found: ${formatCoords(urlHit.lat, urlHit.lon)}`),
             h.button
@@ -2232,9 +2274,14 @@ export const DetailsDrawer = Html.component({
               )
               .children("Use coords"),
           ),
-        remoteErr !== "" && h.p.class("wb-drawer__error").attr("role", "alert").children(remoteErr),
-        emptyRemote && h.p.class("wb-drawer__hint").children("No Photon matches for that query."),
-        results.length > 0 &&
+        showPicker &&
+          remoteErr !== "" &&
+          h.p.class("wb-drawer__error").attr("role", "alert").children(remoteErr),
+        showPicker &&
+          emptyRemote &&
+          h.p.class("wb-drawer__hint").children("No Photon matches for that query."),
+        showPicker &&
+          results.length > 0 &&
           h.ul
             .class("wb-drawer__results")
             .attrs({ role: "listbox", "aria-label": `${label} matches` })
@@ -2267,7 +2314,8 @@ export const DetailsDrawer = Html.component({
                   ),
               ),
             ),
-        trip.places.length > 0 &&
+        showPicker &&
+          trip.places.length > 0 &&
           h.div.class("wb-drawer__place-foot").children(
             h.select
               .class("wb-drawer__select")

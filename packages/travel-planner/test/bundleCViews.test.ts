@@ -20,6 +20,7 @@ import {
   parseShareLinkWithMode,
   readVoterName,
   resolveDefaultVoterName,
+  shouldDefaultMobileToToday,
   shouldShowAddMeToSplit,
   summarizeVotes,
   writeVoterName,
@@ -331,5 +332,27 @@ describe("bundleCViews pure helpers", () => {
 
     const possessiveS = formatAgentOwnerSnippets("Chris", "packages/travel-planner/server/mcp.ts");
     assert.equal(possessiveS.hint, "Agents sign edits as Chris' <agent>");
+  });
+
+  it("defaults mobile tab to Today only when todayIso falls within dated trip span", () => {
+    const datedTrip = makeTrip({
+      startDate: "2026-08-10",
+      days: [
+        { id: "d1", title: "Day 1", date: "2026-08-10" },
+        { id: "d2", title: "Day 2", date: "2026-08-11" },
+        { id: "d3", title: "Day 3", date: "2026-08-12" },
+        { id: "ideas", title: "Ideas", kind: "bucket" },
+      ],
+    });
+    assert.equal(shouldDefaultMobileToToday(datedTrip, "2026-08-09"), false);
+    assert.equal(shouldDefaultMobileToToday(datedTrip, "2026-08-10"), true);
+    assert.equal(shouldDefaultMobileToToday(datedTrip, "2026-08-11"), true);
+    assert.equal(shouldDefaultMobileToToday(datedTrip, "2026-08-12"), true);
+    assert.equal(shouldDefaultMobileToToday(datedTrip, "2026-08-13"), false);
+
+    const undatedTrip = makeTrip({
+      days: [{ id: "d1", title: "Day 1" }],
+    });
+    assert.equal(shouldDefaultMobileToToday(undatedTrip, "2026-08-10"), false);
   });
 });

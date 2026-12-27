@@ -21,6 +21,7 @@ import {
   type DeviceIdentity,
 } from "./identity.ts";
 import { computePassportStats, renderPassportCardSvg, type PassportCardTheme } from "./passport.ts";
+import { defaultMobileTab } from "./mobile/types.ts";
 import { encode } from "./store.ts";
 import type {
   Action,
@@ -186,6 +187,10 @@ export function resolveDefaultVoterName(trip: Trip, storedName = readVoterName()
     return trimmed;
   }
   return (trip.travelers?.[0]?.name ?? "").trim();
+}
+
+export function shouldDefaultMobileToToday(trip: Trip, todayIso: string): boolean {
+  return defaultMobileTab(trip, todayIso) === "today";
 }
 
 export function formatMoneyInput(minor: number | undefined, currency: string): string {

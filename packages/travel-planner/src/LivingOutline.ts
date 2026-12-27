@@ -186,11 +186,19 @@ export const LivingOutline = LivingOutlineComponent.make({
                   ),
                 windowLabel !== "" ? h.span.class("wb-out__window").children(windowLabel) : null,
                 tripWarningList.length > 0
-                  ? h.span
+                  ? h.button
+                      .attr("type", "button")
                       .class("wb-out__warn-count")
                       .attr("title", tripWarningList.join("\n"))
+                      .attr(
+                        "aria-label",
+                        `${tripWarningList.length === 1 ? "1 note" : `${tripWarningList.length} notes`} — show Loose thoughts`,
+                      )
+                      .on("click", LivingOutlineMessage.ClickedOpenInboxCapture())
                       .children(
-                        tripWarningList.length === 1 ? "1 note" : `${tripWarningList.length} notes`,
+                        tripWarningList.length === 1
+                          ? "· 1 note"
+                          : `· ${tripWarningList.length} notes`,
                       )
                   : null,
                 budget.missingCurrencies.length > 0

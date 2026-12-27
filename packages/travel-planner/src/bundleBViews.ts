@@ -28,6 +28,10 @@ export interface ReadinessModalProps<Msg> {
   readonly onGeneratePacking: Msg;
   readonly onExportRadarIcs: Msg;
   readonly onJumpToEntry: (entryId: string) => Msg;
+  readonly warnGapCount?: number;
+  readonly unbookedCount?: number;
+  readonly onFilterGaps?: Msg;
+  readonly onFilterUnbooked?: Msg;
 }
 
 function monoIcon<Msg, Props>(
@@ -470,6 +474,31 @@ export function renderReadinessModal<Msg, Props>(
           ),
         props.savedMessage !== ""
           ? h.p.class("wb-rd-status").attr("role", "status").children(props.savedMessage)
+          : null,
+        ((props.warnGapCount ?? 0) > 0 && props.onFilterGaps !== undefined) ||
+          ((props.unbookedCount ?? 0) > 0 && props.onFilterUnbooked !== undefined)
+          ? h.div
+              .class("wb-rd-filter-strip")
+              .attr("role", "group")
+              .attr("aria-label", "Outline filters")
+              .children(
+                (props.warnGapCount ?? 0) > 0 && props.onFilterGaps !== undefined
+                  ? h.button
+                      .attr("type", "button")
+                      .class("wb-rd-link-btn")
+                      .on("click", props.onFilterGaps)
+                      .children(
+                        `Filter outline to ${props.warnGapCount} ${props.warnGapCount === 1 ? "gap" : "gaps"}`,
+                      )
+                  : null,
+                (props.unbookedCount ?? 0) > 0 && props.onFilterUnbooked !== undefined
+                  ? h.button
+                      .attr("type", "button")
+                      .class("wb-rd-link-btn")
+                      .on("click", props.onFilterUnbooked)
+                      .children(`Filter outline to ${props.unbookedCount} unbooked`)
+                  : null,
+              )
           : null,
         h.div
           .class("wb-rd-body")

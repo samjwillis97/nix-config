@@ -294,6 +294,7 @@ const State = Schema.Struct({
   online: Schema.Boolean,
   street: Schema.Boolean,
   mapOpen: Schema.Boolean,
+  mastMenuOpen: Schema.Boolean,
   mode: ModeSchema,
   mobileTab: MobileTabSchema,
   mobileOverflowOpen: Schema.Boolean,
@@ -410,6 +411,10 @@ export const Message = UiSchema.TaggedEnum({
   ShowFieldCardFullscreen: {},
   CloseFieldCardFullscreen: {},
   OpenReadiness: { tab: Schema.optional(ReadinessTabSchema) },
+  ToggleMastMenu: { open: Schema.Boolean },
+  MastMenuAction: {
+    action: Schema.Literals(["maybe", "import", "budget", "gaps", "unbooked", "settings"]),
+  },
   ReadinessTab: { tab: ReadinessTabSchema },
   ReadinessDraft: { value: Schema.String },
   ReadinessAddItem: { category: Schema.Literals(["prep", "packing"]) },
@@ -659,6 +664,23 @@ export const App = Html.component({
     const readinessOverdueCount = readinessRadar.filter(
       (item) => item.urgency === "overdue",
     ).length;
+    const mastHealthCount = warnGapCount + readinessUrgentCount;
+    const mastHealthHasAlert = warnGapCount > 0 || readinessOverdueCount > 0;
+    const mastHealthTitleParts: string[] = [];
+    if (readinessUrgentCount > 0) {
+      mastHealthTitleParts.push(plural(readinessUrgentCount, "urgent booking window"));
+    }
+    if (warnGapCount > 0) {
+      mastHealthTitleParts.push(plural(warnGapCount, "plan gap"));
+    }
+    if (unbookedCount > 0) {
+      mastHealthTitleParts.push(`${unbookedCount} unbooked`);
+    }
+    const mastHealthTitle =
+      mastHealthTitleParts.length > 0
+        ? `Prep & health — ${mastHealthTitleParts.join(" · ")}`
+        : "Booking radar, pre-trip tasks, packing list, and reality check";
+    const hasMastMenuItems = !isReadOnly || warnGapCount > 0 || unbookedCount > 0 || !isEmptyTrip;
     const activeDetourSlot = s.detourSlots[s.activeDetourIndex] ?? null;
     const signedDays = (days: number) =>
       `${days < 0 ? SIGN_NEGATIVE : SIGN_POSITIVE}${Math.abs(days)}${DAY_SHORT_SUFFIX}`;
@@ -1154,104 +1176,188 @@ export const App = Html.component({
                           h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
                       ),
                       h.div.class("wb-trip-mast-tools").children(
-                        !isReadOnly &&
-                          !isEmptyTrip &&
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-maybe-btn")
-                            .attr(
-                              "title",
-                              "Preview a maybe city as a ghost detour without changing your trip",
-                            )
-                            .disabled(s.busy)
-                            .on("click", Message.Maybe())
-                            .children("Try a city"),
-                        !isReadOnly &&
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-share-btn wb-import-btn")
-                            .attr(
-                              "title",
-                              "Paste a rough itinerary, booking confirmation, or Google Maps links",
-                            )
-                            .disabled(s.busy)
-                            .on("click", Message.OpenPasteImport())
-                            .children("Import"),
-                        !isEmptyTrip &&
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-share-btn wb-prep-btn")
-                            .attr(
-                              "title",
-                              "Booking radar, pre-trip tasks, packing list, and reality check",
-                            )
-                            .disabled(s.busy)
-                            .on("click", Message.OpenReadiness({ tab: "radar" }))
-                            .children(
-                              readinessUrgentCount > 0 &&
-                                h.span
-                                  .class("wb-prep-dot", readinessOverdueCount > 0 && "is-danger")
-                                  .attr("aria-hidden", "true"),
-                              readinessUrgentCount > 0
-                                ? `Prep · ${readinessUrgentCount} due`
-                                : "Prep",
-                            ),
-                        !isEmptyTrip &&
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-share-btn")
-                            .attr(
-                              "title",
-                              `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`,
-                            )
-                            .disabled(s.busy)
-                            .on("click", Message.SyncSettings())
-                            .children("Share"),
-                        warnGapCount > 0 &&
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-gaps-chip", gapsActive && "is-active")
-                            .attr("aria-pressed", gapsActive ? "true" : "false")
-                            .attr(
-                              "title",
-                              `Review ${plural(warnGapCount, "plan gap")} (missing stay, transport, or clash)`,
-                            )
-                            .on(
-                              "click",
-                              Message.SetGapFilter({
-                                filter: gapsActive ? "all" : "gaps",
-                              }),
-                            )
-                            .children(`${warnGapCount} ${warnGapCount === 1 ? "gap" : "gaps"}`),
-                        unbookedCount > 0 &&
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-unbooked-chip", unbookedActive && "is-active")
-                            .attr("aria-pressed", unbookedActive ? "true" : "false")
-                            .attr(
-                              "title",
-                              `${plural(unbookedCount, "item")} penciled in but not booked yet`,
-                            )
-                            .on(
-                              "click",
-                              Message.SetGapFilter({
-                                filter: unbookedActive ? "all" : "unbooked",
-                              }),
-                            )
-                            .children(`${unbookedCount} unbooked`),
-                        !isReadOnly &&
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-icon-btn wb-settings-btn")
-                            .attr("aria-label", "Trip settings")
-                            .attr("title", "Trip settings")
-                            .disabled(s.busy)
-                            .on("click", Message.Settings())
-                            .children(
-                              icon(
-                                "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
-                              ),
-                            ),
+                        isEmptyTrip
+                          ? [
+                              !isReadOnly &&
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-share-btn wb-import-btn")
+                                  .attr(
+                                    "title",
+                                    "Paste a rough itinerary, booking confirmation, or Google Maps links",
+                                  )
+                                  .disabled(s.busy)
+                                  .on("click", Message.OpenPasteImport())
+                                  .children("Import"),
+                              !isReadOnly &&
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-icon-btn wb-settings-btn")
+                                  .attr("aria-label", "Trip settings")
+                                  .attr("title", "Trip settings")
+                                  .disabled(s.busy)
+                                  .on("click", Message.Settings())
+                                  .children(
+                                    icon(
+                                      "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+                                    ),
+                                  ),
+                            ]
+                          : [
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-share-btn wb-prep-btn")
+                                .attr("title", mastHealthTitle)
+                                .disabled(s.busy)
+                                .on("click", Message.OpenReadiness({ tab: "radar" }))
+                                .children(
+                                  mastHealthHasAlert &&
+                                    h.span
+                                      .class(
+                                        "wb-prep-dot",
+                                        readinessOverdueCount > 0 && "is-danger",
+                                      )
+                                      .attr("aria-hidden", "true"),
+                                  mastHealthCount > 0 ? `Prep · ${mastHealthCount}` : "Prep",
+                                ),
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-share-btn")
+                                .attr(
+                                  "title",
+                                  `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`,
+                                )
+                                .disabled(s.busy)
+                                .on("click", Message.SyncSettings())
+                                .children("Share"),
+                              hasMastMenuItems &&
+                                h.div.class("wb-mast-menu-wrap").children(
+                                  h.button
+                                    .attr("type", "button")
+                                    .class(
+                                      "wb-icon-btn wb-mast-menu-btn",
+                                      s.mastMenuOpen && "is-open",
+                                    )
+                                    .attrs({
+                                      "aria-label": "Trip actions",
+                                      title: "Trip actions",
+                                      "aria-haspopup": "menu",
+                                      "aria-expanded": s.mastMenuOpen ? "true" : "false",
+                                      "aria-controls": "wb-mast-menu",
+                                    })
+                                    .disabled(s.busy)
+                                    .on("click", Message.ToggleMastMenu({ open: !s.mastMenuOpen }))
+                                    .children(
+                                      h.svg
+                                        .attrs({
+                                          width: "16",
+                                          height: "16",
+                                          viewBox: "0 0 24 24",
+                                          fill: "currentColor",
+                                          "aria-hidden": "true",
+                                        })
+                                        .children(
+                                          h.circle.attrs({ cx: "5", cy: "12", r: "1.75" }),
+                                          h.circle.attrs({ cx: "12", cy: "12", r: "1.75" }),
+                                          h.circle.attrs({ cx: "19", cy: "12", r: "1.75" }),
+                                        ),
+                                    ),
+                                  s.mastMenuOpen &&
+                                    h.div
+                                      .class("wb-mast-menu")
+                                      .attrs({
+                                        id: "wb-mast-menu",
+                                        role: "menu",
+                                        "aria-label": "Trip actions",
+                                      })
+                                      .children(
+                                        !isReadOnly &&
+                                          h.button
+                                            .attr("type", "button")
+                                            .class("wb-mast-menu__item wb-maybe-btn-menu")
+                                            .attr("role", "menuitem")
+                                            .on(
+                                              "click",
+                                              Message.MastMenuAction({ action: "maybe" }),
+                                            )
+                                            .children("Try a city"),
+                                        !isReadOnly &&
+                                          h.button
+                                            .attr("type", "button")
+                                            .class("wb-mast-menu__item")
+                                            .attr("role", "menuitem")
+                                            .on(
+                                              "click",
+                                              Message.MastMenuAction({ action: "import" }),
+                                            )
+                                            .children("Import / Paste"),
+                                        h.button
+                                          .attr("type", "button")
+                                          .class("wb-mast-menu__item")
+                                          .attr("role", "menuitem")
+                                          .on("click", Message.MastMenuAction({ action: "budget" }))
+                                          .children("Budget & Group Split"),
+                                        (warnGapCount > 0 || unbookedCount > 0) &&
+                                          h.div
+                                            .class("wb-mast-menu__sep")
+                                            .attr("role", "separator"),
+                                        warnGapCount > 0 &&
+                                          h.button
+                                            .attr("type", "button")
+                                            .class("wb-mast-menu__item", gapsActive && "is-active")
+                                            .attrs({
+                                              role: "menuitemcheckbox",
+                                              "aria-checked": gapsActive ? "true" : "false",
+                                            })
+                                            .on("click", Message.MastMenuAction({ action: "gaps" }))
+                                            .children(
+                                              h.span(`Filter: Gaps (${warnGapCount})`),
+                                              gapsActive &&
+                                                h.span
+                                                  .class("wb-mast-menu__check")
+                                                  .attr("aria-hidden", "true")
+                                                  .children("✓"),
+                                            ),
+                                        unbookedCount > 0 &&
+                                          h.button
+                                            .attr("type", "button")
+                                            .class(
+                                              "wb-mast-menu__item",
+                                              unbookedActive && "is-active",
+                                            )
+                                            .attrs({
+                                              role: "menuitemcheckbox",
+                                              "aria-checked": unbookedActive ? "true" : "false",
+                                            })
+                                            .on(
+                                              "click",
+                                              Message.MastMenuAction({ action: "unbooked" }),
+                                            )
+                                            .children(
+                                              h.span(`Filter: Unbooked (${unbookedCount})`),
+                                              unbookedActive &&
+                                                h.span
+                                                  .class("wb-mast-menu__check")
+                                                  .attr("aria-hidden", "true")
+                                                  .children("✓"),
+                                            ),
+                                        !isReadOnly &&
+                                          h.div
+                                            .class("wb-mast-menu__sep")
+                                            .attr("role", "separator"),
+                                        !isReadOnly &&
+                                          h.button
+                                            .attr("type", "button")
+                                            .class("wb-mast-menu__item")
+                                            .attr("role", "menuitem")
+                                            .on(
+                                              "click",
+                                              Message.MastMenuAction({ action: "settings" }),
+                                            )
+                                            .children("Trip settings"),
+                                      ),
+                                ),
+                            ],
                       ),
                     ),
                     !s.mapOpen &&
@@ -1323,22 +1429,26 @@ export const App = Html.component({
                         .class("wb-gap-filter")
                         .attr("role", "status")
                         .children(
-                          h.span
-                            .class("wb-gap-filter__label")
-                            .children(
-                              s.gapFilter === "gaps"
-                                ? "Showing gaps only"
-                                : "Showing unbooked only",
-                            ),
-                          h.span
-                            .class("wb-gap-filter__dot")
-                            .attr("aria-hidden", "true")
-                            .children(" · "),
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-gap-filter__clear")
-                            .on("click", Message.SetGapFilter({ filter: "all" }))
-                            .children("Clear"),
+                          h.span.class("wb-gap-filter__chip").children(
+                            h.span
+                              .class("wb-gap-filter__label")
+                              .children(
+                                s.gapFilter === "gaps"
+                                  ? `Showing ${plural(warnGapCount, "gap")}`
+                                  : `Showing ${unbookedCount} unbooked`,
+                              ),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-gap-filter__clear")
+                              .attr(
+                                "aria-label",
+                                s.gapFilter === "gaps"
+                                  ? "Clear gaps filter"
+                                  : "Clear unbooked filter",
+                              )
+                              .on("click", Message.SetGapFilter({ filter: "all" }))
+                              .children("×"),
+                          ),
                         ),
                     s.mode === "plan" &&
                       proposalCount > 0 &&
@@ -2522,6 +2632,10 @@ export const App = Html.component({
             onGeneratePacking: Message.ReadinessGeneratePacking(),
             onExportRadarIcs: Message.ReadinessExportIcs(),
             onJumpToEntry: (entryId) => Message.ReadinessJumpToEntry({ entryId }),
+            warnGapCount,
+            unbookedCount,
+            onFilterGaps: Message.MastMenuAction({ action: "gaps" }),
+            onFilterUnbooked: Message.MastMenuAction({ action: "unbooked" }),
           }),
         trip &&
           s.dialog === "field-guide" &&

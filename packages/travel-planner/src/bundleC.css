@@ -30,6 +30,47 @@
   flex-shrink: 0;
 }
 
+/* De-emphasized muted metadata note link (replaces amber warning badge) */
+.wb-out__warn-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--wb-r-sm);
+  background: transparent;
+  color: var(--wb-muted);
+  font-family: var(--wb-font-sans);
+  font-size: 0.76rem;
+  font-weight: 400;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    color var(--wb-transition-fast),
+    background-color var(--wb-transition-fast);
+}
+
+.wb-out__warn-count:hover {
+  color: var(--wb-ink-2);
+  background: var(--wb-hover);
+}
+
+.wb-out__warn-count:focus-visible {
+  outline: none;
+  box-shadow: var(--wb-focus-ring);
+}
+
+/* 1-click outline filter strip inside Prep & Packing modal */
+.wb-rd-filter-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--wb-line);
+  background: var(--wb-surface);
+}
+
 .wb-out__summary-btn {
   display: inline-flex;
   align-items: center;
@@ -814,6 +855,24 @@
   border-color: var(--wb-danger);
   background: var(--wb-danger-soft);
   color: var(--wb-danger);
+}
+
+@media (hover: hover) {
+  .wb-bc-vote-bar.is-unvoted {
+    opacity: 0;
+    transition: opacity var(--wb-transition-fast);
+  }
+
+  .wb-out__option-row:hover .wb-bc-vote-bar.is-unvoted,
+  .wb-out__option-row:focus-within .wb-bc-vote-bar.is-unvoted,
+  .wb-out__row:hover .wb-bc-vote-bar.is-unvoted,
+  .wb-out__row:focus-within .wb-bc-vote-bar.is-unvoted {
+    opacity: 1;
+  }
+}
+
+.wb-bc-vote-bar.has-votes {
+  opacity: 1;
 }
 
 /* Share Modal — Snapshot & Passport tabs */

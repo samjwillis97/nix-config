@@ -51,6 +51,7 @@ import {
   parseShareLinkWithMode,
   readVoterName,
   resolveDefaultVoterName,
+  shouldDefaultMobileToToday,
   shouldShowAddMeToSplit,
   writeVoterName,
   type ShareModalTab,
@@ -62,7 +63,6 @@ import {
   writeDeviceIdentity,
   type DeviceIdentity,
 } from "./identity.ts";
-import { defaultMobileTab } from "./mobile/types.ts";
 import {
   countGpxWaypoints,
   countIcsEvents,
@@ -399,6 +399,7 @@ const initial: State = {
   online: navigator.onLine,
   street: navigator.onLine && localStorage.getItem("waybook-map") !== "atlas",
   mapOpen: false,
+  mastMenuOpen: false,
   mode: initialLocation.mode,
   mobileTab: initialLocation.mode === "travel" ? "today" : "plan",
   mobileOverflowOpen: false,
@@ -650,6 +651,7 @@ function run(store: Store) {
     set({
       ...closed,
       dialog: "readiness",
+      mastMenuOpen: false,
       mobileOverflowOpen: false,
       readinessTab: tab,
       readinessDraftText: "",
@@ -1161,7 +1163,9 @@ function run(store: Store) {
       if (initializedMobileTabTripId !== nextTrip.id) {
         initializedMobileTabTripId = nextTrip.id;
         if (state.mode !== "travel") {
-          const nextMobileTab = defaultMobileTab(nextTrip, localTodayIso());
+          const nextMobileTab = shouldDefaultMobileToToday(nextTrip, localTodayIso())
+            ? "today"
+            : "plan";
           set(
             nextMobileTab === "today" && window.innerWidth <= 800
               ? { mobileTab: nextMobileTab, mode: "travel" }
@@ -2302,7 +2306,8 @@ function run(store: Store) {
     revokeTicketObjectUrls(state.ticketModal);
     lastLoadedOfflineTripId = id;
     const targetTrip = state.trips.find((t) => t.id === id);
-    const nextMobileTab = targetTrip ? defaultMobileTab(targetTrip, localTodayIso()) : "plan";
+    const nextMobileTab =
+      targetTrip && shouldDefaultMobileToToday(targetTrip, localTodayIso()) ? "today" : "plan";
     initializedMobileTabTripId = targetTrip ? id : "";
     const nextMode: Mode =
       nextMobileTab === "today" && window.innerWidth <= 800 ? "travel" : "plan";
@@ -2316,6 +2321,7 @@ function run(store: Store) {
       gapFilter: "all",
       mode: nextMode,
       mobileTab: nextMobileTab,
+      mastMenuOpen: false,
       mobileOverflowOpen: false,
       mobileCaptureMode: null,
       mobileMapCardId: "",
@@ -3172,6 +3178,11 @@ function run(store: Store) {
       return;
     }
     if (event.key === "Escape") {
+      if (state.mastMenuOpen) {
+        event.preventDefault();
+        set({ mastMenuOpen: false });
+        return;
+      }
       if (state.fieldCardFullscreen) {
         event.preventDefault();
         set({ fieldCardFullscreen: false });
@@ -3350,11 +3361,13 @@ function run(store: Store) {
         return;
       case "MobileTab": {
         closeMapPopups();
+        initializedMobileTabTripId = state.id;
         const nextMode: Mode =
           event.tab === "today" ? "travel" : event.tab === "plan" ? "plan" : state.mode;
         set({
           mobileTab: event.tab,
           mode: nextMode,
+          mastMenuOpen: false,
           mobileOverflowOpen: false,
           mobileCaptureMode: null,
           mapOpen: event.tab === "map",
@@ -3363,6 +3376,46 @@ function run(store: Store) {
           dismiss: state.dismiss + 1,
         });
         return;
+      }
+      case "ToggleMastMenu":
+        set({ mastMenuOpen: event.open });
+        return;
+      case "MastMenuAction": {
+        const fromReadiness = state.dialog === "readiness";
+        set(fromReadiness ? { ...closed, mastMenuOpen: false } : { mastMenuOpen: false });
+        if (fromReadiness) {
+          restoreDialogFocus();
+        }
+        switch (event.action) {
+          case "maybe":
+            openMaybePanel();
+            return;
+          case "import":
+            openPasteImportDialog();
+            return;
+          case "budget":
+            openBudgetDialog("budget");
+            return;
+          case "gaps":
+            set({
+              gapFilter: fromReadiness || state.gapFilter !== "gaps" ? "gaps" : "all",
+              ...(window.innerWidth <= 800
+                ? { mobileTab: "plan" as const, mode: "plan" as const, mapOpen: false }
+                : {}),
+            });
+            return;
+          case "unbooked":
+            set({
+              gapFilter: fromReadiness || state.gapFilter !== "unbooked" ? "unbooked" : "all",
+              ...(window.innerWidth <= 800
+                ? { mobileTab: "plan" as const, mode: "plan" as const, mapOpen: false }
+                : {}),
+            });
+            return;
+          case "settings":
+            openSettingsDialog();
+            return;
+        }
       }
       case "MobileToggleOverflow":
         set({ mobileOverflowOpen: event.open });
@@ -4585,6 +4638,20 @@ function run(store: Store) {
         render = root.setProps;
         window.addEventListener("hashchange", applyLocationHash);
         window.addEventListener("keydown", handleGlobalKeydown);
+        document.addEventListener(
+          "pointerdown",
+          (event) => {
+            if (!state.mastMenuOpen) {
+              return;
+            }
+            const target = event.target;
+            if (target instanceof Element && target.closest(".wb-mast-menu-wrap") !== null) {
+              return;
+            }
+            set({ mastMenuOpen: false });
+          },
+          { capture: true },
+        );
         // Opening the mobile map sheet only on explicit @place mention taps avoids hijacking row edits.
         container.addEventListener("click", (event) => {
           if (window.innerWidth > 800 || current() === undefined) {
