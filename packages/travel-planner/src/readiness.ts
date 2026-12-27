@@ -660,7 +660,11 @@ function detectDestinationCountries(trip: Trip) {
 
   const filteredPlaces = trip.places.filter((place) => !originOnlyPlaceIds.has(place.id));
   const filteredEntries = trip.entries.map((entry) => {
-    if (entry.kind === "leg" && entry.placeId !== undefined && originOnlyPlaceIds.has(entry.placeId)) {
+    if (
+      entry.kind === "leg" &&
+      entry.placeId !== undefined &&
+      originOnlyPlaceIds.has(entry.placeId)
+    ) {
       const { placeId: _dropped, ...rest } = entry;
       return rest;
     }

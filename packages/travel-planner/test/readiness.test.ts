@@ -388,13 +388,18 @@ test("prep and packing checklists exclude outbound origin-only country (SYD → 
   // A trip that has an actual stay in Sydney still includes Australia.
   const bothCountries: Trip = {
     ...japanTrip,
-    places: [...japanTrip.places, { id: "p-bondi", name: "Bondi Beach", lat: -33.8915, lon: 151.2767 }],
+    places: [
+      ...japanTrip.places,
+      { id: "p-bondi", name: "Bondi Beach", lat: -33.8915, lon: 151.2767 },
+    ],
     entries: [
       ...japanTrip.entries,
       { id: "stay-syd", kind: "stay", title: "Bondi Hotel", dayId: "d1", placeId: "p-bondi" },
     ],
   };
-  const bothAdapter = generatePackingChecklist(bothCountries).find((item) => item.id === "pack-adapter");
+  const bothAdapter = generatePackingChecklist(bothCountries).find(
+    (item) => item.id === "pack-adapter",
+  );
   assert.ok(bothAdapter?.note?.includes("Australia"));
   assert.ok(bothAdapter?.note?.includes("Japan"));
 
@@ -407,9 +412,18 @@ test("prep and packing checklists exclude outbound origin-only country (SYD → 
     places: [{ id: "p-syd", name: "Sydney Airport", lat: -33.9461, lon: 151.1772 }],
     days: [{ id: "d1", title: "Day 1" }],
     entries: [
-      { id: "leg-only", kind: "leg", mode: "flight", title: "Depart SYD", dayId: "d1", placeId: "p-syd" },
+      {
+        id: "leg-only",
+        kind: "leg",
+        mode: "flight",
+        title: "Depart SYD",
+        dayId: "d1",
+        placeId: "p-syd",
+      },
     ],
   };
-  const fallbackPrep = new Map(generatePrepChecklist(originOnlyTrip).map((item) => [item.id, item]));
+  const fallbackPrep = new Map(
+    generatePrepChecklist(originOnlyTrip).map((item) => [item.id, item]),
+  );
   assert.ok(fallbackPrep.get("prep-visa")?.note?.includes("Australia"));
 });

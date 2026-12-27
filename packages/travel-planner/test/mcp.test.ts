@@ -312,7 +312,7 @@ test("MCP server supports initialize, tools/list and full trip workflow", async 
     const stale = await callTool(api, "waybook_apply_batch", { ...batch });
     assert.equal(stale.isError, true);
     assert.match(stale.text, /Stale revision/i);
-    assert.match(stale.text, /waybook_get_trip/);
+    assert.match(stale.text, /waybook_query_summary/);
 
     const invalid = await callTool(api, "waybook_apply_batch", {
       tripId: createdTrip.id,
@@ -1601,6 +1601,7 @@ test("MCP exposes annotations, captures clientInfo.name, and attributes root nod
     assert.deepEqual(getDay?.annotations, {
       readOnlyHint: true,
       destructiveHint: false,
+      idempotentHint: true,
     });
     const removeTrip = tools.find((tool) => tool.name === "waybook_remove_trip");
     assert.deepEqual(removeTrip?.annotations, {
@@ -1614,9 +1615,12 @@ test("MCP exposes annotations, captures clientInfo.name, and attributes root nod
       destructiveHint: true,
     });
     const actionsProp = (
-      applyBatch.inputSchema.properties as Record<string, { items?: { oneOf?: unknown[] } }>
+      applyBatch.inputSchema.properties as Record<
+        string,
+        { items?: { properties?: { op?: { enum?: unknown[] } } } }
+      >
     ).actions;
-    assert.equal(actionsProp.items?.oneOf?.length, 15);
+    assert.equal(actionsProp.items?.properties?.op?.enum?.length, 17);
 
     const created = toolData<{
       trip: Trip;

@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 
 import type { Trip } from "../src/types.ts";
-import { createMcpApi, handleMcpRequest } from "./mcp.ts";
+import { createMcpApi, handleMcpRequest } from "../server/mcp.ts";
 
 const RPC_INVALID_PARAMS = -32602;
 
