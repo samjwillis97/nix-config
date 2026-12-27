@@ -6,7 +6,7 @@ import { distanceKm } from "./mapsLinks.ts";
 import { searchPhoton, type FoundPlace, type PhotonBias, type PhotonFetch } from "./photon.ts";
 import type { Id, Place, Trip } from "./types.ts";
 
-export const DEFAULT_CITY_RADIUS_KM = 50;
+const DEFAULT_CITY_RADIUS_KM = 50;
 const DEFAULT_GEOCODE_TIMEOUT_MS = 3500;
 const CITY_BIAS_ZOOM = 12;
 const MIN_LAT = -90;
@@ -45,13 +45,13 @@ export interface CityContext {
   anchor?: GeoPoint;
 }
 
-export interface GeocodedPlaceResult {
+interface GeocodedPlaceResult {
   lat: number;
   lon: number;
   address?: string;
 }
 
-export interface UnlocatedTripPlace {
+interface UnlocatedTripPlace {
   placeId: Id;
   name: string;
   address?: string;
@@ -59,7 +59,7 @@ export interface UnlocatedTripPlace {
   entryIds: Id[];
 }
 
-export interface LocatedPlacePatch {
+interface LocatedPlacePatch {
   placeId: Id;
   name: string;
   lat: number;
@@ -68,7 +68,7 @@ export interface LocatedPlacePatch {
   dayId?: Id;
 }
 
-export interface LocatePlacesResult {
+interface LocatePlacesResult {
   located: LocatedPlacePatch[];
   failed: Array<{ placeId: Id; name: string; dayId?: Id }>;
 }
