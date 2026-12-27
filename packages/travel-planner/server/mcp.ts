@@ -61,8 +61,8 @@ A Waybook trip contains \`days\`, \`entries\`, \`places\`, \`proposals\`, \`chec
 - Avoid \`waybook_get_trip\` unless you genuinely need every raw field across the entire trip.
 - For quick lookups, read the live resource \`${TRIP_SUMMARY_TEMPLATE_URI}\`.
 
-## 2. Choice Groups
-A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\` pointing to the group), such as alternative hotels or flights. Set \`activeOptionId\` to mark the chosen option, or leave it unset when comparing options so the user decides.
+## 2. Choice Groups & votes
+A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\` pointing to the group), such as alternative hotels or flights. Set \`activeOptionId\` to mark the chosen option, or leave it unset when comparing options so the user decides. Record traveler votes on options with \`votes\` (\`Record<voter, "up" | "veto">\`).
 
 ## 3. Safety ladder & revisions
 - On existing user trips, prefer non-destructive proposal cards: \`waybook_propose_stay_options\`, \`waybook_propose_flight_options\`, \`waybook_propose_places\`, \`waybook_propose_checklist\`, \`waybook_propose_batch\`, and \`waybook_optimize_day_route\`. Users accept or dismiss cards in the UI.
@@ -74,10 +74,12 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 - Call \`waybook_search_places\` (use \`limit >= 3\`) before adding detours or new venues so coordinates and existing trip places are grounded accurately.
 - Attach provenance when proposing verified facts or external recommendations: \`verifiedAt\` (\`YYYY-MM-DD\`) and \`sources\` (\`[{ label, url }]\`). On places, record \`hoursNote\`, \`officialUrl\`, \`verifiedAt\`, and \`closedDays\` (\`0\`=Sun..6=Sat).
 
-## 5. Dates, money, FX & time zones
+## 5. Dates, money, actual spend, group splits, FX & time zones
 - Costs use **integer minor units** (e.g. \`18500\` = \`185.00\` USD/EUR; zero-decimal currencies like JPY use whole units).
 - Set \`costCurrency\` and optionally \`fxRateFixed\` per entry, or maintain trip-level \`fxRates\` (\`1 unit foreign = rate units trip.currency\`).
-- Pass \`""\` (empty string) to clear optional string fields in \`*.edit\` ops; pass \`null\` for \`fxRates\`, \`fieldCard\`, \`fxRateFixed\`, \`closedDays\`, or \`quantity\`.
+- For actual spend and group splitting: declare \`travelers\` (\`[{ id, name }]\`) on the trip (returned in \`waybook_query_summary\`), then set \`actualCostMinor\`, \`paidBy\`, \`splitMode\` (\`"equal" | "exact" | "percent"\`), and \`splitAmong\` (\`[{ travelerId, amountMinor?, percent? }]\`) on entries.
+- Inspect actual vs. planned spend, per-traveler balances, and simplified settle-up transfers with \`waybook_get_expenses\` (compact preview is also included in \`waybook_query_summary.spend\`).
+- Pass \`""\` (empty string) to clear optional string fields in \`*.edit\` ops; pass \`null\` for \`fxRates\`, \`fieldCard\`, \`fxRateFixed\`, \`closedDays\`, \`quantity\`, \`actualCostMinor\`, \`travelers\`, \`splitAmong\`, or \`votes\`.
 - Use IANA time zones (e.g. \`Asia/Tokyo\`, \`Europe/Belgrade\`) for \`zone\` / \`endZone\`.
 - **Undated trips** (no \`startDate\` and no day \`date\`) disable daylight calculations, closed-day checks, booking deadlines, and \`.ics\` calendar events.
 
@@ -92,7 +94,9 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 - Use \`waybook_get_readiness\` and \`waybook_get_country_guide\` for prep, packing, and booking radar.
 - Run \`waybook_reality_check\` to audit closed days, tight transfers, deadlines, and unverified details (use filters if available).
 
-## 8. Exports & backups
+## 8. Passport stats, exports & backups
+- \`waybook_get_passport\`: Waybook Passport stats (countries, cities, total route km, transport mode counts, booked percentage, and actual vs. planned spend).
+- \`waybook_get_expenses\`: actual vs. planned spend summary, per-traveler balances, and simplified settle-up transfers.
 - \`waybook_export_ics\`: calendar export (requires dated trip/days for events).
 - \`waybook_export_gpx\`: GPX route/waypoints for maps and offline navigation.
 - \`waybook_export_trip\`: full JSON backup (re-importable via \`waybook_import_trip\`).
@@ -107,7 +111,7 @@ const BATCH_ACTIONS_SCHEMA = {
       "Integer minor units (e.g. 18500 = 185.00). Use whole units for zero-decimal currencies like JPY.",
     clearOptionalString: 'Pass "" (empty string) to clear optional string fields in *.edit ops.',
     clearOptionalStructured:
-      "Pass null to clear fxRates, fieldCard, fxRateFixed, closedDays (or []), or quantity.",
+      "Pass null to clear fxRates, fieldCard, fxRateFixed, closedDays (or []), quantity, actualCostMinor, travelers (or []), splitAmong (or []), or votes (or {}).",
     ids: "Non-empty safe string IDs (UUIDs recommended). References must exist in the trip or earlier in the same batch.",
     proposals:
       "proposal.add actions array must be non-empty and cannot contain proposal.add or proposal.dismiss.",
@@ -128,6 +132,7 @@ const BATCH_ACTIONS_SCHEMA = {
           'Record<ISO, { rate: number > 0, source: "manual" | "live", updatedAt: ISO timestamp }>, or null to clear',
         fieldCard:
           '{ category: "allergy" | "dietary" | "medical" | "emergency", headline: string, detail?: string }, or null to clear',
+        travelers: "Array<{ id, name }>, or null/[] to clear",
       },
       example: {
         op: "trip.edit",
@@ -186,7 +191,7 @@ const BATCH_ACTIONS_SCHEMA = {
       optional: ["beforeId"],
       fields: {
         entry:
-          "{ id, kind: 'note'|'visit'|'stay'|'leg'|'meal'|'group', title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
+          "{ id, kind: 'note'|'visit'|'stay'|'leg'|'meal'|'group', title, note?, dayId?, parentId?, placeId?, toPlaceId?, mode?, date?, time?, zone?, endDate?, endTime?, endZone?, number?, booked?, done?, isIdea?, costMinor?, costCurrency?, fxRateFixed?, actualCostMinor?, paidBy?, splitMode?, splitAmong?, votes?, source?, activeOptionId?, durationMin?, softTime?, bookBy?, cancelBy? }",
       },
       example: {
         op: "entry.add",
@@ -229,6 +234,11 @@ const BATCH_ACTIONS_SCHEMA = {
         costMinor: "integer minor units",
         costCurrency: 'ISO currency code, or "" to clear',
         fxRateFixed: "number > 0, or null to clear",
+        actualCostMinor: "non-negative integer minor units, or null to clear",
+        paidBy: 'traveler ID, or "" to clear',
+        splitMode: 'equal | exact | percent, or "" to clear',
+        splitAmong: "Array<{ travelerId, amountMinor?, percent? }>, or null/[] to clear",
+        votes: "Record<voter, 'up' | 'veto'>, or null/{} to clear",
         durationMin: "integer minutes",
         activeOptionId: 'child entry ID, or "" to clear',
         source: 'string, or "" to clear',

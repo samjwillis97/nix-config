@@ -516,3 +516,277 @@ test("waybook_propose_stay_options and flight_options return groupId and separat
   assert.equal(appended.reusedPlaces, 0);
   assert.equal(appended.createdPlaces, 2);
 });
+
+test("Bundle C tools: waybook_get_expenses, waybook_get_passport, waybook_query_summary spend/travelers, and batch edits", async () => {
+  for (const name of ["waybook_get_expenses", "waybook_get_passport"]) {
+    const tool = toolByName(name);
+    assert.equal(tool.readOnlyHint, true, `${name} should be readOnlyHint: true`);
+    assert.equal(tool.destructiveHint, false, `${name} should be destructiveHint: false`);
+    assert.equal(tool.idempotentHint, true, `${name} should be idempotentHint: true`);
+  }
+
+  const api = makeApi();
+  const created = (await executeWaybookTool(api, "waybook_create_trip", {
+    title: "Euro Rail Loop",
+    currency: "EUR",
+    startDate: "2027-06-01",
+  })) as { trip: Trip };
+
+  const applied = (await executeWaybookTool(api, "waybook_apply_batch", {
+    tripId: created.trip.id,
+    revision: created.trip.revision,
+    actions: [
+      {
+        op: "trip.edit",
+        fields: {
+          travelers: [
+            { id: "alice", name: "Alice" },
+            { id: "bob", name: "Bob" },
+            { id: "carol", name: "Carol" },
+          ],
+          fxRates: {
+            GBP: { rate: 1.2, source: "manual", updatedAt: "2027-05-01T00:00:00Z" },
+          },
+        },
+      },
+      { op: "day.add", day: { id: "d1", title: "Day 1 · Paris", date: "2027-06-01" } },
+      { op: "day.add", day: { id: "d2", title: "Day 2 · London", date: "2027-06-02" } },
+      { op: "place.add", place: { id: "p-paris", name: "Paris", lat: 48.8566, lon: 2.3522 } },
+      { op: "place.add", place: { id: "p-london", name: "London", lat: 51.5072, lon: -0.1276 } },
+      {
+        op: "entry.add",
+        entry: {
+          id: "e-paris-visit",
+          kind: "visit",
+          title: "Louvre",
+          dayId: "d1",
+          placeId: "p-paris",
+          booked: true,
+        },
+      },
+      {
+        op: "entry.add",
+        entry: {
+          id: "e-train",
+          kind: "leg",
+          mode: "train",
+          title: "Eurostar Paris → London",
+          dayId: "d1",
+          placeId: "p-paris",
+          toPlaceId: "p-london",
+          booked: true,
+          costMinor: 30000,
+        },
+      },
+      {
+        op: "entry.add",
+        entry: {
+          id: "e-dinner",
+          kind: "meal",
+          title: "Soho Dinner",
+          dayId: "d2",
+          placeId: "p-london",
+          booked: false,
+          costMinor: 10000,
+          costCurrency: "GBP",
+        },
+      },
+      {
+        op: "entry.add",
+        entry: { id: "g-stay", kind: "group", title: "London hotel options", dayId: "d2" },
+      },
+      {
+        op: "entry.add",
+        entry: {
+          id: "e-opt-1",
+          kind: "stay",
+          title: "Hotel A",
+          dayId: "d2",
+          parentId: "g-stay",
+          placeId: "p-london",
+        },
+      },
+    ],
+  })) as { revision: number };
+
+  // Record actual costs, splits, payer, and Choice Group votes via batch edits.
+  const edited = (await executeWaybookTool(api, "waybook_apply_batch", {
+    tripId: created.trip.id,
+    revision: applied.revision,
+    actions: [
+      {
+        op: "entry.edit",
+        id: "e-train",
+        fields: {
+          actualCostMinor: 36000,
+          paidBy: "alice",
+          splitMode: "equal",
+          splitAmong: [{ travelerId: "alice" }, { travelerId: "bob" }, { travelerId: "carol" }],
+        },
+      },
+      {
+        op: "entry.edit",
+        id: "e-dinner",
+        fields: {
+          // 150.00 GBP * 1.2 = 180.00 EUR actual vs 100.00 GBP * 1.2 = 120.00 EUR planned
+          actualCostMinor: 15000,
+          paidBy: "bob",
+          splitMode: "exact",
+          splitAmong: [
+            { travelerId: "alice", amountMinor: 5000 },
+            { travelerId: "bob", amountMinor: 5000 },
+            { travelerId: "carol", amountMinor: 5000 },
+          ],
+        },
+      },
+      {
+        op: "entry.edit",
+        id: "e-opt-1",
+        fields: {
+          votes: { alice: "up", bob: "veto" },
+        },
+      },
+    ],
+  })) as { revision: number };
+  assert.ok(edited.revision > applied.revision);
+
+  const fetched = (await executeWaybookTool(api, "waybook_get_trip", {
+    tripId: created.trip.id,
+  })) as { trip: Trip };
+  assert.deepEqual(fetched.trip.entries.find((e) => e.id === "e-opt-1")?.votes, {
+    alice: "up",
+    bob: "veto",
+  });
+
+  // waybook_get_expenses verifies multi-currency conversion and simplified transfers.
+  // Total shared = 360 EUR (train) + 180 EUR (dinner) = 540 EUR -> 180 EUR each.
+  // Alice paid 360 -> net +180 EUR. Bob paid 180 -> net 0 EUR. Carol paid 0 -> net -180 EUR.
+  // Simplified transfer: Carol pays Alice 180.00 EUR (1 transfer!).
+  const expenses = (await executeWaybookTool(api, "waybook_get_expenses", {
+    tripId: created.trip.id,
+  })) as {
+    tripId: string;
+    currency: string;
+    spend: {
+      actualMinor: number;
+      estimatedOnActualizedMinor: number;
+      varianceOnActualizedMinor: number;
+      actualizedCount: number;
+    };
+    balances: {
+      totalSharedMinor: number;
+      travelers: Array<{ id: string; paidMinor: number; owedMinor: number; netMinor: number }>;
+      transfers: Array<{ fromId: string; toId: string; amountMinor: number }>;
+    };
+    settleUpText: string;
+  };
+  assert.equal(expenses.tripId, created.trip.id);
+  assert.equal(expenses.currency, "EUR");
+  assert.equal(expenses.spend.actualMinor, 54000);
+  assert.equal(expenses.spend.estimatedOnActualizedMinor, 42000);
+  assert.equal(expenses.spend.varianceOnActualizedMinor, 12000);
+  assert.equal(expenses.spend.actualizedCount, 2);
+  assert.equal(expenses.balances.totalSharedMinor, 54000);
+  assert.equal(expenses.balances.travelers.length, 3);
+  assert.deepEqual(
+    expenses.balances.transfers.map((t) => ({
+      fromId: t.fromId,
+      toId: t.toId,
+      amountMinor: t.amountMinor,
+    })),
+    [{ fromId: "carol", toId: "alice", amountMinor: 18000 }],
+  );
+  assert.match(expenses.settleUpText, /Carol pays Alice/);
+
+  // waybook_query_summary includes lean spend + travelers.
+  const summary = (await executeWaybookTool(api, "waybook_query_summary", {
+    tripId: created.trip.id,
+  })) as {
+    spend: {
+      actualMinor: number;
+      estimatedOnActualizedMinor: number;
+      varianceOnActualizedMinor: number;
+      actualizedCount: number;
+      travelerCount: number;
+      totalSharedMinor: number;
+      transferCount: number;
+    };
+    travelers: Array<{ id: string; name: string }>;
+  };
+  assert.deepEqual(summary.spend, {
+    actualMinor: 54000,
+    estimatedOnActualizedMinor: 42000,
+    varianceOnActualizedMinor: 12000,
+    actualizedCount: 2,
+    travelerCount: 3,
+    totalSharedMinor: 54000,
+    transferCount: 1,
+  });
+  assert.deepEqual(summary.travelers, [
+    { id: "alice", name: "Alice" },
+    { id: "bob", name: "Bob" },
+    { id: "carol", name: "Carol" },
+  ]);
+
+  // waybook_get_passport returns countries, cities, km, transportCounts, bookedPercent, actualMinor.
+  const passportRes = (await executeWaybookTool(api, "waybook_get_passport", {
+    tripId: created.trip.id,
+  })) as {
+    tripId: string;
+    passport: {
+      countries: Array<{ code: string }>;
+      cities: string[];
+      totalKm: number;
+      transportCounts: Record<string, number>;
+      bookedPercent: number;
+      actualMinor: number;
+    };
+  };
+  assert.equal(passportRes.tripId, created.trip.id);
+  assert.ok(passportRes.passport.countries.some((c) => c.code === "FR"));
+  assert.ok(passportRes.passport.countries.some((c) => c.code === "GB"));
+  assert.deepEqual(passportRes.passport.cities, ["Paris", "London"]);
+  assert.ok(passportRes.passport.totalKm > 300);
+  assert.equal(passportRes.passport.transportCounts.train, 1);
+  assert.equal(passportRes.passport.actualMinor, 54000);
+  assert.ok(passportRes.passport.bookedPercent > 0);
+});
+
+test("waybook_describe topics cover Bundle C tools and fields", async () => {
+  const api = makeApi();
+  for (const [topic, patterns] of [
+    [
+      "overview",
+      [
+        /waybook_get_expenses/,
+        /waybook_get_passport/,
+        /travelers/,
+        /actualCostMinor/,
+        /paidBy/,
+        /splitMode/,
+        /splitAmong/,
+        /votes/,
+      ],
+    ],
+    ["batch", [/travelers/, /actualCostMinor/, /paidBy/, /splitMode/, /splitAmong/, /votes/]],
+    [
+      "readiness",
+      [
+        /waybook_get_expenses/,
+        /travelers/,
+        /actualCostMinor/,
+        /paidBy/,
+        /splitMode/,
+        /splitAmong/,
+        /votes/,
+      ],
+    ],
+    ["exports", [/waybook_get_passport/, /waybook_get_expenses/]],
+  ] as const) {
+    const doc = await executeWaybookTool(api, "waybook_describe", { topic });
+    const text = JSON.stringify(doc);
+    for (const pattern of patterns) {
+      assert.match(text, pattern, `topic "${topic}" missing ${pattern}`);
+    }
+  }
+});

@@ -10,6 +10,7 @@ import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import type { DayDisplayLabel } from "./dayLabels.ts";
 import { formatBranchLabel, previewDetour, previewRouteBranch } from "./detour.ts";
 import type { BranchMode, DetourCandidate, RouteBranchInput, RouteBranchStop } from "./detour.ts";
+import { computeBalances, computeSpendSummary, formatSettleUpText } from "./expenses.ts";
 import {
   countGpxWaypoints,
   countIcsEvents,
@@ -31,6 +32,7 @@ import {
   validateTrip,
   warnings as tripWarnings,
 } from "./model.ts";
+import { computePassportStats } from "./passport.ts";
 import {
   mergeSearchResults,
   photonAttributionUrl,
@@ -1669,6 +1671,38 @@ const TOOLS: WaybookToolDefinition[] = [
     },
   },
   {
+    name: "waybook_get_expenses",
+    description:
+      "Get actual vs. planned spend summary, per-traveler balances, and simplified minimum debt transfers (settle-up) for a trip.",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to compute spend and balances for." },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "waybook_get_passport",
+    description:
+      "Get Waybook Passport trip stats: countries, cities, total route km, transport mode counts, booked percentage, and actual vs. planned spend.",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string", description: "Trip ID to compute passport stats for." },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "waybook_export_trip",
     description: "Export a trip as a versioned Waybook backup JSON string for round-trip import.",
     inputSchema: {
@@ -2220,6 +2254,8 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_query_summary",
   "waybook_preview_batch",
   "waybook_list_proposals",
+  "waybook_get_expenses",
+  "waybook_get_passport",
   "waybook_export_trip",
   "waybook_export_ics",
   "waybook_export_gpx",
@@ -2335,6 +2371,7 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "Empty string clears optional string fields; use entry.move (not entry.edit) to change dayId/parentId/order.",
           "Parent and child entries must share the same dayId.",
           "Inside waybook_propose_batch, proposal.add and proposal.dismiss are forbidden.",
+          "For group spend & voting: declare trip.travelers ([{ id, name }]), then set entry actualCostMinor, paidBy, splitMode ('equal'|'exact'|'percent'), splitAmong ([{ travelerId, amountMinor?, percent? }]), and Choice Group option votes (Record<voter, 'up'|'veto'>).",
         ],
         actions: described.actions,
         sample: described.sample,
@@ -2401,13 +2438,18 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "3. Audit venues and deadlines with waybook_reality_check (pass severity='problems' and limit to stay compact).",
           "4. Propose fixes via waybook_propose_checklist (up to 50 items), waybook_optimize_day_route, or waybook_propose_batch (include verifiedAt and sources when verifying venues).",
           "5. Edit/check off checklist items or set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard with waybook_apply_batch or waybook_propose_batch.",
-          "6. Use waybook_get_country_guide for offline emergency numbers, plugs, water safety, tipping, transit notes, and phrases.",
+          "6. Track actual vs. planned spend and group settle-up via waybook_get_expenses (using trip.travelers and entry actualCostMinor, paidBy, splitMode, splitAmong, plus Choice Group votes).",
+          "7. Use waybook_get_country_guide for offline emergency numbers, plugs, water safety, tipping, transit notes, and phrases.",
         ],
       };
     case "exports":
       return {
         ...base,
         tools: {
+          waybook_get_passport:
+            "Get Waybook Passport trip stats (countries, cities, route km, transport mode counts, booked %, and actual vs. planned spend).",
+          waybook_get_expenses:
+            "Get actual vs. planned spend summary, per-traveler balances, and simplified settle-up transfers.",
           waybook_export_trip:
             "Export a versioned Waybook backup JSON string for lossless round-trip import.",
           waybook_import_trip: "Import a Waybook backup JSON string as a new trip with fresh IDs.",
@@ -2440,7 +2482,9 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "Trips are addressed by explicit tripId and sequential revision. Read the revision returned by every write; stale revisions are rejected.",
         cheapReads: [
           "waybook_list_trips",
-          "waybook_query_summary (compact outlines, budget, gaps, readiness, daylight, history pointer)",
+          "waybook_query_summary (compact outlines, budget, spend, travelers, gaps, readiness, daylight, history pointer)",
+          "waybook_get_expenses (actual vs. planned spend, per-traveler balances, simplified settle-up)",
+          "waybook_get_passport (countries, cities, km, transport counts, booked %, spend)",
           "waybook_get_day / waybook_get_entries / waybook_list_places / waybook_resolve",
           "waybook_search_places (use limit >= 3 before detour/route-branch previews)",
           "Avoid waybook_get_trip unless you need the full JSON document.",
@@ -2451,22 +2495,25 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "Thread the returned revision into each subsequent write; revert with waybook_undo or waybook_undo_last_agent.",
         ],
         choiceGroups:
-          "2+ options in waybook_propose_stay_options or waybook_propose_flight_options create a kind='group' entry (recommended selects activeOptionId on new groups; pass existingGroupId to append).",
+          "2+ options in waybook_propose_stay_options or waybook_propose_flight_options create a kind='group' entry (recommended selects activeOptionId on new groups; pass existingGroupId to append). Record group preferences via entry votes (Record<voter, 'up'|'veto'>).",
+        expenses:
+          "Declare trip.travelers ([{ id, name }]), record entry actualCostMinor, paidBy, splitMode ('equal'|'exact'|'percent'), and splitAmong; inspect totals and simplified transfers with waybook_get_expenses.",
         branching:
           "waybook_preview_route_branch -> waybook_apply_route_branch (auto-forks & switches activeBranch; use waybook_checkout to return to main) -> waybook_compare_branches (right - left).",
         readiness:
-          "waybook_get_readiness, waybook_reality_check (severity='problems', limit), waybook_propose_checklist (max 50), waybook_optimize_day_route, waybook_get_country_guide.",
+          "waybook_get_readiness, waybook_get_expenses, waybook_reality_check (severity='problems', limit), waybook_propose_checklist (max 50), waybook_optimize_day_route, waybook_get_country_guide.",
         exports:
-          "waybook_export_trip, waybook_import_trip, waybook_export_ics, waybook_export_gpx.",
+          "waybook_get_passport, waybook_get_expenses, waybook_export_trip, waybook_import_trip, waybook_export_ics, waybook_export_gpx.",
         topics: {
           batch:
-            "Full canonical ACTION_DOCS (all 17 ops), batch rules, and sample batch (also MCP resource waybook://schema/batch-actions).",
-          proposals: "Suggestion cards, provenance, Choice Groups, and UI acceptance.",
+            "Full canonical ACTION_DOCS (all 17 ops, including travelers, actualCostMinor, paidBy, splitMode, splitAmong, votes), batch rules, and sample batch (also MCP resource waybook://schema/batch-actions).",
+          proposals: "Suggestion cards, provenance, Choice Groups, votes, and UI acceptance.",
           branching:
             "Route branch modes (including splice boundaries), undo tree, and comparisons.",
           readiness:
-            "Booking radar, reality check filters, checklists, fieldCard, and route optimization.",
-          exports: "Backup JSON, ICS calendar, GPX routes, and trip duplication.",
+            "Booking radar, actual vs. planned spend, reality check filters, checklists, fieldCard, and route optimization.",
+          exports:
+            "Waybook Passport stats, expenses/settle-up, backup JSON, ICS calendar, GPX routes, and trip duplication.",
           sync: "E2EE relay pairing, status, manual sync, and revocation.",
         },
       };
@@ -2827,6 +2874,18 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
   const agent = createAgent(api.store);
   const trip = await agent.read(tripId);
   const budget = tripBudget(trip);
+  const spendSummary = computeSpendSummary(trip);
+  const balances = computeBalances(trip);
+  const spend = {
+    actualMinor: spendSummary.actualMinor,
+    estimatedOnActualizedMinor: spendSummary.estimatedOnActualizedMinor,
+    varianceOnActualizedMinor: spendSummary.varianceOnActualizedMinor,
+    actualizedCount: spendSummary.actualizedCount,
+    travelerCount: balances.travelers.length,
+    totalSharedMinor: balances.totalSharedMinor,
+    transferCount: balances.transfers.length,
+  };
+  const travelers = trip.travelers ?? [];
   const formattedBudget = {
     booked: formatCost(trip, budget.bookedMinor),
     planned: formatCost(trip, budget.plannedMinor),
@@ -2888,6 +2947,8 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     dayLabels: dayLabelList(trip),
     budget,
     formattedBudget,
+    spend,
+    travelers,
     days,
     gaps,
     readiness,
@@ -3754,6 +3815,35 @@ async function handleUndo(api: WaybookToolApi, args: unknown): Promise<unknown> 
   return result;
 }
 
+async function handleGetExpenses(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  const spend = computeSpendSummary(trip);
+  const balances = computeBalances(trip);
+  return {
+    tripId: trip.id,
+    currency: trip.currency,
+    spend,
+    balances,
+    settleUpText: formatSettleUpText(trip, balances),
+  };
+}
+
+async function handleGetPassport(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+  return {
+    tripId: trip.id,
+    passport: computePassportStats(trip),
+  };
+}
+
 async function handleExportTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
   const record = asRecord(args, "Tool arguments");
   const tripId = requireString(record, "tripId");
@@ -4452,6 +4542,8 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_list_proposals: handleListProposals,
   waybook_dismiss_proposal: handleDismissProposal,
   waybook_undo: handleUndo,
+  waybook_get_expenses: handleGetExpenses,
+  waybook_get_passport: handleGetPassport,
   waybook_export_trip: handleExportTrip,
   waybook_export_ics: handleExportIcs,
   waybook_export_gpx: handleExportGpx,

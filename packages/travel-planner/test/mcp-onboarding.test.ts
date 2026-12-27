@@ -206,6 +206,18 @@ test("resources/list, resources/templates/list, and resources/read serve static 
     assert.match(guideContents[0].text, /Safety ladder/i);
     assert.match(guideContents[0].text, /verifiedAt/);
     assert.match(guideContents[0].text, /Branching/i);
+    for (const term of [
+      "waybook_get_expenses",
+      "waybook_get_passport",
+      "travelers",
+      "actualCostMinor",
+      "paidBy",
+      "splitMode",
+      "splitAmong",
+      "votes",
+    ]) {
+      assert.ok(guideContents[0].text.includes(term), `getting-started guide missing "${term}"`);
+    }
 
     // Static batch schema resource covering every supported batch op
     const schemaRes = await handleMcpRequest(
@@ -225,12 +237,24 @@ test("resources/list, resources/templates/list, and resources/read serve static 
     ).contents;
     assert.equal(schemaContents[0].mimeType, "application/json");
     const parsedSchema = JSON.parse(schemaContents[0].text) as {
-      operations: Array<{ op: string; example: Record<string, unknown> }>;
+      operations: Array<{
+        op: string;
+        fields?: Record<string, string>;
+        example: Record<string, unknown>;
+      }>;
     };
     const documentedOps = parsedSchema.operations.map((entry) => entry.op);
     assert.deepEqual(documentedOps, [...EXPECTED_BATCH_OPS]);
     for (const entry of parsedSchema.operations) {
       assert.equal(entry.example.op, entry.op, `example op mismatch for ${entry.op}`);
+    }
+    const tripEditDoc = parsedSchema.operations.find((entry) => entry.op === "trip.edit");
+    assert.ok(tripEditDoc?.fields?.travelers, "trip.edit schema missing travelers field");
+    const entryAddDoc = parsedSchema.operations.find((entry) => entry.op === "entry.add");
+    const entryEditDoc = parsedSchema.operations.find((entry) => entry.op === "entry.edit");
+    for (const field of ["actualCostMinor", "paidBy", "splitMode", "splitAmong", "votes"]) {
+      assert.ok(entryAddDoc?.fields?.entry?.includes(field), `entry.add schema missing ${field}`);
+      assert.ok(entryEditDoc?.fields?.[field], `entry.edit schema missing ${field}`);
     }
 
     // Create a trip and verify every documented example passes strict model.ts validation!
@@ -533,10 +557,17 @@ test("tools/list does not collapse consequentialHint into destructiveHint", asyn
     }
 
     // Read-only tools
-    for (const name of ["waybook_list_trips", "waybook_query_summary"]) {
+    for (const name of [
+      "waybook_list_trips",
+      "waybook_query_summary",
+      "waybook_get_expenses",
+      "waybook_get_passport",
+    ]) {
       assert.equal(byName.get(name)?.annotations.readOnlyHint, true);
       assert.equal(byName.get(name)?.annotations.destructiveHint, false);
     }
+    assert.equal(byName.get("waybook_get_expenses")?.annotations.idempotentHint, true);
+    assert.equal(byName.get("waybook_get_passport")?.annotations.idempotentHint, true);
   });
 });
 
