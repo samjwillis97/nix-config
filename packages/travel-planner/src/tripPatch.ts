@@ -141,7 +141,7 @@ function diffCollection(
 
   for (const [index, record] of after.entries()) {
     const original = beforeById.get(record.id);
-    const base = original ?? {};
+    const base: Record<string, unknown> = original ?? {};
     const keys = new Set([...Object.keys(base), ...Object.keys(record)]);
     if (perKeyVotes) {
       keys.delete("votes");

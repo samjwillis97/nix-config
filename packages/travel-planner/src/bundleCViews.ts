@@ -762,13 +762,7 @@ function renderExpenseListRow<Msg, Props>(
           .attr("disabled", readOnly ? "" : undefined)
           .class("wb-bc-input wb-bc-input--mono wb-bc-actual-input")
           .value(actualDraft)
-          .on("blur", ({ value }) => onUpdateActualCost(row.entryId, value))
-          .on("keydown", ({ key, value }) => {
-            if (key === "Enter") {
-              return onUpdateActualCost(row.entryId, value);
-            }
-            return undefined;
-          }),
+          .on("change", ({ value }) => onUpdateActualCost(row.entryId, value)),
       ),
     );
 }

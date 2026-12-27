@@ -1250,7 +1250,7 @@ export const App = Html.component({
                           icon("M5 12h14m-6-6 6 6-6 6", 15),
                         ),
                     isReadOnly &&
-                      s.readOnlySource !== "" &&
+                      s.readOnlySource !== null &&
                       renderReadOnlyBanner(h, {
                         source: s.readOnlySource,
                         busy: s.busy,
