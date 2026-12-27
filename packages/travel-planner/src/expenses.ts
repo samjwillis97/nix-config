@@ -2,20 +2,20 @@ import { convertMinor, formatMoney } from "./fx.ts";
 import { isActiveEntry } from "./model.ts";
 import type { Entry, Trip } from "./types.ts";
 
-export interface TravelerLike {
+interface TravelerLike {
   readonly id: string;
   readonly name: string;
 }
 
-export type SplitModeLike = "equal" | "exact" | "percent";
+type SplitModeLike = "equal" | "exact" | "percent";
 
-export interface ExpenseSplitLike {
+interface ExpenseSplitLike {
   readonly travelerId: string;
   readonly amountMinor?: number;
   readonly percent?: number;
 }
 
-export type EntryWithExpenses = Entry & {
+type EntryWithExpenses = Entry & {
   actualCostMinor?: number;
   paidBy?: string;
   splitMode?: SplitModeLike;
@@ -27,7 +27,7 @@ export type TripWithExpenses = Omit<Trip, "entries"> & {
   entries: EntryWithExpenses[];
 };
 
-export interface DaySpendSummary {
+interface DaySpendSummary {
   readonly dayId: string;
   readonly dayTitle: string;
   readonly estimatedMinor: number;

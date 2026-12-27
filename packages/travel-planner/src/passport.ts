@@ -57,12 +57,12 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 export type PassportCardTheme = "light" | "dark";
 
-export interface PassportCountry {
+interface PassportCountry {
   code: string;
   name: string;
 }
 
-export interface PassportRoutePoint {
+interface PassportRoutePoint {
   label: string;
   lat: number;
   lon: number;

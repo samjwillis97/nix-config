@@ -28,7 +28,7 @@ import type {
 
 export type BundleCBuilder<Msg, Props = unknown> = View.WithTags<Msg, Props, Html.Elements>;
 
-export type BudgetModalTab = "budget" | "split";
+type BudgetModalTab = "budget" | "split";
 export type ShareModalTab = "live" | "snapshot" | "passport";
 export type ReadOnlySource = "snapshot" | "share";
 
