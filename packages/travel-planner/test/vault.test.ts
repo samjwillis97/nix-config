@@ -10,6 +10,12 @@ import {
   type QrMatrix,
 } from "../src/qr.ts";
 import {
+  decryptBinaryEnvelope,
+  deriveRoomId,
+  encryptBinaryEnvelope,
+  generateShareKey,
+} from "../src/syncCrypto.ts";
+import {
   ALLOWED_VAULT_MIME_TYPES,
   IndexedDbVaultBackend,
   MAX_VAULT_FILES_PER_ENTRY,
@@ -19,9 +25,11 @@ import {
   deleteVaultAttachment,
   formatVaultBytes,
   getVaultAttachment,
+  inferVaultMimeType,
   isPreviewableImageMime,
   listEntryAttachments,
   listTripAttachmentCounts,
+  relayHttpOriginFromUrl,
   saveVaultAttachment,
 } from "../src/vault.ts";
 
@@ -652,5 +660,163 @@ test("vault helpers format bytes, classify previewable images, and degrade witho
   await assert.rejects(
     () => saveVaultAttachment("t", "e", makeFile("ticket.pdf", "application/pdf", 16), backend),
     /unavailable/i,
+  );
+});
+
+test("inferVaultMimeType detects PDF/PNG/JPEG/WebP/GIF/HEIC magic bytes and falls back to extensions", () => {
+  // Magic bytes take priority over misleading filenames.
+  assert.equal(
+    inferVaultMimeType("file.unknown", new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])),
+    "application/pdf",
+  );
+  assert.equal(
+    inferVaultMimeType("file.bin", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])),
+    "image/png",
+  );
+  assert.equal(
+    inferVaultMimeType("file.bin", new Uint8Array([0xff, 0xd8, 0xff, 0xe0])),
+    "image/jpeg",
+  );
+  assert.equal(
+    inferVaultMimeType(
+      "file.bin",
+      new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]),
+    ),
+    "image/webp",
+  );
+  assert.equal(
+    inferVaultMimeType("file.bin", new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])),
+    "image/gif",
+  );
+  assert.equal(
+    inferVaultMimeType(
+      "photo.bin",
+      new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]),
+    ),
+    "image/heic",
+  );
+  assert.equal(
+    inferVaultMimeType(
+      "photo.bin",
+      new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31]),
+    ),
+    "image/heif",
+  );
+
+  // Extension fallbacks when bytes are absent or unrecognized.
+  assert.equal(inferVaultMimeType("boarding.PDF"), "application/pdf");
+  assert.equal(inferVaultMimeType("map.png"), "image/png");
+  assert.equal(inferVaultMimeType("ticket.jpg"), "image/jpeg");
+  assert.equal(inferVaultMimeType("ticket.jpeg"), "image/jpeg");
+  assert.equal(inferVaultMimeType("qr.webp"), "image/webp");
+  assert.equal(inferVaultMimeType("anim.gif"), "image/gif");
+  assert.equal(inferVaultMimeType("shot.heic"), "image/heic");
+  assert.equal(inferVaultMimeType("shot.heif"), "image/heif");
+  assert.equal(inferVaultMimeType("notes.txt"), undefined);
+  assert.equal(inferVaultMimeType("noext"), undefined);
+
+  assert.equal(relayHttpOriginFromUrl("wss://waybook.example/"), "https://waybook.example");
+  assert.equal(relayHttpOriginFromUrl("ws://127.0.0.1:8787///"), "http://127.0.0.1:8787");
+});
+
+test("saveVaultAttachment preserves explicit id, addedAt, and addedBy", async () => {
+  const backend = createMemoryVaultBackend();
+  const explicitId = "att-sync-123";
+  const explicitTime = "2026-12-27T05:00:00.000Z";
+  const saved = await saveVaultAttachment(
+    "trip-sync",
+    "entry-1",
+    {
+      id: explicitId,
+      addedAt: explicitTime,
+      addedBy: "Sam's Claude",
+      name: "pass.pdf",
+      type: "application/pdf",
+      size: 64,
+      blob: new Blob([new Uint8Array(64)], { type: "application/pdf" }),
+    },
+    backend,
+  );
+  assert.equal(saved.id, explicitId);
+  assert.equal(saved.addedAt, explicitTime);
+  assert.equal(saved.addedBy, "Sam's Claude");
+
+  const fetched = await getVaultAttachment(explicitId, backend);
+  assert.ok(fetched);
+  assert.equal(fetched.id, explicitId);
+  assert.equal(fetched.addedAt, explicitTime);
+  assert.equal(fetched.addedBy, "Sam's Claude");
+
+  // Re-saving the same explicit id updates in place even when entry is at MAX_VAULT_FILES_PER_ENTRY.
+  for (let i = 0; i < MAX_VAULT_FILES_PER_ENTRY - 1; i += 1) {
+    await saveVaultAttachment(
+      "trip-sync",
+      "entry-1",
+      makeFile(`extra-${i}.pdf`, "application/pdf", 16),
+      backend,
+    );
+  }
+  const updated = await saveVaultAttachment(
+    "trip-sync",
+    "entry-1",
+    {
+      id: explicitId,
+      addedAt: explicitTime,
+      addedBy: "Sam's Claude",
+      name: "pass-v2.pdf",
+      type: "application/pdf",
+      size: 80,
+      blob: new Blob([new Uint8Array(80)], { type: "application/pdf" }),
+    },
+    backend,
+  );
+  assert.equal(updated.id, explicitId);
+  assert.equal(updated.name, "pass-v2.pdf");
+  assert.equal((await listEntryAttachments("trip-sync", "entry-1", backend)).length, 6);
+});
+
+test("encryptBinaryEnvelope and decryptBinaryEnvelope round-trip and reject tampering", async () => {
+  const shareKey = generateShareKey();
+  const wrongKey = generateShareKey();
+  const roomId = await deriveRoomId(shareKey);
+  const otherRoomId = await deriveRoomId(wrongKey);
+  const attachmentId = "att-pdf-01";
+  const payload = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x99]);
+
+  const encrypted = await encryptBinaryEnvelope(shareKey, payload, roomId, attachmentId);
+  assert.ok(encrypted.byteLength > payload.byteLength);
+  const decrypted = await decryptBinaryEnvelope(shareKey, encrypted, roomId, attachmentId);
+  assert.deepEqual(decrypted, payload);
+
+  // Wrong shareKey must fail authentication.
+  await assert.rejects(
+    () => decryptBinaryEnvelope(wrongKey, encrypted, roomId, attachmentId),
+    /authentication failed/i,
+  );
+
+  // Wrong attachmentId (AAD mismatch) must fail authentication.
+  await assert.rejects(
+    () => decryptBinaryEnvelope(shareKey, encrypted, roomId, "att-other"),
+    /authentication failed/i,
+  );
+
+  // Wrong roomId must fail authentication.
+  await assert.rejects(
+    () => decryptBinaryEnvelope(shareKey, encrypted, otherRoomId, attachmentId),
+    /authentication failed/i,
+  );
+
+  // Tampering with any ciphertext byte must fail authentication.
+  const tampered = new Uint8Array(encrypted);
+  tampered[tampered.byteLength - 1] ^= 0xff;
+  await assert.rejects(
+    () => decryptBinaryEnvelope(shareKey, tampered, roomId, attachmentId),
+    /authentication failed/i,
+  );
+
+  // Truncated envelope must fail early.
+  await assert.rejects(
+    () => decryptBinaryEnvelope(shareKey, encrypted.subarray(0, 10), roomId, attachmentId),
+    /too short/i,
   );
 });

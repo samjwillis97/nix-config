@@ -62,6 +62,7 @@ const TRIP_STRUCTURAL_KEYS = new Set([
   "currency",
   "startDate",
   "proposals",
+  "attachments",
   "days",
   "entries",
   "places",
@@ -660,6 +661,29 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
         id: `proposal-dismiss-${proposal.id}`,
         kind: "delete",
         summary: `Dismiss suggestion “${proposal.title.trim() || UNTITLED_ENTRY}”`,
+      });
+    }
+  }
+
+  const beforeAttachments = new Map((before.attachments ?? []).map((item) => [item.id, item]));
+  const afterAttachments = new Map((after.attachments ?? []).map((item) => [item.id, item]));
+  for (const attachment of after.attachments ?? []) {
+    if (!beforeAttachments.has(attachment.id)) {
+      const targetEntry = afterEntries.get(attachment.entryId);
+      const stopSuffix = targetEntry ? ` to “${entryTitle(targetEntry)}”` : "";
+      items.push({
+        id: `attachment-add-${attachment.id}`,
+        kind: "add",
+        summary: `Attach “${attachment.name}”${stopSuffix}`,
+      });
+    }
+  }
+  for (const attachment of before.attachments ?? []) {
+    if (!afterAttachments.has(attachment.id)) {
+      items.push({
+        id: `attachment-delete-${attachment.id}`,
+        kind: "delete",
+        summary: `Remove attachment “${attachment.name}”`,
       });
     }
   }

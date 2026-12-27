@@ -251,6 +251,7 @@ const VaultAttachmentMetaSchema = Schema.Struct({
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
   addedAt: Schema.String,
+  addedBy: Schema.optional(Schema.String),
 });
 
 const TicketAttachmentViewSchema = Schema.Struct({
@@ -2447,18 +2448,38 @@ export const App = Html.component({
                   const agentSnippets = formatAgentOwnerSnippets(
                     s.identityPersonName,
                     MCP_SERVER_PATH,
+                    typeof window !== "undefined" ? window.location.origin : undefined,
                   );
                   return h.div.class("wb-agent-dialog").children(
                     modalHeader("Connect an AI agent"),
                     h.p
                       .class("wb-dialog-intro")
                       .children(
-                        "Connect Antigravity, Claude Code, or OpenCode using waybook-mcp so your assistant can plan alongside you with full undo history.",
+                        "Connect Gemini, Claude, ChatGPT, Antigravity, or OpenCode so your assistant can plan alongside you with full undo history.",
                       ),
                     agentSnippets.hint !== "" &&
                       h.p.class("wb-agent-owner-hint").children(agentSnippets.hint),
                     h.section.class("wb-agent-connect").children(
-                      h.h3("Quick setup (Antigravity, Claude Code & OpenCode)"),
+                      h.h3("Remote MCP (Gemini, Claude.ai, Claude mobile & ChatGPT)"),
+                      h.p
+                        .class("wb-dialog-hint")
+                        .children(
+                          "Add this URL in Settings → Connected Apps / Connectors, then paste your trip's Share link and your name on the consent screen (no account needed). Zero storage: the Worker decrypts in memory only during tool calls, and revoking your Share link cuts off access immediately.",
+                        ),
+                      h.div.class("wb-code-block").children(
+                        h.div.class("wb-code-head").children(
+                          h.span.class("wb-code-label").children("Remote MCP URL"),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .on("click", Message.Copy({ text: agentSnippets.remoteMcpUrl }))
+                            .children("Copy"),
+                        ),
+                        h.pre(agentSnippets.remoteMcpUrl),
+                      ),
+                    ),
+                    h.section.class("wb-agent-connect").children(
+                      h.h3("Local CLI (waybook-mcp — 100% E2EE)"),
                       h.p
                         .class("wb-dialog-hint")
                         .children(
@@ -2500,9 +2521,41 @@ export const App = Html.component({
                           .class("wb-code-note")
                           .children(`Stdio server: ${agentSnippets.stdioCommand}`),
                       ),
+                      h.div.class("wb-code-block").children(
+                        h.div.class("wb-code-head").children(
+                          h.span
+                            .class("wb-code-label")
+                            .children("Claude Desktop (claude_desktop_config.json)"),
+                          h.button
+                            .attr("type", "button")
+                            .class("wb-btn wb-btn--small")
+                            .on("click", Message.Copy({ text: agentSnippets.claudeDesktopJson }))
+                            .children("Copy"),
+                        ),
+                        h.pre(agentSnippets.claudeDesktopJson),
+                      ),
                     ),
                     h.details.class("wb-agent-raw").children(
-                      h.summary("Manual JSON & developer tools"),
+                      h.summary("Self-hosted HTTP, WebMCP & developer tools"),
+                      h.section.class("wb-agent-connect").children(
+                        h.h3("Self-hosted Streamable HTTP (waybook-mcp --http)"),
+                        h.div.class("wb-code-block").children(
+                          h.div.class("wb-code-head").children(
+                            h.span.class("wb-code-label").children("Launch HTTP MCP server"),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-btn wb-btn--small")
+                              .on("click", Message.Copy({ text: agentSnippets.httpServerCommand }))
+                              .children("Copy"),
+                          ),
+                          h.pre(agentSnippets.httpServerCommand),
+                          h.p
+                            .class("wb-code-note")
+                            .children(
+                              "Expose over Tailscale Funnel or Cloudflare Tunnel so decryption never leaves your own hardware.",
+                            ),
+                        ),
+                      ),
                       h.section.class("wb-webmcp").children(
                         h.h3("In-browser tools (WebMCP)"),
                         h.p
@@ -2510,8 +2563,8 @@ export const App = Html.component({
                           .attr("role", "status")
                           .children(
                             s.webmcpStatus.supported
-                              ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface}.`
-                              : "Not supported by this browser yet. Use waybook-mcp above for Antigravity, Claude Code, and OpenCode.",
+                              ? `Active in this tab — ${s.webmcpStatus.registeredCount} tools registered via ${s.webmcpStatus.surface} (compatible with Gemini in Chrome).`
+                              : "Not supported by this browser yet (try Gemini in Chrome). Use Remote MCP or waybook-mcp above.",
                           ),
                       ),
                       h.div.class("wb-bridge-panel").children(

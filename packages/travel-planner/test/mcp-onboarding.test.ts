@@ -30,6 +30,8 @@ const EXPECTED_BATCH_OPS = [
   "checklist.add",
   "checklist.edit",
   "checklist.delete",
+  "attachment.add",
+  "attachment.delete",
 ] as const;
 
 async function withTempApi(
@@ -321,7 +323,10 @@ test("resources/list, resources/templates/list, and resources/read serve static 
                   ]
                 : [entry.example]),
             ]
-          : entry.op === "entry.edit" || entry.op === "entry.move" || entry.op === "entry.delete"
+          : entry.op === "entry.edit" ||
+              entry.op === "entry.move" ||
+              entry.op === "entry.delete" ||
+              entry.op === "attachment.add"
             ? [
                 {
                   op: "entry.add",
@@ -329,23 +334,45 @@ test("resources/list, resources/templates/list, and resources/read serve static 
                 },
                 entry.example,
               ]
-            : entry.op === "place.edit" || entry.op === "place.delete"
-              ? [{ op: "place.add", place: { id: "place-1", name: "Temp Place" } }, entry.example]
-              : entry.op === "day.add"
-                ? [
-                    {
-                      ...entry.example,
-                      day: { ...(entry.example.day as Record<string, unknown>), id: "day-new" },
+            : entry.op === "attachment.delete"
+              ? [
+                  {
+                    op: "entry.add",
+                    entry: { id: "entry-1", kind: "visit", title: "Temp", dayId: "day-1" },
+                  },
+                  {
+                    op: "attachment.add",
+                    attachment: {
+                      id: "att-1",
+                      entryId: "entry-1",
+                      name: "boarding-pass.pdf",
+                      mimeType: "application/pdf",
+                      sizeBytes: 1200,
+                      addedAt: "2026-04-01T08:00:00Z",
                     },
-                  ]
-                : entry.op === "checklist.add"
+                  },
+                  entry.example,
+                ]
+              : entry.op === "place.edit" || entry.op === "place.delete"
+                ? [{ op: "place.add", place: { id: "place-1", name: "Temp Place" } }, entry.example]
+                : entry.op === "day.add"
                   ? [
                       {
                         ...entry.example,
-                        item: { ...(entry.example.item as Record<string, unknown>), id: "chk-new" },
+                        day: { ...(entry.example.day as Record<string, unknown>), id: "day-new" },
                       },
                     ]
-                  : [entry.example];
+                  : entry.op === "checklist.add"
+                    ? [
+                        {
+                          ...entry.example,
+                          item: {
+                            ...(entry.example.item as Record<string, unknown>),
+                            id: "chk-new",
+                          },
+                        },
+                      ]
+                    : [entry.example];
       const preview = await callTool(api, "waybook_preview_batch", {
         tripId: trip.id,
         revision: seededRev,

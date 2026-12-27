@@ -400,6 +400,7 @@ const VaultAttachmentMetaSchema = Schema.Struct({
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
   addedAt: Schema.String,
+  addedBy: Schema.optional(Schema.String),
 });
 
 const DetailsDrawerEvents = UiSchema.TaggedEnum({
@@ -3204,7 +3205,7 @@ export const DetailsDrawer = Html.component({
                             h.p.class("wb-drawer__section-label").children("Offline tickets & QR"),
                             h.span
                               .class("wb-drawer-vault__caption")
-                              .children("Stored offline on this device"),
+                              .children("Stored offline · synced on shared trips"),
                           ),
                         h.div.class("wb-drawer-vault__actions").children(
                           hasQrValue &&
@@ -3249,7 +3250,9 @@ export const DetailsDrawer = Html.component({
                                       h.span.class("wb-drawer-vault__name").children(att.name),
                                       h.span
                                         .class("wb-drawer-vault__size")
-                                        .children(formatVaultBytes(att.sizeBytes)),
+                                        .children(
+                                          `${formatVaultBytes(att.sizeBytes)}${att.addedBy ? ` · ${att.addedBy}` : ""}`,
+                                        ),
                                     ),
                                   h.div.class("wb-drawer-vault__item-actions").children(
                                     h.button

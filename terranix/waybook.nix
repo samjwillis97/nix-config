@@ -24,6 +24,10 @@ let
   relayRoutes = [
     "/ws/*"
     "/api/relay/*"
+    "/mcp"
+    "/mcp/*"
+    "/oauth/*"
+    "/.well-known/*"
   ];
 
   # The relay source is bundled to one ESM file named index.js, so the
@@ -64,6 +68,9 @@ let
             class_name = tripMailbox.className;
           }
         ];
+
+        # Preserve Wrangler-managed secrets (e.g. MCP_TOKEN_SECRET) across deploys.
+        keep_bindings = [ "secret_text" ];
 
         # Creates the Durable Object class on the first deploy. The provider
         # omits an already applied migration from later uploads.

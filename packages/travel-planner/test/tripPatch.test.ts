@@ -489,3 +489,71 @@ test("Bundle C: travelers merge concurrently and entry votes merge per voter key
     assert.equal(Object.hasOwn(clearedExpense.entries[0], field), false);
   }
 });
+
+test("trip.attachments merge concurrently, remove cleanly, and prune on entry delete", () => {
+  const base: Trip = tripWith([
+    note("e-flight", { kind: "leg", title: "Flight" }),
+    note("e-hotel", { kind: "stay", title: "Hotel" }),
+  ]);
+  const boardingPass = {
+    id: "att-1",
+    entryId: "e-flight",
+    name: "boarding.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 12_345,
+    addedAt: "2026-12-27T01:00:00.000Z",
+    addedBy: "Sam's Claude",
+  };
+  const hotelVoucher = {
+    id: "att-2",
+    entryId: "e-hotel",
+    name: "voucher.png",
+    mimeType: "image/png",
+    sizeBytes: 6_789,
+    addedAt: "2026-12-27T01:05:00.000Z",
+    addedBy: "Alex",
+  };
+
+  // Concurrent additions from two devices both survive diffTrips + applyPatch.
+  const deviceA: Trip = { ...base, attachments: [boardingPass] };
+  const deviceB: Trip = { ...base, attachments: [hotelVoucher] };
+  assert.equal(isEmptyPatch(diffTrips(deviceA, deviceA)), true);
+
+  const patchA = JSON.parse(JSON.stringify(diffTrips(base, deviceA)));
+  const patchB = JSON.parse(JSON.stringify(diffTrips(base, deviceB)));
+  const merged = applyPatch(applyPatch(base, patchA), patchB);
+  assert.equal(merged.attachments?.length, 2);
+  assert.deepEqual(merged.attachments?.map((att) => att.id).sort(), ["att-1", "att-2"]);
+  assert.deepEqual(
+    merged.attachments?.find((att) => att.id === "att-1"),
+    boardingPass,
+  );
+  assert.deepEqual(
+    merged.attachments?.find((att) => att.id === "att-2"),
+    hotelVoucher,
+  );
+
+  // Removing one attachment leaves the other intact.
+  const onlyVoucher = applyPatch(
+    merged,
+    JSON.parse(JSON.stringify(diffTrips(merged, { ...merged, attachments: [hotelVoucher] }))),
+  );
+  assert.deepEqual(onlyVoucher.attachments, [hotelVoucher]);
+
+  // Removing the final attachment deletes the property cleanly.
+  const cleared = applyPatch(onlyVoucher, diffTrips(onlyVoucher, base));
+  assert.equal(Object.hasOwn(cleared, "attachments"), false);
+
+  // Deleting an entry prunes only that entry's attachments.
+  const flightDeleted: Trip = {
+    ...merged,
+    entries: merged.entries.filter((entry) => entry.id !== "e-flight"),
+  };
+  const afterFlightDelete = applyPatch(merged, diffTrips(merged, flightDeleted));
+  assert.deepEqual(afterFlightDelete.attachments, [hotelVoucher]);
+
+  // Deleting the remaining entry drops the attachments property entirely.
+  const bothDeleted: Trip = { ...afterFlightDelete, entries: [] };
+  const afterBothDeleted = applyPatch(afterFlightDelete, diffTrips(afterFlightDelete, bothDeleted));
+  assert.equal(Object.hasOwn(afterBothDeleted, "attachments"), false);
+});

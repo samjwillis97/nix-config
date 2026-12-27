@@ -73,6 +73,7 @@ export function encode(trip: Trip): string {
       fxRates: wireFxRates(canonical),
       proposals: wireProposals(canonical),
       checklist: wireChecklist(canonical),
+      attachments: wireAttachments(canonical),
       travelers: wireTravelers(canonical),
       days: canonical.days.map(wireDay),
       entries: canonical.entries.map(wireEntry),
@@ -129,6 +130,9 @@ function normalizeWireTrip(raw: unknown): unknown {
   }
   if (record.checklist === null) {
     delete record.checklist;
+  }
+  if (record.attachments === null) {
+    delete record.attachments;
   }
   if (record.travelers === null) {
     delete record.travelers;
@@ -205,6 +209,13 @@ function wireChecklist(trip: Trip) {
     return null;
   }
   return structuredClone(trip.checklist);
+}
+
+function wireAttachments(trip: Trip) {
+  if (trip.attachments === undefined || trip.attachments.length === 0) {
+    return null;
+  }
+  return structuredClone(trip.attachments);
 }
 
 function wireTravelers(trip: Trip) {

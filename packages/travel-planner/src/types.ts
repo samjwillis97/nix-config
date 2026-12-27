@@ -114,6 +114,16 @@ export interface ChecklistItem {
   readonly note?: string;
 }
 
+export interface TripAttachment {
+  readonly id: Id;
+  readonly entryId: Id;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly addedAt: string;
+  readonly addedBy?: string;
+}
+
 export interface TripFieldCard {
   category: FieldCardCategory;
   headline: string;
@@ -133,6 +143,7 @@ export interface Trip {
   fieldCard?: TripFieldCard;
   proposals?: TripProposal[];
   checklist?: readonly ChecklistItem[];
+  attachments?: readonly TripAttachment[];
   travelers?: readonly Traveler[];
   days: Day[];
   entries: Entry[];
@@ -175,7 +186,9 @@ export type Action =
   | { op: "proposal.dismiss"; id: Id }
   | { op: "checklist.add"; item: ChecklistItem }
   | { op: "checklist.edit"; id: Id; fields: Partial<Omit<ChecklistItem, "id">> }
-  | { op: "checklist.delete"; id: Id };
+  | { op: "checklist.delete"; id: Id }
+  | { op: "attachment.add"; attachment: TripAttachment }
+  | { op: "attachment.delete"; id: Id };
 export interface Batch {
   tripId: Id;
   revision: number;

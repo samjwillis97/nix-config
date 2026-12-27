@@ -19,6 +19,8 @@ import {
   parseClientFrame,
 } from "../src/syncProtocol.ts";
 import type { ClientFrame, RelayMessageItem, ServerFrame } from "../src/syncProtocol.ts";
+import { handleRemoteMcpRequest } from "./mcpWorker.ts";
+import { handleOAuthRequest, isOAuthPath } from "./oauth.ts";
 
 export type { RelayMessageItem } from "../src/syncProtocol.ts";
 
@@ -36,6 +38,11 @@ export const INACTIVITY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const RATE_LIMIT_WINDOW_MS = 10_000;
 export const RATE_LIMIT_SOCKET_MAX_FRAMES = 60;
 export const RATE_LIMIT_ROOM_MAX_WRITES = 300;
+export const ATTACHMENT_CHUNK_BYTES = 1024 * 1024;
+export const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+export const MAX_ATTACHMENT_CIPHERTEXT_BYTES = 11 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_ROOM = 100;
+export const MAX_ROOM_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const ALARM_RESCHEDULE_INTERVAL_MS = 60 * 60 * 1000;
 
 export const CSP_HEADER_VALUE = [
@@ -54,18 +61,34 @@ export const CSP_HEADER_VALUE = [
 
 const MAX_TIMESTAMP_MS = Number.MAX_SAFE_INTEGER;
 const HTTP_OK = 200;
+const HTTP_NO_CONTENT = 204;
 const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
+const HTTP_PAYLOAD_TOO_LARGE = 413;
 const HTTP_UPGRADE_REQUIRED = 426;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_INTERNAL_ERROR = 500;
 const WS_OPEN = 1;
 const HEALTH_PATH = "/api/relay/health";
+const ATTACHMENT_ROUTE_PREFIX = "/api/relay/rooms/";
+const ATTACHMENT_ROUTE_SEGMENT = "attachments";
+const MCP_PATH = "/mcp";
+const MCP_PATH_SLASH = "/mcp/";
+const INTERNAL_HOSTNAME = "mailbox.internal";
+const INTERNAL_CHECK_PATH = "/internal/check";
+const INTERNAL_SYNC_PATH = "/internal/sync";
+const INTERNAL_PUSH_PATH = "/internal/push";
+const INTERNAL_ATTACHMENTS_PREFIX = "/internal/attachments/";
+const AUTH_HEADER_NAME = "x-waybook-auth";
 const UPGRADE_HEADER = "upgrade";
 const UPGRADE_WEBSOCKET = "websocket";
 const JSON_CONTENT_TYPE = "application/json";
+const OCTET_STREAM_CONTENT_TYPE = "application/octet-stream";
 const ERROR_CODE_BAD_FRAME = "BAD_FRAME";
 const ERROR_CODE_INVALID_PAYLOAD = "INVALID_PAYLOAD";
+const ERROR_CODE_PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE";
 const ERROR_CODE_ROUTING = "ROUTING_ERROR";
 const META_SNAPSHOT_SEQ = "snapshot_seq";
 const META_SNAPSHOT_CIPHERTEXT = "snapshot_ciphertext";
@@ -86,6 +109,20 @@ const CREATE_META_TABLE = `CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 )`;
 
+const CREATE_ATTACHMENTS_TABLE = `CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  size_bytes INTEGER NOT NULL,
+  chunk_count INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+)`;
+
+const CREATE_ATTACHMENT_CHUNKS_TABLE = `CREATE TABLE IF NOT EXISTS attachment_chunks (
+  attachment_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (attachment_id, chunk_index)
+)`;
+
 const COUNT_MESSAGES_SQL = "SELECT COUNT(*) AS total FROM messages";
 const SUM_BYTES_SQL = "SELECT COALESCE(SUM(LENGTH(ciphertext)), 0) AS total_bytes FROM messages";
 const SUM_BYTES_AFTER_SQL =
@@ -98,9 +135,22 @@ const SELECT_MESSAGES_AFTER_SQL =
 const DELETE_MESSAGES_THROUGH_SQL = "DELETE FROM messages WHERE seq <= ?";
 const CLEAR_MESSAGES_SQL = "DELETE FROM messages";
 const CLEAR_META_SQL = "DELETE FROM meta";
+const CLEAR_ATTACHMENT_CHUNKS_SQL = "DELETE FROM attachment_chunks";
+const CLEAR_ATTACHMENTS_SQL = "DELETE FROM attachments";
 const SELECT_META_SQL = "SELECT value FROM meta WHERE key = ?";
 const UPSERT_META_SQL =
   "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+const SELECT_ATTACHMENT_META_SQL = "SELECT size_bytes, chunk_count FROM attachments WHERE id = ?";
+const COUNT_AND_SUM_ATTACHMENTS_SQL =
+  "SELECT COUNT(*) AS total, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM attachments";
+const UPSERT_ATTACHMENT_SQL =
+  "INSERT INTO attachments (id, size_bytes, chunk_count, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET size_bytes = excluded.size_bytes, chunk_count = excluded.chunk_count, created_at = excluded.created_at";
+const INSERT_ATTACHMENT_CHUNK_SQL =
+  "INSERT INTO attachment_chunks (attachment_id, chunk_index, data) VALUES (?, ?, ?)";
+const SELECT_ATTACHMENT_CHUNKS_SQL =
+  "SELECT chunk_index, data FROM attachment_chunks WHERE attachment_id = ? ORDER BY chunk_index ASC";
+const DELETE_ATTACHMENT_CHUNKS_SQL = "DELETE FROM attachment_chunks WHERE attachment_id = ?";
+const DELETE_ATTACHMENT_SQL = "DELETE FROM attachments WHERE id = ?";
 
 const textEncoder = new TextEncoder();
 
@@ -176,6 +226,28 @@ function isValidClientId(value: unknown): value is string {
   return typeof value === "string" && CLIENT_ID_PATTERN.test(value);
 }
 
+// Checks an attachment identifier with the strict URL-safe pattern.
+function isValidAttachmentId(value: unknown): value is string {
+  return typeof value === "string" && ATTACHMENT_ID_PATTERN.test(value);
+}
+
+// Normalizes a BLOB column returned by Cloudflare DO SQLite or node:sqlite to Uint8Array.
+function blobToBytes(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) {
+    return value;
+  }
+
+  if (value instanceof ArrayBuffer) {
+    return new Uint8Array(value);
+  }
+
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+
+  return null;
+}
+
 // Checks a non-empty ciphertext string within the wire size budget.
 function isValidCiphertext(value: unknown, maxChars: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maxChars;
@@ -242,6 +314,8 @@ export class BlindMailboxCore {
     this.#sql = sql;
     this.#sql.exec(CREATE_MESSAGES_TABLE);
     this.#sql.exec(CREATE_META_TABLE);
+    this.#sql.exec(CREATE_ATTACHMENTS_TABLE);
+    this.#sql.exec(CREATE_ATTACHMENT_CHUNKS_TABLE);
   }
 
   // Returns the latest sequence, optional snapshot, and messages after lastSeq.
@@ -428,10 +502,143 @@ export class BlindMailboxCore {
     this.#sql.exec(UPSERT_META_SQL, META_ALARM_SCHEDULED_AT, String(timestampMs));
   }
 
-  // Wipes all messages and metadata for this room (used by revoke and TTL expiry).
+  // Stores an encrypted binary attachment in 1 MiB SQLite chunks with room quota enforcement.
+  putAttachment(
+    id: string,
+    ciphertext: Uint8Array,
+    nowMs: number,
+  ): { id: string; sizeBytes: number; createdAt: number } {
+    if (!isValidAttachmentId(id)) {
+      throw new MailboxError(
+        ERROR_CODE_INVALID_PAYLOAD,
+        "attachmentId must match the 1-128 character URL-safe pattern",
+      );
+    }
+
+    if (ciphertext.byteLength <= 0) {
+      throw new MailboxError(ERROR_CODE_INVALID_PAYLOAD, "attachment ciphertext must not be empty");
+    }
+
+    if (ciphertext.byteLength > MAX_ATTACHMENT_CIPHERTEXT_BYTES) {
+      throw new MailboxError(
+        ERROR_CODE_PAYLOAD_TOO_LARGE,
+        `attachment ciphertext exceeds ${MAX_ATTACHMENT_CIPHERTEXT_BYTES} bytes`,
+      );
+    }
+
+    if (!isValidTimestamp(nowMs)) {
+      throw new MailboxError(ERROR_CODE_INVALID_PAYLOAD, "createdAt must be a valid timestamp");
+    }
+
+    const existingRows = this.#sql.exec(SELECT_ATTACHMENT_META_SQL, id).toArray();
+    const existingRow = existingRows[0];
+    const hasExisting = existingRow !== undefined;
+    const existingSize = hasExisting ? rowNumber(existingRow, "size_bytes") : 0;
+
+    const totalsRows = this.#sql.exec(COUNT_AND_SUM_ATTACHMENTS_SQL).toArray();
+    const totalsRow = totalsRows[0];
+    const currentCount = totalsRow === undefined ? 0 : rowNumber(totalsRow, "total");
+    const currentBytes = totalsRow === undefined ? 0 : rowNumber(totalsRow, "total_bytes");
+
+    const nextCount = currentCount + (hasExisting ? 0 : 1);
+    if (nextCount > MAX_ATTACHMENTS_PER_ROOM) {
+      throw new MailboxError(
+        RELAY_ERROR_MAILBOX_FULL,
+        `room holds ${MAX_ATTACHMENTS_PER_ROOM} attachments; delete one before uploading`,
+      );
+    }
+
+    const nextTotalBytes = currentBytes - existingSize + ciphertext.byteLength;
+    if (nextTotalBytes > MAX_ROOM_ATTACHMENT_BYTES) {
+      throw new MailboxError(
+        RELAY_ERROR_MAILBOX_FULL,
+        `room attachment byte limit (${MAX_ROOM_ATTACHMENT_BYTES}) reached`,
+      );
+    }
+
+    if (hasExisting) {
+      this.#sql.exec(DELETE_ATTACHMENT_CHUNKS_SQL, id);
+    }
+
+    const chunkCount = Math.ceil(ciphertext.byteLength / ATTACHMENT_CHUNK_BYTES);
+    for (let index = 0; index < chunkCount; index += 1) {
+      const start = index * ATTACHMENT_CHUNK_BYTES;
+      const end = Math.min(start + ATTACHMENT_CHUNK_BYTES, ciphertext.byteLength);
+      // Slice into a dedicated ArrayBuffer per chunk so SQLite drivers never serialize the full input buffer.
+      this.#sql.exec(INSERT_ATTACHMENT_CHUNK_SQL, id, index, ciphertext.slice(start, end));
+    }
+
+    this.#sql.exec(UPSERT_ATTACHMENT_SQL, id, ciphertext.byteLength, chunkCount, nowMs);
+    this.touchActivity(nowMs);
+    return { id, sizeBytes: ciphertext.byteLength, createdAt: nowMs };
+  }
+
+  // Reassembles an encrypted binary attachment from ordered 1 MiB SQLite chunks.
+  getAttachment(id: string): Uint8Array<ArrayBuffer> | null {
+    if (!isValidAttachmentId(id)) {
+      return null;
+    }
+
+    const metaRows = this.#sql.exec(SELECT_ATTACHMENT_META_SQL, id).toArray();
+    const metaRow = metaRows[0];
+    if (metaRow === undefined) {
+      return null;
+    }
+
+    const expectedSize = rowNumber(metaRow, "size_bytes");
+    const expectedChunks = rowNumber(metaRow, "chunk_count");
+    if (expectedSize <= 0 || expectedChunks <= 0) {
+      return null;
+    }
+
+    const chunkRows = this.#sql.exec(SELECT_ATTACHMENT_CHUNKS_SQL, id).toArray();
+    if (chunkRows.length !== expectedChunks) {
+      return null;
+    }
+
+    const merged = new Uint8Array(expectedSize);
+    let offset = 0;
+    for (let index = 0; index < chunkRows.length; index += 1) {
+      const chunkRow = chunkRows[index];
+      const chunk = blobToBytes(chunkRow.data);
+      if (chunk === null || offset + chunk.byteLength > expectedSize) {
+        return null;
+      }
+
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    if (offset !== expectedSize) {
+      return null;
+    }
+
+    return merged;
+  }
+
+  // Deletes an encrypted binary attachment and all of its SQLite chunks.
+  deleteAttachment(id: string): boolean {
+    if (!isValidAttachmentId(id)) {
+      return false;
+    }
+
+    const metaRows = this.#sql.exec(SELECT_ATTACHMENT_META_SQL, id).toArray();
+    if (metaRows.length === 0) {
+      return false;
+    }
+
+    this.#sql.exec(DELETE_ATTACHMENT_CHUNKS_SQL, id);
+    this.#sql.exec(DELETE_ATTACHMENT_SQL, id);
+    this.touchActivity(Date.now());
+    return true;
+  }
+
+  // Wipes all messages, metadata, and attachments for this room (used by revoke and TTL expiry).
   wipe(): void {
     this.#sql.exec(CLEAR_MESSAGES_SQL);
     this.#sql.exec(CLEAR_META_SQL);
+    this.#sql.exec(CLEAR_ATTACHMENT_CHUNKS_SQL);
+    this.#sql.exec(CLEAR_ATTACHMENTS_SQL);
   }
 
   // Counts stored messages to enforce the per-room quota.
@@ -545,6 +752,7 @@ export interface AssetsBindingLike {
 export interface RelayEnv {
   TRIP_MAILBOX: DurableObjectNamespaceLike;
   ASSETS: AssetsBindingLike;
+  MCP_TOKEN_SECRET?: string;
 }
 
 interface WebSocketPairLike {
@@ -579,6 +787,91 @@ function jsonResponse(payload: unknown, status = HTTP_OK): Response {
       "referrer-policy": "no-referrer",
     },
   });
+}
+
+// CORS headers for cross-origin encrypted attachment fetches.
+function attachmentCorsHeaders(): Record<string, string> {
+  return {
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET, PUT, DELETE, OPTIONS",
+    "access-control-allow-headers": "Authorization, Content-Type",
+  };
+}
+
+// Builds a JSON response including CORS headers for attachment endpoints.
+function attachmentJsonResponse(payload: unknown, status = HTTP_OK): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "content-type": JSON_CONTENT_TYPE,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      ...attachmentCorsHeaders(),
+    },
+  });
+}
+
+// Extracts the Bearer token from an Authorization header value.
+function extractBearerToken(headerValue: string | null): string | null {
+  if (headerValue === null) {
+    return null;
+  }
+
+  const match = /^Bearer\s+(\S+)$/i.exec(headerValue.trim());
+  return match === null ? null : match[1];
+}
+
+// Reads a request body while enforcing a strict upper byte limit before buffering unboundedly.
+async function readBoundedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; bytes: Uint8Array<ArrayBuffer> } | { ok: false; tooLarge: boolean }> {
+  const rawLength = request.headers.get("content-length");
+  if (rawLength !== null) {
+    const parsedLength = Number(rawLength);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      return { ok: false, tooLarge: true };
+    }
+  }
+
+  if (request.body === null) {
+    return { ok: true, bytes: new Uint8Array(0) };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+
+      if (value === undefined) {
+        continue;
+      }
+
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return { ok: false, tooLarge: true };
+      }
+
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return { ok: true, bytes: merged };
 }
 
 // Clones a static-asset response with CSP and hardening headers.
@@ -634,7 +927,17 @@ export class TripMailbox {
   }
 
   // Upgrades HTTP requests to hibernatable WebSockets and enforces connection caps.
+  // Internal mailbox.internal routes serve the stateless remote MCP worker and attachment vault.
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.hostname === INTERNAL_HOSTNAME) {
+      if (url.pathname.startsWith(INTERNAL_ATTACHMENTS_PREFIX)) {
+        return this.#handleInternalAttachmentRequest(request, url);
+      }
+
+      return this.#handleInternalRequest(request, url);
+    }
+
     if (request.method !== "GET") {
       return jsonResponse(
         errorFrame(ERROR_CODE_ROUTING, "WebSocket upgrade requires GET"),
@@ -741,6 +1044,183 @@ export class TripMailbox {
   async webSocketError(socket: WebSocket, error: unknown): Promise<void> {
     void error;
     this.#broadcastPeerCount(socket);
+  }
+
+  // Handles internal-only DO endpoints called by the remote MCP and OAuth handlers.
+  async #handleInternalRequest(request: Request, url: URL): Promise<Response> {
+    if (request.method !== "POST") {
+      return jsonResponse({ error: "method_not_allowed" }, HTTP_METHOD_NOT_ALLOWED);
+    }
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "invalid_json" }, HTTP_BAD_REQUEST);
+    }
+
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return jsonResponse({ error: "invalid_payload" }, HTTP_BAD_REQUEST);
+    }
+
+    const record = body as Record<string, unknown>;
+    const authToken = typeof record.authToken === "string" ? record.authToken : undefined;
+    const authorized = await this.#authorizeFrame(authToken, {
+      allowClaim: false,
+      requireTokenEvenIfUnclaimed: true,
+    });
+    if (!authorized) {
+      return jsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+    }
+
+    if (url.pathname === INTERNAL_CHECK_PATH) {
+      return jsonResponse({ ok: true, claimed: true }, HTTP_OK);
+    }
+
+    if (url.pathname === INTERNAL_SYNC_PATH) {
+      const rawLastSeq = record.lastSeq;
+      if (rawLastSeq !== undefined && !isNonNegativeInteger(rawLastSeq)) {
+        return jsonResponse({ error: "invalid_last_seq" }, HTTP_BAD_REQUEST);
+      }
+      return jsonResponse(this.#core.readSync(rawLastSeq ?? 0), HTTP_OK);
+    }
+
+    if (url.pathname === INTERNAL_PUSH_PATH) {
+      if (!consumeRateSlot(this.#roomWriteRate, RATE_LIMIT_ROOM_MAX_WRITES, Date.now())) {
+        return jsonResponse(
+          { error: RELAY_ERROR_RATE_LIMITED, message: "Room write rate limit exceeded" },
+          HTTP_TOO_MANY_REQUESTS,
+        );
+      }
+
+      const clientId = typeof record.clientId === "string" ? record.clientId : "";
+      const ciphertext = typeof record.ciphertext === "string" ? record.ciphertext : "";
+      let item: RelayMessageItem;
+      try {
+        item = this.#core.append(clientId, ciphertext, Date.now());
+      } catch (error) {
+        if (error instanceof MailboxError && error.code === RELAY_ERROR_MAILBOX_FULL) {
+          return jsonResponse(
+            { error: error.code, message: error.message },
+            HTTP_TOO_MANY_REQUESTS,
+          );
+        }
+        const message = error instanceof Error ? error.message : "Mailbox append failed";
+        return jsonResponse({ error: ERROR_CODE_INVALID_PAYLOAD, message }, HTTP_BAD_REQUEST);
+      }
+
+      await this.#recordActivity();
+      this.#broadcast({ type: "event", item }, undefined, true);
+      return jsonResponse({ item }, HTTP_OK);
+    }
+
+    return jsonResponse({ error: "not_found" }, HTTP_NOT_FOUND);
+  }
+
+  // Handles internal-only blind binary attachment GET/PUT/DELETE routes on the DO.
+  async #handleInternalAttachmentRequest(request: Request, url: URL): Promise<Response> {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: HTTP_NO_CONTENT, headers: attachmentCorsHeaders() });
+    }
+
+    const authToken = request.headers.get(AUTH_HEADER_NAME) ?? undefined;
+    const authorized = await this.#authorizeFrame(authToken, {
+      allowClaim: false,
+      requireTokenEvenIfUnclaimed: true,
+    });
+    if (!authorized) {
+      return attachmentJsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+    }
+
+    const encodedId = url.pathname.slice(INTERNAL_ATTACHMENTS_PREFIX.length);
+    if (encodedId.length === 0 || encodedId.includes("/")) {
+      return attachmentJsonResponse({ error: ERROR_CODE_INVALID_PAYLOAD }, HTTP_BAD_REQUEST);
+    }
+
+    let attachmentId: string;
+    try {
+      attachmentId = decodeURIComponent(encodedId);
+    } catch {
+      return attachmentJsonResponse({ error: ERROR_CODE_INVALID_PAYLOAD }, HTTP_BAD_REQUEST);
+    }
+
+    if (!isValidAttachmentId(attachmentId)) {
+      return attachmentJsonResponse({ error: ERROR_CODE_INVALID_PAYLOAD }, HTTP_BAD_REQUEST);
+    }
+
+    if (request.method === "PUT") {
+      if (!consumeRateSlot(this.#roomWriteRate, RATE_LIMIT_ROOM_MAX_WRITES, Date.now())) {
+        return attachmentJsonResponse(
+          { error: RELAY_ERROR_RATE_LIMITED, message: "Room write rate limit exceeded" },
+          HTTP_TOO_MANY_REQUESTS,
+        );
+      }
+
+      const bounded = await readBoundedBody(request, MAX_ATTACHMENT_CIPHERTEXT_BYTES);
+      if (!bounded.ok) {
+        return attachmentJsonResponse(
+          {
+            error: ERROR_CODE_PAYLOAD_TOO_LARGE,
+            message: `attachment ciphertext exceeds ${MAX_ATTACHMENT_CIPHERTEXT_BYTES} bytes`,
+          },
+          HTTP_PAYLOAD_TOO_LARGE,
+        );
+      }
+
+      let stored: { id: string; sizeBytes: number; createdAt: number };
+      try {
+        stored = this.#core.putAttachment(attachmentId, bounded.bytes, Date.now());
+      } catch (error) {
+        if (error instanceof MailboxError && error.code === ERROR_CODE_PAYLOAD_TOO_LARGE) {
+          return attachmentJsonResponse(
+            { error: error.code, message: error.message },
+            HTTP_PAYLOAD_TOO_LARGE,
+          );
+        }
+        if (error instanceof MailboxError && error.code === RELAY_ERROR_MAILBOX_FULL) {
+          return attachmentJsonResponse(
+            { error: error.code, message: error.message },
+            HTTP_TOO_MANY_REQUESTS,
+          );
+        }
+        const message = error instanceof Error ? error.message : "Attachment upload failed";
+        return attachmentJsonResponse(
+          { error: ERROR_CODE_INVALID_PAYLOAD, message },
+          HTTP_BAD_REQUEST,
+        );
+      }
+
+      await this.#recordActivity();
+      return attachmentJsonResponse(
+        { ok: true, id: stored.id, sizeBytes: stored.sizeBytes },
+        HTTP_OK,
+      );
+    }
+
+    if (request.method === "GET") {
+      const bytes = this.#core.getAttachment(attachmentId);
+      if (bytes === null) {
+        return attachmentJsonResponse({ error: "not_found" }, HTTP_NOT_FOUND);
+      }
+
+      return new Response(bytes, {
+        status: HTTP_OK,
+        headers: {
+          "content-type": OCTET_STREAM_CONTENT_TYPE,
+          "cache-control": "private, max-age=31536000, immutable",
+          "x-content-type-options": "nosniff",
+          ...attachmentCorsHeaders(),
+        },
+      });
+    }
+
+    if (request.method === "DELETE") {
+      const deleted = this.#core.deleteAttachment(attachmentId);
+      await this.#recordActivity();
+      return attachmentJsonResponse({ ok: true, deleted }, HTTP_OK);
+    }
+
+    return attachmentJsonResponse({ error: "method_not_allowed" }, HTTP_METHOD_NOT_ALLOWED);
   }
 
   // Verifies room auth for hello/push/compact. Unclaimed rooms remain open to legacy clients
@@ -1097,10 +1577,113 @@ function roomIdFromPath(pathname: string): string | null {
   return isValidRoomId(roomId) ? roomId : null;
 }
 
-// Default Worker entrypoint: health, WebSocket room routing, then static assets with CSP.
+// Returns true when pathname matches /api/relay/rooms/<room>/<attachments>/<id> shape.
+function isPublicAttachmentPathShape(pathname: string): boolean {
+  if (!pathname.startsWith(ATTACHMENT_ROUTE_PREFIX)) {
+    return false;
+  }
+
+  const segments = pathname.slice(ATTACHMENT_ROUTE_PREFIX.length).split("/");
+  return segments.length === 3 && segments[1] === ATTACHMENT_ROUTE_SEGMENT;
+}
+
+// Extracts and validates roomId and attachmentId from /api/relay/rooms/<roomId>/attachments/<attachmentId>.
+function parsePublicAttachmentPath(
+  pathname: string,
+): { roomId: string; attachmentId: string } | null {
+  if (!isPublicAttachmentPathShape(pathname)) {
+    return null;
+  }
+
+  const segments = pathname.slice(ATTACHMENT_ROUTE_PREFIX.length).split("/");
+  let roomId: string;
+  let attachmentId: string;
+  try {
+    roomId = decodeURIComponent(segments[0]);
+    attachmentId = decodeURIComponent(segments[2]);
+  } catch {
+    return null;
+  }
+
+  if (!isValidRoomId(roomId) || !isValidAttachmentId(attachmentId)) {
+    return null;
+  }
+
+  return { roomId, attachmentId };
+}
+
+// Default Worker entrypoint: health, attachment vault, WebSocket room routing, then static assets with CSP.
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url);
+
+    if (isOAuthPath(url.pathname)) {
+      return handleOAuthRequest(request, env);
+    }
+
+    if (url.pathname === MCP_PATH || url.pathname === MCP_PATH_SLASH) {
+      return handleRemoteMcpRequest(request, env);
+    }
+
+    if (isPublicAttachmentPathShape(url.pathname)) {
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: HTTP_NO_CONTENT, headers: attachmentCorsHeaders() });
+      }
+
+      if (request.method !== "GET" && request.method !== "PUT" && request.method !== "DELETE") {
+        return attachmentJsonResponse({ error: "method_not_allowed" }, HTTP_METHOD_NOT_ALLOWED);
+      }
+
+      const parsed = parsePublicAttachmentPath(url.pathname);
+      if (parsed === null) {
+        return attachmentJsonResponse(
+          { error: ERROR_CODE_INVALID_PAYLOAD, message: "Invalid room or attachment id" },
+          HTTP_BAD_REQUEST,
+        );
+      }
+
+      const bearerToken = extractBearerToken(request.headers.get("authorization"));
+      if (bearerToken === null) {
+        return attachmentJsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+      }
+
+      let body: Uint8Array<ArrayBuffer> | undefined;
+      if (request.method === "PUT") {
+        const bounded = await readBoundedBody(request, MAX_ATTACHMENT_CIPHERTEXT_BYTES);
+        if (!bounded.ok) {
+          return attachmentJsonResponse(
+            {
+              error: ERROR_CODE_PAYLOAD_TOO_LARGE,
+              message: `attachment ciphertext exceeds ${MAX_ATTACHMENT_CIPHERTEXT_BYTES} bytes`,
+            },
+            HTTP_PAYLOAD_TOO_LARGE,
+          );
+        }
+        body = bounded.bytes;
+      }
+
+      const forwardHeaders = new Headers();
+      forwardHeaders.set(AUTH_HEADER_NAME, bearerToken);
+      const contentType = request.headers.get("content-type");
+      if (contentType !== null) {
+        forwardHeaders.set("content-type", contentType);
+      }
+
+      const internalUrl = `https://${INTERNAL_HOSTNAME}${INTERNAL_ATTACHMENTS_PREFIX}${encodeURIComponent(parsed.attachmentId)}`;
+      try {
+        const stub = env.TRIP_MAILBOX.get(env.TRIP_MAILBOX.idFromName(parsed.roomId));
+        return await stub.fetch(
+          new Request(internalUrl, {
+            method: request.method,
+            headers: forwardHeaders,
+            ...(body === undefined ? {} : { body }),
+          }),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Attachment routing failed";
+        return attachmentJsonResponse({ error: ERROR_CODE_ROUTING, message }, HTTP_INTERNAL_ERROR);
+      }
+    }
 
     if (url.pathname === HEALTH_PATH) {
       if (request.method !== "GET") {

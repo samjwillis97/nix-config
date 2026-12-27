@@ -128,10 +128,13 @@ export interface JoinIdentityBannerProps<Msg> {
 export interface AgentOwnerSnippets {
   readonly ownerName: string;
   readonly hint: string;
+  readonly remoteMcpUrl: string;
   readonly pairCommand: string;
   readonly claudeCommand: string;
+  readonly claudeDesktopJson: string;
   readonly opencodeJson: string;
   readonly stdioCommand: string;
+  readonly httpServerCommand: string;
 }
 
 export interface VoteSummary {
@@ -371,23 +374,47 @@ function escapeDoubleQuotedShell(value: string): string {
   return value.replace(/(["\\$`])/g, "\\$1");
 }
 
+const DEFAULT_REMOTE_MCP_ORIGIN = "https://waybook.williscloud.org";
+
 // Builds copyable waybook-mcp snippets, attaching owner attribution when configured.
 export function formatAgentOwnerSnippets(
   rawOwnerName: string,
   mcpServerPath: string,
+  origin?: string,
 ): AgentOwnerSnippets {
   const ownerName = sanitizeIdentityField(rawOwnerName);
   const hasOwner = ownerName !== "";
   const quotedOwner = hasOwner ? escapeDoubleQuotedShell(ownerName) : "";
+  const trimmedOrigin = origin?.trim() ?? "";
+  const normalizedOrigin =
+    trimmedOrigin.startsWith("https://") || trimmedOrigin.startsWith("http://")
+      ? trimmedOrigin.replace(/\/+$/, "")
+      : DEFAULT_REMOTE_MCP_ORIGIN;
+  const remoteMcpUrl = `${normalizedOrigin}/mcp`;
   const pairCommand = hasOwner
     ? `WAYBOOK_OWNER="${quotedOwner}" waybook-mcp pair`
     : "waybook-mcp pair";
   const claudeCommand = hasOwner
     ? `claude mcp add waybook -- node ${mcpServerPath} --owner "${quotedOwner}"`
     : `claude mcp add waybook -- node ${mcpServerPath}`;
+  const claudeDesktopJson = JSON.stringify(
+    {
+      mcpServers: {
+        waybook: {
+          command: "waybook-mcp",
+          ...(hasOwner ? { env: { WAYBOOK_OWNER: ownerName } } : {}),
+        },
+      },
+    },
+    null,
+    2,
+  );
   const stdioCommand = hasOwner
     ? `node ${mcpServerPath} --owner "${quotedOwner}"`
     : `node ${mcpServerPath}`;
+  const httpServerCommand = hasOwner
+    ? `WAYBOOK_HTTP_TOKEN="<secret>" waybook-mcp --http --port 4182 --owner "${quotedOwner}"`
+    : `WAYBOOK_HTTP_TOKEN="<secret>" waybook-mcp --http --port 4182`;
   const opencodeJson = JSON.stringify(
     {
       mcp: {
@@ -408,10 +435,13 @@ export function formatAgentOwnerSnippets(
   return {
     ownerName,
     hint,
+    remoteMcpUrl,
     pairCommand,
     claudeCommand,
+    claudeDesktopJson,
     opencodeJson,
     stdioCommand,
+    httpServerCommand,
   };
 }
 

@@ -1620,7 +1620,7 @@ test("MCP exposes annotations, captures clientInfo.name, and attributes root nod
         { items?: { properties?: { op?: { enum?: unknown[] } } } }
       >
     ).actions;
-    assert.equal(actionsProp.items?.properties?.op?.enum?.length, 17);
+    assert.equal(actionsProp.items?.properties?.op?.enum?.length, 19);
 
     const created = toolData<{
       trip: Trip;
@@ -2694,7 +2694,7 @@ test("bundle A read-only MCP tools export ics/gpx and return country guides", as
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 48);
+    assert.equal(tools.length, 52);
     for (const name of [
       "waybook_export_ics",
       "waybook_export_gpx",
@@ -2792,7 +2792,7 @@ test("bundle B MCP tools optimize day routes, return readiness, and run reality 
       };
     };
     const tools = listResponse.result.tools;
-    assert.equal(tools.length, 48);
+    assert.equal(tools.length, 52);
     for (const tool of tools) {
       assert.equal(typeof tool.annotations?.readOnlyHint, "boolean", `${tool.name} readOnlyHint`);
       assert.equal(

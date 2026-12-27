@@ -321,11 +321,39 @@ describe("bundleCViews pure helpers", () => {
 
     const bare = formatAgentOwnerSnippets("", "packages/travel-planner/server/mcp.ts");
     assert.equal(bare.hint, "");
+    assert.equal(bare.remoteMcpUrl, "https://waybook.williscloud.org/mcp");
     assert.equal(bare.pairCommand, "waybook-mcp pair");
     assert.equal(
       bare.claudeCommand,
       "claude mcp add waybook -- node packages/travel-planner/server/mcp.ts",
     );
+    assert.equal(
+      bare.httpServerCommand,
+      'WAYBOOK_HTTP_TOKEN="<secret>" waybook-mcp --http --port 4182',
+    );
+    const parsedBareDesktop = JSON.parse(bare.claudeDesktopJson) as {
+      mcpServers: { waybook: { command: string; env?: Record<string, string> } };
+    };
+    assert.deepEqual(parsedBareDesktop.mcpServers.waybook, { command: "waybook-mcp" });
+
+    const customOrigin = formatAgentOwnerSnippets(
+      "",
+      "packages/travel-planner/server/mcp.ts",
+      "https://trips.example.com///",
+    );
+    assert.equal(customOrigin.remoteMcpUrl, "https://trips.example.com/mcp");
+    const httpOrigin = formatAgentOwnerSnippets(
+      "",
+      "packages/travel-planner/server/mcp.ts",
+      "http://127.0.0.1:4180/",
+    );
+    assert.equal(httpOrigin.remoteMcpUrl, "http://127.0.0.1:4180/mcp");
+    const invalidOrigin = formatAgentOwnerSnippets(
+      "",
+      "packages/travel-planner/server/mcp.ts",
+      "file:///tmp",
+    );
+    assert.equal(invalidOrigin.remoteMcpUrl, "https://waybook.williscloud.org/mcp");
 
     const named = formatAgentOwnerSnippets("  Sam  ", "packages/travel-planner/server/mcp.ts");
     assert.equal(named.ownerName, "Sam");
@@ -336,6 +364,17 @@ describe("bundleCViews pure helpers", () => {
       'claude mcp add waybook -- node packages/travel-planner/server/mcp.ts --owner "Sam"',
     );
     assert.equal(named.stdioCommand, 'node packages/travel-planner/server/mcp.ts --owner "Sam"');
+    assert.equal(
+      named.httpServerCommand,
+      'WAYBOOK_HTTP_TOKEN="<secret>" waybook-mcp --http --port 4182 --owner "Sam"',
+    );
+    const parsedNamedDesktop = JSON.parse(named.claudeDesktopJson) as {
+      mcpServers: { waybook: { command: string; env?: Record<string, string> } };
+    };
+    assert.deepEqual(parsedNamedDesktop.mcpServers.waybook, {
+      command: "waybook-mcp",
+      env: { WAYBOOK_OWNER: "Sam" },
+    });
     const parsedOpenCode = JSON.parse(named.opencodeJson) as {
       mcp: { waybook: { command: string[] } };
     };

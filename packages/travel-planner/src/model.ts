@@ -17,10 +17,16 @@ import type {
   SplitMode,
   Traveler,
   Trip,
+  TripAttachment,
   TripFieldCard,
   TripProposal,
 } from "./types.ts";
 import { convertMinor, currencyDigits, formatMoney } from "./fx.ts";
+import {
+  ALLOWED_VAULT_MIME_TYPES,
+  MAX_VAULT_FILES_PER_ENTRY,
+  MAX_VAULT_FILE_BYTES,
+} from "./vault.ts";
 
 const DEFAULT_TITLE = "Untitled trip";
 const DEFAULT_CURRENCY = "USD";
@@ -104,11 +110,22 @@ const TRIP_KEYS = [
   "fieldCard",
   "proposals",
   "checklist",
+  "attachments",
   "travelers",
   "days",
   "entries",
   "places",
 ] as const;
+const ATTACHMENT_KEYS = [
+  "id",
+  "entryId",
+  "name",
+  "mimeType",
+  "sizeBytes",
+  "addedAt",
+  "addedBy",
+] as const;
+const ALLOWED_ATTACHMENT_MIME_SET: ReadonlySet<string> = new Set(ALLOWED_VAULT_MIME_TYPES);
 const PROPOSAL_KEYS = [
   "id",
   "authorLabel",
@@ -1072,6 +1089,18 @@ function validateProposalAction(rawAction: unknown, path: string): Action {
       readId(action.id, `${path}.id`);
       return structuredClone(action) as unknown as Action;
     }
+    case "attachment.add": {
+      const action = assertObject(rawAction, path, ["op", "attachment"]);
+      assertRequired(action, ["op", "attachment"], path);
+      validateAttachment(action.attachment, `${path}.attachment`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "attachment.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      return structuredClone(action) as unknown as Action;
+    }
     default: {
       throw new Error(`Unknown action op "${rawAction.op}"`);
     }
@@ -1251,8 +1280,79 @@ export function validateTrip(input: unknown): Trip {
       trip.checklist = items;
     }
   }
+  if (record.attachments !== undefined && record.attachments !== null) {
+    if (!Array.isArray(record.attachments)) {
+      throw new Error("trip.attachments must be an array");
+    }
+    const items = record.attachments.map((item, index) =>
+      validateAttachment(item, `trip.attachments[${index}]`),
+    );
+    const attachmentIds = new Set<Id>();
+    const countsByEntry = new Map<Id, number>();
+    for (const item of items) {
+      if (attachmentIds.has(item.id)) {
+        throw new Error(`Duplicate attachment ID "${item.id}" in trip`);
+      }
+      if (!entryById.has(item.entryId)) {
+        throw new Error(`Attachment "${item.id}" references unknown entry "${item.entryId}"`);
+      }
+      const nextCount = (countsByEntry.get(item.entryId) ?? 0) + 1;
+      if (nextCount > MAX_VAULT_FILES_PER_ENTRY) {
+        throw new Error(
+          `Entry "${item.entryId}" exceeds the maximum of ${MAX_VAULT_FILES_PER_ENTRY} attachments`,
+        );
+      }
+      countsByEntry.set(item.entryId, nextCount);
+      attachmentIds.add(item.id);
+    }
+    if (items.length > 0) {
+      trip.attachments = items;
+    }
+  }
   assertEntryTree(trip, entryById, placeIds);
   return trip;
+}
+
+function validateAttachment(raw: unknown, path: string): TripAttachment {
+  const record = assertObject(raw, path, ATTACHMENT_KEYS);
+  assertRequired(record, ["id", "entryId", "name", "mimeType", "sizeBytes", "addedAt"], path);
+  const id = readId(record.id, `${path}.id`);
+  const entryId = readId(record.entryId, `${path}.entryId`);
+  const name = readRequiredString(record.name, `${path}.name`).slice(0, 200);
+  if (hasControlChar(name)) {
+    throw new Error(`${path}.name contains control characters`);
+  }
+  const rawMime = readRequiredString(record.mimeType, `${path}.mimeType`)
+    .split(";", 1)[0]
+    .trim()
+    .toLowerCase();
+  if (!ALLOWED_ATTACHMENT_MIME_SET.has(rawMime)) {
+    throw new Error(
+      `${path}.mimeType must be one of ${ALLOWED_VAULT_MIME_TYPES.join(", ")} (got "${rawMime}")`,
+    );
+  }
+  if (
+    typeof record.sizeBytes !== "number" ||
+    !Number.isInteger(record.sizeBytes) ||
+    record.sizeBytes <= 0 ||
+    record.sizeBytes > MAX_VAULT_FILE_BYTES
+  ) {
+    throw new Error(`${path}.sizeBytes must be an integer between 1 and ${MAX_VAULT_FILE_BYTES}`);
+  }
+  const addedAt = readRequiredString(record.addedAt, `${path}.addedAt`);
+  const addedBy =
+    record.addedBy === undefined || record.addedBy === null || record.addedBy === ""
+      ? undefined
+      : readRequiredString(record.addedBy, `${path}.addedBy`);
+  return {
+    id,
+    entryId,
+    name,
+    mimeType: rawMime,
+    sizeBytes: record.sizeBytes,
+    addedAt,
+    ...(addedBy === undefined ? {} : { addedBy }),
+  };
 }
 
 function allocateId(forbidden: Set<Id>): Id {
@@ -2146,6 +2246,14 @@ function deleteEntry(trip: Trip, id: Id): void {
       return next;
     });
   }
+  if (trip.attachments !== undefined) {
+    const remaining = trip.attachments.filter((item) => item.entryId !== id);
+    if (remaining.length === 0) {
+      delete trip.attachments;
+    } else {
+      trip.attachments = remaining;
+    }
+  }
 }
 
 function applyAction(trip: Trip, rawAction: unknown, path: string): void {
@@ -2370,6 +2478,47 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
         delete trip.checklist;
       } else {
         trip.checklist = next;
+      }
+      return;
+    }
+    case "attachment.add": {
+      const action = assertObject(rawAction, path, ["op", "attachment"]);
+      assertRequired(action, ["op", "attachment"], path);
+      const attachment = validateAttachment(action.attachment, `${path}.attachment`);
+      if (trip.attachments?.some((candidate) => candidate.id === attachment.id)) {
+        throw new Error(`Duplicate attachment ID "${attachment.id}" in trip`);
+      }
+      if (!findEntry(trip, attachment.entryId)) {
+        throw new Error(
+          `Attachment "${attachment.id}" references unknown entry "${attachment.entryId}"`,
+        );
+      }
+      const existingForEntry =
+        trip.attachments?.filter((candidate) => candidate.entryId === attachment.entryId).length ??
+        0;
+      if (existingForEntry >= MAX_VAULT_FILES_PER_ENTRY) {
+        throw new Error(
+          `Entry "${attachment.entryId}" already has ${MAX_VAULT_FILES_PER_ENTRY} attachments`,
+        );
+      }
+      trip.attachments = [...(trip.attachments ?? []), attachment];
+      return;
+    }
+    case "attachment.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      const id = readId(action.id, `${path}.id`);
+      if (trip.attachments === undefined) {
+        throw new Error(`Unknown attachment "${id}"`);
+      }
+      const next = trip.attachments.filter((candidate) => candidate.id !== id);
+      if (next.length === trip.attachments.length) {
+        throw new Error(`Unknown attachment "${id}"`);
+      }
+      if (next.length === 0) {
+        delete trip.attachments;
+      } else {
+        trip.attachments = next;
       }
       return;
     }

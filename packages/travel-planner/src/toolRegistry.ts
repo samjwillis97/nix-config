@@ -62,8 +62,19 @@ import type {
   Kind,
   Place,
   Trip,
+  TripAttachment,
 } from "./types.ts";
 import type { Store } from "./store.ts";
+import {
+  ALLOWED_VAULT_MIME_TYPES,
+  MAX_VAULT_FILES_PER_ENTRY,
+  MAX_VAULT_FILE_BYTES,
+  formatVaultBytes,
+  inferVaultMimeType,
+  saveVaultAttachment,
+  type VaultAttachmentMeta,
+  type VaultBackend,
+} from "./vault.ts";
 
 const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
 
@@ -82,12 +93,19 @@ const MAX_STAY_OPTIONS = 8;
 const MAX_FLIGHT_OPTIONS = 8;
 const MAX_SUGGESTED_PLACES = 12;
 const MAX_PROPOSED_CHECKLIST_ITEMS = 50;
+const ALLOWED_VAULT_MIME_SET: ReadonlySet<string> = new Set(ALLOWED_VAULT_MIME_TYPES);
+const DATA_URL_BASE64_PATTERN = /^data:([^;,]+)?(?:;[^,]*)?;base64,([\s\S]*)$/i;
+const BASE64_ENCODE_CHUNK_BYTES = 0x4000;
+const WHITESPACE_PATTERN = /\s+/g;
+const LOCAL_FILE_PATH_HTTP_ERROR =
+  "Reading local filePath is only supported in local stdio waybook-mcp. Pass contentBase64 instead.";
 const DESCRIBE_TOPICS = [
   "overview",
   "batch",
   "proposals",
   "branching",
   "readiness",
+  "attachments",
   "exports",
   "sync",
 ] as const;
@@ -113,6 +131,8 @@ const BATCH_ACTION_OP_VALUES = [
   "checklist.add",
   "checklist.edit",
   "checklist.delete",
+  "attachment.add",
+  "attachment.delete",
 ] as const;
 const PROPOSAL_ACTION_OP_VALUES = [
   "trip.edit",
@@ -130,6 +150,8 @@ const PROPOSAL_ACTION_OP_VALUES = [
   "checklist.add",
   "checklist.edit",
   "checklist.delete",
+  "attachment.add",
+  "attachment.delete",
 ] as const;
 const SUMMARY_READINESS_PREVIEW_LIMIT = 12;
 const CHECKLIST_CATEGORY_VALUES = ["booking", "prep", "packing"] as const;
@@ -217,10 +239,18 @@ export interface WaybookSyncApi {
   syncNow(tripId?: string): Promise<SyncTripStatusSummary[]>;
   syncBeforeRead?(tripId?: string): Promise<void>;
   flushAfterWrite?(tripId?: string): Promise<void>;
+  uploadAttachment?(tripId: string, attachmentId: string, bytes: Uint8Array): Promise<boolean>;
+  downloadAttachment?(
+    tripId: string,
+    attachmentId: string,
+  ): Promise<Uint8Array<ArrayBuffer> | null>;
+  deleteAttachment?(tripId: string, attachmentId: string): Promise<boolean>;
 }
 
 export interface WaybookToolApi {
   store: Store;
+  vault?: VaultBackend;
+  readLocalFile?: (filePath: string) => Promise<{ name: string; bytes: Uint8Array<ArrayBuffer> }>;
   dataDir?: string;
   defaultAgentName?: string;
   ownerName?: string;
@@ -2279,6 +2309,77 @@ const TOOLS: WaybookToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "waybook_list_attachments",
+    description: "List attachments for a trip or stop (manifest + local vault status).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        entryId: { type: "string" },
+      },
+      required: ["tripId"],
+      additionalProperties: false,
+    },
+    readOnlyHint: true,
+    destructiveHint: false,
+  },
+  {
+    name: "waybook_upload_attachment",
+    description: "Attach a PDF/image via contentBase64 or stdio-only filePath.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        entryId: { type: "string" },
+        name: { type: "string" },
+        mimeType: { type: "string" },
+        contentBase64: { type: "string" },
+        filePath: { type: "string" },
+        agentName: { type: "string" },
+      },
+      required: ["tripId", "revision", "entryId"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    destructiveHint: false,
+    consequentialHint: false,
+  },
+  {
+    name: "waybook_get_attachment",
+    description: "Get attachment metadata and optional base64 bytes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        attachmentId: { type: "string" },
+        includeContent: { type: "boolean" },
+      },
+      required: ["tripId", "attachmentId"],
+      additionalProperties: false,
+    },
+    readOnlyHint: true,
+    destructiveHint: false,
+  },
+  {
+    name: "waybook_delete_attachment",
+    description: "Delete an attachment from trip, vault, and relay.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        attachmentId: { type: "string" },
+        agentName: { type: "string" },
+      },
+      required: ["tripId", "revision", "attachmentId"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    destructiveHint: true,
+    consequentialHint: true,
+  },
 ];
 
 const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -2308,6 +2409,8 @@ const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_get_history",
   "waybook_compare_branches",
   "waybook_sync_status",
+  "waybook_list_attachments",
+  "waybook_get_attachment",
 ]);
 
 const CONSEQUENTIAL_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -2321,6 +2424,7 @@ const CONSEQUENTIAL_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_join_trip",
   "waybook_enable_sync",
   "waybook_disable_sync",
+  "waybook_delete_attachment",
 ]);
 
 const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -2329,6 +2433,7 @@ const DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_remove_trip",
   "waybook_undo_last_agent",
   "waybook_disable_sync",
+  "waybook_delete_attachment",
 ]);
 
 const NON_DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -2337,6 +2442,7 @@ const NON_DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "waybook_enable_sync",
   "waybook_apply_route_branch",
   "waybook_checkout",
+  "waybook_upload_attachment",
 ]);
 
 const OPEN_WORLD_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -2481,6 +2587,25 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "7. Use waybook_get_country_guide for offline emergency numbers, plugs, water safety, tipping, transit notes, and phrases.",
         ],
       };
+    case "attachments":
+      return {
+        ...base,
+        limits: {
+          maxFileBytes: MAX_VAULT_FILE_BYTES,
+          maxFilesPerEntry: MAX_VAULT_FILES_PER_ENTRY,
+          allowedMimeTypes: ALLOWED_VAULT_MIME_TYPES,
+        },
+        tools: {
+          waybook_list_attachments:
+            "List attachments for a trip or stop, reporting inTripManifest and hasLocalBlob.",
+          waybook_upload_attachment:
+            "Upload a PDF or image via contentBase64 (everywhere) or filePath (local stdio only; disabled on HTTP/Workers). Uploads encrypt to the relay when the trip is synced.",
+          waybook_get_attachment:
+            "Fetch attachment metadata and optionally contentBase64 (local vault first, falling back to encrypted relay).",
+          waybook_delete_attachment:
+            "Remove an attachment from the trip manifest, local vault, and encrypted relay.",
+        },
+      };
     case "exports":
       return {
         ...base,
@@ -2547,16 +2672,20 @@ async function handleDescribe(api: WaybookToolApi, args: unknown): Promise<unkno
           "waybook_get_readiness, waybook_get_expenses, waybook_reality_check (severity='problems', limit), waybook_propose_checklist (max 50), waybook_optimize_day_route, waybook_get_country_guide.",
         exports:
           "waybook_get_passport, waybook_get_expenses, waybook_export_trip, waybook_import_trip, waybook_export_ics, waybook_export_gpx.",
+        attachments:
+          "waybook_list_attachments, waybook_upload_attachment (filePath on stdio, contentBase64 everywhere), waybook_get_attachment, waybook_delete_attachment.",
         identity:
           'Configure ownerName/agentName via waybook_join_trip, waybook_enable_sync, WAYBOOK_OWNER / WAYBOOK_AGENT_NAME, or --owner / --agent-name so shared-trip History shows "<Owner>\'s <Agent>".',
         topics: {
           batch:
-            "Full canonical ACTION_DOCS (all 17 ops, including travelers, actualCostMinor, paidBy, splitMode, splitAmong, votes), batch rules, and sample batch (also MCP resource waybook://schema/batch-actions).",
+            "Full canonical ACTION_DOCS (all 19 ops, including attachment.add/delete, travelers, actualCostMinor, paidBy, splitMode, splitAmong, votes), batch rules, and sample batch (also MCP resource waybook://schema/batch-actions).",
           proposals: "Suggestion cards, provenance, Choice Groups, votes, and UI acceptance.",
           branching:
             "Route branch modes (including splice boundaries), undo tree, and comparisons.",
           readiness:
             "Booking radar, actual vs. planned spend, reality check filters, checklists, fieldCard, and route optimization.",
+          attachments:
+            "Documents & ticket vault limits, MIME rules, stdio filePath vs. contentBase64, and encrypted relay sync.",
           exports:
             "Waybook Passport stats, expenses/settle-up, backup JSON, ICS calendar, GPX routes, and trip duplication.",
           sync: "E2EE relay pairing, status, manual sync, and revocation.",
@@ -2994,6 +3123,7 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     formattedBudget,
     spend,
     travelers,
+    attachmentCount: trip.attachments?.length ?? 0,
     days,
     gaps,
     readiness,
@@ -4590,6 +4720,498 @@ async function handleDisableSync(api: WaybookToolApi, args: unknown): Promise<un
   return { tripId, disabled: true, revokedForEveryone: false };
 }
 
+function sanitizeAttachmentName(raw: string): string {
+  const base = raw.replaceAll("\\", "/").split("/").pop() ?? "";
+  let cleaned = "";
+  for (let i = 0; i < base.length; i += 1) {
+    const code = base.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      cleaned += base[i];
+    }
+  }
+  const trimmed = cleaned.trim();
+  if (!trimmed) {
+    return "attachment";
+  }
+  return trimmed.length > 200 ? trimmed.slice(0, 200) : trimmed;
+}
+
+function normalizeAttachmentMime(mimeType: string): string {
+  return mimeType.split(";", 1)[0].trim().toLowerCase();
+}
+
+function decodeBase64Content(raw: string): {
+  bytes: Uint8Array<ArrayBuffer>;
+  dataUrlMime?: string;
+} {
+  const trimmed = raw.trim();
+  let dataUrlMime: string | undefined;
+  let base64Part = trimmed;
+
+  if (/^data:/i.test(trimmed)) {
+    const match = DATA_URL_BASE64_PATTERN.exec(trimmed);
+    if (match === null) {
+      throw new Error("Invalid data URL in contentBase64: expected data:<mime>;base64,<data>");
+    }
+    const rawMime = match[1]?.trim().toLowerCase();
+    if (rawMime) {
+      dataUrlMime = rawMime;
+    }
+    base64Part = match[2];
+  }
+
+  const cleaned = base64Part.replace(WHITESPACE_PATTERN, "");
+  if (cleaned.length === 0) {
+    throw new Error("Attachment contentBase64 is empty and cannot be uploaded.");
+  }
+
+  let padding = 0;
+  if (cleaned.endsWith("==")) {
+    padding = 2;
+  } else if (cleaned.endsWith("=")) {
+    padding = 1;
+  }
+  const estimatedBytes = Math.floor((cleaned.length * 3) / 4) - padding;
+  if (estimatedBytes > MAX_VAULT_FILE_BYTES) {
+    throw new Error(
+      `File exceeds the ${formatVaultBytes(MAX_VAULT_FILE_BYTES)} limit (${formatVaultBytes(estimatedBytes)}).`,
+    );
+  }
+
+  let binary: string;
+  try {
+    binary = atob(cleaned);
+  } catch {
+    throw new Error("Invalid base64 data in contentBase64.");
+  }
+
+  if (binary.length === 0) {
+    throw new Error("File is empty and cannot be saved.");
+  }
+  if (binary.length > MAX_VAULT_FILE_BYTES) {
+    throw new Error(
+      `File exceeds the ${formatVaultBytes(MAX_VAULT_FILE_BYTES)} limit (${formatVaultBytes(binary.length)}).`,
+    );
+  }
+
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return {
+    bytes,
+    ...(dataUrlMime === undefined ? {} : { dataUrlMime }),
+  };
+}
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += BASE64_ENCODE_CHUNK_BYTES) {
+    const end = Math.min(offset + BASE64_ENCODE_CHUNK_BYTES, bytes.length);
+    let chunk = "";
+    for (let i = offset; i < end; i += 1) {
+      chunk += String.fromCharCode(bytes[i]);
+    }
+    parts.push(chunk);
+  }
+  return btoa(parts.join(""));
+}
+
+function sortAttachments<T extends { addedAt: string; id: string }>(items: T[]): T[] {
+  return items.slice().sort((a, b) => {
+    const cmp = a.addedAt.localeCompare(b.addedAt);
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+  });
+}
+
+function toManifestAttachment(meta: VaultAttachmentMeta): TripAttachment {
+  return {
+    id: meta.id,
+    entryId: meta.entryId,
+    name: meta.name,
+    mimeType: meta.mimeType,
+    sizeBytes: meta.sizeBytes,
+    addedAt: meta.addedAt,
+    ...(meta.addedBy === undefined ? {} : { addedBy: meta.addedBy }),
+  };
+}
+
+async function handleListAttachments(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const entryId = optionalString(record, "entryId");
+
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+
+  const manifestItems = (trip.attachments ?? []).filter(
+    (item) => entryId === undefined || item.entryId === entryId,
+  );
+  const localItems = api.vault
+    ? entryId !== undefined
+      ? await api.vault.listByEntry(tripId, entryId)
+      : await api.vault.listByTrip(tripId)
+    : [];
+
+  const localIds = new Set(localItems.map((item) => item.id));
+  const merged = new Map<
+    string,
+    TripAttachment & { hasLocalBlob: boolean; inTripManifest: boolean }
+  >();
+
+  for (const item of manifestItems) {
+    merged.set(item.id, {
+      ...item,
+      hasLocalBlob: localIds.has(item.id),
+      inTripManifest: true,
+    });
+  }
+  for (const item of localItems) {
+    if (!merged.has(item.id)) {
+      merged.set(item.id, {
+        ...toManifestAttachment(item),
+        hasLocalBlob: true,
+        inTripManifest: false,
+      });
+    }
+  }
+
+  const attachments = sortAttachments(Array.from(merged.values()));
+  return {
+    tripId,
+    count: attachments.length,
+    attachments,
+  };
+}
+
+async function handleUploadAttachment(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const entryId = requireString(record, "entryId");
+  const explicitName = optionalString(record, "name")?.trim() || undefined;
+  const explicitMime = optionalString(record, "mimeType")?.trim() || undefined;
+  const contentBase64 = optionalString(record, "contentBase64");
+  const filePath = optionalString(record, "filePath");
+
+  const hasBase64 = contentBase64 !== undefined;
+  const hasFilePath = filePath !== undefined;
+  if (hasBase64 === hasFilePath) {
+    throw new Error("Provide exactly one of contentBase64 or filePath.");
+  }
+  if (hasFilePath && typeof api.readLocalFile !== "function") {
+    throw new Error(LOCAL_FILE_PATH_HTTP_ERROR);
+  }
+  if (api.vault === undefined && api.sync?.uploadAttachment === undefined) {
+    throw new Error(
+      "Attachment storage is not configured in this Waybook runtime (missing vault and relay upload).",
+    );
+  }
+
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  assertCurrentRevision(before, revision);
+
+  if (!before.entries.some((entry) => entry.id === entryId)) {
+    throw new Error(`Unknown entry "${entryId}" in trip "${tripId}"`);
+  }
+
+  const existingIds = new Set<string>();
+  for (const item of before.attachments ?? []) {
+    if (item.entryId === entryId) {
+      existingIds.add(item.id);
+    }
+  }
+  if (api.vault !== undefined) {
+    const localExisting = await api.vault.listByEntry(tripId, entryId);
+    for (const item of localExisting) {
+      existingIds.add(item.id);
+    }
+  }
+  if (existingIds.size >= MAX_VAULT_FILES_PER_ENTRY) {
+    throw new Error(
+      `This stop already has ${MAX_VAULT_FILES_PER_ENTRY} attachments. Remove one before adding another.`,
+    );
+  }
+
+  let bytes: Uint8Array<ArrayBuffer>;
+  let name: string;
+  let dataUrlMime: string | undefined;
+
+  if (hasBase64 && contentBase64 !== undefined) {
+    if (!explicitName) {
+      throw new Error('Argument "name" is required when uploading with contentBase64.');
+    }
+    const decoded = decodeBase64Content(contentBase64);
+    bytes = decoded.bytes;
+    dataUrlMime = decoded.dataUrlMime;
+    name = sanitizeAttachmentName(explicitName);
+  } else {
+    if (filePath === undefined || filePath.trim().length === 0) {
+      throw new Error('Argument "filePath" must be a non-empty string.');
+    }
+    const readLocalFile = api.readLocalFile;
+    if (typeof readLocalFile !== "function") {
+      throw new Error(
+        "Reading local filePath is only supported in local stdio waybook-mcp. Pass contentBase64 instead.",
+      );
+    }
+    const file = await readLocalFile(filePath);
+    if (file.bytes.byteLength <= 0) {
+      throw new Error("File is empty and cannot be saved.");
+    }
+    if (file.bytes.byteLength > MAX_VAULT_FILE_BYTES) {
+      throw new Error(
+        `File exceeds the ${formatVaultBytes(MAX_VAULT_FILE_BYTES)} limit (${formatVaultBytes(file.bytes.byteLength)}).`,
+      );
+    }
+    bytes = file.bytes;
+    name = sanitizeAttachmentName(explicitName ?? file.name);
+  }
+
+  const candidateMime = explicitMime ?? dataUrlMime ?? inferVaultMimeType(name, bytes) ?? "";
+  const mimeType = normalizeAttachmentMime(candidateMime);
+  if (!ALLOWED_VAULT_MIME_SET.has(mimeType)) {
+    throw new Error(
+      `Unsupported file type "${candidateMime || "unknown"}". Allowed: ${ALLOWED_VAULT_MIME_TYPES.join(", ")}.`,
+    );
+  }
+
+  const id = globalThis.crypto.randomUUID();
+  const addedAt = new Date().toISOString();
+  const addedBy = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
+
+  const attachment: TripAttachment = {
+    id,
+    entryId,
+    name,
+    mimeType,
+    sizeBytes: bytes.byteLength,
+    addedAt,
+    addedBy,
+  };
+
+  let savedToVault = false;
+  if (api.vault !== undefined) {
+    await saveVaultAttachment(
+      tripId,
+      entryId,
+      {
+        id,
+        addedAt,
+        addedBy,
+        name,
+        type: mimeType,
+        size: bytes.byteLength,
+        blob: new Blob([bytes], { type: mimeType }),
+      },
+      api.vault,
+    );
+    savedToVault = true;
+  }
+
+  let uploadedToRelay = false;
+  if (api.sync?.uploadAttachment !== undefined) {
+    try {
+      uploadedToRelay = await api.sync.uploadAttachment(tripId, id, bytes);
+    } catch (error) {
+      if (savedToVault && api.vault !== undefined) {
+        await api.vault.delete(id).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  let applied: Trip;
+  try {
+    applied = await agent.apply(
+      {
+        tripId,
+        revision,
+        actions: [{ op: "attachment.add", attachment }],
+      },
+      mutationMeta(addedBy, `Attach ${name}`),
+    );
+  } catch (error) {
+    if (savedToVault && api.vault !== undefined) {
+      await api.vault.delete(id).catch(() => undefined);
+    }
+    if (uploadedToRelay && api.sync?.deleteAttachment !== undefined) {
+      await api.sync.deleteAttachment(tripId, id).catch(() => undefined);
+    }
+    throw error;
+  }
+
+  const attribution = await attributionAfterMutation(agent, tripId, addedBy);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_upload_attachment",
+    tripId,
+    authorLabel: addedBy,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+    label: `Attach ${name}`,
+  });
+
+  const result: Record<string, unknown> = {
+    tripId: applied.id,
+    revision: applied.revision,
+    attachment,
+    storedInVault: savedToVault,
+    syncedToRelay: uploadedToRelay,
+    ...attribution,
+  };
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
+async function handleGetAttachment(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const attachmentId = requireString(record, "attachmentId");
+  const includeContent = optionalBoolean(record, "includeContent") === true;
+
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = createAgent(api.store);
+  const trip = await agent.read(tripId);
+
+  const manifestMeta = trip.attachments?.find((item) => item.id === attachmentId);
+  const rawLocal = api.vault ? await api.vault.get(attachmentId) : null;
+  const localRecord = rawLocal !== null && rawLocal.tripId === tripId ? rawLocal : null;
+
+  if (manifestMeta === undefined && localRecord === null) {
+    throw new Error(`Unknown attachment "${attachmentId}" in trip "${tripId}"`);
+  }
+
+  const meta: TripAttachment = manifestMeta ?? toManifestAttachment(localRecord!);
+  const result: Record<string, unknown> = {
+    tripId,
+    attachment: {
+      ...meta,
+      inTripManifest: manifestMeta !== undefined,
+      hasLocalBlob: localRecord !== null,
+    },
+  };
+
+  if (includeContent) {
+    let bytes: Uint8Array<ArrayBuffer> | null = null;
+    if (localRecord !== null) {
+      const buf = new Uint8Array(await localRecord.blob.arrayBuffer());
+      bytes = new Uint8Array(new ArrayBuffer(buf.byteLength));
+      bytes.set(buf);
+    } else if (api.sync?.downloadAttachment !== undefined) {
+      const downloaded = await api.sync.downloadAttachment(tripId, attachmentId);
+      if (downloaded !== null) {
+        bytes = downloaded;
+        if (api.vault !== undefined) {
+          await api.vault
+            .put({
+              ...meta,
+              tripId,
+              sizeBytes: downloaded.byteLength,
+              blob: new Blob([downloaded], { type: meta.mimeType }),
+            })
+            .catch(() => undefined);
+          (result.attachment as Record<string, unknown>).hasLocalBlob = true;
+        }
+      }
+    }
+
+    if (bytes !== null) {
+      result.contentAvailable = true;
+      result.contentBase64 = encodeBytesToBase64(bytes);
+    } else {
+      result.contentAvailable = false;
+    }
+  }
+
+  return result;
+}
+
+async function handleDeleteAttachment(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const attachmentId = requireString(record, "attachmentId");
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
+
+  await bestEffortSyncBeforeRead(api, tripId);
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  assertCurrentRevision(before, revision);
+
+  const inManifest = before.attachments?.some((item) => item.id === attachmentId) ?? false;
+  const rawLocal = api.vault ? await api.vault.get(attachmentId) : null;
+  const inVault = rawLocal !== null && rawLocal.tripId === tripId;
+
+  if (!inManifest && !inVault) {
+    throw new Error(`Unknown attachment "${attachmentId}" in trip "${tripId}"`);
+  }
+
+  let nextRevision = before.revision;
+  let attribution: MutationAttribution | undefined;
+  let syncWarning: string | undefined;
+
+  if (inManifest) {
+    const applied = await agent.apply(
+      {
+        tripId,
+        revision,
+        actions: [{ op: "attachment.delete", id: attachmentId }],
+      },
+      mutationMeta(agentName, "Delete attachment"),
+    );
+    nextRevision = applied.revision;
+    attribution = await attributionAfterMutation(agent, tripId, agentName);
+    syncWarning = await bestEffortFlushSync(api, tripId);
+    notifyMutation(api, {
+      toolName: "waybook_delete_attachment",
+      tripId,
+      authorLabel: agentName,
+      nodeId: attribution.nodeId,
+      branch: attribution.branch,
+      label: "Delete attachment",
+    });
+  }
+
+  let deletedFromVault = false;
+  if (inVault && api.vault !== undefined) {
+    try {
+      await api.vault.delete(attachmentId);
+      deletedFromVault = true;
+    } catch {
+      deletedFromVault = false;
+    }
+  }
+
+  let deletedFromRelay = false;
+  if (api.sync?.deleteAttachment !== undefined) {
+    try {
+      deletedFromRelay = await api.sync.deleteAttachment(tripId, attachmentId);
+    } catch {
+      deletedFromRelay = false;
+    }
+  }
+
+  const result: Record<string, unknown> = {
+    tripId,
+    revision: nextRevision,
+    attachmentId,
+    removedFromManifest: inManifest,
+    deletedFromVault,
+    deletedFromRelay,
+    ...(attribution === undefined ? {} : attribution),
+  };
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
 const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Promise<unknown>> = {
   waybook_describe: handleDescribe,
   waybook_list_trips: handleListTrips,
@@ -4639,6 +5261,10 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_sync_status: handleSyncStatus,
   waybook_sync_now: handleSyncNow,
   waybook_disable_sync: handleDisableSync,
+  waybook_list_attachments: handleListAttachments,
+  waybook_upload_attachment: handleUploadAttachment,
+  waybook_get_attachment: handleGetAttachment,
+  waybook_delete_attachment: handleDeleteAttachment,
 };
 
 // Executes one named Waybook tool against the supplied store API.
