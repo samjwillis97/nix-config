@@ -30,8 +30,10 @@ export interface ReadinessModalProps<Msg> {
   readonly onJumpToEntry: (entryId: string) => Msg;
   readonly warnGapCount?: number;
   readonly unbookedCount?: number;
+  readonly unlocatedPlaceCount?: number;
   readonly onFilterGaps?: Msg;
   readonly onFilterUnbooked?: Msg;
+  readonly onLocatePlaces?: Msg;
 }
 
 function monoIcon<Msg, Props>(
@@ -476,7 +478,8 @@ export function renderReadinessModal<Msg, Props>(
           ? h.p.class("wb-rd-status").attr("role", "status").children(props.savedMessage)
           : null,
         ((props.warnGapCount ?? 0) > 0 && props.onFilterGaps !== undefined) ||
-          ((props.unbookedCount ?? 0) > 0 && props.onFilterUnbooked !== undefined)
+          ((props.unbookedCount ?? 0) > 0 && props.onFilterUnbooked !== undefined) ||
+          ((props.unlocatedPlaceCount ?? 0) > 0 && props.onLocatePlaces !== undefined)
           ? h.div
               .class("wb-rd-filter-strip")
               .attr("role", "group")
@@ -497,6 +500,20 @@ export function renderReadinessModal<Msg, Props>(
                       .class("wb-rd-link-btn")
                       .on("click", props.onFilterUnbooked)
                       .children(`Filter outline to ${props.unbookedCount} unbooked`)
+                  : null,
+                (props.unlocatedPlaceCount ?? 0) > 0 && props.onLocatePlaces !== undefined
+                  ? h.button
+                      .attr("type", "button")
+                      .class("wb-rd-link-btn")
+                      .disabled(props.busy)
+                      .on("click", props.onLocatePlaces)
+                      .children(
+                        props.busy
+                          ? "Locating places…"
+                          : props.unlocatedPlaceCount === 1
+                            ? "Locate 1 place on map"
+                            : `Locate ${props.unlocatedPlaceCount} places on map`,
+                      )
                   : null,
               )
           : null,

@@ -12,6 +12,7 @@ import { BrowserHost } from "effect/ui/html";
 import { App, Message, type Event, type State } from "./App.ts";
 import { createAgent, type Agent } from "./agent.ts";
 import { exampleTrip } from "./example.ts";
+import { locateUnlocatedPlaces } from "./geocode.ts";
 import { defaultDayId } from "./dayLabels.ts";
 import { savePlaceActions } from "./savePlace.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
@@ -896,6 +897,71 @@ function run(store: Store) {
         busy: false,
         readinessStatus: "",
         error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async function handleLocateUnlocatedPlaces(dayId?: string): Promise<void> {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const inReadiness = state.dialog === "readiness";
+    set({
+      busy: true,
+      error: "",
+      ...(inReadiness ? { readinessStatus: "Locating places on the map…" } : {}),
+    });
+    try {
+      const targetDayId = dayId !== undefined && dayId !== "" ? dayId : undefined;
+      const result = await locateUnlocatedPlaces(
+        trip,
+        targetDayId === undefined ? {} : { dayId: targetDayId },
+      );
+      if (result.located.length === 0) {
+        const message =
+          "Could not find map coordinates for those places — edit a place to drop a pin manually.";
+        set({
+          busy: false,
+          ...(inReadiness ? { readinessStatus: message } : {}),
+        });
+        notify(message);
+        return;
+      }
+      const actions: Action[] = result.located.map((patch) => ({
+        op: "place.edit",
+        id: patch.placeId,
+        fields: {
+          lat: patch.lat,
+          lon: patch.lon,
+          ...(patch.address !== undefined ? { address: patch.address } : {}),
+        },
+      }));
+      await api.apply({
+        tripId: trip.id,
+        revision: trip.revision,
+        actions,
+      });
+      await refresh();
+      markSaved();
+      const locatedMsg =
+        result.located.length === 1
+          ? "Located 1 place on the map"
+          : `Located ${result.located.length} places on the map`;
+      const failedMsg =
+        result.failed.length > 0 ? ` · ${result.failed.length} could not be matched` : "";
+      const message = `${locatedMsg}${failedMsg}`;
+      set({
+        busy: false,
+        ...(inReadiness ? { readinessStatus: message } : {}),
+      });
+      notify(message);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      set({
+        busy: false,
+        ...(inReadiness ? { readinessStatus: "" } : {}),
+        error: message,
       });
     }
   }
@@ -3710,6 +3776,7 @@ function run(store: Store) {
         case "TryProposalOnBranch":
         case "DismissProposal":
         case "OptimizeRoute":
+        case "LocateUnlocatedPlaces":
         case "QuickSave":
         case "Add":
         case "StartTitleEdit":
@@ -4198,6 +4265,9 @@ function run(store: Store) {
         return;
       case "OptimizeRoute":
         void handleOptimizeDayRoute(event.dayId);
+        return;
+      case "LocateUnlocatedPlaces":
+        void handleLocateUnlocatedPlaces(event.dayId);
         return;
       case "OpenReadiness":
         openReadinessDialog(event.tab ?? "radar");

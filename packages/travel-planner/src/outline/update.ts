@@ -68,6 +68,7 @@ import {
   EntryTitleInputRef,
   GAP_ACTION_ADD_LEG,
   GAP_ACTION_ADD_STAY,
+  GAP_ACTION_LOCATE_PLACES,
   GAP_ACTION_MARK_BOOKED,
   GROUP_KIND,
   INBOX_ZONE,
@@ -231,6 +232,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     let changed = false;
     let collapsedDayIds = model.collapsedDayIds;
     let collapsedDayIdeaIds = model.collapsedDayIdeaIds;
+    let collapsedGroupIds = model.collapsedGroupIds;
     let openEmptyIdeaDayIds = model.openEmptyIdeaDayIds;
     let expandedGapDayIds = model.expandedGapDayIds;
     let dropHover = model.dropHover;
@@ -248,6 +250,12 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     const filteredIdeaCollapsed = collapsedDayIdeaIds.filter((id) => validDayIds.has(id));
     if (filteredIdeaCollapsed.length !== collapsedDayIdeaIds.length) {
       collapsedDayIdeaIds = filteredIdeaCollapsed;
+      changed = true;
+    }
+
+    const filteredGroupCollapsed = collapsedGroupIds.filter((id) => validEntryIds.has(id));
+    if (filteredGroupCollapsed.length !== collapsedGroupIds.length) {
+      collapsedGroupIds = filteredGroupCollapsed;
       changed = true;
     }
 
@@ -346,6 +354,7 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       ...model,
       collapsedDayIds,
       collapsedDayIdeaIds,
+      collapsedGroupIds,
       openEmptyIdeaDayIds,
       expandedGapDayIds,
       dropHover,
@@ -899,6 +908,16 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     if (day === undefined || isBucketDay(day)) {
       return $.model;
     }
+    if (action === GAP_ACTION_LOCATE_PLACES) {
+      const pendingActions = buildPendingCommitActions(trip, $.model);
+      let step = $.set(modelWithActionsClosed(modelAfterPendingFlush($.model))).emit(
+        LivingOutlineEvents.LocateDayPlaces({ dayId: day.id }),
+      );
+      if (pendingActions.length > 0) {
+        step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
+      }
+      return step;
+    }
     let actions: Action[] | null = null;
     if (action === GAP_ACTION_MARK_BOOKED) {
       const targetId =
@@ -1281,11 +1300,29 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
       );
   },
 
-  ClickedOpenOptionCapture: ($, { groupId }) => {
-    const zone = `${OPTION_ZONE_PREFIX}${groupId}`;
+  ClickedToggleGroup: ($, { groupId }) => {
+    const collapsed = $.model.collapsedGroupIds;
+    const next = collapsed.includes(groupId)
+      ? collapsed.filter((id) => id !== groupId)
+      : [...collapsed, groupId];
     const pendingActions = buildPendingCommitActions($.props.trip, $.model);
     let step = $.set({
       ...modelAfterPendingFlush($.model),
+      collapsedGroupIds: next,
+    });
+    if (pendingActions.length > 0) {
+      step = step.emit(LivingOutlineEvents.Commit({ actions: pendingActions }));
+    }
+    return step;
+  },
+
+  ClickedOpenOptionCapture: ($, { groupId }) => {
+    const zone = `${OPTION_ZONE_PREFIX}${groupId}`;
+    const pendingActions = buildPendingCommitActions($.props.trip, $.model);
+    const collapsedGroupIds = $.model.collapsedGroupIds.filter((id) => id !== groupId);
+    let step = $.set({
+      ...modelAfterPendingFlush($.model),
+      collapsedGroupIds,
       openOptionGroupId: groupId,
     });
     if (pendingActions.length > 0) {

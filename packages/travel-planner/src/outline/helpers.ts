@@ -26,6 +26,7 @@ import {
   ENTRY_SOURCE_PREFIX,
   GAP_ACTION_ADD_LEG,
   GAP_ACTION_ADD_STAY,
+  GAP_ACTION_LOCATE_PLACES,
   GAP_ACTION_MARK_BOOKED,
   GAP_FILTER_ALL,
   GAP_FILTER_GAPS,
@@ -33,6 +34,7 @@ import {
   GAP_KIND_ACTIONS,
   GAP_KIND_HINTS,
   GAP_KIND_LABELS,
+  GAP_KIND_UNLOCATED_PLACE,
   GAP_SUMMARY_SEPARATOR,
   GROUP_KIND,
   INBOX_ZONE,
@@ -1301,7 +1303,8 @@ function normalizedGapRecord(record: Record<string, unknown>): NormalizedGap {
   const action: GapQuickAction | "" =
     explicitAction === GAP_ACTION_ADD_STAY ||
     explicitAction === GAP_ACTION_ADD_LEG ||
-    explicitAction === GAP_ACTION_MARK_BOOKED
+    explicitAction === GAP_ACTION_MARK_BOOKED ||
+    explicitAction === GAP_ACTION_LOCATE_PLACES
       ? explicitAction
       : (GAP_KIND_ACTIONS[kind] ?? "");
   return { kind, dayId, entryId, entryIds, message, hint, action };
@@ -1510,12 +1513,30 @@ export function isUnbookedKind(kind: string): boolean {
   return kind === "unbooked-stay" || kind === "unbooked-leg";
 }
 
+export function isUnlocatedKind(kind: string): boolean {
+  return kind === GAP_KIND_UNLOCATED_PLACE;
+}
+
+const UNLOCATED_COUNT_PATTERN = /^(\d+)\s+places?\s+not\s+on\s+map$/i;
+
+function unlocatedCountFromGap(gap: NormalizedGap): number {
+  const match = UNLOCATED_COUNT_PATTERN.exec(gap.message.trim());
+  if (match !== null) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return 1;
+}
+
 export function gapSummary(gaps: NormalizedGap[]): string {
   if (gaps.length === 0) {
     return "";
   }
-  const realGaps = gaps.filter((gap) => !isUnbookedKind(gap.kind));
+  const realGaps = gaps.filter((gap) => !isUnbookedKind(gap.kind) && !isUnlocatedKind(gap.kind));
   const unbooked = gaps.filter((gap) => isUnbookedKind(gap.kind));
+  const unlocated = gaps.filter((gap) => isUnlocatedKind(gap.kind));
   const parts: string[] = [];
   if (realGaps.length > 0) {
     parts.push(realGaps.length === 1 ? "1 gap" : `${realGaps.length} gaps`);
@@ -1523,8 +1544,17 @@ export function gapSummary(gaps: NormalizedGap[]): string {
   if (unbooked.length > 0) {
     parts.push(`${unbooked.length} unbooked`);
   }
+  if (unlocated.length > 0) {
+    const total = unlocated.reduce((sum, gap) => sum + unlocatedCountFromGap(gap), 0);
+    if (realGaps.length === 0 && unbooked.length === 0) {
+      return total === 1 && unlocated.length === 1 ? unlocated[0].message : `${total} not on map`;
+    }
+    parts.push(`${total} not on map`);
+  }
   const lead = realGaps[0] ?? unbooked[0];
-  return `${parts.join(" · ")}${GAP_SUMMARY_SEPARATOR}${lead.message}`;
+  return lead !== undefined
+    ? `${parts.join(GAP_SUMMARY_SEPARATOR)}${GAP_SUMMARY_SEPARATOR}${lead.message}`
+    : parts.join(GAP_SUMMARY_SEPARATOR);
 }
 
 export function unbookedEntryIdForDay(trip: Trip, dayId: Id): Id {

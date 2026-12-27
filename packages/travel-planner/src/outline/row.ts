@@ -1038,6 +1038,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
     const isSelected = selectedId === group.id;
     const isEditing = model.editingEntry?.id === group.id;
     const isConfirmingDelete = model.confirmDeleteEntryId === group.id;
+    const isCollapsed = model.collapsedGroupIds.includes(group.id);
     const allOptions = childrenOf(trip, group.id);
     const options = allOptions.filter(entryMatchesGapFilter);
     const descendants = descendantEntriesOf(trip, group.id);
@@ -1051,9 +1052,9 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         ? ("flight-options" as const)
         : null;
     const groupSearchLinks =
-      groupSearchMode === "stay-options"
+      !isCollapsed && groupSearchMode === "stay-options"
         ? buildHotelSearchLinks(deriveStaySearchContext(trip, group.dayId ?? ""))
-        : groupSearchMode === "flight-options"
+        : !isCollapsed && groupSearchMode === "flight-options"
           ? buildFlightSearchLinks(deriveFlightSearchContext(trip, group.dayId ?? "", activeEntry))
           : [];
     const optionZone = `${OPTION_ZONE_PREFIX}${group.id}`;
@@ -1076,12 +1077,108 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
       .attr("data-drag-label", group.title)
       .children("⋮⋮");
 
+    const collapseButton = h.button
+      .attr("type", "button")
+      .class("wb-out__chevron", "wb-out__group-collapse", isCollapsed && "is-collapsed")
+      .attr("aria-expanded", isCollapsed ? "false" : "true")
+      .attr(
+        "aria-label",
+        isCollapsed ? `Expand options for ${group.title}` : `Minimize options for ${group.title}`,
+      )
+      .attr("title", isCollapsed ? "Expand options" : "Minimize options")
+      .on("click", LivingOutlineMessage.ClickedToggleGroup({ groupId: group.id }))
+      .children(renderChevronIcon());
+
+    const collapsedMetaParts: string[] = [];
+    if (activeEntry !== undefined) {
+      if (activeEntry.kind === "stay") {
+        const hasStayDates =
+          (activeEntry.date?.trim() ?? "") !== "" || (activeEntry.endDate?.trim() ?? "") !== "";
+        if (hasStayDates) {
+          collapsedMetaParts.push(stayDatesPillLabel(activeEntry));
+        }
+      } else if (activeEntry.kind === "leg") {
+        collapsedMetaParts.push(transitModeLabel(activeEntry.mode));
+        const hasTiming =
+          activeEntry.time !== undefined ||
+          activeEntry.endTime !== undefined ||
+          activeEntry.zone !== undefined ||
+          activeEntry.endZone !== undefined ||
+          activeEntry.endDate !== undefined;
+        if (hasTiming) {
+          const timing = computeLegTiming({
+            date: activeEntry.date,
+            time: activeEntry.time,
+            zone: activeEntry.zone,
+            endDate: activeEntry.endDate,
+            endTime: activeEntry.endTime,
+            endZone: activeEntry.endZone,
+          });
+          if (timing !== null && !timing.invalidOrder && timing.formatted !== "") {
+            collapsedMetaParts.push(timing.formatted);
+          }
+        } else if (activeEntry.durationMin !== undefined && activeEntry.durationMin > 0) {
+          collapsedMetaParts.push(formatDuration(activeEntry.durationMin));
+        }
+      } else if (activeEntry.time !== undefined && activeEntry.time !== "") {
+        collapsedMetaParts.push(activeEntry.time);
+      } else if (activeEntry.durationMin !== undefined && activeEntry.durationMin > 0) {
+        collapsedMetaParts.push(`~${formatDuration(activeEntry.durationMin)}`);
+      }
+    }
+    const collapsedMeta = collapsedMetaParts.join(FACT_SEPARATOR);
+    const collapsedCountLabel =
+      activeEntry !== undefined
+        ? allOptions.length > 1
+          ? `+ ${allOptions.length - 1} more`
+          : "1 option"
+        : allOptions.length === 1
+          ? "1 option"
+          : `${allOptions.length} options`;
+
+    const collapsedSummary = h.button
+      .attr("type", "button")
+      .class("wb-out__group-collapsed")
+      .attr("aria-expanded", "false")
+      .attr("aria-label", `Expand options for ${group.title}`)
+      .on("click", LivingOutlineMessage.ClickedToggleGroup({ groupId: group.id }))
+      .children(
+        activeEntry !== undefined
+          ? h.span.class("wb-out__group-collapsed-dot").attr("aria-hidden", "true")
+          : null,
+        h.span
+          .class("wb-out__group-collapsed-title", activeEntry === undefined && "is-unpicked")
+          .children(
+            activeEntry !== undefined
+              ? activeEntry.title
+              : allOptions.length === 0
+                ? "No options yet"
+                : "No option picked yet",
+          ),
+        collapsedMeta !== ""
+          ? h.span.class("wb-out__group-collapsed-meta").children(collapsedMeta)
+          : null,
+        activeEntry !== undefined && activeEntry.costMinor !== undefined
+          ? h.span
+              .class("wb-out__group-collapsed-cost")
+              .children(entryCostPillLabel(trip, activeEntry))
+          : null,
+        allOptions.length > 0
+          ? h.span.class("wb-out__group-collapsed-count").children(collapsedCountLabel)
+          : null,
+      );
+
     return h.div
       .key(`group:${group.id}`)
       .attr("data-entry-tree-id", group.id)
       .attr("data-drop-group", group.id)
       .ref(EntryRowRef.at(group.id))
-      .class("wb-out__group", isSelected && "is-selected", groupDropActive && "is-drop-target")
+      .class(
+        "wb-out__group",
+        isSelected && "is-selected",
+        isCollapsed && "is-collapsed",
+        groupDropActive && "is-drop-target",
+      )
       .attr("role", "radiogroup")
       .attr("aria-label", group.title)
       .dropTarget({ accepts: [DRAG_TYPE], dropEffect: DROP_EFFECT_MOVE })
@@ -1135,52 +1232,55 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         h.div.class("wb-out__group-head").children(
           h.div.class("wb-out__group-title-wrap").children(
             groupDragHandle,
-            h.span.class("wb-out__group-tag").children(renderSplitIcon(h), "OPTIONS · pick one"),
-            isEditing
-              ? h.input
-                  .attr("type", "text")
-                  .class("wb-out__group-title-input")
-                  .ref(EntryTitleInputRef.at(group.id))
-                  .attr("aria-label", "Option group title")
-                  .value(model.editingEntry!.title)
-                  .on("input", ({ value, selectionStart }) =>
-                    LivingOutlineMessage.UpdatedEntryTitle({
-                      id: group.id,
-                      title: value,
-                      cursor: selectionStart ?? value.length,
-                    }),
-                  )
-                  .on(
-                    "keydown",
-                    ({ key, composing, ctrl, meta, alt, shift }) => {
-                      if (composing || ctrl || meta) {
+            collapseButton,
+            h.div.class("wb-out__group-meta").children(
+              h.span.class("wb-out__group-tag").children(renderSplitIcon(h), "OPTIONS · pick one"),
+              isEditing
+                ? h.input
+                    .attr("type", "text")
+                    .class("wb-out__group-title-input")
+                    .ref(EntryTitleInputRef.at(group.id))
+                    .attr("aria-label", "Option group title")
+                    .value(model.editingEntry!.title)
+                    .on("input", ({ value, selectionStart }) =>
+                      LivingOutlineMessage.UpdatedEntryTitle({
+                        id: group.id,
+                        title: value,
+                        cursor: selectionStart ?? value.length,
+                      }),
+                    )
+                    .on(
+                      "keydown",
+                      ({ key, composing, ctrl, meta, alt, shift }) => {
+                        if (composing || ctrl || meta) {
+                          return undefined;
+                        }
+                        if (
+                          key === KEY_ENTER ||
+                          key === KEY_ESCAPE ||
+                          (alt && (key === KEY_ARROW_UP || key === KEY_ARROW_DOWN))
+                        ) {
+                          return LivingOutlineMessage.PressedEntryTitleKey({
+                            id: group.id,
+                            key,
+                            shift,
+                            alt,
+                          });
+                        }
                         return undefined;
-                      }
-                      if (
-                        key === KEY_ENTER ||
-                        key === KEY_ESCAPE ||
-                        (alt && (key === KEY_ARROW_UP || key === KEY_ARROW_DOWN))
-                      ) {
-                        return LivingOutlineMessage.PressedEntryTitleKey({
-                          id: group.id,
-                          key,
-                          shift,
-                          alt,
-                        });
-                      }
-                      return undefined;
-                    },
-                    { preventDefault: true },
-                  )
-              : h.button
-                  .attr("type", "button")
-                  .class("wb-out__group-title-btn")
-                  .attr("title", "Click to rename")
-                  .on("mousedown", () => undefined, {
-                    preventDefault: "always",
-                  })
-                  .on("click", LivingOutlineMessage.StartedEditEntry({ id: group.id }))
-                  .children(group.title),
+                      },
+                      { preventDefault: true },
+                    )
+                : h.button
+                    .attr("type", "button")
+                    .class("wb-out__group-title-btn")
+                    .attr("title", "Click to rename")
+                    .on("mousedown", () => undefined, {
+                      preventDefault: "always",
+                    })
+                    .on("click", LivingOutlineMessage.StartedEditEntry({ id: group.id }))
+                    .children(group.title),
+            ),
           ),
           h.div.class("wb-out__group-actions").children(
             h.button
@@ -1245,19 +1345,21 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   .children("×"),
           ),
         ),
-        h.div.class("wb-out__options").children(
-          options.map((opt) =>
-            renderEntryRow(opt, {
-              inGroup: group,
-              isActiveOption: opt.id === activeId,
-              delta: costDeltaForOption(trip, opt, activeEntry),
-            }),
-          ),
-          showOptionCapture
-            ? renderCaptureRow(optionZone, `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`)
-            : null,
-        ),
-        groupSearchMode !== null
+        isCollapsed
+          ? collapsedSummary
+          : h.div.class("wb-out__options").children(
+              options.map((opt) =>
+                renderEntryRow(opt, {
+                  inGroup: group,
+                  isActiveOption: opt.id === activeId,
+                  delta: costDeltaForOption(trip, opt, activeEntry),
+                }),
+              ),
+              showOptionCapture
+                ? renderCaptureRow(optionZone, `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`)
+                : null,
+            ),
+        !isCollapsed && groupSearchMode !== null
           ? h.div.class("wb-out__group-search", "wb-out__search-row").children(
               groupSearchLinks.map((link) =>
                 h.a
