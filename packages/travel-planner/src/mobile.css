@@ -137,7 +137,9 @@
   grid-template-columns: repeat(4, 1fr);
   min-height: calc(56px + env(safe-area-inset-bottom, 0px));
   padding: 4px 4px env(safe-area-inset-bottom, 0px);
-  background: var(--wb-paper);
+  background: color-mix(in srgb, var(--wb-paper) 86%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   border-top: 1px solid var(--wb-line);
 }
 
@@ -158,6 +160,10 @@
 .wb-m-nav__item.is-active {
   color: var(--wb-ink);
   font-weight: 600;
+}
+
+.wb-m-nav__item.is-active .wb-m-nav__icon {
+  stroke-width: 2;
 }
 
 .wb-m-nav__item:active {
@@ -259,6 +265,15 @@
   border-color: var(--wb-action-hover);
 }
 
+.wb-m-btn:disabled,
+.wb-m-btn--primary:disabled {
+  background: var(--wb-disabled-bg);
+  border-color: var(--wb-disabled-border);
+  color: var(--wb-disabled-ink);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 .wb-m-btn--ghost {
   border-color: transparent;
   background: transparent;
@@ -307,13 +322,26 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  scroll-padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   background: var(--wb-paper);
   border-top: 1px solid var(--wb-line);
   border-radius: var(--wb-r-xl) var(--wb-r-xl) 0 0;
   box-shadow: var(--wb-shadow-lg);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.wb-m-sheet::after {
+  content: "";
+  position: sticky;
+  bottom: calc(-24px - env(safe-area-inset-bottom, 0px));
+  display: block;
+  flex: none;
+  height: 24px;
+  margin: -24px -16px 0;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--wb-paper));
 }
 
 .wb-m-sheet__grabber {
@@ -579,11 +607,21 @@
 
 .wb-m-chips {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.wb-m-chips::-webkit-scrollbar {
+  display: none;
 }
 
 .wb-m-chip {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -594,6 +632,7 @@
   background: var(--wb-paper);
   color: var(--wb-ink-2);
   font: 500 13px/1 var(--wb-font-sans);
+  white-space: nowrap;
 }
 
 .wb-m-chip.is-active {
@@ -808,8 +847,8 @@
   gap: 6px;
   padding: 28px 18px;
   border-radius: var(--wb-r-md);
-  background: var(--wb-paper);
-  border: 1px dashed var(--wb-line-strong);
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-line);
 }
 
 .wb-m-empty__icon {
@@ -930,11 +969,34 @@
 }
 
 .wb-m-cli-disclosure__summary {
-  min-height: 36px;
+  min-height: 44px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font: 500 13.5px/1.3 var(--wb-font-sans);
   color: var(--wb-ink-2);
+  list-style: none;
+  cursor: pointer;
+}
+
+.wb-m-cli-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+
+.wb-m-cli-disclosure__chevron {
+  flex: 0 0 auto;
+  color: var(--wb-muted);
+  transition: transform var(--wb-transition-fast);
+}
+
+.wb-m-cli-disclosure[open] .wb-m-cli-disclosure__chevron {
+  transform: rotate(90deg);
+}
+
+.wb-m-code-block__head .wb-m-btn--compact {
+  min-height: 44px;
+  min-width: 44px;
 }
 
 .wb-m-cli-disclosure__body {
@@ -1019,7 +1081,8 @@
 }
 
 .wb-m-carousel__card.is-active {
-  border-color: var(--wb-active);
+  border-color: var(--wb-line-strong);
+  box-shadow: var(--wb-shadow-lg);
 }
 
 .wb-m-carousel__body {
@@ -1077,7 +1140,7 @@
 
 .wb-m-carousel__action {
   flex: 0 0 auto;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 12px;
   border-radius: var(--wb-r-md);
   background: var(--wb-surface);
@@ -1106,7 +1169,7 @@
 
 .wb-m-carousel__pager-dot.is-active {
   width: 14px;
-  background: var(--wb-active);
+  background: var(--wb-ink);
 }
 
 /* Proposal banner pill on mobile Plan tab */
@@ -1217,7 +1280,27 @@
 
   /* Breathing room so the last outline item scrolls cleanly above the + FAB */
   .wb-shell--trip.is-m-tab-plan .wb-out {
-    padding-bottom: 84px;
+    padding-bottom: 0;
+  }
+
+  .wb-shell--trip.is-m-tab-plan .wb-out__scroll {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Gently hide the + FAB while an inline outline input has focus */
+  .wb-shell--trip:has(.wb-out__capture-input:focus, .wb-out__title-input:focus) .wb-m-fab {
+    opacity: 0;
+    transform: scale(0.88);
+    pointer-events: none;
+  }
+
+  .wb-shell--trip.is-m-tab-plan .wb-out__jump,
+  .wb-shell--trip.is-m-tab-plan .wb-out__city-chip {
+    min-height: 44px;
+  }
+
+  .wb-shell--trip.is-m-tab-plan .wb-out__capture-input {
+    min-height: 44px;
   }
 
   /* Clean non-overlapping top search + single-row controls on the full-screen Map tab */
@@ -1230,7 +1313,7 @@
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-controls {
-    top: 58px;
+    top: 66px;
     left: 10px;
     right: 10px;
     bottom: auto;
@@ -1256,11 +1339,22 @@
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-toast {
-    top: 100px;
+    top: 108px;
     bottom: auto;
     left: 10px;
     right: 10px;
     max-width: none;
+  }
+
+  /* Keep map actions & attribution cleanly clear of the bottom carousel */
+  .wb-shell--trip.is-m-tab-map section.wb-map-pane.has-m-carousel .street-map__attribution {
+    right: 10px;
+    bottom: 102px;
+  }
+
+  .wb-shell--trip.is-m-tab-map section.wb-map-pane.has-m-carousel .street-map__actions {
+    right: 10px;
+    bottom: 138px;
   }
 
   /* Keep mobile Agent tab full-height above the bottom nav */

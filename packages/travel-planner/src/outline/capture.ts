@@ -1,3 +1,5 @@
+import { Effect, Stream } from "effect";
+import { Mount } from "effect/ui";
 import { buildLiveHighlightRuns } from "../livingLine.ts";
 import { formatMoney } from "../fx.ts";
 import { photonAttributionUrl } from "../photon.ts";
@@ -54,10 +56,78 @@ import {
   SyncLiveBackdropScroll,
   TRANSIT_MODE_LABELS,
   TRANSIT_MODE_OPTIONS,
+  type LivingOutlineMessageValue,
   type OutlineFormNode,
   type OutlineNode,
   type OutlineViewState,
 } from "./types.ts";
+
+// Keep keyboard focus inside the capture input after submitting with Enter for rapid-fire entry.
+const KeepCaptureFocusOnEnter = Mount.makeStream(
+  "LivingOutline.KeepCaptureFocusOnEnter",
+  {},
+  (wrap: HTMLElement) =>
+    Stream.callback<LivingOutlineMessageValue>(() =>
+      Effect.gen(function* () {
+        const doc = wrap.ownerDocument;
+        const abort = new AbortController();
+        let rafId: number | null = null;
+        wrap.addEventListener(
+          "keydown",
+          (event) => {
+            if (
+              event.key !== KEY_ENTER ||
+              event.isComposing ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.altKey ||
+              event.shiftKey
+            ) {
+              return;
+            }
+            const zone = wrap.dataset.captureZone ?? "";
+            if (zone.startsWith(AFTER_ZONE_PREFIX)) {
+              return;
+            }
+            const target = event.target;
+            if (!(target instanceof HTMLInputElement)) {
+              return;
+            }
+            if (
+              wrap.querySelector(".wb-out__slash-menu") !== null ||
+              wrap.querySelector(".wb-out__at-menu") !== null
+            ) {
+              return;
+            }
+            if (target.value.trim() === "" && wrap.querySelector(".wb-out__pill--place") === null) {
+              return;
+            }
+            if (rafId !== null) {
+              cancelAnimationFrame(rafId);
+            }
+            rafId = requestAnimationFrame(() => {
+              rafId = null;
+              const active = doc.activeElement;
+              if (active !== null && active !== doc.body && active !== doc.documentElement) {
+                return;
+              }
+              const input = wrap.querySelector<HTMLInputElement>(".wb-out__capture-input");
+              input?.focus({ preventScroll: true });
+            });
+          },
+          { capture: true, signal: abort.signal },
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (rafId !== null) {
+              cancelAnimationFrame(rafId);
+            }
+            abort.abort();
+          }),
+        );
+      }),
+    ),
+);
 
 export function createCaptureRenderers(state: OutlineViewState) {
   const { h, model, trip } = state;
@@ -304,6 +374,8 @@ export function createCaptureRenderers(state: OutlineViewState) {
     return h.div
       .key(`cap:${zone}`)
       .class("wb-out__capture-wrap", extraClass)
+      .attr("data-capture-zone", zone)
+      .onMount(KeepCaptureFocusOnEnter())
       .on("focusout", ({ within }) =>
         within ? undefined : LivingOutlineMessage.ClosedAtMenu({ source }),
       )

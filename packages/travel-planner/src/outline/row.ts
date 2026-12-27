@@ -1,3 +1,5 @@
+import { Effect, Stream } from "effect";
+import { Mount } from "effect/ui";
 import { buildLiveHighlightRuns, buildLivingLineDisplay } from "../livingLine.ts";
 import { activeOptionOf } from "../model.ts";
 import { tokenizeMentions } from "../mentions.ts";
@@ -83,9 +85,32 @@ import {
   NO_DAY_VALUE,
   OPTION_ZONE_PREFIX,
   SyncLiveBackdropScroll,
+  type LivingOutlineMessageValue,
   type OutlineNode,
   type OutlineViewState,
 } from "./types.ts";
+
+// Fallback auto-sizer for inline note textareas in browsers without CSS field-sizing: content.
+const AutoResizeNoteTextarea = Mount.makeStream(
+  "LivingOutline.AutoResizeNoteTextarea",
+  {},
+  (node: HTMLElement) =>
+    Stream.callback<LivingOutlineMessageValue>(() =>
+      Effect.gen(function* () {
+        if (!(node instanceof HTMLTextAreaElement)) {
+          return;
+        }
+        const abort = new AbortController();
+        const resize = () => {
+          node.style.height = "auto";
+          node.style.height = `${node.scrollHeight}px`;
+        };
+        node.addEventListener("input", resize, { passive: true, signal: abort.signal });
+        resize();
+        yield* Effect.addFinalizer(() => Effect.sync(() => abort.abort()));
+      }),
+    ),
+);
 
 export function createRowRenderers(state: OutlineViewState, capture: CaptureRenderers) {
   const {
@@ -705,12 +730,13 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                 )
                 .children(
                   titleLine,
-                  h.input
-                    .attr("type", "text")
+                  h.textarea
+                    .attr("rows", "1")
                     .class("wb-out__note-input")
                     .attr("placeholder", "Add a note…")
                     .attr("aria-label", "Entry note")
                     .value(editingNote)
+                    .onMount(AutoResizeNoteTextarea())
                     .on("input", ({ value }) =>
                       LivingOutlineMessage.UpdatedEntryNote({
                         id: entry.id,
@@ -723,7 +749,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                         if (composing || ctrl || meta) {
                           return undefined;
                         }
-                        if (key === KEY_ENTER) {
+                        if (key === KEY_ENTER && !shift) {
                           return LivingOutlineMessage.CommittedEntryNote({
                             id: entry.id,
                           });
@@ -936,7 +962,6 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   : null,
               )
             : null,
-          actionStrip,
           mapParsed !== null || rowSuggestions.length > 0
             ? h.div.class("wb-out__chips", "wb-out__chips--row").children(
                 mapParsed !== null
@@ -977,7 +1002,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
           renderStayPopover(entry.id),
           renderTransitPopover(entry.id),
         ),
-        h.div.class("wb-out__row-rail").children(moreActionsButton),
+        h.div.class("wb-out__row-rail").children(moreActionsButton, actionStrip),
       );
 
     const siblingCapture =
@@ -1170,7 +1195,11 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
               .children("+ Option"),
             h.button
               .attr("type", "button")
-              .class("wb-out__ghost-btn", h.props.scopeId === group.id && "is-active")
+              .class(
+                "wb-out__ghost-btn",
+                "wb-out__group-action-secondary",
+                h.props.scopeId === group.id && "is-active",
+              )
               .on(
                 "click",
                 LivingOutlineMessage.ClickedScope({
@@ -1201,7 +1230,11 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                 )
               : h.button
                   .attr("type", "button")
-                  .class("wb-out__ghost-btn", "wb-out__ghost-btn--danger")
+                  .class(
+                    "wb-out__ghost-btn",
+                    "wb-out__ghost-btn--danger",
+                    "wb-out__group-action-secondary",
+                  )
                   .attr("aria-label", `Delete option group ${group.title} and its options`)
                   .on(
                     "click",
@@ -1211,6 +1244,18 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                   )
                   .children("×"),
           ),
+        ),
+        h.div.class("wb-out__options").children(
+          options.map((opt) =>
+            renderEntryRow(opt, {
+              inGroup: group,
+              isActiveOption: opt.id === activeId,
+              delta: costDeltaForOption(trip, opt, activeEntry),
+            }),
+          ),
+          showOptionCapture
+            ? renderCaptureRow(optionZone, `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`)
+            : null,
         ),
         groupSearchMode !== null
           ? h.div.class("wb-out__group-search", "wb-out__search-row").children(
@@ -1238,18 +1283,6 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                 .children("Paste option…"),
             )
           : null,
-        h.div.class("wb-out__options").children(
-          options.map((opt) =>
-            renderEntryRow(opt, {
-              inGroup: group,
-              isActiveOption: opt.id === activeId,
-              delta: costDeltaForOption(trip, opt, activeEntry),
-            }),
-          ),
-          showOptionCapture
-            ? renderCaptureRow(optionZone, `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`)
-            : null,
-        ),
         model.siblingAfterEntryId === group.id && !gapFilterActive
           ? renderCaptureRow(
               `${AFTER_ZONE_PREFIX}${group.id}`,

@@ -458,6 +458,7 @@ export const HistoryPanel = Html.component({
   view: (h, model) => {
     const { trip, graph, busy, error } = h.props;
     const timeline = listUndoTimeline(graph);
+    const canCompare = timeline.length >= 2;
     const branchGroups = groupNodesByBranch(timeline);
     const selectedFork = findNode(graph, model.forkFromNodeId);
     const forkFromId = selectedFork !== undefined ? selectedFork.id : graph.headId;
@@ -576,20 +577,22 @@ export const HistoryPanel = Html.component({
                   ),
                   h.div.class("wb-history__node-foot").children(
                     h.p.class("wb-history__metrics").children(formatCompactMetrics(trip, node)),
-                    h.label.class("wb-history__compare-toggle").children(
-                      h.input
-                        .class("wb-history__checkbox")
-                        .attrs({ type: "checkbox" })
-                        .checked(isCompared)
-                        .disabled(busy)
-                        .on("change", ({ checked }) =>
-                          HistoryMessage.ToggledCompare({
-                            nodeId: node.id,
-                            checked,
-                          }),
-                        ),
-                      h.span.children(COMPARE_LABEL),
-                    ),
+                    canCompare
+                      ? h.label.class("wb-history__compare-toggle").children(
+                          h.input
+                            .class("wb-history__checkbox")
+                            .attrs({ type: "checkbox" })
+                            .checked(isCompared)
+                            .disabled(busy)
+                            .on("change", ({ checked }) =>
+                              HistoryMessage.ToggledCompare({
+                                nodeId: node.id,
+                                checked,
+                              }),
+                            ),
+                          h.span.children(COMPARE_LABEL),
+                        )
+                      : null,
                   ),
                 );
             }),
@@ -749,17 +752,20 @@ export const HistoryPanel = Html.component({
                 .attr("novalidate", "")
                 .on("submit", HistoryMessage.SubmittedCheckpoint())
                 .children(
-                  h.input
-                    .class("wb-history__input")
-                    .attrs({
-                      type: "text",
-                      placeholder: CHECKPOINT_PLACEHOLDER,
-                      autocomplete: "off",
-                      "aria-label": "Checkpoint label",
-                    })
-                    .value(model.checkpointLabel)
-                    .disabled(busy)
-                    .on("input", ({ value }) => HistoryMessage.UpdatedCheckpointLabel({ value })),
+                  h.label.class("wb-history__field").children(
+                    h.span.class("wb-history__field-label").children("Checkpoint"),
+                    h.input
+                      .class("wb-history__input")
+                      .attrs({
+                        type: "text",
+                        placeholder: CHECKPOINT_PLACEHOLDER,
+                        autocomplete: "off",
+                        "aria-label": "Checkpoint label",
+                      })
+                      .value(model.checkpointLabel)
+                      .disabled(busy)
+                      .on("input", ({ value }) => HistoryMessage.UpdatedCheckpointLabel({ value })),
+                  ),
                   h.button
                     .attr("type", "submit")
                     .class("wb-history__btn wb-history__btn--primary")
@@ -771,31 +777,39 @@ export const HistoryPanel = Html.component({
                 .attr("novalidate", "")
                 .on("submit", HistoryMessage.SubmittedFork())
                 .children(
-                  h.input
-                    .class("wb-history__input")
-                    .attrs({
-                      type: "text",
-                      placeholder: BRANCH_PLACEHOLDER,
-                      autocomplete: "off",
-                      "aria-label": "Branch name",
-                    })
-                    .value(model.branchName)
-                    .disabled(busy)
-                    .on("input", ({ value }) => HistoryMessage.UpdatedBranchName({ value })),
-                  h.select
-                    .class("wb-history__select")
-                    .disabled(busy || timeline.length === 0)
-                    .attr("aria-label", FORK_SELECT_LABEL)
-                    .value(forkFromId)
-                    .on("change", ({ value }) => HistoryMessage.UpdatedForkFrom({ nodeId: value }))
-                    .children(
-                      timeline.map((node) =>
-                        h.option
-                          .key(node.id)
-                          .attr("value", node.id)
-                          .children(`${node.label} · ${node.branch}`),
+                  h.label.class("wb-history__field").children(
+                    h.span.class("wb-history__field-label").children("New branch"),
+                    h.input
+                      .class("wb-history__input")
+                      .attrs({
+                        type: "text",
+                        placeholder: BRANCH_PLACEHOLDER,
+                        autocomplete: "off",
+                        "aria-label": "Branch name",
+                      })
+                      .value(model.branchName)
+                      .disabled(busy)
+                      .on("input", ({ value }) => HistoryMessage.UpdatedBranchName({ value })),
+                  ),
+                  h.label.class("wb-history__field").children(
+                    h.span.class("wb-history__field-label").children("From version"),
+                    h.select
+                      .class("wb-history__select")
+                      .disabled(busy || timeline.length === 0)
+                      .attr("aria-label", FORK_SELECT_LABEL)
+                      .value(forkFromId)
+                      .on("change", ({ value }) =>
+                        HistoryMessage.UpdatedForkFrom({ nodeId: value }),
+                      )
+                      .children(
+                        timeline.map((node) =>
+                          h.option
+                            .key(node.id)
+                            .attr("value", node.id)
+                            .children(`${node.label} · ${node.branch}`),
+                        ),
                       ),
-                    ),
+                  ),
                   h.button
                     .attr("type", "submit")
                     .class("wb-history__btn")

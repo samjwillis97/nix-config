@@ -12,6 +12,7 @@ import { BrowserHost } from "effect/ui/html";
 import { App, Message, type Event, type State } from "./App.ts";
 import { createAgent, type Agent } from "./agent.ts";
 import { exampleTrip } from "./example.ts";
+import { defaultDayId } from "./dayLabels.ts";
 import { savePlaceActions } from "./savePlace.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
@@ -2414,7 +2415,31 @@ function run(store: Store) {
   // Always bind a drawer or modal save to its opening revision.
   async function perform(event: Event, trip: Trip | undefined) {
     if (event._tag === "Create") {
-      return add(await api.create());
+      const created = await api.create();
+      await add(created);
+      if (window.innerWidth > 800) {
+        set({ editingTitle: true, titleDraft: created.title });
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            const titleInput = container.querySelector<HTMLInputElement>(".wb-trip-title-input");
+            if (titleInput !== null) {
+              titleInput.focus({ preventScroll: true });
+              titleInput.select();
+              return;
+            }
+            const capture = container.querySelector<HTMLInputElement>(".wb-out__capture-input");
+            capture?.focus({ preventScroll: true });
+          });
+        });
+      } else {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            const capture = container.querySelector<HTMLInputElement>(".wb-out__capture-input");
+            capture?.focus({ preventScroll: true });
+          });
+        });
+      }
+      return;
     }
     if (event._tag === "Example") {
       const example = exampleTrip();
@@ -3403,7 +3428,12 @@ function run(store: Store) {
                 : "plan"
               : state.mobileTab,
           focus: null,
-          scrollDayId: event.mode === "plan" ? state.scrollDayId : "",
+          scrollDayId:
+            event.mode === "plan"
+              ? state.scrollDayId
+              : window.innerWidth > 800 && state.scopeId === "" && trip !== undefined
+                ? defaultDayId(trip)
+                : "",
           hoveredEntryId: "",
           mapOpen: event.mode === "travel" ? false : state.mapOpen,
           dismiss: state.dismiss + 1,
@@ -4703,13 +4733,28 @@ function run(store: Store) {
           { capture: true },
         );
         // Opening the mobile map sheet only on explicit @place mention taps avoids hijacking row edits.
+        // On desktop Travel Day mode, clicking a day chip flies the map smoothly to that day's stops.
         container.addEventListener("click", (event) => {
-          if (window.innerWidth > 800 || current() === undefined) {
+          const target = event.target;
+          if (!(target instanceof Element) || current() === undefined) {
             return;
           }
-          const target = event.target;
-          if (target instanceof Element && target.closest(".wb-out__mention") !== null) {
-            set({ mapOpen: true, mobileTab: "map" });
+          if (window.innerWidth <= 800) {
+            if (target.closest(".wb-out__mention") !== null) {
+              set({ mapOpen: true, mobileTab: "map" });
+            }
+            return;
+          }
+          if (state.mode === "travel") {
+            const chip = target.closest<HTMLElement>(".td-day-chip[data-day-id]");
+            const dayId = chip?.getAttribute("data-day-id") ?? "";
+            if (dayId !== "") {
+              if (state.scopeId !== "") {
+                set({ scopeId: dayId, scrollDayId: "", focus: null });
+              } else if (state.scrollDayId !== dayId) {
+                set({ scrollDayId: dayId, focus: null });
+              }
+            }
           }
         });
         window.addEventListener("online", () => {

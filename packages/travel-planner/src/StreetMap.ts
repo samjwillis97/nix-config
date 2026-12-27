@@ -586,7 +586,7 @@ const StreetMapMount = Mount.makeStream(
                 paint: {
                   "text-color": palette.labelTextColor,
                   "text-halo-color": palette.labelHaloColor,
-                  "text-halo-width": 4,
+                  "text-halo-width": 2.5,
                   "text-halo-blur": 0,
                   "text-opacity": ["get", "opacity"],
                 },
@@ -2490,6 +2490,7 @@ export const StreetMap = Html.component({
     const scopeId = h.props.scopeId;
     const projection = getCachedMapProjection(trip, scopeId, h.props.flights);
     const showFitFocus = scopeId !== "" && projection.scopeBounds !== null;
+    const isEmpty = projection.pins.length === 0;
     const scrollDayId = h.props.scrollDayId ?? "";
     const showFollowPill = model.scrollFollowPaused && scopeId === "" && scrollDayId !== "";
     const title = trip.title.trim();
@@ -2680,6 +2681,10 @@ export const StreetMap = Html.component({
             legendOpen: model.legendOpen,
           }),
         ),
+      h.div
+        .class("street-map__empty-hint", !isEmpty && "is-hidden")
+        .attr("aria-hidden", isEmpty ? "false" : "true")
+        .children("Search a place or type @city in your outline to pin stops"),
       showFollowPill
         ? h.button
             .key("follow-scroll")
@@ -2723,7 +2728,10 @@ export const StreetMap = Html.component({
             .attr("href", OSM_COPYRIGHT_URL)
             .attr("target", "_blank")
             .attr("rel", "noopener noreferrer")
-            .children("OpenStreetMap contributors"),
+            .children(
+              h.span.class("street-map__attr-long").children("OpenStreetMap contributors"),
+              h.span.class("street-map__attr-short").children("OSM"),
+            ),
           h.span(" · "),
           h.a
             .attr("href", OPENFREEMAP_URL)

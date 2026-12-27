@@ -361,7 +361,7 @@ function progressText(doneCount: number, totalCount: number): string {
   if (totalCount === 0) {
     return "No stops";
   }
-  return `${doneCount} of ${totalCount} done`;
+  return `${doneCount}/${totalCount}`;
 }
 
 function formatDuration(durationMin: number | undefined): string {
@@ -484,7 +484,108 @@ function taxiCardPlace(targetPlace: Place | undefined): Place | undefined {
   }
   const hasName = targetPlace.name.trim() !== "";
   const hasAddress = (targetPlace.address ?? "").trim() !== "";
-  return hasName || hasAddress ? targetPlace : undefined;
+  const hasCoords = hasCoordinates(targetPlace);
+  return hasName || hasAddress || hasCoords ? targetPlace : undefined;
+}
+
+const STREET_ADDRESS_PATTERN =
+  /\b\d+[A-Za-z]?\s+(?:rue|avenue|av\.?|boulevard|blvd|bd|street|st\.?|road|rd\.?|lane|ln|quai|place|pl\.?|strasse|straße|gasse|way|drive|dr\.?|square|sq\.?|impasse|allée|cours|passage|via|calle|corso|utca|út|tér|ulica|ul\.?|bulvar|caddesi|cad\.?|sokak|sok\.?)\b/i;
+const POSTAL_ADDRESS_PATTERN = /\b\d{4,5}\s+[A-Za-zÀ-ÿ]/;
+
+function extractAddressFromNote(note: string | undefined): string {
+  if (note === undefined || note.trim() === "") {
+    return "";
+  }
+  const segments = note.split(/\s*[·|\n]\s*/);
+  for (const segment of segments) {
+    const trimmed = segment.trim();
+    if (trimmed === "") {
+      continue;
+    }
+    // Stop before a following sentence (e.g. ". Bring insurance...") while keeping abbreviations.
+    const firstSentence = trimmed.split(/\.\s+(?=[A-ZÀ-Ÿ])/)[0] ?? trimmed;
+    const cleaned = firstSentence.replace(/\.+$/, "").trim();
+    if (
+      cleaned !== "" &&
+      (STREET_ADDRESS_PATTERN.test(cleaned) ||
+        (POSTAL_ADDRESS_PATTERN.test(cleaned) && /,/.test(cleaned)))
+    ) {
+      return cleaned;
+    }
+  }
+  return "";
+}
+
+// Resolves a street address for the taxi card from the place itself, a matching
+// trip.places entry, a same-day stay entry, or a structured note snippet.
+function resolveTaxiAddress(
+  trip: Trip,
+  entry: Entry,
+  targetPlace: Place,
+  placeById: Map<Id, Place>,
+): string {
+  const direct = (targetPlace.address ?? "").trim();
+  if (direct !== "") {
+    return direct;
+  }
+
+  const normalizedName = targetPlace.name.trim().toLowerCase();
+  if (normalizedName !== "") {
+    for (const candidate of trip.places) {
+      if (candidate.name.trim().toLowerCase() !== normalizedName) {
+        continue;
+      }
+      const candidateAddress = (candidate.address ?? "").trim();
+      if (candidateAddress !== "") {
+        return candidateAddress;
+      }
+    }
+  }
+
+  // Fallback to a same-day stay entry referencing the same place or name.
+  const sameDayStays = trip.entries.filter(
+    (other) => other.dayId === entry.dayId && other.kind === "stay" && isActiveEntry(trip, other),
+  );
+  for (const stay of sameDayStays) {
+    const stayPlace = stay.placeId !== undefined ? placeById.get(stay.placeId) : undefined;
+    const matchesPlace =
+      stay.placeId === targetPlace.id ||
+      (normalizedName !== "" &&
+        (stayPlace?.name.trim().toLowerCase() === normalizedName ||
+          stay.title.trim().toLowerCase() === normalizedName));
+    if (!matchesPlace) {
+      continue;
+    }
+    const stayAddress = (stayPlace?.address ?? "").trim();
+    if (stayAddress !== "") {
+      return stayAddress;
+    }
+    const noteAddress = extractAddressFromNote(stay.note);
+    if (noteAddress !== "") {
+      return noteAddress;
+    }
+  }
+
+  // Last check: street address embedded directly in the entry note.
+  const entryNoteAddress = extractAddressFromNote(entry.note);
+  if (entryNoteAddress !== "") {
+    return entryNoteAddress;
+  }
+
+  // Final same-day stay fallback when the stop itself has no specific address.
+  for (const stay of sameDayStays) {
+    const stayPlace = stay.placeId !== undefined ? placeById.get(stay.placeId) : undefined;
+    const stayAddress = (stayPlace?.address ?? "").trim();
+    if (stayAddress !== "") {
+      return stayAddress;
+    }
+    const stayNoteAddress = extractAddressFromNote(stay.note);
+    if (stayNoteAddress !== "") {
+      return stayNoteAddress;
+    }
+  }
+
+  return "";
 }
 
 function formatCoordinates(place: Place): string {
@@ -983,6 +1084,24 @@ const TravelDayDefinition = Html.component({
           h.circle.attrs({ cx: "11.4", cy: "9.8", r: "0.7" }),
         );
 
+    const closeIcon = () =>
+      h.svg
+        .attrs({
+          width: "20",
+          height: "20",
+          viewBox: "0 0 16 16",
+          "aria-hidden": "true",
+        })
+        .children(
+          h.path.attrs({
+            d: "M4 4l8 8M12 4l-8 8",
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "1.8",
+            "stroke-linecap": "round",
+          }),
+        );
+
     const plusIcon = () =>
       h.svg
         .attrs({
@@ -1099,6 +1218,7 @@ const TravelDayDefinition = Html.component({
               .key(day.id)
               .ref(DayChipRef.at(day.id))
               .attr("type", "button")
+              .attr("data-day-id", day.id)
               .attr("aria-pressed", isActive ? "true" : "false")
               .class("td-day-chip", isActive && "is-active", isToday && "is-today")
               .on("click", TravelDayMessage.PickedDay({ id: day.id }))
@@ -1167,6 +1287,10 @@ const TravelDayDefinition = Html.component({
             .class(
               "td-progress__label",
               totalCount > 0 && doneCount === totalCount && "is-complete",
+            )
+            .attr(
+              "aria-label",
+              totalCount === 0 ? "No stops" : `${doneCount} of ${totalCount} done`,
             )
             .children(progressText(doneCount, totalCount)),
           totalCount > 0
@@ -1573,8 +1697,11 @@ const TravelDayDefinition = Html.component({
         return null;
       }
       const placeName = place.name.trim();
-      const address = (place.address ?? "").trim();
+      const address = resolveTaxiAddress(trip, taxiEntry, place, placeById);
       const coords = formatCoordinates(place);
+      const copyPayload = address !== "" ? address : coords !== "" ? coords : placeName;
+      const copyButtonLabel =
+        address !== "" ? "Copy address" : coords !== "" ? "Copy coordinates" : "Copy destination";
       const taxiCopyState = copyState(model, taxiEntry.id, "address");
       return h.div
         .class("td-taxi-overlay")
@@ -1597,8 +1724,9 @@ const TravelDayDefinition = Html.component({
                 .ref(TaxiCloseRef)
                 .attr("type", "button")
                 .class("td-taxi-overlay__close")
+                .attr("aria-label", "Close taxi address card")
                 .on("click", TravelDayMessage.ClickedCloseTaxiCard())
-                .children("Close"),
+                .children(closeIcon()),
             ),
           h.div
             .class("td-taxi-overlay__body")
@@ -1612,12 +1740,12 @@ const TravelDayDefinition = Html.component({
               coords !== "" ? h.p.class("td-taxi-overlay__coords").children(coords) : null,
             ),
           h.footer.class("td-taxi-overlay__foot").children(
-            address !== ""
+            copyPayload !== ""
               ? h.button
                   .attr("type", "button")
                   .class(
                     "td-taxi-overlay__btn",
-                    "td-taxi-overlay__btn--secondary",
+                    "td-taxi-overlay__btn--primary",
                     taxiCopyState === "copied" && "is-copied",
                     taxiCopyState === "failed" && "is-failed",
                   )
@@ -1626,19 +1754,14 @@ const TravelDayDefinition = Html.component({
                     TravelDayMessage.ClickedCopy({
                       entryId: taxiEntry.id,
                       kind: "address",
-                      text: address,
+                      text: copyPayload,
                     }),
                   )
                   .children(
                     copyIcon(),
-                    h.span.children(copyLabel(model, taxiEntry.id, "address", "Copy address")),
+                    h.span.children(copyLabel(model, taxiEntry.id, "address", copyButtonLabel)),
                   )
               : null,
-            h.button
-              .attr("type", "button")
-              .class("td-taxi-overlay__btn", "td-taxi-overlay__btn--primary")
-              .on("click", TravelDayMessage.ClickedCloseTaxiCard())
-              .children("Done"),
           ),
         );
     })();
@@ -1649,8 +1772,7 @@ const TravelDayDefinition = Html.component({
       .children(
         dayPicker,
         dayMeta,
-        pinnedUpNext,
-        h.div.class("td-scroll").children(timeline),
+        h.div.class("td-scroll").children(pinnedUpNext, timeline),
         impromptuBar,
         taxiOverlay,
       );

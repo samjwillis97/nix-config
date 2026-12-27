@@ -445,77 +445,82 @@ export function createSectionRenderers(
                   : null,
             hasCustomTitle ? h.span.class("wb-out__day-index").children(dayLabel.shortLabel) : null,
             h.div.class("wb-out__section-head-main").children(
-              isEditingTitle
-                ? h.input
-                    .attr("type", "text")
-                    .class("wb-out__section-title-input")
-                    .ref(DayTitleInputRef.at(day.id))
-                    .attr("aria-label", bucket ? "Bucket title" : "Day title")
-                    .attr("placeholder", bucket ? "Bucket title…" : "Day title…")
-                    .attr("autocomplete", "off")
-                    .value(model.editingDay!.title)
-                    .on("input", ({ value }) =>
-                      LivingOutlineMessage.UpdatedEditDayTitle({
-                        title: value,
-                      }),
-                    )
-                    .on("blur", LivingOutlineMessage.BlurredDayTitle())
-                    .on(
-                      "keydown",
-                      ({ key, composing }) => {
-                        if (composing) {
+              h.div.class("wb-out__section-title-row").children(
+                isEditingTitle
+                  ? h.input
+                      .attr("type", "text")
+                      .class("wb-out__section-title-input")
+                      .ref(DayTitleInputRef.at(day.id))
+                      .attr("aria-label", bucket ? "Bucket title" : "Day title")
+                      .attr("placeholder", bucket ? "Bucket title…" : "Day title…")
+                      .attr("autocomplete", "off")
+                      .value(model.editingDay!.title)
+                      .on("input", ({ value }) =>
+                        LivingOutlineMessage.UpdatedEditDayTitle({
+                          title: value,
+                        }),
+                      )
+                      .on("blur", LivingOutlineMessage.BlurredDayTitle())
+                      .on(
+                        "keydown",
+                        ({ key, composing }) => {
+                          if (composing) {
+                            return undefined;
+                          }
+                          if (key === KEY_ENTER) {
+                            return LivingOutlineMessage.CommittedEditDayTitle();
+                          }
+                          if (key === KEY_ESCAPE) {
+                            return LivingOutlineMessage.CanceledEditDayTitle();
+                          }
                           return undefined;
-                        }
-                        if (key === KEY_ENTER) {
-                          return LivingOutlineMessage.CommittedEditDayTitle();
-                        }
-                        if (key === KEY_ESCAPE) {
-                          return LivingOutlineMessage.CanceledEditDayTitle();
-                        }
-                        return undefined;
-                      },
-                      { preventDefault: true },
-                    )
-                : h.button
-                    .attr("type", "button")
-                    .class("wb-out__section-title-btn")
-                    .attr("title", "Click to rename")
-                    .on("mousedown", () => undefined, {
-                      preventDefault: "always",
-                    })
-                    .on(
-                      "click",
-                      LivingOutlineMessage.StartedEditDayTitle({
-                        dayId: day.id,
-                        title: day.title,
-                      }),
-                    )
-                    .children(hasCustomTitle ? displayTitle : dayLabel.shortLabel),
-              dayLabel.dateRangeNote !== undefined
-                ? h.span
-                    .class("wb-out__day-shift-note")
-                    .attr("title", "Arrival date differs from departure date")
-                    .children(dayLabel.dateRangeNote)
-                : null,
-              dateBadgeText !== ""
-                ? h.button
-                    .attr("type", "button")
-                    .class("wb-out__date-badge", formattedDate === "" && "wb-out__date-badge--flex")
-                    .attr("data-popover-toggle", `day:${day.id}`)
-                    .on(
-                      "click",
-                      LivingOutlineMessage.OpenedDayPopover({
-                        dayId: day.id,
-                      }),
-                    )
-                    .children(dateBadgeText)
-                : null,
-              daylightBadge !== null
-                ? h.span
-                    .class("wb-out__daylight-pill")
-                    .attr("title", daylightBadge.title)
-                    .children(renderSunIcon(h, "11", "wb-out__icon--sun"), daylightBadge.label)
-                : null,
+                        },
+                        { preventDefault: true },
+                      )
+                  : h.button
+                      .attr("type", "button")
+                      .class("wb-out__section-title-btn")
+                      .attr("title", "Click to rename")
+                      .on("mousedown", () => undefined, {
+                        preventDefault: "always",
+                      })
+                      .on(
+                        "click",
+                        LivingOutlineMessage.StartedEditDayTitle({
+                          dayId: day.id,
+                          title: day.title,
+                        }),
+                      )
+                      .children(hasCustomTitle ? displayTitle : dayLabel.shortLabel),
+                dayLabel.dateRangeNote !== undefined
+                  ? h.span
+                      .class("wb-out__day-shift-note")
+                      .attr("title", "Arrival date differs from departure date")
+                      .children(dayLabel.dateRangeNote)
+                  : null,
+                dateBadgeText !== ""
+                  ? h.button
+                      .attr("type", "button")
+                      .class(
+                        "wb-out__date-badge",
+                        formattedDate === "" && "wb-out__date-badge--flex",
+                      )
+                      .attr("data-popover-toggle", `day:${day.id}`)
+                      .on(
+                        "click",
+                        LivingOutlineMessage.OpenedDayPopover({
+                          dayId: day.id,
+                        }),
+                      )
+                      .children(dateBadgeText)
+                  : null,
+                daylightBadge !== null
+                  ? h.span
+                      .class("wb-out__daylight-pill")
+                      .attr("title", daylightBadge.title)
+                      .children(renderSunIcon(h, "11", "wb-out__icon--sun"), daylightBadge.label)
+                  : null,
+              ),
               h.span
                 .class("wb-out__marginalia")
                 .attr(
