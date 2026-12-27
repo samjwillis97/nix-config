@@ -337,3 +337,79 @@ test("exportBookingRadarToIcs emits valid folded RFC 5545 VCALENDAR with VALARMs
   assert.ok(lines.includes("END:VALARM"));
   assert.ok(!lines.some((line) => line.includes("Undated item")));
 });
+
+test("prep and packing checklists exclude outbound origin-only country (SYD → HND Japan trip)", () => {
+  const japanTrip: Trip = {
+    id: "trip-jp",
+    revision: 1,
+    title: "Tokyo & Kyoto",
+    currency: "JPY",
+    startDate: "2026-06-15",
+    places: [
+      { id: "p-syd", name: "Sydney Airport (SYD)", lat: -33.9461, lon: 151.1772 },
+      { id: "p-hnd", name: "Tokyo Haneda Airport (HND)", lat: 35.5494, lon: 139.7798 },
+      { id: "p-tokyo", name: "Shinjuku Hotel", lat: 35.6938, lon: 139.7034 },
+      { id: "p-kyoto", name: "Kiyomizu-dera, Kyoto", lat: 34.9949, lon: 135.785 },
+    ],
+    days: [
+      { id: "d1", title: "Day 1 · Fly Sydney → Tokyo" },
+      { id: "d2", title: "Day 2 · Tokyo" },
+      { id: "d3", title: "Day 3 · Kyoto" },
+    ],
+    entries: [
+      {
+        id: "leg-out",
+        kind: "leg",
+        mode: "flight",
+        title: "QF25 SYD → HND",
+        dayId: "d1",
+        placeId: "p-syd",
+        toPlaceId: "p-hnd",
+      },
+      { id: "stay-tokyo", kind: "stay", title: "Shinjuku Hotel", dayId: "d1", placeId: "p-tokyo" },
+      { id: "visit-kyoto", kind: "visit", title: "Kiyomizu-dera", dayId: "d3", placeId: "p-kyoto" },
+    ],
+  };
+
+  const prep = new Map(generatePrepChecklist(japanTrip).map((item) => [item.id, item]));
+  assert.ok(prep.get("prep-visa")?.note?.includes("Japan"));
+  assert.ok(!prep.get("prep-visa")?.note?.includes("Australia"));
+  assert.ok(prep.get("prep-esim")?.note?.includes("Japan"));
+  assert.ok(!prep.get("prep-esim")?.note?.includes("Australia"));
+
+  const packing = new Map(generatePackingChecklist(japanTrip).map((item) => [item.id, item]));
+  const adapter = packing.get("pack-adapter");
+  assert.ok(adapter);
+  assert.equal(adapter.text, "Power adapter (Type A / B · 100V)");
+  assert.equal(adapter.note, "Japan");
+  assert.ok(!adapter.text.includes("Type I"));
+  assert.ok(!adapter.note?.includes("Australia"));
+
+  // A trip that has an actual stay in Sydney still includes Australia.
+  const bothCountries: Trip = {
+    ...japanTrip,
+    places: [...japanTrip.places, { id: "p-bondi", name: "Bondi Beach", lat: -33.8915, lon: 151.2767 }],
+    entries: [
+      ...japanTrip.entries,
+      { id: "stay-syd", kind: "stay", title: "Bondi Hotel", dayId: "d1", placeId: "p-bondi" },
+    ],
+  };
+  const bothAdapter = generatePackingChecklist(bothCountries).find((item) => item.id === "pack-adapter");
+  assert.ok(bothAdapter?.note?.includes("Australia"));
+  assert.ok(bothAdapter?.note?.includes("Japan"));
+
+  // Fallback: trip with only an origin leg and no stays/visits/arrivals keeps all places.
+  const originOnlyTrip: Trip = {
+    id: "trip-origin-only",
+    revision: 1,
+    title: "Sydney hop",
+    currency: "AUD",
+    places: [{ id: "p-syd", name: "Sydney Airport", lat: -33.9461, lon: 151.1772 }],
+    days: [{ id: "d1", title: "Day 1" }],
+    entries: [
+      { id: "leg-only", kind: "leg", mode: "flight", title: "Depart SYD", dayId: "d1", placeId: "p-syd" },
+    ],
+  };
+  const fallbackPrep = new Map(generatePrepChecklist(originOnlyTrip).map((item) => [item.id, item]));
+  assert.ok(fallbackPrep.get("prep-visa")?.note?.includes("Australia"));
+});

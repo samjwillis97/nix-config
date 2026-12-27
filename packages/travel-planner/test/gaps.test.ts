@@ -640,3 +640,76 @@ test("timelineGaps does not flag missing accommodation on completely empty days 
     ["d1"],
   );
 });
+
+// Undecided choice groups with 2+ non-idea options prompt the user to pick; decided groups stay quiet.
+test("timelineGaps emits undecided-choice only for groups with 2+ non-idea options and no valid activeOptionId", () => {
+  const days: Day[] = [{ id: "d1", title: "Day 1 · Tokyo", date: "2026-10-12" }];
+  const entries: Entry[] = [
+    {
+      id: "grp-undecided",
+      kind: "group",
+      title: "Tokyo hotel options",
+      dayId: "d1",
+    },
+    { id: "opt-1", kind: "stay", title: "Option A", dayId: "d1", parentId: "grp-undecided" },
+    { id: "opt-2", kind: "stay", title: "Option B", dayId: "d1", parentId: "grp-undecided" },
+    { id: "opt-3", kind: "stay", title: "Option C", dayId: "d1", parentId: "grp-undecided" },
+    {
+      id: "opt-idea",
+      kind: "stay",
+      title: "Wildcard idea",
+      dayId: "d1",
+      parentId: "grp-undecided",
+      isIdea: true,
+    },
+    {
+      id: "grp-decided",
+      kind: "group",
+      title: "Kyoto ryokan",
+      dayId: "d1",
+      activeOptionId: "k-opt-1",
+    },
+    { id: "k-opt-1", kind: "stay", title: "Ryokan A", dayId: "d1", parentId: "grp-decided" },
+    { id: "k-opt-2", kind: "stay", title: "Ryokan B", dayId: "d1", parentId: "grp-decided" },
+    {
+      id: "grp-single",
+      kind: "group",
+      title: "Single option",
+      dayId: "d1",
+    },
+    { id: "s-opt-1", kind: "visit", title: "Only option", dayId: "d1", parentId: "grp-single" },
+    {
+      id: "s-opt-idea",
+      kind: "visit",
+      title: "Idea option",
+      dayId: "d1",
+      parentId: "grp-single",
+      isIdea: true,
+    },
+    {
+      id: "grp-stale-active",
+      kind: "group",
+      title: "Dinner choices",
+      dayId: "d1",
+      activeOptionId: "nonexistent-id",
+    },
+    { id: "d-opt-1", kind: "meal", title: "Sushi", dayId: "d1", parentId: "grp-stale-active" },
+    { id: "d-opt-2", kind: "meal", title: "Ramen", dayId: "d1", parentId: "grp-stale-active" },
+  ];
+
+  const trip = makeTrip(days, entries, []);
+  const undecided = timelineGaps(trip).filter((gap) => gap.kind === "undecided-choice");
+  assert.equal(undecided.length, 2);
+
+  const hotelGap = undecided.find((gap) => gap.fromEntryId === "grp-undecided");
+  assert.ok(hotelGap);
+  assert.equal(hotelGap.severity, "info");
+  assert.equal(hotelGap.dayId, "d1");
+  assert.equal(hotelGap.message, 'Pick 1 of 3 options in "Tokyo hotel options"');
+  assert.equal(hotelGap.actionLabel, "Pick option");
+
+  const dinnerGap = undecided.find((gap) => gap.fromEntryId === "grp-stale-active");
+  assert.ok(dinnerGap);
+  assert.equal(dinnerGap.message, 'Pick 1 of 2 options in "Dinner choices"');
+  assert.equal(dinnerGap.actionLabel, "Pick option");
+});

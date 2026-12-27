@@ -614,11 +614,83 @@ export function computeBookingRadar(
   return items;
 }
 
+// Detects destination countries while excluding places used solely as outbound leg departure origins.
+function detectDestinationCountries(trip: Trip) {
+  const destinationPlaceIds = new Set<string>();
+  const originPlaceIds = new Set<string>();
+
+  for (const entry of trip.entries) {
+    if (entry.kind === "stay" || entry.kind === "visit" || entry.kind === "meal") {
+      if (entry.placeId !== undefined) {
+        destinationPlaceIds.add(entry.placeId);
+      }
+      continue;
+    }
+    if (entry.kind === "leg") {
+      if (entry.toPlaceId !== undefined) {
+        destinationPlaceIds.add(entry.toPlaceId);
+      }
+      if (entry.placeId !== undefined) {
+        if (entry.toPlaceId !== undefined && entry.toPlaceId !== entry.placeId) {
+          originPlaceIds.add(entry.placeId);
+        } else {
+          destinationPlaceIds.add(entry.placeId);
+        }
+      }
+    }
+  }
+
+  const originOnlyPlaceIds = new Set<string>();
+  for (const placeId of originPlaceIds) {
+    if (!destinationPlaceIds.has(placeId)) {
+      originOnlyPlaceIds.add(placeId);
+    }
+  }
+
+  if (originOnlyPlaceIds.size === 0) {
+    return detectTripCountries(trip);
+  }
+
+  const originOnlyPlaces = trip.places.filter((place) => originOnlyPlaceIds.has(place.id));
+  const originOnlyCodes = new Set(
+    detectTripCountries({ ...trip, days: [], entries: [], places: originOnlyPlaces }).map(
+      (country) => country.code,
+    ),
+  );
+
+  const filteredPlaces = trip.places.filter((place) => !originOnlyPlaceIds.has(place.id));
+  const filteredEntries = trip.entries.map((entry) => {
+    if (entry.kind === "leg" && entry.placeId !== undefined && originOnlyPlaceIds.has(entry.placeId)) {
+      const { placeId: _dropped, ...rest } = entry;
+      return rest;
+    }
+    return entry;
+  });
+  const filteredTrip: Trip = {
+    ...trip,
+    places: filteredPlaces,
+    entries: filteredEntries,
+  };
+
+  // Detect countries backed by destination places/entries (ignoring day titles that may echo origin cities).
+  const destinationOnlyCodes = new Set(
+    detectTripCountries({
+      ...filteredTrip,
+      days: filteredTrip.days.map((day) => ({ ...day, title: "" })),
+    }).map((country) => country.code),
+  );
+
+  const detected = detectTripCountries(filteredTrip).filter(
+    (country) => !originOnlyCodes.has(country.code) || destinationOnlyCodes.has(country.code),
+  );
+  return detected.length > 0 ? detected : detectTripCountries(trip);
+}
+
 // Generates a deterministic pre-trip readiness checklist scaled against trip start date.
 export function generatePrepChecklist(trip: Trip, todayIso?: string): ChecklistItem[] {
   const startDate = resolveTripStartDate(trip);
   const todayValid = isValidIsoDate(todayIso) ? todayIso : undefined;
-  const countries = detectTripCountries(trip);
+  const countries = detectDestinationCountries(trip);
   const countryNames = countries.map((country) => country.name);
   const countrySuffix = countryNames.length > 0 ? countryNames.join(", ") : undefined;
 
@@ -734,7 +806,7 @@ export function generatePackingChecklist(trip: Trip): ChecklistItem[] {
     (day) => day.kind !== "bucket" && !isTransitDay(trip, day),
   ).length;
   const nights = Math.min(Math.max(regularDayCount, MIN_PACKING_NIGHTS), MAX_PACKING_NIGHTS);
-  const countries = detectTripCountries(trip);
+  const countries = detectDestinationCountries(trip);
   const laundryNote = nights > 7 ? "Plan a mid-trip laundry stop." : undefined;
 
   const items: ChecklistItem[] = [

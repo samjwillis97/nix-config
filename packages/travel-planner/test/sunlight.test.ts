@@ -182,3 +182,120 @@ test("dayDaylight infers nearest airport IANA timezone when entry.zone is omitte
   assert.notEqual(oceanInfo, null);
   assert.equal(oceanInfo!.timeZoneUsed, "UTC-3");
 });
+
+test("dayDaylight prefers destination stop and arrival timezone over departing flight zone", () => {
+  const sydToTokyo: Trip = {
+    id: "trip-syd-hnd",
+    revision: 1,
+    title: "Japan",
+    currency: "JPY",
+    startDate: "2026-06-15",
+    days: [
+      { id: "d1", title: "Day 1 · SYD → HND" },
+      { id: "d2", title: "Day 2 · Arrival only" },
+      { id: "d3", title: "Day 3 · Departure only" },
+    ],
+    places: [
+      { id: "p-syd", name: "Sydney Airport", lat: -33.9461, lon: 151.1772 },
+      { id: "p-hnd", name: "Tokyo Haneda", lat: 35.5494, lon: 139.7798 },
+      { id: "p-shinjuku", name: "Shinjuku Hotel", lat: 35.6938, lon: 139.7034 },
+    ],
+    entries: [
+      {
+        id: "leg-d1",
+        kind: "leg",
+        mode: "flight",
+        title: "QF25 SYD → HND",
+        dayId: "d1",
+        placeId: "p-syd",
+        toPlaceId: "p-hnd",
+        zone: "Australia/Sydney",
+        endZone: "Asia/Tokyo",
+      },
+      {
+        id: "stay-d1",
+        kind: "stay",
+        title: "Shinjuku Hotel",
+        dayId: "d1",
+        placeId: "p-shinjuku",
+      },
+      {
+        id: "leg-d2",
+        kind: "leg",
+        mode: "flight",
+        title: "QF25 SYD → HND",
+        dayId: "d2",
+        placeId: "p-syd",
+        toPlaceId: "p-hnd",
+        zone: "Australia/Sydney",
+        endZone: "Asia/Tokyo",
+      },
+      {
+        id: "leg-d3",
+        kind: "leg",
+        mode: "flight",
+        title: "Depart Sydney",
+        dayId: "d3",
+        placeId: "p-syd",
+        zone: "Australia/Sydney",
+      },
+    ],
+  };
+
+  // Day 1 uses Tokyo coordinates and Asia/Tokyo — never Australia/Sydney from the departing flight.
+  const d1 = dayDaylight(sydToTokyo, sydToTokyo.days[0]);
+  const expectedTokyo = computeDaylight(35.6938, 139.7034, "2026-06-15", "Asia/Tokyo");
+  assert.notEqual(d1, null);
+  assert.notEqual(expectedTokyo, null);
+  assert.equal(d1!.timeZoneUsed, "Asia/Tokyo");
+  assert.equal(d1!.sunriseLabel, expectedTokyo!.sunriseLabel);
+  assert.equal(d1!.sunsetLabel, expectedTokyo!.sunsetLabel);
+  assert.equal(d1!.sunriseMin, expectedTokyo!.sunriseMin);
+
+  // Also verify without endZone on the leg: nearest airport still yields Asia/Tokyo.
+  const noEndZone: Trip = {
+    ...sydToTokyo,
+    entries: sydToTokyo.entries.map((entry) => {
+      if (entry.id === "leg-d1") {
+        const { endZone: _drop, ...rest } = entry;
+        return rest;
+      }
+      return entry;
+    }),
+  };
+  const d1NoEndZone = dayDaylight(noEndZone, noEndZone.days[0]);
+  assert.notEqual(d1NoEndZone, null);
+  assert.equal(d1NoEndZone!.timeZoneUsed, "Asia/Tokyo");
+  assert.equal(d1NoEndZone!.sunriseLabel, expectedTokyo!.sunriseLabel);
+
+  // Day 2 has no stay/visit/meal, so it picks the arriving leg's destination (HND / Asia/Tokyo).
+  const d2 = dayDaylight(sydToTokyo, sydToTokyo.days[1]);
+  assert.notEqual(d2, null);
+  assert.equal(d2!.timeZoneUsed, "Asia/Tokyo");
+
+  // Day 3 has only a departing origin leg, so it falls back to SYD / Australia/Sydney.
+  const d3 = dayDaylight(sydToTokyo, sydToTokyo.days[2]);
+  assert.notEqual(d3, null);
+  assert.equal(d3!.timeZoneUsed, "Australia/Sydney");
+});
+
+test("dayDaylight resolves Niš, Serbia to Europe/Belgrade instead of Europe/Sofia", () => {
+  const serbiaTrip: Trip = {
+    id: "trip-nis",
+    revision: 1,
+    title: "Serbia",
+    currency: "RSD",
+    startDate: "2026-06-15",
+    days: [{ id: "d1", title: "Day 1 · Niš" }],
+    places: [{ id: "p-nis", name: "Niš Fortress", lat: 43.3255, lon: 21.896 }],
+    entries: [{ id: "e1", kind: "visit", title: "Niš Fortress", dayId: "d1", placeId: "p-nis" }],
+  };
+
+  const info = dayDaylight(serbiaTrip, serbiaTrip.days[0]);
+  const expected = computeDaylight(43.3255, 21.896, "2026-06-15", "Europe/Belgrade");
+  assert.notEqual(info, null);
+  assert.notEqual(expected, null);
+  assert.equal(info!.timeZoneUsed, "Europe/Belgrade");
+  assert.equal(info!.sunriseLabel, expected!.sunriseLabel);
+  assert.equal(info!.sunsetLabel, expected!.sunsetLabel);
+});
