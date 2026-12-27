@@ -640,6 +640,7 @@ test("SyncHost encrypts uploadAttachment, decrypts downloadAttachment, and delet
       clientId: "cli-test",
       confirmed: null,
       confirmedSeq: 0,
+      compactedSeq: 0,
       pending: [],
       seenOpIds: [],
     });
@@ -695,6 +696,7 @@ test("SyncHost encrypts uploadAttachment, decrypts downloadAttachment, and delet
       clientId: "cli-test-2",
       confirmed: null,
       confirmedSeq: 0,
+      compactedSeq: 0,
       pending: [],
       seenOpIds: [],
     });
