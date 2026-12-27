@@ -5,7 +5,12 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import worker, { TripMailbox, type RelayEnv, type SqlLike } from "../relay/index.ts";
+import worker, {
+  MAX_ATTACHMENT_CIPHERTEXT_BYTES,
+  TripMailbox,
+  type RelayEnv,
+  type SqlLike,
+} from "../relay/index.ts";
 import { createTrip, validateTrip } from "../src/model.ts";
 import {
   buildOwnerShareLink,
@@ -23,6 +28,11 @@ import {
 import { WS_CLOSE_CODE_REVOKED, type ServerFrame } from "../src/syncProtocol.ts";
 import { applyPatch, type TripPatch } from "../src/tripPatch.ts";
 import type { Trip } from "../src/types.ts";
+import {
+  deleteEncryptedAttachment,
+  downloadEncryptedAttachment,
+  uploadEncryptedAttachment,
+} from "../src/vault.ts";
 
 const ORIGIN = "https://waybook.williscloud.org";
 const TEST_SECRET = "waybook-remote-mcp-test-secret-0123456789abcdef";
@@ -741,4 +751,149 @@ test("internal mailbox endpoints are unreachable via public worker routes and re
     body: JSON.stringify({ authToken }),
   });
   assert.equal(wsPost.status, 405);
+});
+
+test("public /api/relay/rooms/:roomId/attachments/:id round-trips encrypted blobs via src/vault.ts and wipes on revoke", async () => {
+  const harness = createHarness();
+  const trip = makeSampleTrip();
+  const seeded = await seedSharedTrip(harness, trip, { withOwnerToken: true });
+  const attachmentId = "att-rail-pass-01";
+  const path = `/api/relay/rooms/${seeded.roomId}/attachments/${attachmentId}`;
+
+  // OPTIONS preflight returns 204 with CORS headers.
+  const preflight = await harness.callWorker(path, { method: "OPTIONS" });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+  assert.match(preflight.headers.get("access-control-allow-methods") ?? "", /PUT/);
+  assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /Authorization/i);
+
+  // Bad IDs return 400.
+  const badId = await harness.callWorker(`/api/relay/rooms/${seeded.roomId}/attachments/bad!id`, {
+    method: "GET",
+    headers: { authorization: `Bearer ${seeded.authToken}` },
+  });
+  assert.equal(badId.status, 400);
+
+  // Missing or wrong Bearer token returns 401.
+  assert.equal((await harness.callWorker(path, { method: "GET" })).status, 401);
+  assert.equal(
+    (
+      await harness.callWorker(path, {
+        method: "GET",
+        headers: { authorization: "Bearer wrong-token-0123456789abcdef" },
+      })
+    ).status,
+    401,
+  );
+
+  // Oversized PUT rejected with 413.
+  const oversized = await harness.callWorker(path, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${seeded.authToken}`,
+      "content-length": String(MAX_ATTACHMENT_CIPHERTEXT_BYTES + 1),
+    },
+    body: new Uint8Array([1, 2, 3]),
+  });
+  assert.equal(oversized.status, 413);
+
+  // Full multi-chunk (> 1.2 MiB) encrypted upload -> raw ciphertext check -> download -> delete.
+  const plaintext = new Uint8Array(1_250_000);
+  const marker = new TextEncoder().encode("WAYBOOK-SECRET-TICKET");
+  plaintext.set(marker, 0);
+  for (let i = marker.length; i < plaintext.length; i += 1) {
+    plaintext[i] = (i * 17 + 3) & 0xff;
+  }
+
+  const fetchImpl: typeof fetch = (input, init) => {
+    const req = new Request(input, init);
+    return worker.fetch(req, harness.env);
+  };
+
+  await uploadEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seeded.shareKey,
+    attachmentId,
+    bytes: plaintext,
+    fetchImpl,
+  });
+
+  // Verify the relay stores opaque ciphertext, not the plaintext PDF/marker bytes.
+  const rawRes = await harness.callWorker(path, {
+    method: "GET",
+    headers: { authorization: `Bearer ${seeded.authToken}` },
+  });
+  assert.equal(rawRes.status, 200);
+  const rawCiphertext = new Uint8Array(await rawRes.arrayBuffer());
+  assert.equal(rawCiphertext.byteLength, plaintext.byteLength + 12 + 16);
+  assert.notDeepEqual(rawCiphertext.subarray(0, marker.length), marker);
+
+  const downloaded = await downloadEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seeded.shareKey,
+    attachmentId,
+    fetchImpl,
+  });
+  assert.ok(downloaded !== null);
+  assert.deepEqual(downloaded, plaintext);
+
+  await deleteEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seeded.shareKey,
+    attachmentId,
+    fetchImpl,
+  });
+  const afterDelete = await downloadEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seeded.shareKey,
+    attachmentId,
+    fetchImpl,
+  });
+  assert.equal(afterDelete, null);
+
+  // Re-upload then revoke the room: endpoint returns 401 and wipes stored chunks.
+  await uploadEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seeded.shareKey,
+    attachmentId,
+    bytes: marker,
+    fetchImpl,
+  });
+
+  const room = harness.getOrCreateRoom(seeded.roomId);
+  await room.mailbox.webSocketMessage(
+    seeded.ownerSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "owner-browser",
+      authToken: seeded.authToken,
+      ownerToken: seeded.ownerToken,
+    }),
+  );
+
+  const afterRevokeGet = await harness.callWorker(path, {
+    method: "GET",
+    headers: { authorization: `Bearer ${seeded.authToken}` },
+  });
+  assert.equal(afterRevokeGet.status, 401);
+
+  // Re-claiming the wiped room with a fresh owner cannot see any leftover attachment blob.
+  const newSocket = new FakeSocket();
+  room.sockets.push(newSocket);
+  const newAuthToken = await deriveAuthToken(generateShareKey());
+  await room.mailbox.webSocketMessage(
+    newSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "reclaim-browser",
+      lastSeq: 0,
+      authToken: newAuthToken,
+    }),
+  );
+  const afterReclaimGet = await harness.callWorker(path, {
+    method: "GET",
+    headers: { authorization: `Bearer ${newAuthToken}` },
+  });
+  assert.equal(afterReclaimGet.status, 404);
 });

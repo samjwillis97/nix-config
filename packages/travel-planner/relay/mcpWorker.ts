@@ -20,21 +20,26 @@ import type { Store } from "../src/store.ts";
 import {
   compressPlaintext,
   decompressPlaintext,
+  decryptBinaryEnvelope,
   decryptEnvelope,
   deriveAuthToken,
   deriveRoomId,
+  encryptBinaryEnvelope,
   encryptEnvelope,
 } from "../src/syncCrypto.ts";
 import type { RelayMessageItem } from "../src/syncProtocol.ts";
 import { applyPatch, diffTrips, isEmptyPatch, type TripPatch } from "../src/tripPatch.ts";
-import type { Trip } from "../src/types.ts";
+import type { Trip, TripAttachment } from "../src/types.ts";
 import type { UndoGraph } from "../src/undoTree.ts";
+import type { VaultAttachmentMeta, VaultAttachmentRecord, VaultBackend } from "../src/vault.ts";
 import type { RelayEnv } from "./index.ts";
 import { normalizeResourceUri, oauthNotConfiguredResponse, unsealAccessToken } from "./oauth.ts";
 
 const MIN_SECRET_LENGTH = 32;
 const INTERNAL_SYNC_URL = "https://mailbox.internal/internal/sync";
 const INTERNAL_PUSH_URL = "https://mailbox.internal/internal/push";
+const INTERNAL_ATTACHMENTS_PREFIX = "https://mailbox.internal/internal/attachments/";
+const AUTH_HEADER_NAME = "x-waybook-auth";
 const TRIP_RESOURCE_PREFIX = "waybook://trips/";
 
 const REMOTE_MCP_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
@@ -287,6 +292,144 @@ function createEphemeralStore(initialTrip: Trip | null): {
   };
 }
 
+function tripAttachmentToVaultMeta(tripId: string, att: TripAttachment): VaultAttachmentMeta {
+  return {
+    id: att.id,
+    tripId,
+    entryId: att.entryId,
+    name: att.name,
+    mimeType: att.mimeType,
+    sizeBytes: att.sizeBytes,
+    addedAt: att.addedAt,
+    ...(att.addedBy === undefined ? {} : { addedBy: att.addedBy }),
+  };
+}
+
+function createRemoteVaultBackend(params: {
+  stub: ReturnType<RelayEnv["TRIP_MAILBOX"]["get"]>;
+  roomId: string;
+  shareKey: string;
+  authToken: string;
+  getTrip: () => Trip | null;
+}): VaultBackend {
+  const pendingMeta = new Map<string, VaultAttachmentMeta>();
+  const attachmentUrl = (id: string): string =>
+    `${INTERNAL_ATTACHMENTS_PREFIX}${encodeURIComponent(id)}`;
+
+  return {
+    async put(record: VaultAttachmentRecord): Promise<void> {
+      const bytes = new Uint8Array(await record.blob.arrayBuffer());
+      const encrypted = await encryptBinaryEnvelope(
+        params.shareKey,
+        bytes,
+        params.roomId,
+        record.id,
+      );
+      const res = await params.stub.fetch(
+        new Request(attachmentUrl(record.id), {
+          method: "PUT",
+          headers: {
+            [AUTH_HEADER_NAME]: params.authToken,
+            "content-type": "application/octet-stream",
+          },
+          body: encrypted,
+        }),
+      );
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        throw new Error(
+          `Failed to upload encrypted attachment (${res.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`,
+        );
+      }
+      pendingMeta.set(record.id, {
+        id: record.id,
+        tripId: record.tripId,
+        entryId: record.entryId,
+        name: record.name,
+        mimeType: record.mimeType,
+        sizeBytes: record.sizeBytes,
+        addedAt: record.addedAt,
+        ...(record.addedBy === undefined ? {} : { addedBy: record.addedBy }),
+      });
+    },
+
+    async get(id: string): Promise<VaultAttachmentRecord | null> {
+      const res = await params.stub.fetch(
+        new Request(attachmentUrl(id), {
+          method: "GET",
+          headers: {
+            [AUTH_HEADER_NAME]: params.authToken,
+          },
+        }),
+      );
+      if (res.status === 404) {
+        return null;
+      }
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        throw new Error(
+          `Failed to download encrypted attachment (${res.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`,
+        );
+      }
+      const encrypted = new Uint8Array(await res.arrayBuffer());
+      const decrypted = await decryptBinaryEnvelope(params.shareKey, encrypted, params.roomId, id);
+      const trip = params.getTrip();
+      const manifestItem = trip?.attachments?.find((att) => att.id === id);
+      const meta =
+        trip !== null && manifestItem !== undefined
+          ? tripAttachmentToVaultMeta(trip.id, manifestItem)
+          : pendingMeta.get(id);
+      if (meta === undefined) {
+        return null;
+      }
+      return {
+        ...meta,
+        blob: new Blob([decrypted], { type: meta.mimeType }),
+      };
+    },
+
+    async listByEntry(tripId: string, entryId: string): Promise<VaultAttachmentMeta[]> {
+      const trip = params.getTrip();
+      if (trip === null || trip.id !== tripId) {
+        return [];
+      }
+      return (trip.attachments ?? [])
+        .filter((att) => att.entryId === entryId)
+        .map((att) => tripAttachmentToVaultMeta(trip.id, att));
+    },
+
+    async listByTrip(tripId: string): Promise<VaultAttachmentMeta[]> {
+      const trip = params.getTrip();
+      if (trip === null || trip.id !== tripId) {
+        return [];
+      }
+      return (trip.attachments ?? []).map((att) => tripAttachmentToVaultMeta(trip.id, att));
+    },
+
+    async delete(id: string): Promise<void> {
+      pendingMeta.delete(id);
+      const res = await params.stub.fetch(
+        new Request(attachmentUrl(id), {
+          method: "DELETE",
+          headers: {
+            [AUTH_HEADER_NAME]: params.authToken,
+          },
+        }),
+      );
+      if (!res.ok && res.status !== 404) {
+        const detail = await res.text().catch(() => "");
+        throw new Error(
+          `Failed to delete encrypted attachment (${res.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`,
+        );
+      }
+    },
+
+    async deleteByTrip(): Promise<void> {
+      // Single-trip remote MCP tokens cannot delete trips.
+    },
+  };
+}
+
 function makeRemoteClientId(): string {
   return `mcp-remote-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
 }
@@ -396,8 +539,16 @@ export async function handleRemoteMcpRequest(request: Request, env: RelayEnv): P
   const syncData = (await syncRes.json()) as SyncResponseBody;
   const beforeTrip = await replayMailboxTrip(syncData, token.tripId, token.shareKey, roomId);
   const ephemeral = createEphemeralStore(beforeTrip);
+  const vault = createRemoteVaultBackend({
+    stub,
+    roomId,
+    shareKey: token.shareKey,
+    authToken,
+    getTrip: ephemeral.getTrip,
+  });
   const api: McpApi = {
     store: ephemeral.store,
+    vault,
     ownerName: token.ownerName,
     defaultAgentName: authorLabel,
   };

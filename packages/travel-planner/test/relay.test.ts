@@ -6,11 +6,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ATTACHMENT_CHUNK_BYTES,
+  ATTACHMENT_ID_PATTERN,
   BlindMailboxCore,
   CSP_HEADER_VALUE,
   INACTIVITY_TTL_MS,
+  MAX_ATTACHMENTS_PER_ROOM,
+  MAX_ATTACHMENT_CIPHERTEXT_BYTES,
   MAX_CONNECTIONS_PER_ROOM,
   MAX_MESSAGES_PER_ROOM,
+  MAX_ROOM_ATTACHMENT_BYTES,
   MAX_ROOM_BYTES,
   RATE_LIMIT_SOCKET_MAX_FRAMES,
   TripMailbox,
@@ -42,8 +47,19 @@ const SELECT_AFTER_SQL =
 const DELETE_THROUGH_PREFIX = "delete from messages where seq <= ?";
 const CLEAR_MESSAGES_SQL = "delete from messages";
 const CLEAR_META_SQL = "delete from meta";
+const CLEAR_ATTACHMENT_CHUNKS_SQL = "delete from attachment_chunks";
+const CLEAR_ATTACHMENTS_SQL = "delete from attachments";
 const SELECT_META_PREFIX = "select value from meta where key = ?";
 const UPSERT_META_PREFIX = "insert into meta";
+const SELECT_ATTACHMENT_META_SQL = "select size_bytes, chunk_count from attachments where id = ?";
+const COUNT_AND_SUM_ATTACHMENTS_SQL =
+  "select count(*) as total, coalesce(sum(size_bytes), 0) as total_bytes from attachments";
+const UPSERT_ATTACHMENT_PREFIX = "insert into attachments";
+const INSERT_ATTACHMENT_CHUNK_PREFIX = "insert into attachment_chunks";
+const SELECT_ATTACHMENT_CHUNKS_SQL =
+  "select chunk_index, data from attachment_chunks where attachment_id = ? order by chunk_index asc";
+const DELETE_ATTACHMENT_CHUNKS_BY_ID_SQL = "delete from attachment_chunks where attachment_id = ?";
+const DELETE_ATTACHMENT_BY_ID_SQL = "delete from attachments where id = ?";
 const FIRST_SEQ = 1;
 const SNAPSHOT_TWO_SEQ = 2;
 const FIRST_TIME_MS = 1_000;
@@ -56,6 +72,13 @@ interface StoredMessage {
   seq: number;
   client_id: string;
   ciphertext: string;
+  created_at: number;
+}
+
+interface StoredAttachment {
+  id: string;
+  size_bytes: number;
+  chunk_count: number;
   created_at: number;
 }
 
@@ -75,7 +98,31 @@ function normalizeSql(query: string): string {
 class MemorySql implements SqlLike {
   readonly #messages = new Map<number, StoredMessage>();
   readonly #meta = new Map<string, string>();
+  readonly #attachments = new Map<string, StoredAttachment>();
+  readonly #chunks = new Map<string, Map<number, Uint8Array | ArrayBuffer>>();
   #nextSeq = FIRST_SEQ;
+
+  returnArrayBuffers = false;
+
+  getAttachmentCount(): number {
+    return this.#attachments.size;
+  }
+
+  getChunkRows(attachmentId: string): Array<Uint8Array | ArrayBuffer> {
+    const map = this.#chunks.get(attachmentId);
+    if (map === undefined) {
+      return [];
+    }
+    return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([, data]) => data);
+  }
+
+  totalChunkRows(): number {
+    let total = 0;
+    for (const map of this.#chunks.values()) {
+      total += map.size;
+    }
+    return total;
+  }
 
   exec(query: string, ...bindings: unknown[]): { toArray(): Array<Record<string, unknown>> } {
     const sql = normalizeSql(query);
@@ -114,6 +161,77 @@ class MemorySql implements SqlLike {
 
     if (sql === CLEAR_META_SQL) {
       this.#meta.clear();
+      return resultRows([]);
+    }
+
+    if (sql === CLEAR_ATTACHMENT_CHUNKS_SQL) {
+      this.#chunks.clear();
+      return resultRows([]);
+    }
+
+    if (sql === CLEAR_ATTACHMENTS_SQL) {
+      this.#attachments.clear();
+      return resultRows([]);
+    }
+
+    if (sql === SELECT_ATTACHMENT_META_SQL) {
+      const id = String(bindings[0]);
+      const row = this.#attachments.get(id);
+      return resultRows(row === undefined ? [] : [{ ...row }]);
+    }
+
+    if (sql === COUNT_AND_SUM_ATTACHMENTS_SQL) {
+      let totalBytes = 0;
+      for (const row of this.#attachments.values()) {
+        totalBytes += row.size_bytes;
+      }
+      return resultRows([{ total: this.#attachments.size, total_bytes: totalBytes }]);
+    }
+
+    if (sql.startsWith(UPSERT_ATTACHMENT_PREFIX)) {
+      const id = String(bindings[0]);
+      this.#attachments.set(id, {
+        id,
+        size_bytes: Number(bindings[1]),
+        chunk_count: Number(bindings[2]),
+        created_at: Number(bindings[3]),
+      });
+      return resultRows([]);
+    }
+
+    if (sql.startsWith(INSERT_ATTACHMENT_CHUNK_PREFIX)) {
+      const attachmentId = String(bindings[0]);
+      const chunkIndex = Number(bindings[1]);
+      const raw = bindings[2] as Uint8Array;
+      const copy = raw.slice();
+      let map = this.#chunks.get(attachmentId);
+      if (map === undefined) {
+        map = new Map();
+        this.#chunks.set(attachmentId, map);
+      }
+      map.set(chunkIndex, this.returnArrayBuffers ? copy.buffer : copy);
+      return resultRows([]);
+    }
+
+    if (sql === SELECT_ATTACHMENT_CHUNKS_SQL) {
+      const attachmentId = String(bindings[0]);
+      const map = this.#chunks.get(attachmentId);
+      if (map === undefined) {
+        return resultRows([]);
+      }
+      const rows = [...map.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([chunk_index, data]) => ({ chunk_index, data }));
+      return resultRows(rows);
+    }
+
+    if (sql === DELETE_ATTACHMENT_CHUNKS_BY_ID_SQL) {
+      this.#chunks.delete(String(bindings[0]));
+      return resultRows([]);
+    }
+
+    if (sql === DELETE_ATTACHMENT_BY_ID_SQL) {
+      this.#attachments.delete(String(bindings[0]));
       return resultRows([]);
     }
 
@@ -764,4 +882,208 @@ test("TripMailbox prevents claiming owner_hash on an already-claimed legacy room
     }),
   );
   assert.equal(legacyOwner.closedCode, WS_CLOSE_CODE_REVOKED);
+});
+
+// Tests chunked (> 1.2 MiB) attachment storage, ArrayBuffer driver compatibility, overwrite, and delete.
+test("BlindMailboxCore stores multi-chunk attachments cleanly and handles ArrayBuffer BLOBs", () => {
+  const sql = new MemorySql();
+  sql.returnArrayBuffers = true;
+  const core = new BlindMailboxCore(sql);
+
+  const id = "att_multi_chunk-1";
+  assert.equal(ATTACHMENT_ID_PATTERN.test(id), true);
+  assert.equal(ATTACHMENT_ID_PATTERN.test("../escape"), false);
+
+  const size = Math.floor(ATTACHMENT_CHUNK_BYTES * 1.25) + 17;
+  const payload = new Uint8Array(size);
+  for (let i = 0; i < payload.length; i += 1) {
+    payload[i] = (i * 31 + 7) & 0xff;
+  }
+
+  const stored = core.putAttachment(id, payload, FIRST_TIME_MS);
+  assert.deepEqual(stored, { id, sizeBytes: size, createdAt: FIRST_TIME_MS });
+  const chunks = sql.getChunkRows(id);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]?.byteLength, ATTACHMENT_CHUNK_BYTES);
+  assert.equal(chunks[1]?.byteLength, size - ATTACHMENT_CHUNK_BYTES);
+
+  const loaded = core.getAttachment(id);
+  assert.ok(loaded !== null);
+  assert.deepEqual(loaded, payload);
+
+  // Overwriting with a smaller blob replaces old chunks cleanly.
+  const smaller = new Uint8Array([1, 2, 3, 4, 5]);
+  core.putAttachment(id, smaller, SECOND_TIME_MS);
+  assert.equal(sql.getChunkRows(id).length, 1);
+  assert.deepEqual(core.getAttachment(id), smaller);
+  assert.equal(core.getLastActiveAt(), SECOND_TIME_MS);
+
+  // Deleting removes both metadata and chunks.
+  assert.equal(core.deleteAttachment(id), true);
+  assert.equal(core.deleteAttachment(id), false);
+  assert.equal(core.getAttachment(id), null);
+  assert.equal(sql.totalChunkRows(), 0);
+});
+
+// Tests attachment ID/size validation and per-room count + byte quota enforcement.
+test("BlindMailboxCore validates attachment inputs and enforces room quotas", () => {
+  const core = makeCore();
+  assert.throws(() => core.putAttachment("bad/id", new Uint8Array([1]), FIRST_TIME_MS));
+  assert.throws(() => core.putAttachment("empty", new Uint8Array(0), FIRST_TIME_MS));
+  assert.throws(
+    () =>
+      core.putAttachment(
+        "too_big",
+        new Uint8Array(MAX_ATTACHMENT_CIPHERTEXT_BYTES + 1),
+        FIRST_TIME_MS,
+      ),
+    /exceeds/,
+  );
+
+  // Fill to MAX_ATTACHMENTS_PER_ROOM.
+  for (let i = 0; i < MAX_ATTACHMENTS_PER_ROOM; i += 1) {
+    core.putAttachment(`att-${i}`, new Uint8Array([i & 0xff]), FIRST_TIME_MS + i);
+  }
+  assert.throws(
+    () => core.putAttachment("att-overflow", new Uint8Array([1]), SECOND_TIME_MS),
+    /attachments/,
+  );
+  // Overwriting an existing attachment ID at the count limit succeeds.
+  core.putAttachment("att-0", new Uint8Array([9, 9]), SECOND_TIME_MS);
+
+  // Byte quota enforcement on a fresh room.
+  const byteCore = makeCore();
+  const maxChunk = new Uint8Array(MAX_ATTACHMENT_CIPHERTEXT_BYTES);
+  const fullCount = Math.floor(MAX_ROOM_ATTACHMENT_BYTES / MAX_ATTACHMENT_CIPHERTEXT_BYTES);
+  for (let i = 0; i < fullCount; i += 1) {
+    byteCore.putAttachment(`big-${i}`, maxChunk, FIRST_TIME_MS + i);
+  }
+  const remaining = MAX_ROOM_ATTACHMENT_BYTES - fullCount * MAX_ATTACHMENT_CIPHERTEXT_BYTES;
+  byteCore.putAttachment(
+    "big-rem",
+    new Uint8Array(remaining + 1).slice(0, remaining),
+    FIRST_TIME_MS,
+  );
+  assert.throws(
+    () => byteCore.putAttachment("big-overflow", new Uint8Array([1]), SECOND_TIME_MS),
+    /byte limit/,
+  );
+  // Overwriting an existing big attachment with equal size succeeds.
+  byteCore.putAttachment("big-0", maxChunk, SECOND_TIME_MS);
+});
+
+// Tests internal attachment HTTP routes, auth, 413 checks, CORS, and revoke/alarm wiping.
+test("TripMailbox internal attachment routes enforce auth, 413, CORS, and wipe on revoke/alarm", async () => {
+  const owner = new MockRelaySocket();
+  const sql = new MemorySql();
+  const { mailbox } = makeMailbox({ sockets: [owner], sql });
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  const ownerToken = "ownr_1234567890abcdef1234567890abcdef";
+  const badToken = "bad__1234567890abcdef1234567890abcdef";
+  const attUrl = "https://mailbox.internal/internal/attachments/ticket-01";
+
+  // Unclaimed room -> 401.
+  const unclaimed = await mailbox.fetch(
+    new Request(attUrl, {
+      method: "PUT",
+      headers: { "x-waybook-auth": authToken },
+      body: new Uint8Array([1, 2, 3]),
+    }),
+  );
+  assert.equal(unclaimed.status, 401);
+  assert.equal(unclaimed.headers.get("access-control-allow-origin"), "*");
+
+  // Claim room.
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "owner",
+      lastSeq: 0,
+      authToken,
+      ownerToken,
+    }),
+  );
+
+  // Wrong / missing token -> 401.
+  const wrong = await mailbox.fetch(
+    new Request(attUrl, { method: "GET", headers: { "x-waybook-auth": badToken } }),
+  );
+  assert.equal(wrong.status, 401);
+  const missing = await mailbox.fetch(new Request(attUrl, { method: "GET" }));
+  assert.equal(missing.status, 401);
+
+  // Oversized content-length header -> 413 before buffering.
+  const tooLargeHeader = await mailbox.fetch(
+    new Request(attUrl, {
+      method: "PUT",
+      headers: {
+        "x-waybook-auth": authToken,
+        "content-length": String(MAX_ATTACHMENT_CIPHERTEXT_BYTES + 1),
+      },
+      body: new Uint8Array([1]),
+    }),
+  );
+  assert.equal(tooLargeHeader.status, 413);
+
+  // Multi-chunk PUT -> GET -> DELETE round-trip with CORS & immutable cache headers.
+  const blob = new Uint8Array(Math.floor(ATTACHMENT_CHUNK_BYTES * 1.25));
+  blob.fill(0x5a);
+  const putRes = await mailbox.fetch(
+    new Request(attUrl, {
+      method: "PUT",
+      headers: { "x-waybook-auth": authToken, "content-type": "application/octet-stream" },
+      body: blob,
+    }),
+  );
+  assert.equal(putRes.status, 200);
+  assert.equal(putRes.headers.get("access-control-allow-origin"), "*");
+  assert.deepEqual(await putRes.json(), {
+    ok: true,
+    id: "ticket-01",
+    sizeBytes: blob.byteLength,
+  });
+  assert.equal(sql.getChunkRows("ticket-01").length, 2);
+
+  const getRes = await mailbox.fetch(
+    new Request(attUrl, { method: "GET", headers: { "x-waybook-auth": authToken } }),
+  );
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.headers.get("content-type"), "application/octet-stream");
+  assert.equal(getRes.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal(getRes.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(getRes.headers.get("access-control-allow-origin"), "*");
+  assert.deepEqual(new Uint8Array(await getRes.arrayBuffer()), blob);
+
+  // Revoke wipes attachments and chunks completely.
+  await mailbox.webSocketMessage(
+    owner as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "owner",
+      authToken,
+      ownerToken,
+    }),
+  );
+  assert.equal(sql.getAttachmentCount(), 0);
+  assert.equal(sql.totalChunkRows(), 0);
+
+  const afterRevoke = await mailbox.fetch(
+    new Request(attUrl, { method: "GET", headers: { "x-waybook-auth": authToken } }),
+  );
+  assert.equal(afterRevoke.status, 401);
+
+  // Alarm inactivity wipe also deletes attachments and chunks.
+  const inactiveSql = new MemorySql();
+  const inactiveCore = new BlindMailboxCore(inactiveSql);
+  inactiveCore.putAttachment(
+    "stale-1",
+    new Uint8Array([7, 8, 9]),
+    Date.now() - INACTIVITY_TTL_MS - 1_000,
+  );
+  const inactiveMailbox = makeMailbox({ sql: inactiveSql });
+  await inactiveMailbox.mailbox.alarm();
+  assert.equal(inactiveSql.getAttachmentCount(), 0);
+  assert.equal(inactiveSql.totalChunkRows(), 0);
 });
