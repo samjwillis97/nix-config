@@ -1197,22 +1197,33 @@
   }
 }
 
-/* Keep UP NEXT action buttons balanced without an orphaned Details link on compact phones. */
+/* Keep UP NEXT action buttons on a single calm row on compact phones. */
 @media (max-width: 420px) {
   .td-upnext__actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
     gap: 6px;
+  }
+
+  .td-upnext__actions::-webkit-scrollbar {
+    display: none;
   }
 
   .td-upnext__actions .td-done-btn,
   .td-upnext__actions .td-dir-btn {
-    padding: 0 11px;
+    flex: 0 0 auto;
+    padding: 0 10px;
     font-size: 12.5px;
-    gap: 5px;
+    gap: 4px;
+    white-space: nowrap;
   }
 
   .td-upnext__actions .td-details-btn {
-    padding: 0 8px;
+    flex: 0 0 auto;
+    padding: 0 10px;
     font-size: 12.5px;
+    white-space: nowrap;
   }
 }
 
