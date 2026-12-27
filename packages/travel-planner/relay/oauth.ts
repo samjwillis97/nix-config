@@ -384,7 +384,11 @@ function deriveFriendlyClientName(rawClientName: string | undefined, redirectUri
     hostname = "";
   }
 
-  if (hostMatches(hostname, "google.com") || hostMatches(hostname, "googleapis.com")) {
+  if (
+    hostMatches(hostname, "google.com") ||
+    hostMatches(hostname, "googleapis.com") ||
+    hostMatches(hostname, "googleusercontent.com")
+  ) {
     return "Gemini";
   }
   if (
@@ -423,25 +427,9 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function formActionTarget(redirectUri: string): string {
-  try {
-    const url = new URL(redirectUri);
-    if (url.protocol === "https:" || url.protocol === "http:") {
-      return url.origin;
-    }
-    if (CUSTOM_SCHEME_PATTERN.test(url.protocol)) {
-      return url.protocol;
-    }
-  } catch {
-    // Ignore malformed URI; caller already validated it.
-  }
-  return "";
-}
-
 function renderConsentPage(opts: {
   clientName: string;
   formToken: string;
-  redirectUri: string;
   errorMessage?: string;
   shareLinkValue?: string;
   ownerNameValue?: string;
@@ -456,12 +444,12 @@ function renderConsentPage(opts: {
       ? ""
       : `<div class="error" role="alert">${escapeHtml(opts.errorMessage)}</div>`;
 
-  const actionTarget = formActionTarget(opts.redirectUri);
-  const formActionDirective = actionTarget === "" ? "'self'" : `'self' ${actionTarget}`;
+  // Omit form-action intentionally: Chromium enforces form-action across every
+  // downstream 3xx redirect hop (e.g. oauth-redirect.googleusercontent.com ->
+  // gemini.google.com), which silently aborts valid OAuth callbacks.
   const csp = [
     "default-src 'none'",
     "style-src 'unsafe-inline'",
-    `form-action ${formActionDirective}`,
     "base-uri 'none'",
     "frame-ancestors 'none'",
   ].join("; ");
@@ -786,7 +774,6 @@ async function handleAuthorizeGet(url: URL, origin: string, secret: string): Pro
   return renderConsentPage({
     clientName,
     formToken,
-    redirectUri,
   });
 }
 
@@ -821,7 +808,6 @@ async function handleAuthorizePost(
     return renderConsentPage({
       clientName: form.clientName,
       formToken,
-      redirectUri: form.redirectUri,
       shareLinkValue: rawShareLink,
       ownerNameValue: rawOwnerName,
       errorMessage:
@@ -834,7 +820,6 @@ async function handleAuthorizePost(
     return renderConsentPage({
       clientName: form.clientName,
       formToken,
-      redirectUri: form.redirectUri,
       shareLinkValue: rawShareLink,
       ownerNameValue: rawOwnerName,
       errorMessage: "Please enter your name so edits are clearly attributed in trip history.",
@@ -851,7 +836,6 @@ async function handleAuthorizePost(
     return renderConsentPage({
       clientName: form.clientName,
       formToken,
-      redirectUri: form.redirectUri,
       shareLinkValue: rawShareLink,
       ownerNameValue: ownerName,
       errorMessage:
@@ -940,6 +924,24 @@ async function issueTokenPair(
   );
 }
 
+function extractBasicAuthClientId(headerValue: string | null): string {
+  if (headerValue === null) {
+    return "";
+  }
+  const match = /^Basic\s+(\S+)$/i.exec(headerValue.trim());
+  if (match === null) {
+    return "";
+  }
+  try {
+    const decoded = atob(match[1]);
+    const colon = decoded.indexOf(":");
+    const rawUser = colon === -1 ? decoded : decoded.slice(0, colon);
+    return decodeURIComponent(rawUser.replaceAll("+", "%20"));
+  } catch {
+    return "";
+  }
+}
+
 async function handleToken(request: Request, env: RelayEnv, secret: string): Promise<Response> {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders("POST, OPTIONS") });
@@ -956,7 +958,10 @@ async function handleToken(request: Request, env: RelayEnv, secret: string): Pro
   const grantType = fields.grant_type;
   if (grantType === "authorization_code") {
     const rawCode = fields.code ?? "";
-    const clientId = fields.client_id ?? "";
+    const clientId =
+      fields.client_id && fields.client_id.length > 0
+        ? fields.client_id
+        : extractBasicAuthClientId(request.headers.get("authorization"));
     const redirectUri = fields.redirect_uri ?? "";
     const codeVerifier = fields.code_verifier ?? "";
 
