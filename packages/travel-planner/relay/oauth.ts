@@ -63,9 +63,6 @@ const INTERNAL_CHECK_URL = "https://mailbox.internal/internal/check";
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
-let cachedSecret: string | undefined;
-let cachedSealKey: Promise<CryptoKey> | undefined;
-
 interface ClientPayload {
   typ: "client";
   name: string;
@@ -173,36 +170,22 @@ function getValidSecret(env: RelayEnv): string | null {
   return secret;
 }
 
-function deriveSealKey(secret: string): Promise<CryptoKey> {
-  if (cachedSecret === secret && cachedSealKey !== undefined) {
-    return cachedSealKey;
-  }
-  const pending = crypto.subtle
-    .importKey("raw", textEncoder.encode(secret), "HKDF", false, ["deriveKey"])
-    .then((hkdfKey) =>
-      crypto.subtle.deriveKey(
-        {
-          name: "HKDF",
-          hash: "SHA-256",
-          salt: textEncoder.encode(HKDF_SALT_TEXT),
-          info: textEncoder.encode(SEAL_KEY_INFO_TEXT),
-        },
-        hkdfKey,
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"],
-      ),
-    )
-    .catch((error: unknown) => {
-      if (cachedSecret === secret) {
-        cachedSecret = undefined;
-        cachedSealKey = undefined;
-      }
-      throw error;
-    });
-  cachedSecret = secret;
-  cachedSealKey = pending;
-  return pending;
+async function deriveSealKey(secret: string): Promise<CryptoKey> {
+  const hkdfKey = await crypto.subtle.importKey("raw", textEncoder.encode(secret), "HKDF", false, [
+    "deriveKey",
+  ]);
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: textEncoder.encode(HKDF_SALT_TEXT),
+      info: textEncoder.encode(SEAL_KEY_INFO_TEXT),
+    },
+    hkdfKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
 }
 
 async function sealToken<T extends SealPayload>(

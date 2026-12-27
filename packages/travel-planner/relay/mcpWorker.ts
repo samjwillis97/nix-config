@@ -6,6 +6,7 @@
 
 import { formatAgentActorLabel } from "../src/identity.ts";
 import {
+  MCP_DEFAULT_PROTOCOL_VERSION,
   RPC_INTERNAL_ERROR,
   RPC_PARSE_ERROR,
   handleMcpJsonRpcPayload,
@@ -114,6 +115,7 @@ function mcpJsonResponse(payload: unknown, status = 200): Response {
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
+      "mcp-protocol-version": MCP_DEFAULT_PROTOCOL_VERSION,
       "x-content-type-options": "nosniff",
       ...mcpCorsHeaders(),
     },

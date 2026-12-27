@@ -15,19 +15,19 @@ import {
   type WaybookToolMutation,
 } from "./toolRegistry.ts";
 
-export const MCP_SERVER_NAME = "waybook-mcp";
-export const MCP_SERVER_VERSION = "1.0.0";
+const MCP_SERVER_NAME = "waybook-mcp";
+const MCP_SERVER_VERSION = "1.0.0";
 export const MCP_DEFAULT_PROTOCOL_VERSION = "2025-06-18";
-export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+const MCP_SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const SUPPORTED_PROTOCOL_VERSION_SET: ReadonlySet<string> = new Set(
   MCP_SUPPORTED_PROTOCOL_VERSIONS,
 );
 
-export const JSON_RPC_VERSION = "2.0";
+const JSON_RPC_VERSION = "2.0";
 export const RPC_PARSE_ERROR = -32700;
-export const RPC_INVALID_REQUEST = -32600;
-export const RPC_METHOD_NOT_FOUND = -32601;
-export const RPC_INVALID_PARAMS = -32602;
+const RPC_INVALID_REQUEST = -32600;
+const RPC_METHOD_NOT_FOUND = -32601;
+const RPC_INVALID_PARAMS = -32602;
 export const RPC_INTERNAL_ERROR = -32603;
 
 const GUIDE_RESOURCE_URI = "waybook://guide/getting-started";
