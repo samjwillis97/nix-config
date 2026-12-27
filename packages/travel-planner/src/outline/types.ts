@@ -118,27 +118,32 @@ export const GAP_KIND_MISSING_STAY = "missing-stay";
 export const GAP_KIND_MISSING_LEG = "missing-leg";
 const GAP_KIND_UNBOOKED_STAY = "unbooked-stay";
 const GAP_KIND_UNBOOKED_LEG = "unbooked-leg";
+export const GAP_KIND_UNLOCATED_PLACE = "unlocated-place";
 const GAP_KIND_TIME_OVERLAP = "time-overlap";
 const GAP_KIND_BOOKED_CLASH = "booked-clash";
 export const GAP_KIND_EMPTY_DAY = "empty-day";
 export const GAP_ACTION_ADD_STAY = "add-stay";
 export const GAP_ACTION_ADD_LEG = "add-leg";
 export const GAP_ACTION_MARK_BOOKED = "mark-booked";
+export const GAP_ACTION_LOCATE_PLACES = "locate-places";
 const GAP_ACTION_NONE = "";
 export type GapQuickAction =
   | typeof GAP_ACTION_ADD_STAY
   | typeof GAP_ACTION_ADD_LEG
-  | typeof GAP_ACTION_MARK_BOOKED;
+  | typeof GAP_ACTION_MARK_BOOKED
+  | typeof GAP_ACTION_LOCATE_PLACES;
 export const GAP_ACTION_LABELS: Record<GapQuickAction, string> = {
   [GAP_ACTION_ADD_STAY]: "Add stay",
   [GAP_ACTION_ADD_LEG]: "Add leg",
   [GAP_ACTION_MARK_BOOKED]: "Mark booked",
+  [GAP_ACTION_LOCATE_PLACES]: "Locate on map",
 };
 export const GAP_KIND_LABELS: Record<string, string> = {
   [GAP_KIND_MISSING_STAY]: "No accommodation planned",
   [GAP_KIND_MISSING_LEG]: "No transport planned",
   [GAP_KIND_UNBOOKED_STAY]: "Stay not booked yet",
   [GAP_KIND_UNBOOKED_LEG]: "Transport not booked yet",
+  [GAP_KIND_UNLOCATED_PLACE]: "Places not on map",
   [GAP_KIND_TIME_OVERLAP]: "Overlapping schedule",
   [GAP_KIND_BOOKED_CLASH]: "Clashes with booked item",
 };
@@ -147,6 +152,7 @@ export const GAP_KIND_HINTS: Record<string, string> = {
   [GAP_KIND_MISSING_LEG]: "Add how you will get between stops.",
   [GAP_KIND_UNBOOKED_STAY]: "Mark the stay booked once confirmed.",
   [GAP_KIND_UNBOOKED_LEG]: "Mark the transport booked once confirmed.",
+  [GAP_KIND_UNLOCATED_PLACE]: "Find coordinates automatically from city search.",
   [GAP_KIND_TIME_OVERLAP]: "Two timed stops overlap — adjust one when ready.",
   [GAP_KIND_BOOKED_CLASH]: "An idea overlaps something already booked.",
 };
@@ -155,6 +161,7 @@ export const GAP_KIND_ACTIONS: Record<string, GapQuickAction | ""> = {
   [GAP_KIND_MISSING_LEG]: GAP_ACTION_ADD_LEG,
   [GAP_KIND_UNBOOKED_STAY]: GAP_ACTION_MARK_BOOKED,
   [GAP_KIND_UNBOOKED_LEG]: GAP_ACTION_MARK_BOOKED,
+  [GAP_KIND_UNLOCATED_PLACE]: GAP_ACTION_LOCATE_PLACES,
   [GAP_KIND_TIME_OVERLAP]: GAP_ACTION_NONE,
   [GAP_KIND_BOOKED_CLASH]: GAP_ACTION_NONE,
 };
@@ -163,6 +170,7 @@ export const DISPLAYED_GAP_KINDS: ReadonlySet<string> = new Set([
   GAP_KIND_MISSING_LEG,
   GAP_KIND_UNBOOKED_STAY,
   GAP_KIND_UNBOOKED_LEG,
+  GAP_KIND_UNLOCATED_PLACE,
   GAP_KIND_TIME_OVERLAP,
   GAP_KIND_BOOKED_CLASH,
 ]);
@@ -327,6 +335,7 @@ const DropHoverSchema = Schema.Struct({
 const LivingOutlineModelSchema = Schema.Struct({
   collapsedDayIds: Schema.Array(Schema.String),
   collapsedDayIdeaIds: Schema.Array(Schema.String),
+  collapsedGroupIds: Schema.Array(Schema.String),
   openEmptyIdeaDayIds: Schema.Array(Schema.String),
   inboxExpanded: Schema.Boolean,
   inboxToggled: Schema.optional(Schema.Boolean),
@@ -372,6 +381,7 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
   OptimizeRoute: { dayId: Schema.String },
+  LocateDayPlaces: { dayId: Schema.String },
   ActiveScrollDay: { dayId: Schema.String },
   HoverEntry: { entryId: Schema.String },
   OpenBudget: {},
@@ -420,7 +430,12 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClickedToggleDayGaps: { dayId: Schema.String },
   ClickedGapQuickAction: {
     dayId: Schema.String,
-    action: Schema.Literals([GAP_ACTION_ADD_STAY, GAP_ACTION_ADD_LEG, GAP_ACTION_MARK_BOOKED]),
+    action: Schema.Literals([
+      GAP_ACTION_ADD_STAY,
+      GAP_ACTION_ADD_LEG,
+      GAP_ACTION_MARK_BOOKED,
+      GAP_ACTION_LOCATE_PLACES,
+    ]),
     entryId: Schema.String,
   },
   StartedEditEntry: {
@@ -445,6 +460,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   },
 
   ClickedSelectOption: { groupId: Schema.String, optionId: Schema.String },
+  ClickedToggleGroup: { groupId: Schema.String },
   ClickedOpenOptionCapture: { groupId: Schema.String },
   ClickedToggleBooked: { id: Schema.String },
   ClickedClearPlace: { id: Schema.String },
@@ -1162,6 +1178,7 @@ export function emptyModel(): LivingOutlineModel {
   return {
     collapsedDayIds: [],
     collapsedDayIdeaIds: [],
+    collapsedGroupIds: [],
     openEmptyIdeaDayIds: [],
     inboxExpanded: false,
     inboxToggled: undefined,

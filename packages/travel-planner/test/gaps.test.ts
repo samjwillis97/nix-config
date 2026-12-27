@@ -713,3 +713,63 @@ test("timelineGaps emits undecided-choice only for groups with 2+ non-idea optio
   assert.equal(dinnerGap.message, 'Pick 1 of 2 options in "Dinner choices"');
   assert.equal(dinnerGap.actionLabel, "Pick option");
 });
+
+// Unlocated places on scheduled days collapse into one calm info gap per day and clear once coordinates exist.
+test("timelineGaps emits one unlocated-place gap per day, deduplicates places, and clears once located", () => {
+  const days: Day[] = [
+    { id: "d1", title: "Day 1 · London", date: "2026-10-12" },
+    { id: "d2", title: "Day 2 · Paris", date: "2026-10-13" },
+    { id: "bucket", title: "Ideas", kind: "bucket" },
+  ];
+  const places: Place[] = [
+    { id: "p-located", name: "King's Cross", lat: 51.5308, lon: -0.1238 },
+    { id: "p-a", name: "Premier Inn London St Pancras" },
+    { id: "p-b", name: "Pullman London St Pancras" },
+    { id: "p-c", name: "Dishoom King's Cross" },
+    { id: "p-single", name: "Mystery Cafe" },
+    { id: "p-bucket", name: "Bucket Place" },
+  ];
+  const entries: Entry[] = [
+    { id: "e-loc", kind: "visit", title: "Station", dayId: "d1", placeId: "p-located" },
+    { id: "e-a1", kind: "stay", title: "Premier Inn", dayId: "d1", placeId: "p-a" },
+    { id: "e-a2", kind: "stay", title: "Premier Inn backup", dayId: "d1", placeId: "p-a" },
+    { id: "e-b", kind: "leg", title: "Walk", dayId: "d1", placeId: "p-located", toPlaceId: "p-b" },
+    { id: "e-c", kind: "meal", title: "Dinner", dayId: "d1", placeId: "p-c" },
+    { id: "e-single", kind: "meal", title: "Lunch", dayId: "d2", placeId: "p-single" },
+    { id: "e-bucket", kind: "visit", title: "Someday", dayId: "bucket", placeId: "p-bucket" },
+  ];
+
+  const trip = makeTrip(days, entries, places);
+  const unlocated = timelineGaps(trip).filter((gap) => gap.kind === "unlocated-place");
+  assert.equal(unlocated.length, 2);
+
+  const d1Gap = unlocated.find((gap) => gap.dayId === "d1");
+  assert.ok(d1Gap);
+  assert.equal(d1Gap.severity, "info");
+  assert.equal(d1Gap.message, "3 places not on map");
+  assert.equal(d1Gap.actionLabel, "Locate on map");
+  assert.equal(d1Gap.hint, "Premier Inn London St Pancras, Pullman London St Pancras +1");
+
+  const d2Gap = unlocated.find((gap) => gap.dayId === "d2");
+  assert.ok(d2Gap);
+  assert.equal(d2Gap.severity, "info");
+  assert.equal(d2Gap.message, "Mystery Cafe not on map");
+  assert.equal(d2Gap.fromLabel, "Mystery Cafe");
+  assert.equal(d2Gap.actionLabel, "Locate on map");
+  assert.equal(d2Gap.hint, undefined);
+
+  // Setting coordinates removes the gap for that day.
+  const locatedTrip = makeTrip(
+    days,
+    entries,
+    places.map((place) =>
+      place.id === "p-single" ? { ...place, lat: 48.8566, lon: 2.3522 } : place,
+    ),
+  );
+  assert.deepEqual(
+    timelineGaps(locatedTrip)
+      .filter((gap) => gap.kind === "unlocated-place")
+      .map((gap) => gap.dayId),
+    ["d1"],
+  );
+});

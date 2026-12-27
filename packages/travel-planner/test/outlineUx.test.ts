@@ -6,6 +6,7 @@ import { exampleTrip } from "../src/example.ts";
 import {
   detectInlineSlashQuery,
   filterSlashCommands,
+  gapSummary,
   groupDaysByCity,
   matchingInlineCostForEntry,
   resolvePickedAtOption,
@@ -31,7 +32,32 @@ import {
   sameDropTarget,
   shouldIgnorePointerDrag,
 } from "../src/outline/pointerDrag.ts";
-import { emptyDraft, emptyModel, type LivingOutlineModel } from "../src/outline/types.ts";
+import {
+  GAP_ACTION_LOCATE_PLACES,
+  LivingOutlineMessage,
+  emptyDraft,
+  emptyModel,
+  type LivingOutlineMessageValue,
+  type LivingOutlineModel,
+} from "../src/outline/types.ts";
+import { livingOutlineUpdate } from "../src/outline/update.ts";
+
+interface OutlineUpdateResult {
+  readonly model: LivingOutlineModel;
+  readonly emitted: ReadonlyArray<Record<string, unknown>>;
+}
+
+function runOutlineUpdate(
+  model: LivingOutlineModel,
+  props: { trip: Trip; selectedId: string; scopeId: string },
+  message: LivingOutlineMessageValue,
+): OutlineUpdateResult {
+  const invoke = livingOutlineUpdate as unknown as (
+    context: { model: LivingOutlineModel; props: typeof props },
+    msg: LivingOutlineMessageValue,
+  ) => OutlineUpdateResult;
+  return invoke({ model, props }, message);
+}
 
 function makeTrip(days: Day[], entries: Entry[] = []): Trip {
   return {
@@ -451,4 +477,156 @@ test("Stay and Transit inline popovers validate and build entry.edit actions", (
       booked: true,
     },
   });
+});
+
+test("ClickedToggleGroup toggles collapsedGroupIds and ClickedOpenOptionCapture auto-expands", () => {
+  const trip = makeTrip(
+    [{ id: "d1", title: "Day 1" }],
+    [
+      { id: "g1", kind: "group", title: "Hotel options", dayId: "d1" },
+      { id: "g2", kind: "group", title: "Train options", dayId: "d1" },
+    ],
+  );
+  const props = { trip, selectedId: "", scopeId: "" };
+
+  const collapsed = runOutlineUpdate(
+    emptyModel(),
+    props,
+    LivingOutlineMessage.ClickedToggleGroup({ groupId: "g1" }),
+  );
+  assert.deepEqual(collapsed.model.collapsedGroupIds, ["g1"]);
+
+  const expanded = runOutlineUpdate(
+    collapsed.model,
+    props,
+    LivingOutlineMessage.ClickedToggleGroup({ groupId: "g1" }),
+  );
+  assert.deepEqual(expanded.model.collapsedGroupIds, []);
+
+  // Re-collapse both, then open option capture on g1 — only g1 auto-expands.
+  const bothCollapsed = runOutlineUpdate(
+    collapsed.model,
+    props,
+    LivingOutlineMessage.ClickedToggleGroup({ groupId: "g2" }),
+  );
+  assert.deepEqual(bothCollapsed.model.collapsedGroupIds, ["g1", "g2"]);
+
+  const opened = runOutlineUpdate(
+    bothCollapsed.model,
+    props,
+    LivingOutlineMessage.ClickedOpenOptionCapture({ groupId: "g1" }),
+  );
+  assert.deepEqual(opened.model.collapsedGroupIds, ["g2"]);
+  assert.equal(opened.model.openOptionGroupId, "g1");
+
+  // Deleting g2 removes its stale id from collapsedGroupIds.
+  const afterDelete = runOutlineUpdate(
+    bothCollapsed.model,
+    {
+      ...props,
+      trip: makeTrip(trip.days, [trip.entries[0]]),
+    },
+    LivingOutlineMessage.ClearedStaleRefs(),
+  );
+  assert.deepEqual(afterDelete.model.collapsedGroupIds, ["g1"]);
+});
+
+test("ClickedGapQuickAction locate-places emits LocateDayPlaces for that day", () => {
+  const trip = makeTrip([{ id: "d1", title: "Day 1 · London" }]);
+  const result = runOutlineUpdate(
+    emptyModel(),
+    { trip, selectedId: "", scopeId: "" },
+    LivingOutlineMessage.ClickedGapQuickAction({
+      dayId: "d1",
+      action: GAP_ACTION_LOCATE_PLACES,
+      entryId: "",
+    }),
+  );
+  assert.deepEqual(result.emitted, [{ _tag: "LocateDayPlaces", dayId: "d1" }]);
+});
+
+test("gapSummary formats unlocated-place calmly alongside unbooked items and gaps", () => {
+  assert.equal(
+    gapSummary([
+      {
+        kind: "unlocated-place",
+        dayId: "d1",
+        entryId: "",
+        entryIds: [],
+        message: "3 places not on map",
+        hint: "A, B +1",
+        action: GAP_ACTION_LOCATE_PLACES,
+      },
+    ]),
+    "3 not on map",
+  );
+  assert.equal(
+    gapSummary([
+      {
+        kind: "unlocated-place",
+        dayId: "d1",
+        entryId: "",
+        entryIds: [],
+        message: "Premier Inn not on map",
+        hint: "",
+        action: GAP_ACTION_LOCATE_PLACES,
+      },
+    ]),
+    "Premier Inn not on map",
+  );
+  assert.equal(
+    gapSummary([
+      {
+        kind: "unbooked-stay",
+        dayId: "d1",
+        entryId: "s1",
+        entryIds: ["s1"],
+        message: "Stay not booked yet",
+        hint: "",
+        action: "mark-booked",
+      },
+      {
+        kind: "unlocated-place",
+        dayId: "d1",
+        entryId: "",
+        entryIds: [],
+        message: "3 places not on map",
+        hint: "",
+        action: GAP_ACTION_LOCATE_PLACES,
+      },
+    ]),
+    "1 unbooked · 3 not on map · Stay not booked yet",
+  );
+  assert.equal(
+    gapSummary([
+      {
+        kind: "missing-stay",
+        dayId: "d1",
+        entryId: "",
+        entryIds: [],
+        message: "No accommodation planned",
+        hint: "",
+        action: "add-stay",
+      },
+      {
+        kind: "unbooked-leg",
+        dayId: "d1",
+        entryId: "l1",
+        entryIds: ["l1"],
+        message: "Train not booked yet",
+        hint: "",
+        action: "mark-booked",
+      },
+      {
+        kind: "unlocated-place",
+        dayId: "d1",
+        entryId: "",
+        entryIds: [],
+        message: "2 places not on map",
+        hint: "",
+        action: GAP_ACTION_LOCATE_PLACES,
+      },
+    ]),
+    "1 gap · 1 unbooked · 2 not on map · No accommodation planned",
+  );
 });

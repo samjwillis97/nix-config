@@ -14,6 +14,7 @@ import { TripData, EntryData, Actions } from "./ui.ts";
 import { formatCost, isActiveEntry, tripBudget } from "./model.ts";
 import { describeStorageSafety } from "./storageStatus.ts";
 import { buildMapProjection, mapTrip } from "./geo.ts";
+import { findUnlocatedTripPlaces } from "./geocode.ts";
 import { COMMON_CURRENCIES } from "./fx.ts";
 import { timelineGaps } from "./gaps.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
@@ -471,6 +472,7 @@ export const Message = UiSchema.TaggedEnum({
   SaveJoinIdentity: {},
   DismissJoinIdentity: {},
   OptimizeRoute: { dayId: Schema.String },
+  LocateUnlocatedPlaces: { dayId: Schema.optional(Schema.String) },
   OpenTicket: { entryId: Schema.String },
   OpenTicketFromDrawer: { refText: Schema.String, sourceUrl: Schema.String },
   SwitchTicketQrMode: { mode: Schema.Literals(["ref", "url"]) },
@@ -671,6 +673,7 @@ export const App = Html.component({
     const unbookedCount = allGaps.filter(
       (gap) => gap.kind === "unbooked-stay" || gap.kind === "unbooked-leg",
     ).length;
+    const unlocatedPlaceCount = trip ? findUnlocatedTripPlaces(trip).length : 0;
     const todayIso = localTodayIso();
     const readinessRadar = trip ? computeBookingRadar(trip, todayIso) : [];
     const readinessUrgentCount = readinessRadar.filter(
@@ -1499,6 +1502,8 @@ export const App = Html.component({
                             DismissProposal: ({ proposalId }) =>
                               Message.DismissProposal({ proposalId }),
                             OptimizeRoute: ({ dayId }) => Message.OptimizeRoute({ dayId }),
+                            LocateDayPlaces: ({ dayId }) =>
+                              Message.LocateUnlocatedPlaces({ dayId }),
                             ActiveScrollDay: ({ dayId }) => Message.ActiveScrollDay({ dayId }),
                             HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
                             OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
@@ -1627,8 +1632,12 @@ export const App = Html.component({
                         h.button
                           .attr("type", "button")
                           .attr("aria-pressed", s.flights ? "true" : "false")
+                          .attr(
+                            "title",
+                            "Toggle arriving & departing long-haul flights (in-trip flights stay visible)",
+                          )
                           .on("click", Message.Flights())
-                          .children(s.flights ? "Hide flights" : "Show flights"),
+                          .children(s.flights ? "Hide arrival flights" : "Show arrival flights"),
                     ),
                     s.mobileTab === "map" &&
                       renderMobileMapCarousel(h, {
@@ -2713,8 +2722,10 @@ export const App = Html.component({
             onJumpToEntry: (entryId) => Message.ReadinessJumpToEntry({ entryId }),
             warnGapCount,
             unbookedCount,
+            unlocatedPlaceCount,
             onFilterGaps: Message.MastMenuAction({ action: "gaps" }),
             onFilterUnbooked: Message.MastMenuAction({ action: "unbooked" }),
+            onLocatePlaces: Message.LocateUnlocatedPlaces({}),
           }),
         trip &&
           s.dialog === "field-guide" &&

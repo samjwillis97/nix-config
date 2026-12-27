@@ -1288,3 +1288,240 @@ test("buildMapProjection does not suppress derived leg for an inactive ghost exp
     true,
   );
 });
+
+// Smart flight filter hides long-haul arriving/departing bookend flights while keeping mid-trip flights visible.
+test("smart flight filter hides SYD bookend flights but keeps intra-Europe flights and tight bounds", () => {
+  const trip = makeTrip({
+    days: [
+      { id: "d1", title: "Day 1 · London" },
+      { id: "d5", title: "Day 5 · Amsterdam → Berlin" },
+      { id: "d7", title: "Day 7 · Berlin → Vienna" },
+      { id: "d21", title: "Day 21 · Istanbul" },
+    ],
+    places: [
+      place("syd", "Sydney", -33.8688, 151.2093),
+      place("lhr", "London", 51.5074, -0.1278),
+      place("ams", "Amsterdam", 52.3676, 4.9041),
+      place("ber", "Berlin", 52.52, 13.405),
+      place("vie", "Vienna", 48.2082, 16.3738),
+      place("ist", "Istanbul", 41.0082, 28.9784),
+    ],
+    entries: [
+      entry("arrive-syd-lhr", {
+        kind: "leg",
+        dayId: "d1",
+        placeId: "syd",
+        toPlaceId: "lhr",
+        mode: "flight",
+        title: "SYD → LHR",
+      }),
+      entry("london-stay", { kind: "stay", dayId: "d1", placeId: "lhr", title: "London hotel" }),
+      entry("ams-berlin-flight", {
+        kind: "leg",
+        dayId: "d5",
+        placeId: "ams",
+        toPlaceId: "ber",
+        mode: "flight",
+        title: "AMS → BER",
+      }),
+      entry("berlin-visit", {
+        kind: "visit",
+        dayId: "d5",
+        placeId: "ber",
+        title: "Brandenburg Gate",
+      }),
+      entry("berlin-vienna-flight", {
+        kind: "leg",
+        dayId: "d7",
+        placeId: "ber",
+        toPlaceId: "vie",
+        mode: "flight",
+        title: "BER → VIE",
+      }),
+      entry("vienna-visit", {
+        kind: "visit",
+        dayId: "d7",
+        placeId: "vie",
+        title: "St. Stephen's Cathedral",
+      }),
+      entry("istanbul-visit", {
+        kind: "visit",
+        dayId: "d21",
+        placeId: "ist",
+        title: "Hagia Sophia",
+      }),
+      entry("depart-ist-syd", {
+        kind: "leg",
+        dayId: "d21",
+        placeId: "ist",
+        toPlaceId: "syd",
+        mode: "flight",
+        title: "IST → SYD",
+      }),
+    ],
+  });
+
+  const withoutBookends = buildMapProjection(trip, { showFlights: false });
+  const hiddenLegIds = withoutBookends.legs.map((leg) => leg.id);
+  assert.equal(hiddenLegIds.includes("arrive-syd-lhr"), false);
+  assert.equal(hiddenLegIds.includes("depart-ist-syd"), false);
+  assert.equal(hiddenLegIds.includes("ams-berlin-flight"), true);
+  assert.equal(hiddenLegIds.includes("berlin-vienna-flight"), true);
+
+  // Bounds stay tightly framed on Europe without pulling in Sydney.
+  assert.ok(withoutBookends.bounds);
+  const minCorner = unproject(withoutBookends.bounds.minX, withoutBookends.bounds.maxY);
+  const maxCorner = unproject(withoutBookends.bounds.maxX, withoutBookends.bounds.minY);
+  assert.ok(
+    minCorner.lon > -5 && maxCorner.lon < 35,
+    `unexpected lon span: ${minCorner.lon}..${maxCorner.lon}`,
+  );
+  assert.ok(
+    minCorner.lat > 38 && maxCorner.lat < 55,
+    `unexpected lat span: ${minCorner.lat}..${maxCorner.lat}`,
+  );
+
+  // mapTrip matches buildMapProjection behavior for world overview mode.
+  const mappedNoFlights = mapTrip(trip, false);
+  const mappedIds = mappedNoFlights.entries.map((item) => item.id);
+  assert.equal(mappedIds.includes("arrive-syd-lhr"), false);
+  assert.equal(mappedIds.includes("depart-ist-syd"), false);
+  assert.equal(mappedIds.includes("ams-berlin-flight"), true);
+  assert.equal(mappedIds.includes("berlin-vienna-flight"), true);
+  assert.equal(
+    mappedNoFlights.places.some((p) => p.id === "syd"),
+    false,
+  );
+
+  // With showFlights: true, all 4 flights are visible in both projections.
+  const withAllFlights = buildMapProjection(trip, { showFlights: true });
+  for (const id of [
+    "arrive-syd-lhr",
+    "ams-berlin-flight",
+    "berlin-vienna-flight",
+    "depart-ist-syd",
+  ]) {
+    assert.equal(
+      withAllFlights.legs.some((leg) => leg.id === id),
+      true,
+    );
+    assert.equal(
+      mapTrip(trip, true).entries.some((item) => item.id === id),
+      true,
+    );
+  }
+});
+
+// Transit-day flights, bucket-day flights, and single-day external hub flights are bookends;
+// short or internal first-day flights stay visible when showFlights is false.
+test("smart flight filter classifies transit days, bucket days, and first-day regional flights", () => {
+  const trip = makeTrip({
+    days: [
+      { id: "transit-in", title: "Transit · Sydney → London" },
+      { id: "d1", title: "Day 1 · London" },
+      { id: "d2", title: "Day 2 · Nice" },
+      bucketDay("bucket", "Ideas"),
+    ],
+    places: [
+      place("syd", "Sydney", -33.8688, 151.2093),
+      place("lhr", "London", 51.5074, -0.1278),
+      place("par", "Paris", 48.8566, 2.3522),
+      place("nce", "Nice", 43.7102, 7.262),
+    ],
+    entries: [
+      entry("transit-flight", {
+        kind: "leg",
+        dayId: "transit-in",
+        placeId: "syd",
+        toPlaceId: "lhr",
+        mode: "flight",
+      }),
+      entry("london-visit", { dayId: "d1", placeId: "lhr" }),
+      entry("short-regional-flight", {
+        kind: "leg",
+        dayId: "d1",
+        placeId: "par",
+        toPlaceId: "nce",
+        mode: "flight",
+      }),
+      entry("nice-visit", { dayId: "d2", placeId: "nce" }),
+      entry("bucket-flight", {
+        kind: "leg",
+        dayId: "bucket",
+        placeId: "lhr",
+        toPlaceId: "par",
+        mode: "flight",
+      }),
+    ],
+  });
+
+  const mapped = mapTrip(trip, false);
+  const ids = mapped.entries.map((item) => item.id);
+  assert.equal(ids.includes("transit-flight"), false);
+  assert.equal(ids.includes("bucket-flight"), false);
+  assert.equal(ids.includes("short-regional-flight"), true);
+
+  const projection = buildMapProjection(trip, { showFlights: false });
+  assert.equal(
+    projection.legs.some((leg) => leg.id === "transit-flight"),
+    false,
+  );
+  assert.equal(
+    projection.legs.some((leg) => leg.id === "short-regional-flight"),
+    true,
+  );
+
+  // Single-day trip with long-haul flight from an external hub hides the bookend flight.
+  const oneDay = makeTrip({
+    days: [{ id: "only", title: "Day 1 · Tokyo" }],
+    places: [place("syd", "Sydney", -33.8688, 151.2093), place("tyo", "Tokyo", 35.6762, 139.6503)],
+    entries: [
+      entry("one-day-flight", {
+        kind: "leg",
+        dayId: "only",
+        placeId: "syd",
+        toPlaceId: "tyo",
+        mode: "flight",
+      }),
+      entry("tokyo-visit", { dayId: "only", placeId: "tyo" }),
+    ],
+  });
+  assert.equal(
+    buildMapProjection(oneDay, { showFlights: false }).legs.some(
+      (leg) => leg.id === "one-day-flight",
+    ),
+    false,
+  );
+  assert.equal(
+    buildMapProjection(oneDay, { showFlights: true }).legs.some(
+      (leg) => leg.id === "one-day-flight",
+    ),
+    true,
+  );
+
+  // First-day long-haul flight stays visible when both endpoints have non-flight visits.
+  const bothVisited = makeTrip({
+    days: [
+      { id: "d1", title: "Day 1 · London" },
+      { id: "d2", title: "Day 2 · New York" },
+    ],
+    places: [place("lhr", "London", 51.5074, -0.1278), place("nyc", "New York", 40.7128, -74.006)],
+    entries: [
+      entry("london-visit", { dayId: "d1", placeId: "lhr" }),
+      entry("transatlantic", {
+        kind: "leg",
+        dayId: "d1",
+        placeId: "lhr",
+        toPlaceId: "nyc",
+        mode: "flight",
+      }),
+      entry("nyc-visit", { dayId: "d2", placeId: "nyc" }),
+    ],
+  });
+  assert.equal(
+    buildMapProjection(bothVisited, { showFlights: false }).legs.some(
+      (leg) => leg.id === "transatlantic",
+    ),
+    true,
+  );
+});

@@ -326,12 +326,18 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 16px 22px 28px;
   display: flex;
   flex-direction: column;
   gap: 16px;
   -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 20px), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 20px), transparent 100%);
+}
+
+.wb-bc-body > * {
+  flex-shrink: 0;
 }
 
 .wb-bc-foot {
@@ -555,6 +561,7 @@
 
 /* Expense rows */
 .wb-bc-list {
+  flex: 0 0 auto;
   list-style: none;
   margin: 0;
   padding: 0;

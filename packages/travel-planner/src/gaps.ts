@@ -2,6 +2,7 @@ import type { Day, DayKind, Entry, Kind, Mode, Place, Trip } from "./types.ts";
 import { dayDate, isActiveEntry } from "./model.ts";
 import { isTransitDay } from "./dayLabels.ts";
 import { distanceKm, formatDistance, modeLabel } from "./mapsLinks.ts";
+import { findUnlocatedTripPlaces } from "./geocode.ts";
 
 const BUCKET_DAY_KIND: DayKind = "bucket";
 const ENTRY_KIND_STAY: Kind = "stay";
@@ -26,7 +27,8 @@ export type GapKind =
   | "time-overlap"
   | "booked-clash"
   | "empty-day"
-  | "undecided-choice";
+  | "undecided-choice"
+  | "unlocated-place";
 
 export interface TimelineGap {
   id: string;
@@ -39,6 +41,7 @@ export interface TimelineGap {
   toLabel?: string;
   distanceKm?: number;
   estimatedMin?: number;
+  hint?: string;
   message: string;
   actionLabel: string;
 }
@@ -721,6 +724,35 @@ export function timelineGaps(trip: Trip): TimelineGap[] {
       dayId: day.id,
       message: "Nothing planned yet",
       actionLabel: "Add stop",
+    });
+  }
+
+  // Inform about places referenced on scheduled days that still lack map coordinates.
+  for (const day of days) {
+    const unlocated = findUnlocatedTripPlaces(trip, { dayId: day.id });
+    if (unlocated.length === 0) {
+      continue;
+    }
+    const hint =
+      unlocated.length > 1
+        ? (() => {
+            const shown = unlocated.slice(0, 2).map((item) => item.name);
+            const remaining = unlocated.length - shown.length;
+            return remaining > 0 ? `${shown.join(", ")} +${remaining}` : shown.join(", ");
+          })()
+        : undefined;
+    gaps.push({
+      id: `unlocated-place:${day.id}`,
+      kind: "unlocated-place",
+      severity: "info",
+      dayId: day.id,
+      ...(unlocated.length === 1 ? { fromLabel: unlocated[0].name } : {}),
+      ...(hint !== undefined ? { hint } : {}),
+      message:
+        unlocated.length === 1
+          ? `${unlocated[0].name} not on map`
+          : `${unlocated.length} places not on map`,
+      actionLabel: "Locate on map",
     });
   }
 

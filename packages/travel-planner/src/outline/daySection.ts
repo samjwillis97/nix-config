@@ -20,6 +20,7 @@ import {
   gapSummary,
   isBucketDay,
   isUnbookedKind,
+  isUnlocatedKind,
   rootDayEntries,
   rootInboxEntries,
 } from "./helpers.ts";
@@ -263,7 +264,15 @@ export function createSectionRenderers(
         : gapsForDay(trip, day.id);
     const gapsExpanded = model.expandedGapDayIds.includes(day.id);
     const gapSummaryText = gapSummary(dayGaps);
-    const hasRealGap = dayGaps.some((gap) => !isUnbookedKind(gap.kind));
+    const hasRealGap = dayGaps.some(
+      (gap) => !isUnbookedKind(gap.kind) && !isUnlocatedKind(gap.kind),
+    );
+    const hasUnbooked = dayGaps.some((gap) => isUnbookedKind(gap.kind));
+    const gapToggleSubject = hasRealGap
+      ? "gaps"
+      : hasUnbooked
+        ? "unbooked items"
+        : "unlocated places";
     const hasBookedFlight = scheduledEntries.some(
       (entry) => entry.kind === "leg" && entry.mode === "flight" && entry.booked === true,
     );
@@ -325,8 +334,8 @@ export function createSectionRenderers(
               .attr(
                 "aria-label",
                 gapsExpanded
-                  ? `Hide ${hasRealGap ? "gaps" : "unbooked items"} for ${day.title}`
-                  : `Show ${hasRealGap ? "gaps" : "unbooked items"} for ${day.title}`,
+                  ? `Hide ${gapToggleSubject} for ${day.title}`
+                  : `Show ${gapToggleSubject} for ${day.title}`,
               )
               .on(
                 "click",
@@ -358,9 +367,10 @@ export function createSectionRenderers(
                         : [];
                     const showGapSearchRow =
                       gap.kind === GAP_KIND_MISSING_STAY || gap.kind === GAP_KIND_MISSING_LEG;
+                    const isInfoGap = isUnlocatedKind(gap.kind);
                     return h.li
                       .key(`gap:${day.id}:${idx}`)
-                      .class("wb-out__gap-item")
+                      .class("wb-out__gap-item", isInfoGap && "wb-out__gap-item--info")
                       .children(
                         h.span.class("wb-out__gap-message").children(gap.message),
                         gap.hint !== ""

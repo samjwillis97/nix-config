@@ -21,6 +21,15 @@ import {
 import { convertMinor, formatMoney } from "./fx.ts";
 import { checkDraftClashes, timelineGaps } from "./gaps.ts";
 import type { GapKind, TimelineGap } from "./gaps.ts";
+import {
+  findUnlocatedTripPlaces,
+  geocodePlaceInCity,
+  hasValidCoordinates,
+  locateUnlocatedPlaces,
+  resolveCityContextForDay,
+  type CityContext,
+  type GeoPoint,
+} from "./geocode.ts";
 import { formatAgentActorLabel } from "./identity.ts";
 import { distanceKm } from "./mapsLinks.ts";
 import {
@@ -93,6 +102,9 @@ const MAX_STAY_OPTIONS = 8;
 const MAX_FLIGHT_OPTIONS = 8;
 const MAX_SUGGESTED_PLACES = 12;
 const MAX_PROPOSED_CHECKLIST_ITEMS = 50;
+const AUTO_GEOCODE_TIMEOUT_MS = 2500;
+const UNLOCATED_PLACES_NOTE =
+  "Some proposed places still lack coordinates. Call waybook_locate_places or supply lat/lon so they appear on the map.";
 const ALLOWED_VAULT_MIME_SET: ReadonlySet<string> = new Set(ALLOWED_VAULT_MIME_TYPES);
 const DATA_URL_BASE64_PATTERN = /^data:([^;,]+)?(?:;[^,]*)?;base64,([\s\S]*)$/i;
 const BASE64_ENCODE_CHUNK_BYTES = 0x4000;
@@ -422,37 +434,178 @@ function normalizeFold(value: string): string {
   return value.normalize("NFKD").replace(DIACRITIC_PATTERN, "").toLowerCase().trim();
 }
 
-function hasCoordinates(value: {
-  lat?: number;
-  lon?: number;
-}): value is { lat: number; lon: number } {
-  return (
-    typeof value.lat === "number" &&
-    Number.isFinite(value.lat) &&
-    typeof value.lon === "number" &&
-    Number.isFinite(value.lon)
-  );
-}
-
 function findMatchingPlace(
   places: readonly Place[],
   candidate: { name: string; lat?: number; lon?: number },
 ): Place | undefined {
   const foldedName = normalizeFold(candidate.name);
-  const candidateHasCoords = hasCoordinates(candidate);
+  const candidateHasCoords = hasValidCoordinates(candidate);
   for (const place of places) {
     if (foldedName !== "" && normalizeFold(place.name) === foldedName) {
       return place;
     }
     if (
       candidateHasCoords &&
-      hasCoordinates(place) &&
+      hasValidCoordinates(place) &&
       distanceKm(place, candidate) <= PLACE_DEDUPE_DISTANCE_KM
     ) {
       return place;
     }
   }
   return undefined;
+}
+
+interface AutoGeocodeState {
+  trip: Trip;
+  dayId: string | undefined;
+  fetchImpl: PhotonFetch | undefined;
+  cityAnchorCache: Map<string, GeoPoint | null>;
+  dayContextLoaded: boolean;
+  dayContext: CityContext;
+  tripAnchor: GeoPoint | undefined;
+}
+
+function createAutoGeocodeState(
+  trip: Trip,
+  dayId: string | undefined,
+  fetchImpl: PhotonFetch | undefined,
+): AutoGeocodeState {
+  const located =
+    dayId === undefined ? trip.places.find((place) => hasValidCoordinates(place)) : undefined;
+  return {
+    trip,
+    dayId,
+    fetchImpl,
+    cityAnchorCache: new Map<string, GeoPoint | null>(),
+    dayContextLoaded: false,
+    dayContext: {},
+    tripAnchor: located !== undefined ? { lat: located.lat, lon: located.lon } : undefined,
+  };
+}
+
+async function resolveMissingPlaceCoords(
+  state: AutoGeocodeState,
+  placesPool: Place[],
+  existingPlaceIds: ReadonlySet<string>,
+  actions: Action[],
+  candidate: { name: string; address?: string; lat?: number; lon?: number },
+): Promise<{ lat?: number; lon?: number; address?: string }> {
+  let resolvedLat = candidate.lat;
+  let resolvedLon = candidate.lon;
+  let resolvedAddress = candidate.address;
+  if (hasValidCoordinates({ lat: resolvedLat, lon: resolvedLon })) {
+    return {
+      ...(resolvedLat === undefined ? {} : { lat: resolvedLat }),
+      ...(resolvedLon === undefined ? {} : { lon: resolvedLon }),
+      ...(resolvedAddress === undefined ? {} : { address: resolvedAddress }),
+    };
+  }
+  const existingMatch = findMatchingPlace(placesPool, {
+    name: candidate.name,
+    lat: resolvedLat,
+    lon: resolvedLon,
+  });
+  if (existingMatch !== undefined && hasValidCoordinates(existingMatch)) {
+    return {
+      ...(resolvedLat === undefined ? {} : { lat: resolvedLat }),
+      ...(resolvedLon === undefined ? {} : { lon: resolvedLon }),
+      ...(resolvedAddress === undefined ? {} : { address: resolvedAddress }),
+    };
+  }
+
+  let cityName: string | undefined;
+  let anchor: GeoPoint | undefined;
+  if (state.dayId !== undefined) {
+    if (!state.dayContextLoaded) {
+      state.dayContextLoaded = true;
+      state.dayContext = await resolveCityContextForDay(state.trip, state.dayId, {
+        fetchImpl: state.fetchImpl,
+        cityAnchorCache: state.cityAnchorCache,
+        timeoutMs: AUTO_GEOCODE_TIMEOUT_MS,
+      });
+    }
+    cityName = state.dayContext.cityName;
+    anchor = state.dayContext.anchor;
+  } else {
+    const queryAddress = resolvedAddress ?? existingMatch?.address;
+    const hasAddress = queryAddress !== undefined && queryAddress.trim() !== "";
+    if (!hasAddress && state.tripAnchor === undefined) {
+      return resolvedAddress === undefined ? {} : { address: resolvedAddress };
+    }
+    anchor = state.tripAnchor;
+  }
+
+  const geocoded = await geocodePlaceInCity({
+    name: candidate.name,
+    address: resolvedAddress ?? existingMatch?.address,
+    cityName,
+    anchor,
+    fetchImpl: state.fetchImpl,
+    timeoutMs: AUTO_GEOCODE_TIMEOUT_MS,
+  });
+  if (geocoded === null) {
+    return resolvedAddress === undefined ? {} : { address: resolvedAddress };
+  }
+
+  resolvedLat = geocoded.lat;
+  resolvedLon = geocoded.lon;
+  if (
+    (resolvedAddress === undefined || resolvedAddress.trim() === "") &&
+    geocoded.address !== undefined
+  ) {
+    resolvedAddress = geocoded.address;
+  }
+  if (existingMatch !== undefined && !hasValidCoordinates(existingMatch)) {
+    existingMatch.lat = geocoded.lat;
+    existingMatch.lon = geocoded.lon;
+    const editFields: { lat: number; lon: number; address?: string } = {
+      lat: geocoded.lat,
+      lon: geocoded.lon,
+    };
+    if (
+      (existingMatch.address === undefined || existingMatch.address.trim() === "") &&
+      resolvedAddress !== undefined &&
+      resolvedAddress.trim() !== ""
+    ) {
+      existingMatch.address = resolvedAddress.trim();
+      editFields.address = resolvedAddress.trim();
+    }
+    if (existingPlaceIds.has(existingMatch.id)) {
+      actions.push({ op: "place.edit", id: existingMatch.id, fields: editFields });
+    } else {
+      const priorAdd = actions.find(
+        (action) => action.op === "place.add" && action.place.id === existingMatch.id,
+      );
+      if (priorAdd !== undefined && priorAdd.op === "place.add") {
+        priorAdd.place.lat = geocoded.lat;
+        priorAdd.place.lon = geocoded.lon;
+        if (editFields.address !== undefined) {
+          priorAdd.place.address = editFields.address;
+        }
+      }
+    }
+  }
+  return {
+    lat: resolvedLat,
+    lon: resolvedLon,
+    ...(resolvedAddress === undefined ? {} : { address: resolvedAddress }),
+  };
+}
+
+function recordIfUnlocated(
+  placesPool: readonly Place[],
+  placeId: string,
+  seen: Set<string>,
+  target: Array<{ id: string; name: string }>,
+): void {
+  if (seen.has(placeId)) {
+    return;
+  }
+  const place = placesPool.find((item) => item.id === placeId);
+  if (place !== undefined && !hasValidCoordinates(place)) {
+    seen.add(place.id);
+    target.push({ id: place.id, name: place.name });
+  }
 }
 
 function resolvePlaceForAction(
@@ -1342,9 +1495,31 @@ const TOOLS: WaybookToolDefinition[] = [
     },
   },
   {
+    name: "waybook_locate_places",
+    description:
+      "Batch-geocode unlocated trip places (optional dayId/placeIds filter) via city-aware Photon search in one revision-checked batch.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tripId: { type: "string" },
+        revision: { type: "number" },
+        dayId: { type: "string" },
+        placeIds: { type: "array", items: { type: "string" } },
+        agentName: { type: "string" },
+        includeTrip: { type: "boolean" },
+      },
+      required: ["tripId", "revision"],
+      additionalProperties: false,
+    },
+    readOnlyHint: false,
+    destructiveHint: false,
+    consequentialHint: false,
+    openWorldHint: true,
+  },
+  {
     name: "waybook_query_summary",
     description:
-      "Summarize a trip's budget, duration, day labels, compact per-day entry outlines (with daylight on dated days), readiness (bookingRadar, checklist, realityCheck, hasFieldCard, pendingProposalCount), timeline gaps, history pointer, saved FX rates and warnings. Uses trip.fxRates automatically when displayCurrency is set and fxRates is omitted.",
+      "Summarize budget, duration, day labels (with Transit flags), compact per-day outlines/daylight, readiness, gaps, unlocatedPlaceCount, history, FX rates and warnings.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1385,7 +1560,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_apply_batch",
     description:
-      "Atomically apply a revision-checked batch to a trip and return the new revision, attribution and a change summary. Supports checklist.add/checklist.edit/checklist.delete, entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, and trip.fieldCard. Omit full trip unless includeTrip is true.",
+      "Atomically apply a revision-checked batch (supports checklist, bookBy/cancelBy, place hours/closedDays/officialUrl/verifiedAt, fieldCard). Omits full trip unless includeTrip is true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1405,7 +1580,7 @@ const TOOLS: WaybookToolDefinition[] = [
         },
         includeTrip: {
           type: "boolean",
-          description: "Include the full updated trip document in the response (default: false).",
+          description: "Include updated trip (default: false).",
         },
       },
       required: ["tripId", "revision", "actions"],
@@ -1415,7 +1590,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_batch",
     description:
-      "Validate a batch of itinerary edits and save it as a reviewable inline suggestion card without modifying the trip plan itself. Supports checklist.add/checklist.edit/checklist.delete, entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, and trip.fieldCard.",
+      "Save validated edits (checklist, bookBy/cancelBy, place hours/closedDays/verifiedAt, fieldCard) as a reviewable suggestion card without mutating the itinerary.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1473,7 +1648,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_stay_options",
     description:
-      "Propose 1-8 hotel/stay options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Setting recommended selects activeOptionId on new groups (preserved on existing groups). Auto-reuses matching existing places.",
+      "Propose 1-8 stay options as a suggestion card (Choice Group when 2+ or appended via existingGroupId; recommended sets activeOptionId on new groups). Reuses places and auto-geocodes missing lat/lon.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1535,7 +1710,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_flight_options",
     description:
-      "Propose 1-8 flight options as a reviewable inline suggestion card (wrapped in a Choice Group when 2+ options or appended to an existingGroupId). Setting recommended selects activeOptionId on new groups (preserved on existing groups). Auto-reuses matching airport places.",
+      'Propose 1-8 flight options as a suggestion card (Choice Group when 2+ or existingGroupId). Reuses airport places. Put arrival/return flights on "Transit · <Origin> → <Dest>" days.',
     inputSchema: {
       type: "object",
       properties: {
@@ -1606,7 +1781,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_places",
     description:
-      "Propose 1-12 restaurants, sights or notes as a reviewable inline suggestion card with automatic place deduplication.",
+      "Propose 1-12 restaurants, sights or notes as a suggestion card; dedupes places and auto-geocodes missing lat/lon.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1841,7 +2016,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_get_readiness",
     description:
-      "Return a trip's booking-window radar (official landmark release windows, book-by/cancel-by deadlines, check-ins), checklist with checklistSummary, suggestedPrepItems and suggestedPackingItems not yet added, fieldCard, and sunrise/sunset daylight window for each dated day.",
+      "Return booking radar, checklist + summary, unadded suggestedPrepItems/suggestedPackingItems, fieldCard, and daylight windows for dated days.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1859,7 +2034,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_propose_checklist",
     description:
-      "Propose 1-50 booking, prep, or packing checklist items as a reviewable inline suggestion card with automatic deduplication against existing items. To edit, check off, or delete existing checklist items, or set entry.bookBy/entry.cancelBy, place.hoursNote/closedDays/officialUrl/verifiedAt, or trip.fieldCard, use waybook_apply_batch or waybook_propose_batch (checklist.add, checklist.edit, checklist.delete).",
+      "Propose 1-50 deduped booking/prep/packing checklist items as a suggestion card. Use apply_batch/propose_batch to edit or delete existing items or set deadlines/place fields/fieldCard.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1905,7 +2080,7 @@ const TOOLS: WaybookToolDefinition[] = [
   {
     name: "waybook_reality_check",
     description:
-      'Audit active scheduled stops for closed-day conflicts, urgent/overdue deadlines, and unverified/stale venue opening hours. Pass severity="problems" and/or limit to keep responses compact and skip info-level unverified items when not needed.',
+      'Audit scheduled stops for closed-day clashes, deadlines, and stale/unverified hours. Pass severity="problems" or limit for compact output.',
     inputSchema: {
       type: "object",
       properties: {
@@ -3065,6 +3240,9 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     planned: formatCost(trip, budget.plannedMinor),
     ideas: formatCost(trip, budget.ideasMinor),
   };
+  const dayLabels = dayLabelList(trip);
+  const labelByDayId = new Map(dayLabels.map((label) => [label.dayId, label]));
+  const unlocatedPlaceCount = findUnlocatedTripPlaces(trip).length;
   const days = trip.days.map((day) => {
     const summary = daySummary(trip, day.id);
     const entries = trip.entries.filter((entry) => entry.dayId === day.id).map(compactEntryOutline);
@@ -3081,6 +3259,9 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
       warnings: summary.warnings,
       entries,
     };
+    if (labelByDayId.get(day.id)?.kind === "transit") {
+      item.isTransit = true;
+    }
     if (day.date !== undefined) {
       item.date = day.date;
     }
@@ -3118,12 +3299,13 @@ async function handleQuerySummary(api: WaybookToolApi, args: unknown): Promise<u
     revision: trip.revision,
     currency: trip.currency,
     duration: tripDurationSummary(trip),
-    dayLabels: dayLabelList(trip),
+    dayLabels,
     budget,
     formattedBudget,
     spend,
     travelers,
     attachmentCount: trip.attachments?.length ?? 0,
+    unlocatedPlaceCount,
     days,
     gaps,
     readiness,
@@ -3354,6 +3536,9 @@ async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Pro
   const actions: Action[] = [];
   let reusedExistingPlaces = 0;
   let createdPlaces = 0;
+  const unlocatedPlaces: Array<{ id: string; name: string }> = [];
+  const unlocatedPlaceIds = new Set<string>();
+  const geocodeState = createAutoGeocodeState(before, dayId, api.fetchImpl);
 
   const useNewGroup = existingGroupId === undefined && parsedOptions.length >= 2;
   const parentId = existingGroupId ?? (useNewGroup ? globalThis.crypto.randomUUID() : undefined);
@@ -3376,12 +3561,23 @@ async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Pro
 
   for (let index = 0; index < parsedOptions.length; index += 1) {
     const option = parsedOptions[index];
+    const geocodedCandidate = await resolveMissingPlaceCoords(
+      geocodeState,
+      placesPool,
+      existingPlaceIds,
+      actions,
+      {
+        name: option.name,
+        ...(option.address === undefined ? {} : { address: option.address }),
+        ...(option.lat === undefined ? {} : { lat: option.lat }),
+        ...(option.lon === undefined ? {} : { lon: option.lon }),
+      },
+    );
     const resolved = resolvePlaceForAction(placesPool, actions, {
       name: option.name,
-      ...(option.address === undefined ? {} : { address: option.address }),
-      ...(option.lat === undefined ? {} : { lat: option.lat }),
-      ...(option.lon === undefined ? {} : { lon: option.lon }),
+      ...geocodedCandidate,
     });
+    recordIfUnlocated(placesPool, resolved.placeId, unlocatedPlaceIds, unlocatedPlaces);
     if (resolved.reused) {
       if (existingPlaceIds.has(resolved.placeId)) {
         reusedExistingPlaces += 1;
@@ -3463,6 +3659,10 @@ async function handleProposeStayOptions(api: WaybookToolApi, args: unknown): Pro
     author: attribution.author,
     authorLabel: attribution.authorLabel,
   };
+  if (unlocatedPlaces.length > 0) {
+    result.unlocatedPlaces = unlocatedPlaces;
+    result.unlocatedNote = UNLOCATED_PLACES_NOTE;
+  }
   if (includeTrip) {
     result.trip = applied;
   }
@@ -3776,18 +3976,33 @@ async function handleProposePlaces(api: WaybookToolApi, args: unknown): Promise<
     };
   });
 
+  const existingPlaceIds = new Set(before.places.map((place) => place.id));
   const placesPool = before.places.map((place) => ({ ...place }));
   const actions: Action[] = [];
   let addedPlaces = 0;
   let reusedPlaces = 0;
+  const unlocatedPlaces: Array<{ id: string; name: string }> = [];
+  const unlocatedPlaceIds = new Set<string>();
+  const geocodeState = createAutoGeocodeState(before, dayId, api.fetchImpl);
 
   for (const item of parsedPlaces) {
+    const geocodedCandidate = await resolveMissingPlaceCoords(
+      geocodeState,
+      placesPool,
+      existingPlaceIds,
+      actions,
+      {
+        name: item.name,
+        ...(item.address === undefined ? {} : { address: item.address }),
+        ...(item.lat === undefined ? {} : { lat: item.lat }),
+        ...(item.lon === undefined ? {} : { lon: item.lon }),
+      },
+    );
     const resolved = resolvePlaceForAction(placesPool, actions, {
       name: item.name,
-      ...(item.address === undefined ? {} : { address: item.address }),
-      ...(item.lat === undefined ? {} : { lat: item.lat }),
-      ...(item.lon === undefined ? {} : { lon: item.lon }),
+      ...geocodedCandidate,
     });
+    recordIfUnlocated(placesPool, resolved.placeId, unlocatedPlaceIds, unlocatedPlaces);
     if (resolved.reused) {
       reusedPlaces += 1;
     } else {
@@ -3865,8 +4080,94 @@ async function handleProposePlaces(api: WaybookToolApi, args: unknown): Promise<
     author: attribution.author,
     authorLabel: attribution.authorLabel,
   };
+  if (unlocatedPlaces.length > 0) {
+    result.unlocatedPlaces = unlocatedPlaces;
+    result.unlocatedNote = UNLOCATED_PLACES_NOTE;
+  }
   if (includeTrip) {
     result.trip = applied;
+  }
+  if (syncWarning !== undefined) {
+    result.syncWarning = syncWarning;
+  }
+  return result;
+}
+
+async function handleLocatePlaces(api: WaybookToolApi, args: unknown): Promise<unknown> {
+  const record = asRecord(args, "Tool arguments");
+  const tripId = requireString(record, "tripId");
+  const revision = requireRevision(record, "revision");
+  const dayId = optionalString(record, "dayId");
+  const rawPlaceIds = record.placeIds;
+  let placeIds: string[] | undefined;
+  if (rawPlaceIds !== undefined) {
+    if (!Array.isArray(rawPlaceIds) || rawPlaceIds.some((item) => typeof item !== "string")) {
+      throw new Error('Argument "placeIds" must be an array of strings');
+    }
+    placeIds = rawPlaceIds;
+  }
+  const agentName = optionalAgentName(record, undefined, api.defaultAgentName, api.ownerName);
+  const includeTrip = optionalBoolean(record, "includeTrip") === true;
+
+  const agent = agentFor(api, args);
+  const before = await agent.read(tripId);
+  assertCurrentRevision(before, revision);
+  if (dayId !== undefined && !before.days.some((candidate) => candidate.id === dayId)) {
+    throw new Error(`Unknown day "${dayId}" in trip "${tripId}"`);
+  }
+
+  const { located, failed } = await locateUnlocatedPlaces(before, {
+    ...(dayId === undefined ? {} : { dayId }),
+    ...(placeIds === undefined ? {} : { placeIds }),
+    fetchImpl: api.fetchImpl,
+    timeoutMs: AUTO_GEOCODE_TIMEOUT_MS,
+  });
+
+  if (located.length === 0) {
+    const result: Record<string, unknown> = {
+      tripId: before.id,
+      revision: before.revision,
+      locatedCount: 0,
+      located: [],
+      failed,
+    };
+    if (includeTrip) {
+      result.trip = before;
+    }
+    return result;
+  }
+
+  const actions: Action[] = located.map((item) => ({
+    op: "place.edit",
+    id: item.placeId,
+    fields: {
+      lat: item.lat,
+      lon: item.lon,
+      ...(item.address !== undefined ? { address: item.address } : {}),
+    },
+  }));
+  const label = `Locate ${located.length} place${located.length === 1 ? "" : "s"}`;
+  const saved = await agent.apply({ tripId, revision, actions }, mutationMeta(agentName, label));
+  const attribution = await attributionAfterMutation(agent, tripId, agentName);
+  const syncWarning = await bestEffortFlushSync(api, tripId);
+  notifyMutation(api, {
+    toolName: "waybook_locate_places",
+    tripId,
+    authorLabel: agentName,
+    nodeId: attribution.nodeId,
+    branch: attribution.branch,
+    label,
+  });
+  const result: Record<string, unknown> = {
+    tripId: saved.id,
+    revision: saved.revision,
+    locatedCount: located.length,
+    located,
+    failed,
+    ...attribution,
+  };
+  if (includeTrip) {
+    result.trip = saved;
   }
   if (syncWarning !== undefined) {
     result.syncWarning = syncWarning;
@@ -5220,6 +5521,7 @@ const TOOL_HANDLERS: Record<string, (api: WaybookToolApi, args: unknown) => Prom
   waybook_get_entries: handleGetEntries,
   waybook_list_places: handleListPlaces,
   waybook_search_places: handleSearchPlaces,
+  waybook_locate_places: handleLocatePlaces,
   waybook_create_trip: handleCreateTrip,
   waybook_duplicate_trip: handleDuplicateTrip,
   waybook_remove_trip: handleRemoveTrip,

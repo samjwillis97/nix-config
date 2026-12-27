@@ -1095,6 +1095,25 @@
   color: var(--wb-warn);
 }
 
+.wb-out__gap-item--info {
+  border-left-color: color-mix(in srgb, var(--wb-place) 52%, transparent);
+  background: var(--wb-place-soft);
+}
+
+.wb-out__gap-item--info .wb-out__gap-message,
+.wb-out__gap-item--info .wb-out__gap-action {
+  color: var(--wb-place);
+}
+
+.wb-out__gap-item--info .wb-out__gap-action:hover {
+  background: color-mix(in srgb, var(--wb-place) 14%, transparent);
+  color: var(--wb-place);
+}
+
+.wb-out__gaps--unbooked .wb-out__gap-chevron {
+  color: var(--wb-place);
+}
+
 /* Calm inline deep-link launchers (Google Hotels, Booking.com, Airbnb, Google Flights) */
 .wb-out__search-row {
   display: flex;
@@ -2342,18 +2361,39 @@
   border-color: color-mix(in srgb, var(--wb-active) 52%, var(--wb-line-strong));
 }
 
+.wb-out__group.is-collapsed {
+  gap: 0.3rem;
+  padding-bottom: 0.5rem;
+}
+
 .wb-out__group-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.55rem;
   padding-right: 0.35rem;
+  min-width: 0;
 }
 
 .wb-out__group-title-wrap {
   display: flex;
-  align-items: center;
-  gap: 0.45rem;
+  align-items: flex-start;
+  gap: 0.3rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-out__group-collapse {
+  width: 1.35rem;
+  height: 1.35rem;
+  margin-top: 0.05rem;
+}
+
+.wb-out__group-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.12rem;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -2374,17 +2414,20 @@
 .wb-out__group-title-btn {
   border: 0;
   background: transparent;
-  padding: 0.08rem 0.2rem;
+  padding: 0.06rem 0.18rem;
+  margin-left: -0.18rem;
   border-radius: var(--wb-r-sm);
   color: var(--wb-ink);
   font-family: var(--wb-font-sans);
   font-size: 0.875rem;
   font-weight: 600;
+  line-height: 1.3;
   text-align: left;
   cursor: text;
   min-width: 0;
   max-width: 100%;
   white-space: normal;
+  overflow-wrap: anywhere;
   transition:
     background var(--wb-transition-fast),
     color var(--wb-transition-fast);
@@ -2392,7 +2435,7 @@
 
 .wb-out__group-title-btn:hover,
 .wb-out__group-title-btn:focus-visible {
-  background: var(--wb-surface);
+  background: var(--wb-hover);
   text-decoration: underline;
   text-decoration-style: dotted;
   text-underline-offset: 0.16rem;
@@ -2400,7 +2443,8 @@
 
 .wb-out__group-title-input {
   box-sizing: border-box;
-  flex: 1 1 10rem;
+  width: 100%;
+  min-width: 0;
   border: 1px solid transparent;
   border-radius: var(--wb-r-sm);
   background: var(--wb-paper);
@@ -2425,8 +2469,96 @@
 .wb-out__group-actions {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 0.15rem;
   flex-shrink: 0;
+}
+
+.wb-out__group-collapsed {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.34rem 0.55rem;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--wb-r-sm);
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+  font-family: var(--wb-font-sans);
+  font-size: 0.82rem;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--wb-transition-fast),
+    border-color var(--wb-transition-fast);
+}
+
+.wb-out__group-collapsed:hover,
+.wb-out__group-collapsed:focus-visible {
+  background: var(--wb-hover);
+  border-color: var(--wb-line-strong);
+  outline: none;
+}
+
+.wb-out__group-collapsed:focus-visible {
+  box-shadow: var(--wb-focus-ring);
+}
+
+.wb-out__group-collapsed-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-active);
+  flex-shrink: 0;
+}
+
+.wb-out__group-collapsed-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--wb-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-out__group-collapsed-title.is-unpicked {
+  color: var(--wb-muted);
+  font-style: italic;
+  font-weight: 400;
+}
+
+.wb-out__group-collapsed-meta {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--wb-muted);
+  white-space: nowrap;
+}
+
+.wb-out__group-collapsed-cost {
+  flex-shrink: 0;
+  padding: 0.08rem 0.4rem;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-line);
+  font-family: var(--wb-font-mono);
+  font-size: 0.73rem;
+  color: var(--wb-ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wb-out__group-collapsed-count {
+  flex-shrink: 0;
+  padding: 0.08rem 0.42rem;
+  border-radius: var(--wb-r-pill);
+  background: var(--wb-recessed);
+  font-size: 0.71rem;
+  font-weight: 500;
+  color: var(--wb-muted);
+  white-space: nowrap;
 }
 
 .wb-out__options {
@@ -3600,9 +3732,26 @@
 
   .wb-out__group-title-wrap {
     flex: 1 1 100%;
-    flex-direction: column;
+    flex-direction: row;
     align-items: flex-start;
-    gap: 0.2rem;
+    gap: 0.25rem;
+  }
+
+  .wb-out__group-collapse {
+    min-width: 44px;
+    min-height: 44px;
+    margin: -0.35rem 0 -0.35rem -0.45rem;
+  }
+
+  .wb-out__group-collapsed {
+    min-height: 44px;
+    padding: 0.42rem 0.65rem;
+    flex-wrap: wrap;
+    row-gap: 0.22rem;
+  }
+
+  .wb-out__group-collapsed-meta {
+    display: none;
   }
 
   .wb-out__group-title-btn {
