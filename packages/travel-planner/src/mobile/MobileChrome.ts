@@ -3,27 +3,10 @@ import type { Html } from "effect/ui/html";
 import { formatBudgetStripMeta } from "../bundleCViews.ts";
 import { formatCost, tripBudget } from "../model.ts";
 import type { Trip } from "../types.ts";
-import type { MobileTab } from "./types.ts";
 
 export type MobileBuilder<Msg, Props = unknown> = View.WithTags<Msg, Props, Html.Elements>;
 
 export type MobileSyncTone = "hidden" | "syncing" | "synced" | "offline" | "error";
-
-export interface MobileTopBarProps<Msg> {
-  title: string;
-  syncTone: MobileSyncTone;
-  syncLabel?: string;
-  onBack: Msg;
-  onOpenOverview: Msg;
-  onOpenOverflow: Msg;
-  onOpenSync?: Msg;
-}
-
-export interface MobileBottomNavProps<Msg> {
-  activeTab: MobileTab;
-  proposalCount: number;
-  onSelectTab: (tab: MobileTab) => Msg;
-}
 
 export interface MobileCaptureFabProps<Msg> {
   onPress: Msg;
@@ -57,7 +40,6 @@ export interface MobileOverflowSheetProps<Msg> {
   onSettings: Msg;
 }
 
-const BADGE_CAP = 99;
 const MIN_MULTI_PEER_COUNT = 2;
 
 export function resolveMobileSyncTone(
@@ -104,143 +86,6 @@ function svgIcon<Msg, Props>(
     })
     .class(className)
     .children(...paths.map((d) => h.path.attr("d", d)));
-}
-
-function renderTabIcon<Msg, Props>(h: MobileBuilder<Msg, Props>, tab: MobileTab) {
-  switch (tab) {
-    case "today": {
-      return svgIcon(
-        h,
-        20,
-        "wb-m-nav__icon",
-        "M12 7v5l3 2",
-        "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z",
-      );
-    }
-    case "plan": {
-      return svgIcon(
-        h,
-        20,
-        "wb-m-nav__icon",
-        "M8 6h12M8 12h12M8 18h12",
-        "M4 6h.01M4 12h.01M4 18h.01",
-      );
-    }
-    case "map": {
-      return svgIcon(
-        h,
-        20,
-        "wb-m-nav__icon",
-        "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z",
-        "M9 3v15M15 6v15",
-      );
-    }
-    case "agent": {
-      return svgIcon(
-        h,
-        20,
-        "wb-m-nav__icon",
-        "m11 4 1.9 5.3L18.2 11l-5.3 1.9L11 18.2l-1.9-5.3L3.8 11l5.3-1.7L11 4Z",
-        "M19 3v4M17 5h4",
-      );
-    }
-  }
-}
-
-export function renderMobileTopBar<Msg, Props>(
-  h: MobileBuilder<Msg, Props>,
-  props: MobileTopBarProps<Msg>,
-) {
-  const showDot = props.syncTone !== "hidden";
-  const syncAria = props.syncLabel ? `Sync status: ${props.syncLabel}` : "Sync status";
-  const syncDot =
-    showDot &&
-    (props.onOpenSync !== undefined
-      ? h.button
-          .attr("type", "button")
-          .class("wb-m-topbar__sync-btn")
-          .attr("aria-label", syncAria)
-          .attr("title", syncAria)
-          .on("click", props.onOpenSync)
-          .children(
-            h.span.class("wb-m-sync-dot", `is-${props.syncTone}`).attr("aria-hidden", "true"),
-          )
-      : h.span
-          .class("wb-m-sync-dot", `is-${props.syncTone}`)
-          .attr("role", "status")
-          .attr("aria-label", syncAria));
-
-  return h.header.class("wb-m-topbar wb-mobile-only").children(
-    h.button
-      .attr("type", "button")
-      .class("wb-m-icon-btn")
-      .attr("aria-label", "Back to trips")
-      .on("click", props.onBack)
-      .children(svgIcon(h, 20, "wb-m-topbar__icon", "M15 6l-6 6 6 6")),
-    h.button
-      .attr("type", "button")
-      .class("wb-m-topbar__title-btn")
-      .attr("aria-label", `${props.title}. Open trip overview`)
-      .on("click", props.onOpenOverview)
-      .children(
-        h.span.class("wb-m-topbar__title").children(props.title),
-        svgIcon(h, 14, "wb-m-topbar__chevron", "M6 9l6 6 6-6"),
-      ),
-    h.div.class("wb-m-topbar__right").children(
-      syncDot,
-      h.button
-        .attr("type", "button")
-        .class("wb-m-icon-btn")
-        .attr("aria-label", "Trip tools and settings")
-        .on("click", props.onOpenOverflow)
-        .children(svgIcon(h, 20, "wb-m-topbar__icon", "M5 12h.01M12 12h.01M19 12h.01")),
-    ),
-  );
-}
-
-export function renderMobileBottomNav<Msg, Props>(
-  h: MobileBuilder<Msg, Props>,
-  props: MobileBottomNavProps<Msg>,
-) {
-  const tabs: ReadonlyArray<{ id: MobileTab; label: string }> = [
-    { id: "today", label: "Today" },
-    { id: "plan", label: "Plan" },
-    { id: "map", label: "Map" },
-    { id: "agent", label: "Agent" },
-  ];
-  const badgeText = props.proposalCount > BADGE_CAP ? `${BADGE_CAP}+` : String(props.proposalCount);
-
-  return h.nav
-    .class("wb-m-nav wb-mobile-only")
-    .attr("aria-label", "Mobile navigation")
-    .children(
-      tabs.map((tab) => {
-        const active = props.activeTab === tab.id;
-        const showBadge = tab.id === "agent" && props.proposalCount > 0;
-        return h.button
-          .key(`m-tab:${tab.id}`)
-          .attr("type", "button")
-          .class("wb-m-nav__item", active && "is-active")
-          .attr("aria-current", active ? "page" : undefined)
-          .attr(
-            "aria-label",
-            showBadge
-              ? `${tab.label}, ${props.proposalCount} pending ${props.proposalCount === 1 ? "proposal" : "proposals"}`
-              : tab.label,
-          )
-          .on("click", props.onSelectTab(tab.id))
-          .children(
-            h.span
-              .class("wb-m-nav__icon-wrap")
-              .children(
-                renderTabIcon(h, tab.id),
-                showBadge &&
-                  h.span.class("wb-m-nav__badge").attr("aria-hidden", "true").children(badgeText),
-              ),
-            h.span.class("wb-m-nav__label").children(tab.label),
-          );
-      }),
-    );
 }
 
 export function renderMobileCaptureFab<Msg, Props>(

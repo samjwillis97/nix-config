@@ -774,21 +774,56 @@ const StreetMapMount = Mount.makeStream(
           }
         };
 
+        const resolveGlassPadding = (
+          base: ReturnType<typeof fitPaddingForWidth>,
+        ): { top: number; left: number; bottom: number; right: number } => {
+          let top = base.topLeft[1];
+          let left = base.topLeft[0];
+          let bottom = base.bottomRight[1];
+          const right = base.bottomRight[0];
+          const mapRect = node.getBoundingClientRect();
+          if (mapRect.width <= 0 || mapRect.height <= 0) {
+            return { top, left, bottom, right };
+          }
+          const sheet = doc.querySelector(".wb-workspace .wb-doc-pane");
+          if (sheet !== null) {
+            const sheetRect = sheet.getBoundingClientRect();
+            const isMobileSheet = node.clientWidth <= 780;
+            if (isMobileSheet && sheetRect.height > 0 && sheetRect.top < mapRect.bottom) {
+              const overlapBottom = Math.round(mapRect.bottom - sheetRect.top);
+              bottom = Math.max(
+                bottom,
+                Math.min(Math.round(mapRect.height * 0.56), overlapBottom + 20),
+              );
+            } else if (
+              !isMobileSheet &&
+              sheetRect.width > 0 &&
+              sheetRect.height > 120 &&
+              sheetRect.right > mapRect.left &&
+              sheetRect.left < mapRect.right
+            ) {
+              const overlapLeft = Math.round(sheetRect.right - mapRect.left);
+              left = Math.max(left, Math.min(Math.round(mapRect.width * 0.52), overlapLeft + 28));
+            }
+          }
+          if (node.clientWidth > 780) {
+            top = Math.max(top, 84);
+          }
+          return { top, left, bottom, right };
+        };
+
         const fitToClusterBounds = (cluster: CityCluster): void => {
           if (disposed || !hasUsableSize()) {
             return;
           }
           pauseScrollFollow();
           cameraDirty = true;
-          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          const padding = resolveGlassPadding(
+            fitPaddingForWidth(node.clientWidth, node.clientHeight),
+          );
           pendingPopupClamp = true;
           map.fitBounds(cluster.bounds, {
-            padding: {
-              top: padding.topLeft[1],
-              left: padding.topLeft[0],
-              bottom: padding.bottomRight[1],
-              right: padding.bottomRight[0],
-            },
+            padding,
             maxZoom: CLUSTER_EXPAND_MAX_ZOOM,
             duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
           });
@@ -980,15 +1015,12 @@ const StreetMapMount = Mount.makeStream(
           if (bounds === null) {
             return false;
           }
-          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          const padding = resolveGlassPadding(
+            fitPaddingForWidth(node.clientWidth, node.clientHeight),
+          );
           pendingPopupClamp = true;
           map.fitBounds(boundsToLngLatBounds(bounds), {
-            padding: {
-              top: padding.topLeft[1],
-              left: padding.topLeft[0],
-              bottom: padding.bottomRight[1],
-              right: padding.bottomRight[0],
-            },
+            padding,
             maxZoom: SCROLL_FOLLOW_MAX_ZOOM,
             duration: animate && !reducedMotion() ? FOCUS_DURATION_MS : 0,
           });
@@ -1385,17 +1417,19 @@ const StreetMapMount = Mount.makeStream(
             map.jumpTo({ center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM });
             return;
           }
-          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          const padding = resolveGlassPadding(
+            fitPaddingForWidth(node.clientWidth, node.clientHeight),
+          );
           const maxZoom =
             target === "focus" || target === "detour" ? SCOPE_FIT_MAX_ZOOM : ALL_FIT_MAX_ZOOM;
           const duration = target === "detour" ? FLY_DURATION_MS : FOCUS_DURATION_MS;
           // Extra top headroom clears the search dock and Maybe-city readout pill.
           const topPad =
             target === "detour"
-              ? Math.max(padding.topLeft[1], Math.min(148, Math.round(node.clientHeight * 0.28)))
-              : padding.topLeft[1];
+              ? Math.max(padding.top, Math.min(148, Math.round(node.clientHeight * 0.28)))
+              : padding.top;
           // Account for any overlapping left drawer (e.g. MaybePanel) during detour previews.
-          let leftPad = padding.topLeft[0];
+          let leftPad = padding.left;
           if (target === "detour") {
             const drawer = doc.querySelector(".wb-maybe");
             if (drawer !== null) {
@@ -1409,7 +1443,7 @@ const StreetMapMount = Mount.makeStream(
                 const overlap = Math.round(drawerRect.right - mapRect.left);
                 leftPad = Math.max(
                   leftPad,
-                  Math.min(Math.round(mapRect.width * 0.45), overlap + 24),
+                  Math.min(Math.round(mapRect.width * 0.52), overlap + 24),
                 );
               }
             }
@@ -1418,8 +1452,8 @@ const StreetMapMount = Mount.makeStream(
             padding: {
               top: topPad,
               left: leftPad,
-              bottom: padding.bottomRight[1],
-              right: padding.bottomRight[0],
+              bottom: padding.bottom,
+              right: padding.right,
             },
             maxZoom,
             duration: animate && !reducedMotion() ? duration : 0,

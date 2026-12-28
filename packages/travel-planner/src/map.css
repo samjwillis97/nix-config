@@ -1,6 +1,6 @@
 /* Waybook 2.0 — Calm Notion Canvas local journey map styling (light + dark). */
 .journey-map {
-  --journey-ocean: var(--wb-bg);
+  --journey-ocean: var(--map-bg, var(--wb-bg));
   --journey-land: var(--wb-paper);
   --journey-coast: var(--wb-line-strong);
   position: relative;

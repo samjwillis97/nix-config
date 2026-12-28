@@ -417,6 +417,8 @@ const initial: State = {
   mapOpen: false,
   mastMenuOpen: false,
   mode: initialLocation.mode,
+  railTab: initialLocation.mode === "travel" ? "today" : "days",
+  sheetDetent: "default",
   mobileTab: initialLocation.mode === "travel" ? "today" : "plan",
   mobileOverflowOpen: false,
   mobileCaptureMode: null,
@@ -1231,6 +1233,10 @@ function run(store: Store) {
       writeTripHash(tripHash(state.id, state.mode, state.scopeId));
     }
     document.documentElement.dataset.finish = state.dark ? "dark" : "light";
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta !== null) {
+      themeMeta.setAttribute("content", state.dark ? "#141820" : "#eeeae1");
+    }
     document.title = `${trip?.title || "Trips"} · Waybook`;
     render(state);
   }
@@ -2761,6 +2767,8 @@ function run(store: Store) {
       hoveredEntryId: "",
       gapFilter: "all",
       mode: nextMode,
+      railTab: nextMode === "travel" ? "today" : "days",
+      sheetDetent: "default",
       mobileTab: nextMobileTab,
       mastMenuOpen: false,
       mobileOverflowOpen: false,
@@ -3469,7 +3477,13 @@ function run(store: Store) {
       return;
     }
     captureDialogFocus();
-    set({ ...closed, dialog: DIALOG_MAYBE });
+    set({
+      ...closed,
+      dialog: DIALOG_MAYBE,
+      railTab: "remixes",
+      mode: "plan",
+      sheetDetent: state.sheetDetent === "peek" ? "default" : state.sheetDetent,
+    });
     if (state.historyGraph === null) {
       void syncHistoryGraph(trip);
     }
@@ -3820,6 +3834,9 @@ function run(store: Store) {
         closeMapPopups();
         set({
           mode: event.mode,
+          railTab: event.mode === "travel" ? "today" : "days",
+          sheetDetent: state.sheetDetent === "peek" ? "default" : state.sheetDetent,
+          ...(state.dialog === DIALOG_MAYBE ? { dialog: "" } : {}),
           mobileTab:
             window.innerWidth <= 800
               ? event.mode === "travel"
@@ -3838,6 +3855,44 @@ function run(store: Store) {
           dismiss: state.dismiss + 1,
         });
         return;
+      case "SetRailTab": {
+        closeMapPopups();
+        const nextDetent = state.sheetDetent === "peek" ? "default" : state.sheetDetent;
+        if (event.tab === "remixes") {
+          openMaybePanel();
+          return;
+        }
+        const nextMode: Mode = event.tab === "today" ? "travel" : "plan";
+        set({
+          railTab: event.tab,
+          mode: nextMode,
+          sheetDetent: nextDetent,
+          mastMenuOpen: false,
+          ...(state.dialog === DIALOG_MAYBE
+            ? {
+                dialog: "",
+                detourCandidate: null,
+                detourSlots: [],
+                activeDetourIndex: 0,
+                routeBranchPreview: null,
+              }
+            : {}),
+          mobileTab: event.tab === "today" ? "today" : "plan",
+          scrollDayId:
+            event.tab === "today" &&
+            window.innerWidth > 800 &&
+            state.scopeId === "" &&
+            trip !== undefined
+              ? defaultDayId(trip)
+              : state.scrollDayId,
+          hoveredEntryId: "",
+          dismiss: state.dismiss + 1,
+        });
+        return;
+      }
+      case "SetSheetDetent":
+        set({ sheetDetent: event.detent });
+        return;
       case "MobileTab": {
         closeMapPopups();
         initializedMobileTabTripId = state.id;
@@ -3846,6 +3901,11 @@ function run(store: Store) {
         set({
           mobileTab: event.tab,
           mode: nextMode,
+          ...(event.tab === "today"
+            ? { railTab: "today" as const }
+            : event.tab === "plan" && state.railTab === "today"
+              ? { railTab: "days" as const }
+              : {}),
           mastMenuOpen: false,
           mobileOverflowOpen: false,
           mobileCaptureMode: null,
@@ -4069,7 +4129,20 @@ function run(store: Store) {
         set({ gapFilter: event.filter });
         return;
       case "Scope":
-        set({ scopeId: event.id, scrollDayId: "" });
+        set({
+          scopeId: event.id,
+          scrollDayId: "",
+          ...(state.railTab === "remixes" && event.id !== ""
+            ? {
+                railTab: "days" as const,
+                dialog: "",
+                detourCandidate: null,
+                detourSlots: [],
+                activeDetourIndex: 0,
+                routeBranchPreview: null,
+              }
+            : {}),
+        });
         return;
       case "ActiveScrollDay":
         if (state.scopeId !== "" || state.mode !== "plan" || window.innerWidth <= 800) {
@@ -4704,6 +4777,7 @@ function run(store: Store) {
         if (state.dialog === DIALOG_MAYBE) {
           set({
             ...closed,
+            railTab: state.mode === "travel" ? "today" : "days",
             detourCandidate: null,
             detourSlots: [],
             activeDetourIndex: 0,

@@ -812,10 +812,40 @@ function beginPinch(model: MapModel, current: View, sizeNow: Size): MapModel {
   };
 }
 
+// Offsets and gently zooms a fitted camera view so markers center inside the visible canvas beside the floating left glass sheet.
+function offsetViewForGlassSheet(view: View, size: Size): View {
+  if (typeof document === "undefined" || size.width <= 780) {
+    return view;
+  }
+  const sheet = document.querySelector(".wb-workspace .wb-doc-pane");
+  if (sheet === null) {
+    return view;
+  }
+  const rect = sheet.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 120) {
+    return view;
+  }
+  const coveredLeft = Math.min(size.width * 0.52, rect.right + 28);
+  const visibleRatio = Math.max(0.42, (size.width - coveredLeft) / size.width);
+  const adjustedZoom = clamp(view.zoom * visibleRatio * 0.94, minimumZoom(size), MAX_ZOOM);
+  const adjustedView = { ...view, zoom: adjustedZoom };
+  const scale = viewScale(adjustedView, size);
+  if (scale <= 0) {
+    return view;
+  }
+  return clampView(
+    {
+      ...adjustedView,
+      centerX: view.centerX - coveredLeft / (2 * scale),
+    },
+    size,
+  );
+}
+
 // Fits a focused day/scope tightly around city scale while keeping coastlines readable.
 function fitFocusView(bounds: Bounds | null, size: Size): View {
   if (size.width <= 0 || size.height <= 0 || bounds === null) {
-    return fitView(bounds, size);
+    return offsetViewForGlassSheet(fitView(bounds, size), size);
   }
   const padding = fitPadding(size);
   const availableWidth = Math.max(1, size.width - 2 * padding);
@@ -824,16 +854,19 @@ function fitFocusView(bounds: Bounds | null, size: Size): View {
   const spanY = Math.max(bounds.maxY - bounds.minY, FOCUS_MIN_SPAN_Y);
   const base = coverScale(size);
   if (base <= 0) {
-    return fitView(bounds, size);
+    return offsetViewForGlassSheet(fitView(bounds, size), size);
   }
   const fitScale = Math.min(availableWidth / spanX, availableHeight / spanY);
   const zoom = clamp(fitScale / base, minimumZoom(size), MAX_ZOOM);
-  return clampView(
-    {
-      centerX: (bounds.minX + bounds.maxX) / 2,
-      centerY: (bounds.minY + bounds.maxY) / 2,
-      zoom,
-    },
+  return offsetViewForGlassSheet(
+    clampView(
+      {
+        centerX: (bounds.minX + bounds.maxX) / 2,
+        centerY: (bounds.minY + bounds.maxY) / 2,
+        zoom,
+      },
+      size,
+    ),
     size,
   );
 }
@@ -875,7 +908,7 @@ function measuredModel(
     ...next,
     view: isFocusFit
       ? fitFocusView(fitBounds, { width, height })
-      : fitView(fitBounds, { width, height }),
+      : offsetViewForGlassSheet(fitView(fitBounds, { width, height }), { width, height }),
   };
 }
 
@@ -1320,7 +1353,9 @@ export const JourneyMap = Html.component({
         const nextSize = { width: next.width, height: next.height };
         next = {
           ...next,
-          view: isFocusFit ? fitFocusView(fitBounds, nextSize) : fitView(fitBounds, nextSize),
+          view: isFocusFit
+            ? fitFocusView(fitBounds, nextSize)
+            : offsetViewForGlassSheet(fitView(fitBounds, nextSize), nextSize),
         };
       }
       return syncSelection(next, projection, $.props.selectedId);
@@ -1421,7 +1456,7 @@ export const JourneyMap = Html.component({
             scopeId: $.props.scopeId,
             showFlights: $.props.flights,
           });
-          next = fitView(projection.bounds, sizeNow);
+          next = offsetViewForGlassSheet(fitView(projection.bounds, sizeNow), sizeNow);
           break;
         }
         default: {
@@ -1443,7 +1478,7 @@ export const JourneyMap = Html.component({
       });
       return {
         ...$.model,
-        view: fitView(projection.bounds, sizeNow),
+        view: offsetViewForGlassSheet(fitView(projection.bounds, sizeNow), sizeNow),
       };
     },
     ClickedFitFocus: ($) => {
