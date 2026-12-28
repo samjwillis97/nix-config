@@ -3,9 +3,10 @@ import { costInput, parseCostMinor } from "../model.ts";
 import { initialEditableLineText } from "../livingLine.ts";
 import { normalizeSoftTime, parseMapUrl } from "../recognize.ts";
 import type { Action, Day, Entry, Trip } from "../types.ts";
+import { formatCoords } from "./display.ts";
+import { unbookedEntryIdForDay } from "./gaps.ts";
 import {
   allocateId,
-  atResultsFor,
   descendantEntriesOf,
   detectInlineSlashQuery,
   draftOf,
@@ -13,18 +14,19 @@ import {
   filterSlashCommands,
   findDay,
   findEntry,
-  formatCoords,
   isBucketDay,
   parseZoneTarget,
-  pickedAtResult,
   removeDraft,
-  resolvePickedAtOption,
   setDraft,
-  stripUrlOrCoords,
-  syncAtState,
-  unbookedEntryIdForDay,
   usedIds,
 } from "./helpers.ts";
+import {
+  atResultsFor,
+  pickedAtResult,
+  resolvePickedAtOption,
+  stripUrlOrCoords,
+  syncAtState,
+} from "./places.ts";
 import {
   buildActiveEditActions,
   buildCaptureActions,

@@ -17,24 +17,26 @@ import {
 } from "../travelLinks.ts";
 import type { Entry, Id } from "../types.ts";
 import {
-  childrenOf,
   dayLabelFor,
-  descendantEntriesOf,
-  entryClashesFor,
   entryCostPillLabel,
   entryCostPillStatus,
   entryKindLabel,
-  filteredSuggestionsForEntry,
-  findDay,
   formatDuration,
   inlineSmartLoadedLabel,
-  isBucketDay,
   legTimingLabel,
   matchingInlineCostForEntry,
   stayDatesPillLabel,
   suggestionChipLabel,
   suggestionChipValue,
   transitModeLabel,
+} from "./display.ts";
+import { entryClashesFor } from "./gaps.ts";
+import {
+  childrenOf,
+  descendantEntriesOf,
+  filteredSuggestionsForEntry,
+  findDay,
+  isBucketDay,
 } from "./helpers.ts";
 import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";

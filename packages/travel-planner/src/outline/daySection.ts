@@ -11,19 +11,16 @@ import {
   deriveStaySearchContext,
 } from "../travelLinks.ts";
 import type { Day, Id, Trip, TripProposal } from "../types.ts";
+import { dayLabelFor, formatShortDate } from "./display.ts";
 import {
   allGapsForDay,
-  dayLabelFor,
-  formatShortDate,
   gapMatchesFilter,
   gapsForDay,
   gapSummary,
-  isBucketDay,
   isUnbookedKind,
   isUnlocatedKind,
-  rootDayEntries,
-  rootInboxEntries,
-} from "./helpers.ts";
+} from "./gaps.ts";
+import { isBucketDay, rootDayEntries, rootInboxEntries } from "./helpers.ts";
 import { dayMarginalia } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
 import {

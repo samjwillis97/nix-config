@@ -4,17 +4,16 @@ import type { Day, Entry, Kind, Mode, Trip } from "../src/types.ts";
 import { computeDayLabels } from "../src/dayLabels.ts";
 import { exampleTrip } from "../src/example.ts";
 import {
-  detectInlineSlashQuery,
-  filterSlashCommands,
-  gapSummary,
   groupDaysByCity,
   matchingInlineCostForEntry,
-  resolvePickedAtOption,
   shouldUseCityDayRail,
   stayDatesPillLabel,
   stayNightsCount,
   transitModeLabel,
-} from "../src/outline/helpers.ts";
+} from "../src/outline/display.ts";
+import { gapSummary } from "../src/outline/gaps.ts";
+import { detectInlineSlashQuery, filterSlashCommands } from "../src/outline/helpers.ts";
+import { resolvePickedAtOption } from "../src/outline/places.ts";
 import {
   buildCaptureActions,
   buildStayEditAction,

@@ -8,15 +8,12 @@ import { createSectionRenderers } from "./outline/daySection.ts";
 import {
   caretOffsetAtPoint,
   dayLabelFor,
-  descendantEntriesOf,
-  findDay,
-  findEntry,
   formatShortDate,
-  gapFilterInfoForDay,
   groupDaysByCity,
-  isBucketDay,
   shouldUseCityDayRail,
-} from "./outline/helpers.ts";
+} from "./outline/display.ts";
+import { gapFilterInfoForDay } from "./outline/gaps.ts";
+import { descendantEntriesOf, findDay, findEntry, isBucketDay } from "./outline/helpers.ts";
 import { createRowRenderers } from "./outline/row.ts";
 import {
   renderAlertIcon,
