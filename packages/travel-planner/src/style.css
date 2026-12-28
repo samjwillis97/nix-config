@@ -2968,6 +2968,10 @@ select:focus-visible {
     transform 280ms var(--ease-spring);
 }
 
+.wb-shell--trip .wb-workspace:has(.td-taxi-overlay) {
+  z-index: 120;
+}
+
 .wb-shell--trip .wb-workspace.is-expanded {
   width: var(--wb-sheet-width-expanded, 572px);
 }
@@ -3641,6 +3645,11 @@ button.wb-total-pill:hover {
     background: var(--paper);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+
+  .wb-shell--trip .wb-workspace:has(.wb-drawer),
+  .wb-shell--trip .wb-workspace:has(.wb-history) {
+    z-index: 65;
   }
 
   .wb-shell--trip .wb-workspace.is-peek,

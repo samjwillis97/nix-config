@@ -164,7 +164,7 @@ async function createTripWithStop(
 }
 
 async function enableSyncFromUi(page: PlaywrightPage, relayUrl: string): Promise<string> {
-  await page.getByRole("button", { name: /^Share$/i }).click();
+  await page.locator(".wb-share-chip").click();
   await page.locator("dialog[aria-label='share'] summary").click();
   const relayInput = page.getByLabel("Relay URL");
   await relayInput.waitFor({ state: "visible", timeout: 10_000 });
@@ -264,9 +264,9 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
       { timeout: 15_000, polling: 100 },
     );
 
-    // Verify Offline map button in map controls opens Trip settings scrolled to Offline street map
+    // Verify Offline button in map controls opens Trip settings scrolled to Offline street map
     // with city/tile estimate and "Download city maps" button.
-    await page.getByRole("button", { name: /^Offline map$/i }).click();
+    await page.getByRole("button", { name: /^Offline(\s*✓)?$/i }).click();
     await page
       .locator("[data-wb-offline-map-settings]")
       .waitFor({ state: "visible", timeout: 10_000 });
@@ -311,13 +311,13 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     const printCheck = await page.evaluate(() => {
       const dossier = document.querySelector(".wb-print-dossier");
       const shell = document.querySelector(".wb-shell");
-      const header = document.querySelector(".wb-header");
+      const topIsland = document.querySelector(".wb-top-left-island");
       const workspace = document.querySelector(".wb-workspace");
       return {
         dossierHeight: dossier ? dossier.getBoundingClientRect().height : 0,
         dossierDisplay: dossier ? getComputedStyle(dossier).display : "",
         shellDisplay: shell ? getComputedStyle(shell).display : "",
-        headerDisplay: header ? getComputedStyle(header).display : "",
+        topIslandDisplay: topIsland ? getComputedStyle(topIsland).display : "",
         workspaceDisplay: workspace ? getComputedStyle(workspace).display : "",
       };
     });
@@ -336,7 +336,11 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
       "none",
       "Expected .wb-shell visible under print media so .wb-print-dossier renders",
     );
-    assert.equal(printCheck.headerDisplay, "none", "Expected .wb-header hidden under print media");
+    assert.equal(
+      printCheck.topIslandDisplay,
+      "none",
+      "Expected .wb-top-left-island hidden under print media",
+    );
     assert.equal(
       printCheck.workspaceDisplay,
       "none",
@@ -366,7 +370,7 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     await page.keyboard.press("Escape");
 
     // Verify dedicated Share modal opens cleanly with focus outside mega-settings.
-    await page.getByRole("button", { name: /^Share$/i }).click();
+    await page.locator(".wb-share-chip").click();
     await page.locator("dialog[aria-label='share'] summary").click();
     await page.getByLabel("Relay URL").waitFor({ state: "visible", timeout: 10_000 });
     const inSettingsDialog = await page.evaluate(
@@ -383,7 +387,7 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     await page.getByRole("button", { name: "Trip actions" }).click();
     await page.getByRole("menuitem", { name: "Try a city" }).click();
     await page.waitForTimeout(300);
-    await page.getByRole("button", { name: "History", exact: true }).click();
+    await page.getByRole("button", { name: /Full history/i }).click();
     await page.waitForTimeout(300);
     await page.keyboard.press("Escape");
 
@@ -695,16 +699,16 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
       /Closed Mon/i,
       "Monday Louvre visit should render Closed Mon badge",
     );
-    // Verify desktop Optimize order button is wired and run Optimize day route via Command Palette.
+    // Verify desktop Optimize order button is wired inside the Day Card actions menu and run Optimize day route via Command Palette.
     const hasDesktopOptimizeBtn = await page.evaluate(() =>
-      Array.from(document.querySelectorAll(".wb-out__section-actions-extra button")).some(
+      Array.from(document.querySelectorAll(".wb-out__day-menu-item")).some(
         (btn) => btn.textContent?.trim() === "Optimize order",
       ),
     );
     assert.equal(
       hasDesktopOptimizeBtn,
       true,
-      "Expected Optimize order button in desktop day header actions",
+      "Expected Optimize order button in desktop day card actions menu",
     );
     await page.keyboard.press("Control+k");
     const cmdInput = page.getByRole("combobox", { name: "Search commands" });
@@ -722,7 +726,7 @@ async function runDesktopSmoke(browser: PlaywrightBrowser, server: E2eServerHand
     );
 
     // Check dated landmark windows in Booking radar on the unbooked Paris trip.
-    await page.getByRole("button", { name: /^Prep/i }).click();
+    await page.locator(".wb-prep-pill").click();
     const datedRdOverlay = page.locator(".wb-rd-overlay");
     await datedRdOverlay.waitFor({ state: "visible", timeout: 5_000 });
     const datedRadarText = (await datedRdOverlay.textContent()) ?? "";
@@ -813,8 +817,8 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
 
     await page.getByRole("button", { name: "Open example" }).click();
 
-    // Verify lean mobile top bar + 4-tab bottom navigation bar.
-    await page.locator(".wb-m-topbar").waitFor({ state: "visible", timeout: 15_000 });
+    // Verify compact Glass Canvas top pill + 5-tab bottom navigation bar.
+    await page.locator(".wb-top-left-island").waitFor({ state: "visible", timeout: 15_000 });
     await page.locator(".wb-m-nav").waitFor({ state: "visible", timeout: 15_000 });
     const tabLabels = await page.evaluate(() =>
       Array.from(document.querySelectorAll(".wb-m-nav__label")).map(
@@ -823,16 +827,16 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
     );
     assert.deepEqual(
       tabLabels,
-      ["Today", "Plan", "Map", "Agent"],
-      `mobile bottom nav should render 4 tabs, got ${JSON.stringify(tabLabels)}`,
+      ["Days", "Map", "Ideas", "Pings", "Today"],
+      `mobile bottom nav should render 5 tabs, got ${JSON.stringify(tabLabels)}`,
     );
-    const titleBtnBox = await page.locator(".wb-m-topbar__title-btn").first().boundingBox();
+    const titleBox = await page.locator(".wb-top-left-island .wb-trip-title").first().boundingBox();
     assert.ok(
-      titleBtnBox !== null && titleBtnBox.width >= 120,
-      `mobile trip title button width is crushed: ${titleBtnBox ? Math.round(titleBtnBox.width) : "null"}px (<120px)`,
+      titleBox !== null && titleBox.width >= 90,
+      `mobile trip title width is crushed: ${titleBox ? Math.round(titleBox.width) : "null"}px (<90px)`,
     );
     const titleTruncated = await page.evaluate(() => {
-      const el = document.querySelector(".wb-m-topbar__title");
+      const el = document.querySelector(".wb-top-left-island .wb-trip-title");
       return el !== null && el.scrollWidth > el.clientWidth + 1;
     });
     assert.equal(titleTruncated, false, "mobile trip title should not truncate on example trip");
@@ -884,14 +888,50 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
     await page.locator(".td-taxi-overlay").waitFor({ state: "detached", timeout: 5_000 });
     await checkNoHorizontalOverflow(page, "mobile today tab");
 
-    // Switch to Map tab -> full-height map + bottom carousel cleanly without collisions.
+    // Switch to Map tab -> full-height overview map, then zoom into a city to verify bottom carousel cleanly without collisions.
     await page.getByRole("button", { name: /^Map$/i }).click();
-    await page.locator(".wb-m-carousel").waitFor({ state: "visible", timeout: 15_000 });
     const mapBox = await page.locator(".wb-map-pane").boundingBox();
     assert.ok(
       mapBox !== null && mapBox.height >= 500,
       `mobile Map tab should render full-height map pane, got ${JSON.stringify(mapBox)}`,
     );
+    await page
+      .locator(".street-cluster-pill")
+      .first()
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await page.evaluate(() => {
+      const parisPill = Array.from(document.querySelectorAll(".street-cluster-pill")).find((el) =>
+        el.textContent?.includes("Paris"),
+      );
+      if (!(parisPill instanceof HTMLElement)) {
+        throw new Error("Paris cluster pill not found on mobile Map tab");
+      }
+      parisPill.click();
+    });
+    await page.waitForFunction(
+      () => {
+        if (document.querySelectorAll(".street-cluster-pill").length > 0) {
+          return false;
+        }
+        return Array.from(document.querySelectorAll(".street-marker")).some(
+          (el) =>
+            getComputedStyle(el).display !== "none" && /\b\d+\b/.test(el.textContent?.trim() ?? ""),
+        );
+      },
+      undefined,
+      { timeout: 15_000, polling: 100 },
+    );
+    await page.evaluate(() => {
+      const marker = Array.from(document.querySelectorAll(".street-marker")).find(
+        (el) =>
+          getComputedStyle(el).display !== "none" && /\b\d+\b/.test(el.textContent?.trim() ?? ""),
+      );
+      if (!(marker instanceof HTMLElement)) {
+        throw new Error("No visible numbered stop marker found on mobile Map tab");
+      }
+      marker.click();
+    });
+    await page.locator(".wb-m-carousel").waitFor({ state: "visible", timeout: 15_000 });
     const mapOverlaps = await page.evaluate(() => {
       const boxes: Array<[string, DOMRect]> = [];
       for (const [label, sel] of [
@@ -928,18 +968,17 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
     );
     await checkNoHorizontalOverflow(page, "mobile map tab");
 
-    // Switch to Agent tab -> Share & Live Sync, proposals, quick paste CTA.
-    await page.getByRole("button", { name: /^Agent$/i }).click();
-    await page.locator(".wb-m-agent").waitFor({ state: "visible", timeout: 10_000 });
-    const agentText = await page.locator(".wb-m-agent").textContent();
-    assert.ok(
-      agentText !== null && /Share & Live Sync/i.test(agentText),
-      `mobile Agent tab should show Share & Live Sync, got: ${String(agentText)}`,
-    );
-    await checkNoHorizontalOverflow(page, "mobile agent tab");
+    // Switch to Agent dialog via Trip actions menu -> verify agent panel opens cleanly on mobile.
+    await page.getByRole("button", { name: "Trip actions" }).click();
+    await page.getByRole("menuitem", { name: /AI Agent/i }).click();
+    await page.locator("dialog[aria-label='agent']").waitFor({ state: "visible", timeout: 10_000 });
+    await checkNoHorizontalOverflow(page, "mobile agent dialog");
+    await page.locator("dialog[aria-label='agent'] button[aria-label='Close']").click();
+    await page.locator("dialog[aria-label='agent']").waitFor({ state: "detached", timeout: 5_000 });
 
     // Bundle A mobile check: Overflow -> Country & Field Cards -> Safety card fullscreen.
-    await page.getByRole("button", { name: "Trip tools and settings" }).click();
+    await page.getByRole("button", { name: "Trip actions" }).click();
+    await page.getByRole("menuitem", { name: /All tools & export/i }).click();
     await page.locator(".wb-m-sheet").waitFor({ state: "visible", timeout: 5_000 });
     await page.getByRole("button", { name: /Country & Field Cards/i }).click();
     const mGuide = page.locator("[data-wb-field-guide]");
@@ -974,7 +1013,8 @@ async function runMobileSmoke(browser: PlaywrightBrowser, server: E2eServerHandl
     await page.locator("[data-wb-field-guide] .wb-bundle-overlay__foot button").click();
 
     // Bundle B mobile check: Overflow -> Prep & packing opens cleanly with 0px horizontal overflow.
-    await page.getByRole("button", { name: "Trip tools and settings" }).click();
+    await page.getByRole("button", { name: "Trip actions" }).click();
+    await page.getByRole("menuitem", { name: /All tools & export/i }).click();
     await page.locator(".wb-m-sheet").waitFor({ state: "visible", timeout: 5_000 });
     await page.getByRole("button", { name: /Prep & packing/i }).click();
     const mReadiness = page.locator(".wb-rd-overlay");
@@ -1186,8 +1226,12 @@ async function runMultiTabSync(browser: PlaywrightBrowser, server: E2eServerHand
     await tab1.bringToFront();
     await tab1.waitForFunction(
       () => {
-        const pill = document.querySelector(".wb-sync-pill");
-        return pill !== null && pill.textContent?.includes("Synced") === true;
+        const pill = document.querySelector(".wb-share-chip");
+        return (
+          pill !== null &&
+          pill.classList.contains("is-synced") &&
+          pill.textContent?.includes("Synced") === true
+        );
       },
       undefined,
       { timeout: SYNC_TIMEOUT_MS, polling: 150 },
@@ -1196,9 +1240,10 @@ async function runMultiTabSync(browser: PlaywrightBrowser, server: E2eServerHand
     // Wait briefly and confirm Tab 2 (now follower) also shows "Synced" and not "Syncing…".
     await tab2.waitForFunction(
       () => {
-        const pill = document.querySelector(".wb-sync-pill");
+        const pill = document.querySelector(".wb-share-chip");
         return (
           pill !== null &&
+          pill.classList.contains("is-synced") &&
           pill.textContent?.includes("Synced") === true &&
           !document.body.innerText.includes("Syncing…")
         );
@@ -1259,13 +1304,13 @@ async function runRevocationTest(
     await pageB.goto(initialLink, { waitUntil: "domcontentloaded" });
     await waitForTripEntry(pageB, created.tripId, "Shared stop");
     await pageB.waitForFunction(
-      () => document.querySelector(".wb-sync-pill")?.textContent?.includes("Synced") === true,
+      () => document.querySelector(".wb-share-chip")?.textContent?.includes("Synced") === true,
       undefined,
       { timeout: SYNC_TIMEOUT_MS, polling: 150 },
     );
 
     // Guest Device B must NOT see owner-only controls in Share dialog.
-    await pageB.getByRole("button", { name: /^Share$/i }).click();
+    await pageB.locator(".wb-share-chip").click();
     await pageB
       .locator("dialog[aria-label='share']")
       .waitFor({ state: "visible", timeout: 10_000 });
@@ -1291,17 +1336,19 @@ async function runRevocationTest(
       .waitFor({ state: "detached", timeout: 10_000 });
 
     // Device A replaces the share link -> wipes old room, kicks Device B, creates new key.
-    await pageA.getByRole("button", { name: /^Share$/i }).click();
+    await pageA.locator(".wb-share-chip").click();
     await pageA.getByRole("button", { name: "Replace share link" }).click();
     await pageA.waitForFunction(
       (prevLink) => {
-        const input = document.querySelector<HTMLInputElement>("input[aria-label='Invite link']");
+        const input = document.querySelector<HTMLInputElement>(
+          "input[aria-label='Invite link (can edit)']",
+        );
         return input !== null && input.value.includes("#share/") && input.value !== prevLink;
       },
       initialLink,
       { timeout: SYNC_TIMEOUT_MS, polling: 150 },
     );
-    const rotatedLink = await pageA.getByLabel("Invite link").inputValue();
+    const rotatedLink = await pageA.getByLabel("Invite link (can edit)").inputValue();
     assert.notEqual(rotatedLink, initialLink, "Rotate link must produce a new #share link");
     await pageA.getByRole("button", { name: "Done" }).click();
     await pageA
@@ -1313,10 +1360,14 @@ async function runRevocationTest(
       .getByText(REVOKED_PEER_NOTICE)
       .first()
       .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
-    await pageB.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
-      timeout: SYNC_TIMEOUT_MS,
-      polling: 150,
-    });
+    await pageB.waitForFunction(
+      () => document.querySelector(".wb-share-chip")?.getAttribute("aria-label") === "Share trip",
+      undefined,
+      {
+        timeout: SYNC_TIMEOUT_MS,
+        polling: 150,
+      },
+    );
     const bStillHasTrip = await pageB.evaluate(async (id) => {
       const trip = await window.waybook.read(id);
       return trip.entries.some((entry) => entry.title === "Shared stop");
@@ -1327,18 +1378,22 @@ async function runRevocationTest(
     await pageC.goto(rotatedLink, { waitUntil: "domcontentloaded" });
     await waitForTripEntry(pageC, created.tripId, "Shared stop");
     await pageC.waitForFunction(
-      () => document.querySelector(".wb-sync-pill")?.textContent?.includes("Synced") === true,
+      () => document.querySelector(".wb-share-chip")?.textContent?.includes("Synced") === true,
       undefined,
       { timeout: SYNC_TIMEOUT_MS, polling: 150 },
     );
 
     // Device A clicks "Stop sharing for everyone" -> wipes mailbox & kicks Device C.
-    await pageA.getByRole("button", { name: /^Share$/i }).click();
+    await pageA.locator(".wb-share-chip").click();
     await pageA.getByRole("button", { name: "Stop sharing for everyone" }).click();
-    await pageA.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
-      timeout: SYNC_TIMEOUT_MS,
-      polling: 150,
-    });
+    await pageA.waitForFunction(
+      () => document.querySelector(".wb-share-chip")?.getAttribute("aria-label") === "Share trip",
+      undefined,
+      {
+        timeout: SYNC_TIMEOUT_MS,
+        polling: 150,
+      },
+    );
     await pageA.getByRole("button", { name: "Done" }).click();
     await pageA
       .locator("dialog[aria-label='share']")
@@ -1349,10 +1404,14 @@ async function runRevocationTest(
       .getByText(REVOKED_PEER_NOTICE)
       .first()
       .waitFor({ state: "visible", timeout: SYNC_TIMEOUT_MS });
-    await pageC.waitForFunction(() => document.querySelector(".wb-sync-pill") === null, undefined, {
-      timeout: SYNC_TIMEOUT_MS,
-      polling: 150,
-    });
+    await pageC.waitForFunction(
+      () => document.querySelector(".wb-share-chip")?.getAttribute("aria-label") === "Share trip",
+      undefined,
+      {
+        timeout: SYNC_TIMEOUT_MS,
+        polling: 150,
+      },
+    );
     const cStillHasTrip = await pageC.evaluate(async (id) => {
       const trip = await window.waybook.read(id);
       return trip.entries.some((entry) => entry.title === "Shared stop");
