@@ -749,3 +749,68 @@ test("blind sync client sends ownerToken in hello and revoke only when provided"
     guest.disconnect();
   }
 });
+
+test("blind sync client encrypts ephemeral frames, suppresses when solo, and respects viewer role", async () => {
+  const sockets: FakeSocket[] = [];
+  const receivedEphemeral: Array<{ plaintext: string; clientId: string }> = [];
+  const client = createBlindSyncClient({
+    relayUrl: "wss://relay.example.test",
+    shareKey: SHARE_KEY,
+    clientId: CLIENT_ID,
+    createSocket: (url) => {
+      const fake = new FakeSocket(url);
+      sockets.push(fake);
+      return fake;
+    },
+    onPlaintext: () => undefined,
+    onEphemeral: (plaintext, meta) => {
+      receivedEphemeral.push({ plaintext, clientId: meta.clientId });
+    },
+  });
+
+  try {
+    await client.connect();
+    sockets[0].open();
+    // Solo room (peerCount: 1) -> viewer role suppresses outbox flush and sendEphemeral returns false.
+    sockets[0].receive({
+      type: "sync",
+      protocol: 1,
+      latestSeq: 3,
+      items: [],
+      peerCount: 1,
+      role: "viewer",
+    });
+    await waitFor(() => client.getStatus().state === "synced", "synced solo");
+    assert.equal(client.getStatus().role, "viewer");
+    assert.equal(
+      await client.sendEphemeral(JSON.stringify({ kind: "cursor", lat: 1, lon: 2 })),
+      false,
+    );
+    assert.equal(sockets[0].sentFrames().filter((f) => f.type === "ephemeral").length, 0);
+
+    // Second peer joins -> sendEphemeral encrypts without plaintext on the wire.
+    sockets[0].receive({ type: "peers", count: 2 });
+    await waitFor(() => client.getStatus().peerCount === 2, "two peers");
+    const secretText = "meet at the coffee shop";
+    const sent = await client.sendEphemeral(
+      JSON.stringify({ kind: "whisper", lat: 35.68, lon: 139.76, text: secretText }),
+    );
+    assert.equal(sent, true);
+    const ephFrame = sockets[0].sentFrames().find((f) => f.type === "ephemeral");
+    assert.ok(ephFrame && ephFrame.type === "ephemeral");
+    assert.equal(ephFrame.ciphertext.includes(secretText), false);
+
+    // Incoming ephemeral from peer decrypts cleanly without advancing lastSeq.
+    sockets[0].receive({
+      type: "ephemeral",
+      clientId: PEER_CLIENT_ID,
+      ciphertext: ephFrame.ciphertext,
+    });
+    await waitFor(() => receivedEphemeral.length === 1, "ephemeral decrypted");
+    assert.equal(receivedEphemeral[0].clientId, PEER_CLIENT_ID);
+    assert.equal(JSON.parse(receivedEphemeral[0].plaintext).text, secretText);
+    assert.equal(client.getStatus().lastSeq, 3);
+  } finally {
+    client.disconnect();
+  }
+});

@@ -63,6 +63,7 @@ import {
   tileFailed,
   tileLoaded,
 } from "./street/style.ts";
+import { PEER_POINTER_SVG_PATH, computeEdgeIndicator, type PeerCursor } from "./presence.ts";
 import {
   ALL_FIT_MAX_ZOOM,
   CLUSTER_MARKER_Z,
@@ -258,6 +259,26 @@ const StreetMapMount = Mount.makeStream(
           lon: number;
           signature: string;
         }> = [];
+        let currentPeers: readonly PeerCursor[] = initialArgs.peers ?? [];
+        let currentFollowingId = initialArgs.followingClientId ?? "";
+        let lastFollowedKey = "";
+        let lastCursorEmitAt = 0;
+        const peerLayer = doc.createElement("div");
+        peerLayer.className = "wb-peer-layer";
+        peerLayer.setAttribute("aria-hidden", "false");
+        node.append(peerLayer);
+        const peerElements = new Map<
+          string,
+          {
+            cursor: HTMLDivElement;
+            tag: HTMLSpanElement;
+            whisper: HTMLDivElement;
+            edge: HTMLButtonElement;
+            edgeAvatar: HTMLSpanElement;
+            edgeText: HTMLSpanElement;
+            signature: string;
+          }
+        >();
         let currentPingMode = initialArgs.pingMode === true;
         const markerRecords = new Map<string, MarkerRecord>();
         interface ClusterMarkerRecord {
@@ -1218,15 +1239,35 @@ const StreetMapMount = Mount.makeStream(
           repositionDetourMarkers();
           repositionProposalMarkers();
           repositionPingMarkers();
+          renderPeers();
           if (pendingPopupClamp) {
             pendingPopupClamp = false;
             schedulePopupPan();
+          }
+        };
+        const handleMapMove = (): void => {
+          if (currentPeers.length > 0) {
+            renderPeers();
+          }
+        };
+        const handleMapMouseMove = (event: Maplibre.MapMouseEvent): void => {
+          const now = Date.now();
+          if (now - lastCursorEmitAt < 80) {
+            return;
+          }
+          lastCursorEmitAt = now;
+          const coords = validCoordinates(event.lngLat.lat, event.lngLat.lng);
+          if (coords) {
+            offer(StreetMapMessage.CursorMove(coords));
           }
         };
         const handleUserCameraInput = (event: { originalEvent?: Event }): void => {
           if (event.originalEvent !== undefined) {
             cameraDirty = true;
             pauseScrollFollow();
+            if (currentFollowingId !== "") {
+              offer(StreetMapMessage.UserPan());
+            }
           }
         };
         const handleMapZoomEnd = (): void => {
@@ -1251,7 +1292,9 @@ const StreetMapMount = Mount.makeStream(
         map.on("click", handleMapClick);
         map.on("zoom", handleZoom);
         map.on("zoomend", handleMapZoomEnd);
+        map.on("move", handleMapMove);
         map.on("moveend", handleMapMoveEnd);
+        map.on("mousemove", handleMapMouseMove);
         map.on("dragstart", handleUserCameraInput);
         map.on("zoomstart", handleUserCameraInput);
         map.on("click", LEG_INTERACTIVE_LAYERS, handleLegLayerClick);
@@ -1385,7 +1428,10 @@ const StreetMapMount = Mount.makeStream(
             map.off("click", handleMapClick);
             map.off("zoom", handleZoom);
             map.off("zoomend", handleMapZoomEnd);
+            map.off("move", handleMapMove);
             map.off("moveend", handleMapMoveEnd);
+            map.off("mousemove", handleMapMouseMove);
+            peerLayer.remove();
             map.off("dragstart", handleUserCameraInput);
             map.off("zoomstart", handleUserCameraInput);
             if (resizeFitTimer !== null) {
@@ -2002,6 +2048,102 @@ const StreetMapMount = Mount.makeStream(
           pingMarkers = nextRecords;
         }
 
+        function renderPeers(): void {
+          if (disposed) {
+            return;
+          }
+          const activeIds = new Set<string>();
+          const referenceLon = map.getCenter().lng;
+          const width = node.clientWidth;
+          const height = node.clientHeight;
+          for (const peer of currentPeers) {
+            activeIds.add(peer.clientId);
+            const coords = validCoordinates(peer.lat, peer.lon);
+            if (!coords) {
+              continue;
+            }
+            const alignedLon = alignLonToReference(coords.lon, referenceLon);
+            const projected = map.project([alignedLon, coords.lat]);
+            const sig = `${peer.name}|${peer.color}|${peer.whisperText ?? ""}`;
+            let rec = peerElements.get(peer.clientId);
+            if (!rec) {
+              const cursor = doc.createElement("div");
+              cursor.className = "wb-peer-cursor";
+              cursor.dataset.peerId = peer.clientId;
+              const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+              svg.setAttribute("class", "wb-peer-pointer");
+              svg.setAttribute("viewBox", "0 0 24 24");
+              svg.setAttribute("width", "22");
+              svg.setAttribute("height", "22");
+              svg.setAttribute("aria-hidden", "true");
+              const path = doc.createElementNS("http://www.w3.org/2000/svg", "path");
+              path.setAttribute("d", PEER_POINTER_SVG_PATH);
+              path.setAttribute("stroke", "#ffffff");
+              path.setAttribute("stroke-width", "1.8");
+              path.setAttribute("stroke-linejoin", "round");
+              svg.append(path);
+              const tag = doc.createElement("span");
+              tag.className = "wb-peer-tag";
+              const whisper = doc.createElement("div");
+              whisper.className = "wb-peer-whisper";
+              cursor.append(svg, tag, whisper);
+
+              const edge = doc.createElement("button");
+              edge.type = "button";
+              edge.className = "wb-peer-edge-indicator";
+              edge.dataset.peerId = peer.clientId;
+              const edgeAvatar = doc.createElement("span");
+              edgeAvatar.className = "wb-peer-edge-avatar";
+              const edgeText = doc.createElement("span");
+              edgeText.className = "wb-peer-edge-text";
+              edge.append(edgeAvatar, edgeText);
+              edge.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                offer(StreetMapMessage.FocusPeer({ clientId: peer.clientId }));
+              });
+
+              peerLayer.append(cursor, edge);
+              rec = { cursor, tag, whisper, edge, edgeAvatar, edgeText, signature: "" };
+              peerElements.set(peer.clientId, rec);
+            }
+            if (rec.signature !== sig) {
+              rec.signature = sig;
+              rec.cursor.style.setProperty("--peer-color", peer.color);
+              rec.edge.style.setProperty("--peer-color", peer.color);
+              const pointerPath = rec.cursor.querySelector("path");
+              pointerPath?.setAttribute("fill", peer.color);
+              rec.tag.textContent = peer.name;
+              rec.edgeAvatar.textContent = (peer.name[0] ?? "?").toUpperCase();
+              if (peer.whisperText && peer.whisperText.trim() !== "") {
+                rec.whisper.textContent = peer.whisperText;
+                rec.whisper.classList.add("is-visible");
+              } else {
+                rec.whisper.textContent = "";
+                rec.whisper.classList.remove("is-visible");
+              }
+            }
+            const edgePlacement = computeEdgeIndicator(projected.x, projected.y, width, height);
+            if (edgePlacement === null) {
+              rec.cursor.classList.remove("is-offscreen");
+              rec.cursor.style.transform = `translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`;
+              rec.edge.classList.remove("is-visible");
+            } else {
+              rec.cursor.classList.add("is-offscreen");
+              rec.edgeText.textContent = `${edgePlacement.arrow} ${peer.name}`;
+              rec.edge.style.left = `${edgePlacement.x.toFixed(1)}px`;
+              rec.edge.style.top = `${edgePlacement.y.toFixed(1)}px`;
+              rec.edge.classList.add("is-visible");
+            }
+          }
+          for (const [id, rec] of peerElements.entries()) {
+            if (!activeIds.has(id)) {
+              rec.cursor.remove();
+              rec.edge.remove();
+              peerElements.delete(id);
+            }
+          }
+        }
+
         function repositionPingMarkers(): void {
           if (pingMarkers.length === 0) {
             return;
@@ -2566,6 +2708,22 @@ const StreetMapMount = Mount.makeStream(
           currentPingMode = args.pingMode === true;
           node.classList.toggle("is-ping-mode", currentPingMode);
           syncPingMarkers(args.trip, args.activePingId ?? "");
+          currentPeers = args.peers ?? [];
+          currentFollowingId = args.followingClientId ?? "";
+          renderPeers();
+          if (currentFollowingId !== "") {
+            const targetPeer = currentPeers.find((peer) => peer.clientId === currentFollowingId);
+            if (targetPeer) {
+              const followKey = `${targetPeer.clientId}:${targetPeer.lat.toFixed(5)}:${targetPeer.lon.toFixed(5)}`;
+              if (followKey !== lastFollowedKey) {
+                lastFollowedKey = followKey;
+                const alignedLon = alignLonToReference(targetPeer.lon, map.getCenter().lng);
+                map.easeTo({ center: [alignedLon, targetPeer.lat], duration: 320 });
+              }
+            }
+          } else {
+            lastFollowedKey = "";
+          }
           syncCenterDataset();
 
           // Always close open popups when changing focus day/scope so stale cards never linger.
@@ -2667,6 +2825,9 @@ export const StreetMap = Html.component({
     Locate: ($, { lat, lon }) => $.emit(StreetMapEvents.Locate({ lat, lon })),
     DropPing: ($, { lat, lon }) => $.emit(StreetMapEvents.DropPing({ lat, lon })),
     SelectPing: ($, { id }) => $.emit(StreetMapEvents.SelectPing({ id })),
+    CursorMove: ($, { lat, lon }) => $.emit(StreetMapEvents.CursorMove({ lat, lon })),
+    UserPan: ($) => $.emit(StreetMapEvents.UserPan()),
+    FocusPeer: ($, { clientId }) => $.emit(StreetMapEvents.FocusPeer({ clientId })),
     Offline: ($) => $.emit(StreetMapEvents.Offline()),
     ClickedZoomIn: ($) => $.evolve({ zoomIn: (value) => value + 1 }),
     ClickedZoomOut: ($) => $.evolve({ zoomOut: (value) => value + 1 }),
@@ -2877,6 +3038,8 @@ export const StreetMap = Html.component({
             legendOpen: model.legendOpen,
             pingMode: h.props.pingMode === true,
             activePingId: h.props.activePingId ?? "",
+            peers: h.props.peers ?? [],
+            followingClientId: h.props.followingClientId ?? "",
           }),
         ),
       h.div

@@ -63,6 +63,7 @@ import {
   renderShareTabBar,
   renderSnapshotShareTab,
 } from "./bundleCViews.ts";
+import { PeerCursorSchema } from "./presence.ts";
 import { toReadOnlyShareUrl } from "./passport.ts";
 
 const LocationFields = {
@@ -432,9 +433,16 @@ const State = Schema.Struct({
   syncError: Schema.String,
   syncRelayUrl: Schema.String,
   syncShareLink: Schema.String,
+  syncReadOnlyShareLink: Schema.String,
+  syncRole: Schema.Literals(["editor", "viewer"]),
   syncIsOwner: Schema.Boolean,
   syncCoOwnerLink: Schema.String,
   syncSeenDevices: Schema.Array(SyncDeviceSummarySchema),
+  livePeers: Schema.Array(PeerCursorSchema),
+  followingClientId: Schema.String,
+  whisperOpen: Schema.Boolean,
+  whisperDraft: Schema.String,
+  localWhisperText: Schema.String,
   offlineMapStatus: Schema.NullOr(OfflinePackStatusSchema),
   offlineMapProgress: Schema.NullOr(OfflineTileProgressSchema),
   attachmentCounts: Schema.Array(AttachmentCountSchema),
@@ -576,6 +584,13 @@ export const Message = UiSchema.TaggedEnum({
   DeletePing: { id: Schema.String },
   ElevatePingToIdea: { id: Schema.String },
   ViewElevatedIdea: { entryId: Schema.String },
+  CursorMove: { lat: Schema.Number, lon: Schema.Number },
+  UserPan: {},
+  ToggleFollowPeer: { clientId: Schema.String },
+  StopFollowing: {},
+  ToggleWhisper: { open: Schema.Boolean },
+  WhisperDraft: { value: Schema.String },
+  SubmitWhisper: {},
   MobileTab: { tab: MobileTabSchema },
   MobileToggleOverflow: { open: Schema.Boolean },
   MobileOverflowAction: { action: MobileOverflowActionSchema },
@@ -937,7 +952,14 @@ export const App = Html.component({
       Locate: ({ lat, lon }: { lat: number; lon: number }) => Message.Locate({ lat, lon }),
       DropPing: ({ lat, lon }: { lat: number; lon: number }) => Message.StartDropPing({ lat, lon }),
       SelectPing: ({ id }: { id: string }) => Message.SelectPing({ id }),
+      CursorMove: ({ lat, lon }: { lat: number; lon: number }) => Message.CursorMove({ lat, lon }),
+      UserPan: () => Message.UserPan(),
+      FocusPeer: ({ clientId }: { clientId: string }) => Message.ToggleFollowPeer({ clientId }),
     };
+    const followingPeer =
+      s.followingClientId !== ""
+        ? (s.livePeers.find((peer) => peer.clientId === s.followingClientId) ?? null)
+        : null;
 
     const storageSafety =
       s.storagePersisted === null
@@ -2261,6 +2283,8 @@ export const App = Html.component({
                           detour: detourPreview,
                           pingMode: s.pingMode,
                           activePingId: s.activePingId,
+                          peers: s.livePeers,
+                          followingClientId: s.followingClientId,
                         },
                         onEmit: {
                           ...mapEvents,
@@ -2277,6 +2301,8 @@ export const App = Html.component({
                           detour: detourPreview,
                           pingMode: s.pingMode,
                           activePingId: s.activePingId,
+                          peers: s.livePeers,
+                          followingClientId: s.followingClientId,
                         },
                         onEmit: mapEvents,
                       }),
@@ -2366,7 +2392,65 @@ export const App = Html.component({
                           h.span.class("wb-dock-ping-dot").attr("aria-hidden", "true"),
                           "Ping",
                         ),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-dock-chat-btn", s.whisperOpen && "is-active")
+                      .attr("aria-pressed", s.whisperOpen ? "true" : "false")
+                      .attr("title", "Ephemeral cursor chat (press / on the map)")
+                      .on("click", Message.ToggleWhisper({ open: !s.whisperOpen }))
+                      .children("Chat ", h.kbd.class("wb-dock-kbd").children("/")),
                   ),
+                  s.whisperOpen &&
+                    h.form
+                      .class("wb-whisper-input-wrap is-open")
+                      .attrs({ role: "dialog", "aria-label": "Cursor chat whisper" })
+                      .on("submit", Message.SubmitWhisper(), { preventDefault: true })
+                      .children(
+                        h.input
+                          .attr("type", "text")
+                          .class("wb-whisper-input")
+                          .attr("placeholder", "Say something on the map…")
+                          .attr("aria-label", "Whisper message")
+                          .attr("maxlength", "180")
+                          .attr("autofocus", "")
+                          .value(s.whisperDraft)
+                          .on("input", ({ value }) => Message.WhisperDraft({ value })),
+                        h.button
+                          .attr("type", "submit")
+                          .class("wb-whisper-send")
+                          .disabled(s.whisperDraft.trim() === "")
+                          .children("Send"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-whisper-close")
+                          .attr("aria-label", "Close cursor chat")
+                          .on("click", Message.ToggleWhisper({ open: false }))
+                          .children("×"),
+                      ),
+                  s.localWhisperText !== "" &&
+                    h.div
+                      .class("wb-whisper-bubble")
+                      .attr("role", "status")
+                      .children(s.localWhisperText),
+                  followingPeer !== null &&
+                    h.div
+                      .class("wb-follow-frame")
+                      .attr("aria-hidden", "true")
+                      .style({ "--follow-color": followingPeer.color } as Record<string, string>),
+                  followingPeer !== null &&
+                    h.div
+                      .class("wb-follow-banner is-visible")
+                      .attrs({ role: "status", "aria-live": "polite" })
+                      .style({ "--follow-color": followingPeer.color } as Record<string, string>)
+                      .children(
+                        h.span.children(`Following ${followingPeer.name}`),
+                        h.span.class("wb-follow-banner-sub").children("· Pan or Esc to stop"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-follow-stop-btn")
+                          .on("click", Message.StopFollowing())
+                          .children("Stop"),
+                      ),
                   s.pingMode &&
                     s.pingDraft === null &&
                     h.div
@@ -2510,6 +2594,39 @@ export const App = Html.component({
                 .class("wb-top-right-island wb-glass-pill")
                 .attr("aria-label", "Trip controls")
                 .children(
+                  isReadOnly &&
+                    h.span.class("wb-viewonly-pill").attr("role", "status").children("View only"),
+                  isReadOnly &&
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-chrome-chip wb-make-copy-chip")
+                      .disabled(s.busy)
+                      .on("click", Message.SaveReadOnlyCopy())
+                      .children("Make my own copy"),
+                  s.livePeers.length > 0 &&
+                    s.livePeers.map((peer) => {
+                      const isFollowing = s.followingClientId === peer.clientId;
+                      return h.button
+                        .key(`collab:${peer.clientId}`)
+                        .attr("type", "button")
+                        .class("wb-collab-chip", isFollowing && "is-following")
+                        .attr("aria-pressed", isFollowing ? "true" : "false")
+                        .attr(
+                          "title",
+                          isFollowing
+                            ? `Stop following ${peer.name}`
+                            : `Follow ${peer.name} on the map`,
+                        )
+                        .style({ "--peer-color": peer.color } as Record<string, string>)
+                        .on("click", Message.ToggleFollowPeer({ clientId: peer.clientId }))
+                        .children(
+                          h.span
+                            .class("wb-collab-avatar")
+                            .attr("aria-hidden", "true")
+                            .children((peer.name[0] ?? "?").toUpperCase()),
+                          h.span.class("wb-collab-name").children(peer.name),
+                        );
+                    }),
                   h.button
                     .attr("type", "button")
                     .class("wb-chrome-chip wb-share-chip", s.syncEnabled && `is-${s.syncState}`)
@@ -3177,55 +3294,85 @@ export const App = Html.component({
                                 .class("wb-sync-status-line")
                                 .attr("role", "status")
                                 .children(syncStatusDetail),
-                              h.div.class("wb-sync-link").children(
-                                h.input
-                                  .attr("type", "text")
-                                  .attr("readonly", "")
-                                  .attr("aria-label", SYNC_INVITE_LINK_LABEL)
-                                  .attr("spellcheck", "false")
-                                  .value(s.syncShareLink),
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--primary wb-btn--small")
-                                  .disabled(s.busy || s.syncShareLink === "")
-                                  .on("click", Message.Copy({ text: s.syncShareLink }))
-                                  .children(SYNC_COPY_LINK_LABEL),
+                              h.div.class("wb-sync-link-group").children(
+                                h.label
+                                  .class("wb-sync-link-label")
+                                  .children("Co-planner link (can edit)"),
+                                h.div.class("wb-sync-link").children(
+                                  h.input
+                                    .attr("type", "text")
+                                    .attr("readonly", "")
+                                    .attr("aria-label", `${SYNC_INVITE_LINK_LABEL} (can edit)`)
+                                    .attr("spellcheck", "false")
+                                    .value(s.syncShareLink),
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--primary wb-btn--small")
+                                    .disabled(s.busy || s.syncShareLink === "")
+                                    .on("click", Message.Copy({ text: s.syncShareLink }))
+                                    .children(SYNC_COPY_LINK_LABEL),
+                                ),
+                              ),
+                              h.div.class("wb-sync-link-group").children(
+                                h.label
+                                  .class("wb-sync-link-label")
+                                  .children("Read-only link (view only)"),
+                                h.div.class("wb-sync-link").children(
+                                  h.input
+                                    .attr("type", "text")
+                                    .attr("readonly", "")
+                                    .attr("aria-label", "Read-only link (view only)")
+                                    .attr("spellcheck", "false")
+                                    .value(
+                                      s.syncReadOnlyShareLink !== ""
+                                        ? s.syncReadOnlyShareLink
+                                        : toReadOnlyShareUrl(s.syncShareLink),
+                                    ),
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small")
+                                    .disabled(
+                                      s.busy ||
+                                        (s.syncReadOnlyShareLink === "" && s.syncShareLink === ""),
+                                    )
+                                    .on(
+                                      "click",
+                                      Message.Copy({
+                                        text:
+                                          s.syncReadOnlyShareLink !== ""
+                                            ? s.syncReadOnlyShareLink
+                                            : toReadOnlyShareUrl(s.syncShareLink),
+                                      }),
+                                    )
+                                    .children("Copy view-only"),
+                                ),
                               ),
                               renderSeenDevicesSection(h, s.syncSeenDevices),
-                              h.div.class("wb-sync-actions").children(
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--small")
-                                  .disabled(s.busy || s.syncShareLink === "")
-                                  .on(
-                                    "click",
-                                    Message.Copy({
-                                      text: toReadOnlyShareUrl(s.syncShareLink),
-                                    }),
-                                  )
-                                  .children("Copy view-only link"),
-                                s.syncIsOwner &&
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small")
-                                    .disabled(s.busy)
-                                    .on("click", Message.RotateSyncLink())
-                                    .children(SYNC_ROTATE_LINK_LABEL),
-                                !s.syncIsOwner &&
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small")
-                                    .disabled(s.busy)
-                                    .on("click", Message.DisableSync())
-                                    .children(SYNC_LEAVE_LABEL),
-                                s.syncIsOwner &&
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small wb-sync-disable")
-                                    .disabled(s.busy)
-                                    .on("click", Message.StopSharingForEveryone())
-                                    .children(SYNC_STOP_SHARING_LABEL),
-                              ),
+                              h.div
+                                .class("wb-sync-actions")
+                                .children(
+                                  s.syncIsOwner &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small")
+                                      .disabled(s.busy)
+                                      .on("click", Message.RotateSyncLink())
+                                      .children(SYNC_ROTATE_LINK_LABEL),
+                                  !s.syncIsOwner &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small")
+                                      .disabled(s.busy)
+                                      .on("click", Message.DisableSync())
+                                      .children(SYNC_LEAVE_LABEL),
+                                  s.syncIsOwner &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small wb-sync-disable")
+                                      .disabled(s.busy)
+                                      .on("click", Message.StopSharingForEveryone())
+                                      .children(SYNC_STOP_SHARING_LABEL),
+                                ),
                               s.syncIsOwner
                                 ? [
                                     h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),

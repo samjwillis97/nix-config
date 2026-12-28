@@ -311,10 +311,15 @@ export function buildToggledVotes(
   return next;
 }
 
-// Parses `#share/<tripId>/<key>` with optional `?mode=view` or `?owner=<ownerToken>`.
-export function parseShareLinkWithMode(
-  hash: string,
-): { tripId: string; key: string; readOnly: boolean; ownerToken?: string } | null {
+// Parses `#share/<tripId>/<key>[/<writeToken>]` (with optional `?mode=view` or `?owner=<ownerToken>`)
+// or cryptographic read-only `#view/<tripId>/<key>`.
+export function parseShareLinkWithMode(hash: string): {
+  tripId: string;
+  key: string;
+  readOnly: boolean;
+  writeToken?: string;
+  ownerToken?: string;
+} | null {
   const parsed = parseShareLink(hash);
   if (parsed === null) {
     return null;
@@ -322,16 +327,17 @@ export function parseShareLinkWithMode(
   const queryIndex = hash.indexOf("?");
   const rawQuery = queryIndex === -1 ? "" : hash.slice(queryIndex + 1);
   const params = new URLSearchParams(rawQuery);
-  const readOnly = params.get("mode") === "view";
-  if (parsed.ownerToken !== undefined && !readOnly) {
-    return {
-      tripId: parsed.tripId,
-      key: parsed.key,
-      readOnly: false,
-      ownerToken: parsed.ownerToken,
-    };
+  const readOnly = parsed.readOnly === true || params.get("mode") === "view";
+  if (readOnly) {
+    return { tripId: parsed.tripId, key: parsed.key, readOnly: true };
   }
-  return { tripId: parsed.tripId, key: parsed.key, readOnly };
+  return {
+    tripId: parsed.tripId,
+    key: parsed.key,
+    readOnly: false,
+    ...(parsed.writeToken !== undefined ? { writeToken: parsed.writeToken } : {}),
+    ...(parsed.ownerToken !== undefined ? { ownerToken: parsed.ownerToken } : {}),
+  };
 }
 
 export function isReadOnlyBannerText(source: ReadOnlySource): string {

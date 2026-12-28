@@ -481,9 +481,16 @@ const initial: State = {
   syncError: "",
   syncRelayUrl: "",
   syncShareLink: "",
+  syncReadOnlyShareLink: "",
+  syncRole: "editor",
   syncIsOwner: false,
   syncCoOwnerLink: "",
   syncSeenDevices: [],
+  livePeers: [],
+  followingClientId: "",
+  whisperOpen: false,
+  whisperDraft: "",
+  localWhisperText: "",
   offlineMapStatus: null,
   offlineMapProgress: null,
   offlineMapBusy: false,
@@ -1933,6 +1940,8 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncReadOnlyShareLink: "",
+        syncRole: "editor",
         syncIsOwner: false,
         syncCoOwnerLink: "",
         syncSeenDevices: [],
@@ -1948,12 +1957,17 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncReadOnlyShareLink: "",
+        syncRole: "editor",
         syncIsOwner: false,
         syncCoOwnerLink: "",
         syncSeenDevices: [],
       };
     }
     const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    const readOnlyShareLink =
+      syncManager.getReadOnlyShareLink(tripId, window.location.origin) ?? "";
+    const syncRole = syncManager.getRole(tripId);
     const syncIsOwner = syncManager.isTripOwner(tripId);
     const syncCoOwnerLink = syncIsOwner
       ? (syncManager.getCoOwnerLink(tripId, window.location.origin) ?? "")
@@ -1971,6 +1985,8 @@ function run(store: Store) {
         syncPendingCount: live?.pendingCount ?? config.pending.length,
         syncError: live?.error ?? "",
         syncShareLink: shareLink,
+        syncReadOnlyShareLink: readOnlyShareLink,
+        syncRole,
         syncIsOwner,
         syncCoOwnerLink,
         syncSeenDevices,
@@ -1986,6 +2002,8 @@ function run(store: Store) {
         syncPendingCount: config.pending.length,
         syncError: "",
         syncShareLink: shareLink,
+        syncReadOnlyShareLink: readOnlyShareLink,
+        syncRole,
         syncIsOwner,
         syncCoOwnerLink,
         syncSeenDevices,
@@ -1998,6 +2016,8 @@ function run(store: Store) {
       syncPendingCount: shared.pendingCount,
       syncError: shared.error,
       syncShareLink: shared.shareLink || shareLink,
+      syncReadOnlyShareLink: readOnlyShareLink,
+      syncRole,
       syncIsOwner,
       syncCoOwnerLink,
       syncSeenDevices,
@@ -2053,11 +2073,42 @@ function run(store: Store) {
     notify(formatRemoteHumanSyncNotice(event.authorLabel, REMOTE_SYNC_NOTICE));
   }
 
-  // Reacts to status, error, and remote-edit events from the sync engine.
+  // Tracks the latest pointer/map coordinates for `/` cursor chat whispers.
+  let lastPointerLatLon: { lat: number; lon: number } | null = null;
+  let localWhisperTimer: number | null = null;
+
+  // Reacts to status, error, presence, and remote-edit events from the sync engine.
   function handleSyncEngineEvent(event: SyncEngineEvent): void {
     if (event.type === "status") {
       broadcastSyncStatus(event.tripId);
       updateSyncStateFromManager();
+      if (
+        event.tripId === state.id &&
+        event.status.role === "viewer" &&
+        state.readOnlySource === ""
+      ) {
+        set({ readOnlySource: "share", syncRole: "viewer" });
+      }
+      return;
+    }
+    if (event.type === "presence") {
+      if (event.tripId === state.id) {
+        const stillPresent =
+          state.followingClientId !== "" &&
+          event.peers.some((peer) => peer.clientId === state.followingClientId);
+        set({
+          livePeers: event.peers.map((peer) => ({
+            clientId: peer.clientId,
+            name: peer.name,
+            color: peer.color,
+            lat: peer.lat,
+            lon: peer.lon,
+            ...(peer.whisperText !== undefined ? { whisperText: peer.whisperText } : {}),
+            updatedAt: peer.updatedAt,
+          })),
+          ...(state.followingClientId !== "" && !stillPresent ? { followingClientId: "" } : {}),
+        });
+      }
       return;
     }
     if (event.type === "error") {
@@ -2389,6 +2440,7 @@ function run(store: Store) {
     tripId: string;
     key: string;
     readOnly?: boolean;
+    writeToken?: string;
     ownerToken?: string;
   }): Promise<void> {
     const readOnly = link.readOnly === true;
@@ -2425,18 +2477,22 @@ function run(store: Store) {
         tripId: link.tripId,
         shareKey: link.key,
         relayUrl,
+        ...(readOnly ? { readOnly: true } : {}),
+        ...(!readOnly && link.writeToken !== undefined ? { writeToken: link.writeToken } : {}),
         ...(!readOnly && link.ownerToken !== undefined ? { ownerToken: link.ownerToken } : {}),
       });
+      const resolvedReadOnly = readOnly || syncManager.getRole(link.tripId) === "viewer";
       pendingShareJoinTripId = null;
       await refresh();
       if (!state.trips.some((trip) => trip.id === link.tripId)) {
         throw new Error(SYNC_JOIN_MISSING_TRIP_ERROR);
       }
-      if (readOnly) {
-        // Keep read-only view mode & URL fragment; edits are blocked locally.
+      if (resolvedReadOnly) {
+        // Keep read-only view mode & URL fragment; edits are blocked locally & by the relay.
         set({
           readOnlySource: "share",
           readOnlyTrip: null,
+          syncRole: "viewer",
           id: link.tripId,
           mode: "plan",
         });
@@ -4018,6 +4074,16 @@ function run(store: Store) {
       return;
     }
     if (event.key === "Escape") {
+      if (state.whisperOpen) {
+        event.preventDefault();
+        set({ whisperOpen: false, whisperDraft: "" });
+        return;
+      }
+      if (state.followingClientId !== "") {
+        event.preventDefault();
+        set({ followingClientId: "" });
+        return;
+      }
       if (state.pingDraft !== null) {
         event.preventDefault();
         set({ pingDraft: null });
@@ -4075,6 +4141,20 @@ function run(store: Store) {
         event.preventDefault();
         set(closed);
         restoreDialogFocus();
+        return;
+      }
+    }
+    if (event.key === "/" && !event.metaKey && !event.ctrlKey) {
+      const target = event.target;
+      const inEditable =
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT");
+      if (!inEditable && state.dialog === "" && state.id !== EMPTY_TRIP_ID) {
+        event.preventDefault();
+        set({ whisperOpen: true });
         return;
       }
     }
@@ -4612,6 +4692,75 @@ function run(store: Store) {
           pingCommentDraft: "",
           selectedId: event.entryId,
         });
+        return;
+      }
+      case "CursorMove": {
+        lastPointerLatLon = { lat: event.lat, lon: event.lon };
+        if (trip) {
+          syncManager.sendPresence(trip.id, {
+            kind: "cursor",
+            lat: event.lat,
+            lon: event.lon,
+          });
+        }
+        return;
+      }
+      case "UserPan": {
+        if (state.followingClientId !== "") {
+          set({ followingClientId: "" });
+        }
+        return;
+      }
+      case "ToggleFollowPeer": {
+        set({
+          followingClientId: state.followingClientId === event.clientId ? "" : event.clientId,
+        });
+        return;
+      }
+      case "StopFollowing": {
+        set({ followingClientId: "" });
+        return;
+      }
+      case "ToggleWhisper": {
+        set({ whisperOpen: event.open, ...(event.open ? {} : { whisperDraft: "" }) });
+        return;
+      }
+      case "WhisperDraft": {
+        set({ whisperDraft: event.value });
+        return;
+      }
+      case "SubmitWhisper": {
+        const text = state.whisperDraft.trim().slice(0, 180);
+        if (text === "") {
+          set({ whisperOpen: false, whisperDraft: "" });
+          return;
+        }
+        const fallbackPlace = trip?.places.find(
+          (place) => place.lat !== undefined && place.lon !== undefined,
+        );
+        const coords =
+          lastPointerLatLon ??
+          (fallbackPlace !== undefined &&
+          fallbackPlace.lat !== undefined &&
+          fallbackPlace.lon !== undefined
+            ? { lat: fallbackPlace.lat, lon: fallbackPlace.lon }
+            : { lat: 0, lon: 0 });
+        if (trip) {
+          syncManager.sendPresence(trip.id, {
+            kind: "whisper",
+            lat: coords.lat,
+            lon: coords.lon,
+            text,
+          });
+        }
+        if (localWhisperTimer !== null) {
+          window.clearTimeout(localWhisperTimer);
+        }
+        set({ whisperOpen: false, whisperDraft: "", localWhisperText: text });
+        localWhisperTimer = window.setTimeout(() => {
+          localWhisperTimer = null;
+          set({ localWhisperText: "" });
+        }, 5_000);
         return;
       }
       case "MobileTab": {

@@ -54,6 +54,8 @@ interface ParsedShareTarget {
   shareKey: string;
   relayUrl: string;
   ownerToken?: string;
+  writeToken?: string;
+  readOnly?: boolean;
 }
 
 function defaultRelayUrl(explicit?: string, fallback?: string): string {
@@ -107,6 +109,8 @@ export function parseShareTarget(
     shareKey: parsedHash.key,
     relayUrl,
     ...(parsedHash.ownerToken === undefined ? {} : { ownerToken: parsedHash.ownerToken }),
+    ...(parsedHash.writeToken === undefined ? {} : { writeToken: parsedHash.writeToken }),
+    ...(parsedHash.readOnly === true ? { readOnly: true } : {}),
   };
 }
 
@@ -296,6 +300,8 @@ export function createSyncHost(store: FileStore, options: SyncHostOptions = {}):
         shareKey: target.shareKey,
         relayUrl: target.relayUrl,
         ...(target.ownerToken === undefined ? {} : { ownerToken: target.ownerToken }),
+        ...(target.writeToken === undefined ? {} : { writeToken: target.writeToken }),
+        ...(target.readOnly === true ? { readOnly: true } : {}),
       });
       const states = await waitForTripsSynced(manager, [target.tripId], syncTimeoutMs, true);
       const config = manager.getConfig(target.tripId);

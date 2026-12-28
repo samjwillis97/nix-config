@@ -37,6 +37,7 @@ import {
   worldToScreen,
   zoomViewAt,
 } from "./geo.ts";
+import { PEER_POINTER_SVG_PATH, PeerCursorSchema, computeEdgeIndicator } from "./presence.ts";
 import { bindPinMenu } from "./pinMenu.ts";
 import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
 import {
@@ -94,6 +95,9 @@ const JourneyMapEvents = UiSchema.TaggedEnum({
   Locate: { lat: Schema.Number, lon: Schema.Number },
   DropPing: { lat: Schema.Number, lon: Schema.Number },
   SelectPing: { id: Schema.String },
+  CursorMove: { lat: Schema.Number, lon: Schema.Number },
+  UserPan: {},
+  FocusPeer: { clientId: Schema.String },
 });
 
 const PointerFields = {
@@ -114,6 +118,7 @@ const JourneyMapMessage = UiSchema.TaggedEnum({
   DropPin: { x: Schema.Number, y: Schema.Number },
   DropPingAtPoint: { x: Schema.Number, y: Schema.Number },
   SelectPing: { id: Schema.String },
+  FocusPeer: { clientId: Schema.String },
   CancelledPointer: PointerFields,
   ScrolledWheel: {
     anchorX: Schema.Number,
@@ -1274,6 +1279,8 @@ export const JourneyMap = Html.component({
     detour: Schema.optional(Schema.NullOr(DetourSchema)),
     pingMode: Schema.optional(Schema.Boolean),
     activePingId: Schema.optional(Schema.String),
+    peers: Schema.optional(Schema.Array(PeerCursorSchema)),
+    followingClientId: Schema.optional(Schema.String),
   }),
   model: JourneyMapModel,
   message: JourneyMapMessage,
@@ -1308,6 +1315,8 @@ export const JourneyMap = Html.component({
     props.flights !== previous.flights ||
     props.pingMode !== previous.pingMode ||
     props.activePingId !== previous.activePingId ||
+    props.followingClientId !== previous.followingClientId ||
+    props.peers !== previous.peers ||
     detourKeyOf(props.detour) !== detourKeyOf(previous.detour) ||
     (props.detour?.label ?? "") !== (previous.detour?.label ?? "") ||
     (props.detour?.delta ?? "") !== (previous.detour?.delta ?? "")
@@ -1371,10 +1380,38 @@ export const JourneyMap = Html.component({
             : offsetViewForGlassSheet(fitView(fitBounds, nextSize), nextSize),
         };
       }
+      const followingId = $.props.followingClientId ?? "";
+      if (followingId !== "" && next.view !== null && next.width > 0 && next.height > 0) {
+        const target = ($.props.peers ?? []).find((p) => p.clientId === followingId);
+        if (target) {
+          const pt = project(target.lat, target.lon);
+          next = {
+            ...next,
+            view: clampView(
+              { centerX: pt.x, centerY: pt.y, zoom: next.view.zoom },
+              { width: next.width, height: next.height },
+            ),
+          };
+        }
+      }
       return syncSelection(next, projection, $.props.selectedId);
     },
     PressedPointer: ($, message) => pressedPointer($.model, message),
-    MovedPointer: ($, message) => movedPointer($.model, message),
+    MovedPointer: ($, message) => {
+      const next = movedPointer($.model, message);
+      if (next.view !== null && next.width > 0 && next.height > 0) {
+        const world = screenToWorld(message, next.view, next);
+        const coords = unproject(world.x, world.y);
+        const wasDragging = $.model.dragging;
+        if (next.dragging && !wasDragging && ($.props.followingClientId ?? "") !== "") {
+          return $.set(next)
+            .emit(JourneyMapEvents.UserPan())
+            .emit(JourneyMapEvents.CursorMove(coords));
+        }
+        return $.set(next).emit(JourneyMapEvents.CursorMove(coords));
+      }
+      return next;
+    },
     ReleasedPointer: ($, message) => {
       const result = releasedPointer($.model, message, false);
       if (result.dismiss && $.props.pingMode === true && $.model.view !== null) {
@@ -1400,6 +1437,7 @@ export const JourneyMap = Html.component({
       return $.emit(JourneyMapEvents.DropPing(unproject(world.x, world.y)));
     },
     SelectPing: ($, { id }) => $.emit(JourneyMapEvents.SelectPing({ id })),
+    FocusPeer: ($, { clientId }) => $.emit(JourneyMapEvents.FocusPeer({ clientId })),
     CancelledPointer: ($, message) => $.set(releasedPointer($.model, message, true).model),
     ScrolledWheel: ($, message) => {
       if (
@@ -2354,6 +2392,69 @@ export const JourneyMap = Html.component({
             )
         : null;
 
+    const peers = h.props.peers ?? [];
+    const peerLayer =
+      view !== null && peers.length > 0
+        ? h.div
+            .class("wb-peer-layer")
+            .attr("aria-label", "Live collaborators")
+            .children(
+              peers.map((peer) => {
+                const worldPt = project(peer.lat, peer.lon);
+                const screenPt = worldToScreen(worldPt, view, size);
+                const edge = computeEdgeIndicator(screenPt.x, screenPt.y, size.width, size.height);
+                const initial = (peer.name[0] ?? "?").toUpperCase();
+                if (edge !== null) {
+                  return h.button
+                    .key(`peer-edge-${peer.clientId}`)
+                    .attr("type", "button")
+                    .class("wb-peer-edge-indicator is-visible")
+                    .style({
+                      left: `${edge.x.toFixed(1)}px`,
+                      top: `${edge.y.toFixed(1)}px`,
+                      "--peer-color": peer.color,
+                    } as Record<string, string>)
+                    .on("click", JourneyMapMessage.FocusPeer({ clientId: peer.clientId }))
+                    .children(
+                      h.span.class("wb-peer-edge-avatar").children(initial),
+                      h.span.class("wb-peer-edge-text").children(`${edge.arrow} ${peer.name}`),
+                    );
+                }
+                return h.div
+                  .key(`peer-${peer.clientId}`)
+                  .class("wb-peer-cursor")
+                  .attr("data-peer-id", peer.clientId)
+                  .style({
+                    transform: `translate3d(${screenPt.x.toFixed(1)}px, ${screenPt.y.toFixed(1)}px, 0)`,
+                    "--peer-color": peer.color,
+                  } as Record<string, string>)
+                  .children(
+                    h.svg
+                      .class("wb-peer-pointer")
+                      .attrs({
+                        viewBox: "0 0 24 24",
+                        width: "22",
+                        height: "22",
+                        "aria-hidden": "true",
+                      })
+                      .children(
+                        h.path.attrs({
+                          d: PEER_POINTER_SVG_PATH,
+                          fill: peer.color,
+                          stroke: "#ffffff",
+                          "stroke-width": "1.8",
+                          "stroke-linejoin": "round",
+                        }),
+                      ),
+                    h.span.class("wb-peer-tag").children(peer.name),
+                    peer.whisperText !== undefined && peer.whisperText.trim() !== ""
+                      ? h.div.class("wb-peer-whisper is-visible").children(peer.whisperText)
+                      : null,
+                  );
+              }),
+            )
+        : null;
+
     return h.div
       .class(
         "journey-map",
@@ -2370,6 +2471,6 @@ export const JourneyMap = Html.component({
           : {},
       )
       .onMount(ObserveJourneyMap())
-      .children(surface, pingLayer, controls, legend, empty, hint);
+      .children(surface, pingLayer, peerLayer, controls, legend, empty, hint);
   },
 });

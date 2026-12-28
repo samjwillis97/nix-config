@@ -2,6 +2,7 @@
 // The share key lives exclusively in the URL fragment and is never sent to the relay.
 
 const SHARE_KEY_BYTES = 32;
+const WRITE_TOKEN_BYTES = 32;
 const OWNER_TOKEN_BYTES = 32;
 const ROOM_ID_BYTES = 24;
 const AUTH_TOKEN_BYTES = 32;
@@ -13,6 +14,7 @@ const PADDING_BUCKET_BYTES = 256;
 const BASE64_PAD_MOD = 4;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 const OWNER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const WRITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const MAX_CACHED_KEYS = 64;
 const MIN_COMPRESS_BYTES = 512;
 const MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
@@ -29,6 +31,7 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const envelopeKeyCache = new Map<string, Promise<CryptoKey>>();
 
 export const SHARE_HASH_PREFIX = "#share/";
+export const VIEW_HASH_PREFIX = "#view/";
 
 // Encodes raw bytes as unpadded base64url without Buffer so browsers and Workers share one implementation.
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -239,6 +242,18 @@ export function generateShareKey(): string {
   return bytesToBase64Url(bytes);
 }
 
+// Generates a fresh 32-byte write token encoded as base64url to authorize relay pushes.
+export function generateWriteToken(): string {
+  const bytes = new Uint8Array(WRITE_TOKEN_BYTES);
+  crypto.getRandomValues(bytes);
+  return bytesToBase64Url(bytes);
+}
+
+// Hashes a write token with SHA-256 as unpadded base64url (matching relay hashAuthToken).
+export async function hashWriteToken(writeToken: string): Promise<string> {
+  return sha256Base64Url(writeToken);
+}
+
 // Generates a fresh 32-byte owner token encoded as base64url to authorize room revocation.
 export function generateOwnerToken(): string {
   const bytes = new Uint8Array(OWNER_TOKEN_BYTES);
@@ -419,46 +434,81 @@ export async function decryptBinaryEnvelope(
   return new Uint8Array(plaintext);
 }
 
-// Builds a share URL with the key strictly inside the URL fragment.
-export function buildShareLink(origin: string, tripId: string, shareKey: string): string {
+// Builds a share URL with the key (and optional write token) strictly inside the URL fragment.
+export function buildShareLink(
+  origin: string,
+  tripId: string,
+  shareKey: string,
+  writeToken?: string,
+): string {
   const encodedTripId = encodeURIComponent(tripId);
   const encodedKey = encodeURIComponent(shareKey);
+  if (writeToken !== undefined && writeToken.length > 0) {
+    return `${origin}/${SHARE_HASH_PREFIX}${encodedTripId}/${encodedKey}/${encodeURIComponent(writeToken)}`;
+  }
+
   return `${origin}/${SHARE_HASH_PREFIX}${encodedTripId}/${encodedKey}`;
 }
 
-// Builds a co-owner share URL with both the share key and owner token inside the URL fragment.
+// Builds a cryptographic read-only share URL containing only tripId and readKey (no writeToken).
+export function buildReadOnlyShareLink(origin: string, tripId: string, shareKey: string): string {
+  const encodedTripId = encodeURIComponent(tripId);
+  const encodedKey = encodeURIComponent(shareKey);
+  return `${origin}/${VIEW_HASH_PREFIX}${encodedTripId}/${encodedKey}`;
+}
+
+// Builds a co-owner share URL with share key, optional write token, and owner token inside the fragment.
 export function buildOwnerShareLink(
   origin: string,
   tripId: string,
   shareKey: string,
   ownerToken: string,
+  writeToken?: string,
 ): string {
-  return `${buildShareLink(origin, tripId, shareKey)}?owner=${encodeURIComponent(ownerToken)}`;
+  return `${buildShareLink(origin, tripId, shareKey, writeToken)}?owner=${encodeURIComponent(ownerToken)}`;
 }
 
-// Parses "#share/<encodedTripId>/<encodedKey>" (plus optional "?owner=<token>" or "?mode=view"),
-// returning null for anything malformed.
-export function parseShareLink(
-  hash: string,
-): { tripId: string; key: string; ownerToken?: string } | null {
-  if (!hash.startsWith(SHARE_HASH_PREFIX)) {
+// Parses:
+// - "#share/<encodedTripId>/<encodedKey>/<encodedWriteToken>" (edit link with write capability)
+// - "#share/<encodedTripId>/<encodedKey>" (legacy edit link)
+// - "#view/<encodedTripId>/<encodedKey>" (cryptographic read-only link, no writeToken)
+// plus optional "?owner=<token>", returning null for anything malformed.
+export function parseShareLink(hash: string): {
+  tripId: string;
+  key: string;
+  writeToken?: string;
+  ownerToken?: string;
+  readOnly?: boolean;
+} | null {
+  const isViewLink = hash.startsWith(VIEW_HASH_PREFIX);
+  const isShareLink = hash.startsWith(SHARE_HASH_PREFIX);
+  if (!isViewLink && !isShareLink) {
     return null;
   }
 
+  const prefix = isViewLink ? VIEW_HASH_PREFIX : SHARE_HASH_PREFIX;
   const queryIndex = hash.indexOf("?");
   const routePart = queryIndex === -1 ? hash : hash.slice(0, queryIndex);
   const rawQuery = queryIndex === -1 ? "" : hash.slice(queryIndex + 1);
-  const remainder = routePart.slice(SHARE_HASH_PREFIX.length);
+  const remainder = routePart.slice(prefix.length);
   const segments = remainder.split("/");
-  if (segments.length !== 2) {
+  if (isViewLink) {
+    if (segments.length !== 2) {
+      return null;
+    }
+  } else if (segments.length !== 2 && segments.length !== 3) {
     return null;
   }
 
   let tripId: string;
   let key: string;
+  let writeToken: string | undefined;
   try {
     tripId = decodeURIComponent(segments[0]);
     key = decodeURIComponent(segments[1]);
+    if (segments.length === 3) {
+      writeToken = decodeURIComponent(segments[2]);
+    }
   } catch {
     return null;
   }
@@ -467,17 +517,31 @@ export function parseShareLink(
     return null;
   }
 
+  if (writeToken !== undefined && !WRITE_TOKEN_PATTERN.test(writeToken)) {
+    return null;
+  }
+
+  if (isViewLink) {
+    return { tripId, key, readOnly: true };
+  }
+
+  let ownerToken: string | undefined;
   if (rawQuery.length > 0) {
     const params = new URLSearchParams(rawQuery);
     if (params.has("owner")) {
-      const ownerToken = params.get("owner") ?? "";
-      if (!OWNER_TOKEN_PATTERN.test(ownerToken)) {
+      const parsedOwner = params.get("owner") ?? "";
+      if (!OWNER_TOKEN_PATTERN.test(parsedOwner)) {
         return null;
       }
 
-      return { tripId, key, ownerToken };
+      ownerToken = parsedOwner;
     }
   }
 
-  return { tripId, key };
+  return {
+    tripId,
+    key,
+    ...(writeToken === undefined ? {} : { writeToken }),
+    ...(ownerToken === undefined ? {} : { ownerToken }),
+  };
 }
