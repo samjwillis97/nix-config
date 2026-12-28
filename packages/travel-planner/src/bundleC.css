@@ -303,7 +303,7 @@
 
 .wb-bc-tab.is-active {
   color: var(--wb-ink);
-  border-bottom-color: var(--wb-action);
+  border-bottom-color: var(--wb-ink);
 }
 
 .wb-bc-tab-badge {

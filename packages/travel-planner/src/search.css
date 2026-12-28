@@ -238,7 +238,6 @@
 
 .wb-search__option.is-active .wb-search__option-btn {
   background: var(--wb-place-soft);
-  box-shadow: inset 2px 0 0 var(--wb-place);
 }
 
 @media (hover: hover) {
@@ -411,13 +410,12 @@
 .wb-search__preview {
   position: relative;
   margin-top: 8px;
-  padding: 10px 10px 10px 11px;
+  padding: 10px 11px;
   background: var(--wb-elevated);
-  border: 1px solid var(--wb-line);
-  border-left: 3px solid var(--wb-active);
+  border: 1px solid var(--wb-line-strong);
   border-radius: var(--wb-r-md);
   box-shadow: var(--wb-shadow-lg);
-  animation: wb-search-preview-in 160ms ease-out;
+  animation: wb-search-preview-in 160ms var(--wb-ease-out);
 }
 
 .wb-search__preview-head {

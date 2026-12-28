@@ -160,7 +160,7 @@
   margin: 12px 20px 0;
   padding: 9px 11px;
   border-radius: var(--wb-r-sm);
-  border-left: 3px solid var(--wb-danger);
+  border: 1px solid color-mix(in srgb, var(--wb-danger) 24%, transparent);
   background: var(--wb-danger-soft);
   color: var(--wb-danger);
   font-size: 12.5px;
@@ -205,11 +205,11 @@
 
 .wb-maybe__section-title {
   margin: 0;
-  font-family: var(--wb-font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-family: var(--wb-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--wb-muted);
 }
 
@@ -223,10 +223,11 @@
 }
 
 .wb-maybe__label {
-  font-family: var(--wb-font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-family: var(--wb-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--wb-muted);
 }
 
@@ -370,7 +371,7 @@
 .wb-maybe__search-error {
   margin: 0;
   padding: 6px 9px;
-  border-left: 2px solid var(--wb-danger);
+  border: 1px solid color-mix(in srgb, var(--wb-danger) 24%, transparent);
   border-radius: var(--wb-r-sm);
   background: var(--wb-danger-soft);
   color: var(--wb-danger);
@@ -718,9 +719,9 @@
   flex-direction: column;
   gap: 3px;
   margin: 0;
-  padding: 6px 8px 6px 10px;
+  padding: 6px 9px;
   list-style: none;
-  border-left: 2px solid var(--wb-warn);
+  border: 1px solid color-mix(in srgb, var(--wb-warn) 26%, transparent);
   border-radius: var(--wb-r-sm);
   background: var(--wb-warn-soft);
 }

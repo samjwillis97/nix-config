@@ -1083,8 +1083,9 @@
 
 .street-map .street-popup .street-popup__note {
   margin: 8px 0 0;
-  padding-left: 8px;
-  border-left: 2px solid var(--wb-active);
+  padding: 7px 9px;
+  border-radius: var(--wb-r-sm);
+  background: var(--wb-surface);
   color: var(--wb-ink-2);
   font-size: 12.5px;
   line-height: 1.45;
@@ -1166,15 +1167,15 @@
 }
 
 [data-finish="dark"] .street-map .maplibregl-popup .street-popup__action--primary {
-  border-color: #2563eb;
-  background: #2563eb;
-  color: #ffffff;
+  border-color: var(--wb-action);
+  background: var(--wb-action);
+  color: var(--wb-action-ink);
 }
 
 [data-finish="dark"] .street-map .maplibregl-popup .street-popup__action--primary:hover {
-  border-color: #1d4ed8;
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--wb-action-hover);
+  background: var(--wb-action-hover);
+  color: var(--wb-action-ink);
 }
 
 .street-map .maplibregl-popup .street-popup__action:focus-visible {

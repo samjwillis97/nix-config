@@ -934,7 +934,11 @@ export const App = Html.component({
       s.error !== "" && h.p.class("wb-error").attr("role", "alert").children(s.error);
 
     const closeBtn = button("Cancel", Message.Close());
-    const modal = h.dialog.modal(true).on("cancel", Message.Close());
+    const modal = h.dialog
+      .modal(true)
+      .attr("tabindex", "-1")
+      .attr("autofocus", "")
+      .on("cancel", Message.Close());
     const modalHeader = (title: string) =>
       h.header
         .class("wb-dialog-head")
@@ -2166,7 +2170,6 @@ export const App = Html.component({
                   h.div
                     .class("wb-lib-intro")
                     .children(
-                      h.span.class("wb-eyebrow").children("FIELD NOTES · LOCAL"),
                       h.h1.class("wb-lib-title").children("Your trips"),
                       h.p
                         .class("wb-lib-lede")

@@ -117,10 +117,10 @@
   --wb-disabled-border: rgba(23, 24, 28, 0.09);
   --wb-disabled-ink: #8a8d96;
 
-  /* Primary action / focus blue */
-  --wb-action: #1e4d99;
-  --wb-action-hover: #173d7c;
-  --wb-action-ink: #ffffff;
+  /* Primary action — unified warm ink (blue reserved strictly for @place links & routes) */
+  --wb-action: #17181c;
+  --wb-action-hover: #2c2f37;
+  --wb-action-ink: #fcfbf8;
 
   /* Semantic travel accents */
   --wb-place: #1e4d99;
@@ -160,13 +160,15 @@
   --wb-shadow-lg: 0 14px 40px -12px rgba(23, 24, 28, 0.22), 0 2px 8px rgba(23, 24, 28, 0.08);
 
   /* Motion */
-  --wb-transition-fast: 130ms ease;
-  --wb-transition-base: 190ms ease;
+  --wb-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-out: var(--wb-ease-out);
+  --wb-transition-fast: 140ms var(--wb-ease-out);
+  --wb-transition-base: 190ms var(--wb-ease-out);
   --wb-transition-slow: 280ms cubic-bezier(0.22, 1, 0.36, 1);
   --wb-transition: var(--wb-transition-base);
 
   /* Focus treatment */
-  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-active) 28%, transparent);
+  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-active) 32%, transparent);
 
   /* Legacy aliases — keep existing components unified */
   --bg: var(--wb-bg);
@@ -289,10 +291,10 @@
   --wb-disabled-border: rgba(255, 255, 255, 0.08);
   --wb-disabled-ink: #666e7e;
 
-  /* Primary action / focus blue */
-  --wb-action: #70a2f5;
-  --wb-action-hover: #96bcfa;
-  --wb-action-ink: #0f131a;
+  /* Primary action — unified warm ink (blue reserved strictly for @place links & routes) */
+  --wb-action: #eef1f7;
+  --wb-action-hover: #d8dde8;
+  --wb-action-ink: #11141c;
 
   /* WCAG-safe semantic accents */
   --wb-place: #70a2f5;
@@ -316,7 +318,7 @@
   --wb-shadow-lg: 0 18px 46px -12px rgba(0, 0, 0, 0.64), 0 2px 8px rgba(0, 0, 0, 0.34);
 
   /* Dark focus treatment */
-  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-active) 38%, transparent);
+  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-active) 42%, transparent);
 
   /* Legacy aliases re-resolve in dark mode */
   --bg: var(--wb-bg);

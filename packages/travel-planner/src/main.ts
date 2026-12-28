@@ -5264,7 +5264,7 @@ function run(store: Store) {
         clearPreviewState();
         return;
       case "ToggleLensPicker":
-        set({ lensPickerOpen: event.open });
+        set({ lensPickerOpen: event.open, ...(event.open ? { formulaTarget: null } : {}) });
         return;
       case "OpenLens":
         if (trip) {
@@ -5310,6 +5310,7 @@ function run(store: Store) {
         return;
       case "OpenFormula":
         set({
+          lensPickerOpen: false,
           formulaTarget: {
             scope: event.scope,
             ...(event.dayId !== undefined ? { dayId: event.dayId } : {}),
