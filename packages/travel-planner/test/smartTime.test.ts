@@ -274,10 +274,33 @@ test("stripInlineCost cleanly removes parsed currency spans and preserves surrou
     ["Ramen ¥2,000 at 7pm", "Ramen at 7pm"],
     ["Coffee, £4.50", "Coffee"],
     ["$25", ""],
+    ["20:00 Clamato €45*2", "20:00 Clamato"],
   ];
   for (const [input, expected] of cases) {
     const cost = parseInlineCost(input);
     assert.notEqual(cost, null, input);
     assert.equal(stripInlineCost(input, cost!), expected, input);
   }
+});
+
+// Inline arithmetic expressions evaluate safely with standard operator precedence and no eval.
+test("parseInlineCost evaluates inline arithmetic expressions accurately", () => {
+  assert.deepEqual(parseInlineCost("20:00 Clamato €45*2"), {
+    costMinor: 9000,
+    costCurrency: "EUR",
+    start: 14,
+    end: 19,
+    raw: "€45*2",
+  });
+  assert.equal(parseInlineCost("Drinks $18+12")?.costMinor, 3000);
+  assert.equal(parseInlineCost("Drinks $18+12")?.costCurrency, "USD");
+  assert.equal(parseInlineCost("Cab €90/3")?.costMinor, 3000);
+  assert.equal(parseInlineCost("Tickets €12.50*2+5")?.costMinor, 3000);
+  assert.equal(parseInlineCost("Hotel €100-15.50")?.costMinor, 8450);
+  assert.equal(parseInlineCost("Ramen ¥1,200×3")?.costMinor, 3600);
+  assert.equal(parseInlineCost("Shared €10/3")?.costMinor, 333);
+  assert.equal(parseInlineCost("Museum AUD 40-10")?.costMinor, 3000);
+  assert.equal(parseInlineCost("Dinner €15 - 19:30")?.costMinor, 1500);
+  assert.equal(parseInlineCost("Bad €45/0"), null);
+  assert.equal(parseInlineCost("Negative €5-10"), null);
 });

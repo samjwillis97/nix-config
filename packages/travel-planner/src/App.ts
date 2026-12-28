@@ -15,9 +15,16 @@ import { formatCost, isActiveEntry, tripBudget } from "./model.ts";
 import { describeStorageSafety } from "./storageStatus.ts";
 import { buildMapProjection, mapTrip } from "./geo.ts";
 import { findUnlocatedTripPlaces } from "./geocode.ts";
-import { COMMON_CURRENCIES } from "./fx.ts";
+import { COMMON_CURRENCIES, currencyDigits, formatMoney } from "./fx.ts";
 import { timelineGaps } from "./gaps.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
+import {
+  LENS_PRESETS,
+  availableFormulaCurrencies,
+  computeSpendFormula,
+  evaluateLens,
+  type LensPresetId,
+} from "./lenses.ts";
 import { formatDistance, formatDurationMin } from "./mapsLinks.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
@@ -116,11 +123,53 @@ const DetourCandidateSchema = Schema.Struct({
   nights: Schema.Number,
 });
 
+const LensPresetSchema = Schema.Literals([
+  "unbooked",
+  "gaps",
+  "under-budget",
+  "nearby-ideas",
+  "split",
+  "search",
+]);
+
+const LensConfigSchema = Schema.Struct({
+  preset: LensPresetSchema,
+  keyword: Schema.optional(Schema.String),
+  maxCostMinor: Schema.optional(Schema.Number),
+  maxDistanceKm: Schema.optional(Schema.Number),
+  splitRatio: Schema.optional(Schema.Number),
+  kept: Schema.optional(Schema.Boolean),
+});
+
+const FormulaTargetSchema = Schema.Struct({
+  scope: Schema.Literals(["trip", "day"]),
+  dayId: Schema.optional(Schema.String),
+});
+
+const RouteBranchDraftSchema = Schema.Struct({
+  mode: BranchModeSchema,
+  stops: Schema.Array(RouteBranchStopSchema),
+  fromDayId: Schema.String,
+  rejoinDayId: Schema.String,
+});
+
+const PreviewCheckItemSchema = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  detail: Schema.optional(Schema.String),
+  checked: Schema.Boolean,
+});
+
 const FX_SOURCE_LABELS: Record<string, string> = {
   live: "Live",
   manual: "Manual",
   none: "Set rate",
 };
+
+function formatMoneyShort(minor: number, currency: string): string {
+  const safe = Number.isSafeInteger(minor) && minor >= 0 ? minor : 0;
+  return formatMoney(safe, currency);
+}
 
 const MCP_SERVER_PATH = "packages/travel-planner/server/mcp.ts";
 const BRIDGE_COMMAND = "npm run bridge";
@@ -356,6 +405,16 @@ const State = Schema.Struct({
   activeDetourIndex: Schema.Number,
   detourCandidate: Schema.NullOr(DetourCandidateSchema),
   routeBranchPreview: Schema.NullOr(RouteBranchPreviewData),
+  routeBranchDraft: Schema.NullOr(RouteBranchDraftSchema),
+  previewProposalId: Schema.String,
+  previewChecklist: Schema.Array(PreviewCheckItemSchema),
+  lensPickerOpen: Schema.Boolean,
+  activeLens: Schema.NullOr(LensConfigSchema),
+  lensTweakOpen: Schema.Boolean,
+  formulaTarget: Schema.NullOr(FormulaTargetSchema),
+  formulaIncludeIdeas: Schema.Boolean,
+  formulaSplitPercent: Schema.Number,
+  formulaDisplayCurrency: Schema.String,
   syncEnabled: Schema.Boolean,
   syncState: SyncConnectionStateSchema,
   syncPeerCount: Schema.Number,
@@ -548,8 +607,29 @@ export const Message = UiSchema.TaggedEnum({
   Commit: { actions: Actions },
   Save: { actions: Actions },
   AcceptProposal: { proposalId: Schema.String },
+  PreviewProposal: { proposalId: Schema.String },
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
+  TogglePreviewItem: { id: Schema.String, checked: Schema.Boolean },
+  ApplyPreviewSelected: {},
+  KeepPreviewAsCopy: {},
+  ExitPreview: {},
+  ToggleLensPicker: { open: Schema.Boolean },
+  OpenLens: { preset: LensPresetSchema },
+  UpdateLens: {
+    keyword: Schema.optional(Schema.String),
+    maxCostMinor: Schema.optional(Schema.Number),
+    maxDistanceKm: Schema.optional(Schema.Number),
+    splitRatio: Schema.optional(Schema.Number),
+  },
+  ToggleLensTweak: {},
+  ToggleKeepLens: {},
+  DismissLens: {},
+  OpenFormula: { scope: Schema.Literals(["trip", "day"]), dayId: Schema.optional(Schema.String) },
+  CloseFormula: {},
+  SetFormulaIncludeIdeas: { checked: Schema.Boolean },
+  SetFormulaSplitPercent: { percent: Schema.Number },
+  SetFormulaDisplayCurrency: { currency: Schema.String },
   Maybe: {},
   History: {},
   Checkpoint: { label: Schema.String },
@@ -899,12 +979,33 @@ export const App = Html.component({
       const parentDay = trip?.days.find((day) => day.id === entry.dayId);
       return parentDay?.kind !== "bucket" && entry.isIdea === true;
     });
-    const budgetTotalMinor = trip
-      ? (() => {
-          const b = tripBudget(trip);
-          return b.bookedMinor + b.plannedMinor;
-        })()
-      : 0;
+    const headerFormula = trip
+      ? computeSpendFormula(trip, {
+          includeIdeas: s.formulaIncludeIdeas,
+          splitPercent: s.formulaSplitPercent,
+          displayCurrency: s.formulaDisplayCurrency,
+        })
+      : null;
+    const budgetTotalMinor = headerFormula?.totalMinor ?? 0;
+    const headerTotalLabel =
+      headerFormula !== null && headerFormula.totalMinor > 0
+        ? headerFormula.splitPercent < 100
+          ? `${formatMoneyShort(headerFormula.perPersonMinor, headerFormula.currency)} / ${headerFormula.splitPercent}%`
+          : formatMoneyShort(headerFormula.totalMinor, headerFormula.currency)
+        : "";
+    const activeProposalPreview =
+      trip && s.previewProposalId !== ""
+        ? (trip.proposals?.find((proposal) => proposal.id === s.previewProposalId) ?? null)
+        : null;
+    const isRemixPreview =
+      activeDetourSlot !== null || branchPreview !== null || activeProposalPreview !== null;
+    const activeLensResult =
+      trip && s.activeLens !== null
+        ? evaluateLens(trip, s.activeLens, {
+            activeDayId: s.scrollDayId !== "" ? s.scrollDayId : s.scopeId,
+            includeIdeas: s.formulaIncludeIdeas,
+          })
+        : null;
     const sheetTitle =
       activeRailTab === "ideas"
         ? "Ideas"
@@ -1006,6 +1107,469 @@ export const App = Html.component({
             .on("click", Message.MobileToggleOverflow({ open: true }))
             .children("All tools & export…"),
         );
+
+    const renderLensCard = () => {
+      if (!trip) {
+        return null;
+      }
+      if (s.lensPickerOpen && activeLensResult === null) {
+        return h.div
+          .class("wb-lens-card is-visible")
+          .attrs({ role: "region", "aria-label": "Choose a lens" })
+          .children(
+            h.div.class("wb-lens-head").children(
+              h.span.class("wb-lens-title").children("Summon a disposable lens"),
+              h.button
+                .attr("type", "button")
+                .class("wb-lens-btn")
+                .on("click", Message.ToggleLensPicker({ open: false }))
+                .children("Close"),
+            ),
+            h.div.class("wb-lens-preset-grid").children(
+              LENS_PRESETS.map((preset) =>
+                h.button
+                  .key(preset.id)
+                  .attr("type", "button")
+                  .class("wb-lens-preset-chip")
+                  .on("click", Message.OpenLens({ preset: preset.id as LensPresetId }))
+                  .children(preset.title),
+              ),
+            ),
+          );
+      }
+      if (activeLensResult === null) {
+        return null;
+      }
+      const cfg = activeLensResult.config;
+      const isKept = cfg.kept === true;
+      const currentSplitPct = Math.round((cfg.splitRatio ?? 0.5) * 100);
+      const currentMaxMajor = Math.round(
+        (cfg.maxCostMinor ?? 2500) / 10 ** currencyDigits(trip.currency),
+      );
+      return h.div
+        .class("wb-lens-card is-visible", isKept && "is-kept")
+        .attrs({ role: "region", "aria-label": `${activeLensResult.title} lens` })
+        .children(
+          h.div
+            .class("wb-lens-head")
+            .children(
+              h.span
+                .class("wb-lens-title")
+                .children(
+                  h.span.class("wb-lens-tag").children(activeLensResult.tag),
+                  h.span(activeLensResult.title),
+                ),
+              h.span.class("wb-lens-summary").children(activeLensResult.summary),
+            ),
+          s.lensPickerOpen &&
+            h.div.class("wb-lens-preset-grid").children(
+              LENS_PRESETS.map((preset) =>
+                h.button
+                  .key(preset.id)
+                  .attr("type", "button")
+                  .class("wb-lens-preset-chip", cfg.preset === preset.id && "is-active")
+                  .on("click", Message.OpenLens({ preset: preset.id as LensPresetId }))
+                  .children(preset.title),
+              ),
+            ),
+          s.lensTweakOpen &&
+            h.div.class("wb-lens-tweak").children(
+              cfg.preset === "search" &&
+                h.input
+                  .attr("type", "text")
+                  .class("wb-lens-input")
+                  .attr("placeholder", "Filter by title, note, place, or day…")
+                  .attr("aria-label", "Lens keyword")
+                  .value(cfg.keyword ?? "")
+                  .on("input", ({ value }) => Message.UpdateLens({ keyword: value })),
+              cfg.preset === "under-budget" &&
+                h.div.class("wb-lens-tweak-row").children(
+                  [15, 25, 50, 100].map((units) => {
+                    const minor = units * 10 ** currencyDigits(trip.currency);
+                    return h.button
+                      .key(`ub:${units}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", currentMaxMajor === units && "is-active")
+                      .on("click", Message.UpdateLens({ maxCostMinor: minor }))
+                      .children(`≤ ${units} ${trip.currency}`);
+                  }),
+                  h.input
+                    .attr("type", "number")
+                    .class("wb-lens-num")
+                    .attr("min", "1")
+                    .attr("aria-label", "Max cost")
+                    .value(String(currentMaxMajor))
+                    .on("input", ({ value }) => {
+                      const n = Number(value);
+                      if (Number.isFinite(n) && n > 0) {
+                        return Message.UpdateLens({
+                          maxCostMinor: Math.round(n * 10 ** currencyDigits(trip.currency)),
+                        });
+                      }
+                      return undefined;
+                    }),
+                ),
+              cfg.preset === "nearby-ideas" &&
+                h.div.class("wb-lens-tweak-row").children(
+                  [1, 3, 5, 10].map((km) =>
+                    h.button
+                      .key(`km:${km}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", (cfg.maxDistanceKm ?? 3) === km && "is-active")
+                      .on("click", Message.UpdateLens({ maxDistanceKm: km }))
+                      .children(`${km} km`),
+                  ),
+                ),
+              cfg.preset === "split" &&
+                h.div.class("wb-lens-tweak-row").children(
+                  [50, 60, 70].map((pct) =>
+                    h.button
+                      .key(`sp:${pct}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", currentSplitPct === pct && "is-active")
+                      .on("click", Message.UpdateLens({ splitRatio: pct / 100 }))
+                      .children(`${pct}/${100 - pct}`),
+                  ),
+                  h.input
+                    .attr("type", "number")
+                    .class("wb-lens-num")
+                    .attr("min", "5")
+                    .attr("max", "95")
+                    .attr("aria-label", "First traveler split percent")
+                    .value(String(currentSplitPct))
+                    .on("input", ({ value }) => {
+                      const n = Number(value);
+                      if (Number.isFinite(n) && n >= 5 && n <= 95) {
+                        return Message.UpdateLens({ splitRatio: n / 100 });
+                      }
+                      return undefined;
+                    }),
+                ),
+              (cfg.preset === "unbooked" || cfg.preset === "gaps") &&
+                h.div.class("wb-lens-tweak-row").children(
+                  LENS_PRESETS.map((preset) =>
+                    h.button
+                      .key(`sw:${preset.id}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", cfg.preset === preset.id && "is-active")
+                      .on("click", Message.OpenLens({ preset: preset.id as LensPresetId }))
+                      .children(preset.tag),
+                  ),
+                ),
+            ),
+          activeLensResult.splitRows !== undefined
+            ? h.div.class("wb-lens-rows").children(
+                activeLensResult.splitRows.map((row) =>
+                  h.div
+                    .key(row.label)
+                    .class("wb-lens-row")
+                    .children(
+                      h.span(`${row.label} (${row.sharePercent}%)`),
+                      h.span.class("wb-mono").children(row.formatted),
+                    ),
+                ),
+              )
+            : activeLensResult.items.length > 0 &&
+                h.div.class("wb-lens-rows").children(
+                  activeLensResult.items.map((item) =>
+                    h.button
+                      .key(item.id)
+                      .attr("type", "button")
+                      .class("wb-lens-row wb-lens-row--btn")
+                      .on(
+                        "click",
+                        item.entryId !== undefined
+                          ? Message.Select({ id: item.entryId })
+                          : item.dayId !== undefined
+                            ? Message.Scope({ id: item.dayId })
+                            : Message.ToggleLensTweak(),
+                      )
+                      .children(
+                        h.span
+                          .class("wb-lens-row-main")
+                          .children(
+                            h.span.class("wb-lens-row-title").children(item.title),
+                            h.span.class("wb-lens-row-sub").children(item.detail),
+                          ),
+                        item.badge !== undefined &&
+                          h.span
+                            .class(
+                              "wb-lens-badge",
+                              item.tone === "warn" && "is-warn",
+                              item.tone === "ok" && "is-ok",
+                            )
+                            .children(item.badge),
+                      ),
+                  ),
+                ),
+          h.div.class("wb-lens-foot").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-lens-btn", isKept && "is-primary")
+              .on("click", Message.ToggleKeepLens())
+              .children(isKept ? "Kept ✓" : "Keep"),
+            h.button
+              .attr("type", "button")
+              .class("wb-lens-btn", s.lensTweakOpen && "is-active")
+              .on("click", Message.ToggleLensTweak())
+              .children("Tweak"),
+            h.button
+              .attr("type", "button")
+              .class("wb-lens-btn")
+              .on("click", Message.DismissLens())
+              .children("Dismiss"),
+          ),
+        );
+    };
+
+    const renderRemixPreviewBanner = () => {
+      if (!trip || !isRemixPreview) {
+        return null;
+      }
+      let eyebrow = "Remix preview";
+      let title = "";
+      let note = "";
+      const deltaParts: string[] = [];
+      let warningLines: string[] = [];
+
+      if (activeProposalPreview !== null) {
+        eyebrow = "Agent preview";
+        title = activeProposalPreview.title;
+        note =
+          activeProposalPreview.rationale || `Proposed by ${activeProposalPreview.authorLabel}`;
+        deltaParts.push(`${activeProposalPreview.actions.length} actions`);
+      } else if (branchPreview !== null) {
+        eyebrow = "Remix preview";
+        title = `Alt route: ${branchPreview.fromLabel} → ${branchPreview.rejoinLabel}`;
+        note = `Replacing ${branchPreview.removedDays} day${branchPreview.removedDays === 1 ? "" : "s"} with ${branchPreview.addedDays} preview day${branchPreview.addedDays === 1 ? "" : "s"}`;
+        deltaParts.push(
+          `${branchPreview.netDays >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${Math.abs(branchPreview.netDays)}d`,
+        );
+        deltaParts.push(
+          `${branchPreview.netKm >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDistance(Math.abs(branchPreview.netKm))}`,
+        );
+        deltaParts.push(
+          `${branchPreview.netTrainMin >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDurationMin(Math.abs(branchPreview.netTrainMin))}`,
+        );
+        warningLines = [...branchPreview.bookedAnchorWarnings];
+      } else if (activeDetourSlot !== null) {
+        eyebrow = "Remix preview";
+        title = `Detour: ${activeDetourSlot.candidateName}`;
+        note = `${activeDetourSlot.fromLabel} → ${activeDetourSlot.candidateName} → ${activeDetourSlot.toLabel}`;
+        deltaParts.push(
+          `${activeDetourSlot.addedKm >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDistance(Math.abs(activeDetourSlot.addedKm))}`,
+        );
+        deltaParts.push(
+          `${SIGN_POSITIVE}${activeDetourSlot.suggestedNights} night${activeDetourSlot.suggestedNights === 1 ? "" : "s"}`,
+        );
+        deltaParts.push(
+          `${activeDetourSlot.addedTrainMin >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDurationMin(Math.abs(activeDetourSlot.addedTrainMin))}`,
+        );
+        warningLines = [...activeDetourSlot.bookedAnchorWarnings];
+      }
+
+      const checkedCount = s.previewChecklist.filter((item) => item.checked).length;
+      const canApply = s.previewChecklist.length === 0 || checkedCount > 0;
+
+      return h.div
+        .class("wb-remix-preview-banner")
+        .attrs({ role: "region", "aria-label": title || "Remix preview" })
+        .children(
+          h.div
+            .class("wb-rpb-top")
+            .children(
+              h.span.class("wb-rpb-eyebrow").children(eyebrow),
+              h.span.class("wb-rpb-title").children(title),
+              note !== "" && h.span.class("wb-rpb-note").children(note),
+              deltaParts.length > 0 &&
+                h.span.class("wb-rpb-delta").children(deltaParts.join(DELTA_SEPARATOR)),
+              warningLines.length > 0 &&
+                h.span.class("wb-rpb-warn").children(warningLines.slice(0, 2).join(" · ")),
+            ),
+          s.previewChecklist.length > 1 &&
+            h.div.class("wb-rpb-checks").children(
+              s.previewChecklist.map((item) =>
+                h.label
+                  .key(item.id)
+                  .class("wb-rpb-check")
+                  .children(
+                    h.span.class("wb-rpb-check-left").children(
+                      h.input
+                        .attr("type", "checkbox")
+                        .checked(item.checked)
+                        .on("change", ({ checked }) =>
+                          Message.TogglePreviewItem({ id: item.id, checked }),
+                        ),
+                      h.span(item.label),
+                    ),
+                    item.detail !== undefined &&
+                      h.span.class("wb-rpb-check-delta").children(item.detail),
+                  ),
+              ),
+            ),
+          h.div.class("wb-rpb-actions").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-btn-remix-apply")
+              .disabled(s.busy || !canApply)
+              .on("click", Message.ApplyPreviewSelected())
+              .children(
+                s.previewChecklist.length > 1 ? `Apply selected (${checkedCount})` : "Apply",
+              ),
+            h.button
+              .attr("type", "button")
+              .class("wb-pill-btn-ghost")
+              .disabled(s.busy || !canApply)
+              .on("click", Message.KeepPreviewAsCopy())
+              .children("Keep as my copy"),
+            h.button
+              .attr("type", "button")
+              .class("wb-pill-btn-ghost")
+              .disabled(s.busy)
+              .on("click", Message.ExitPreview())
+              .children("Exit preview"),
+          ),
+        );
+    };
+
+    const renderFormulaPopover = () => {
+      if (!trip || s.formulaTarget === null) {
+        return null;
+      }
+      const formula = computeSpendFormula(trip, {
+        ...(s.formulaTarget.scope === "day" && s.formulaTarget.dayId !== undefined
+          ? { dayId: s.formulaTarget.dayId }
+          : {}),
+        includeIdeas: s.formulaIncludeIdeas,
+        splitPercent: s.formulaSplitPercent,
+        displayCurrency: s.formulaDisplayCurrency,
+      });
+      const currencyChoices = availableFormulaCurrencies(trip);
+      const isCustomSplit = ![100, 50, 60].includes(formula.splitPercent);
+      return h.div.class("wb-formula-layer").children(
+        h.div
+          .class("wb-formula-backdrop")
+          .attr("aria-hidden", "true")
+          .on("click", Message.CloseFormula()),
+        h.div
+          .class("wb-formula-popover is-open")
+          .attrs({ role: "dialog", "aria-label": `${formula.scopeLabel} formula` })
+          .children(
+            h.div
+              .class("wb-pop-label")
+              .children(
+                h.span(`${formula.scopeLabel} formula`),
+                h.button
+                  .attr("type", "button")
+                  .class("wb-lens-btn")
+                  .attr("aria-label", "Close formula inspector")
+                  .on("click", Message.CloseFormula())
+                  .children("×"),
+              ),
+            h.div
+              .class("wb-formula-headline")
+              .children(
+                h.span
+                  .class("wb-formula-total")
+                  .children(formatMoneyShort(formula.totalMinor, formula.currency)),
+                formula.splitPercent < 100 &&
+                  h.span
+                    .class("wb-formula-per-person")
+                    .children(
+                      `${formatMoneyShort(formula.perPersonMinor, formula.currency)} (${formula.splitPercent}%)`,
+                    ),
+              ),
+            h.div.class("wb-formula-expr").children(formula.expression),
+            formula.nativeLines.length > 0 &&
+              h.div
+                .class("wb-formula-native")
+                .children(
+                  `Native: ${formula.nativeLines.map((line) => line.formatted).join(" · ")}`,
+                ),
+            formula.missingCurrencies.length > 0 &&
+              h.div
+                .class("wb-formula-warn")
+                .children(`Missing FX rate for ${formula.missingCurrencies.join(", ")}`),
+            h.label.class("wb-formula-check").children(
+              h.input
+                .attr("type", "checkbox")
+                .checked(s.formulaIncludeIdeas)
+                .on("change", ({ checked }) => Message.SetFormulaIncludeIdeas({ checked })),
+              h.span("Include ideas in total"),
+            ),
+            h.div.class("wb-pop-label").children(h.span("Cost split")),
+            h.div.class("wb-pop-seg").children(
+              [
+                { label: "Solo", pct: 100 },
+                { label: "50/50", pct: 50 },
+                { label: "60/40", pct: 60 },
+              ].map((opt) =>
+                h.button
+                  .key(`split:${opt.pct}`)
+                  .attr("type", "button")
+                  .class("wb-pop-seg-btn", formula.splitPercent === opt.pct && "is-active")
+                  .on("click", Message.SetFormulaSplitPercent({ percent: opt.pct }))
+                  .children(opt.label),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-pop-seg-btn", isCustomSplit && "is-active")
+                .on(
+                  "click",
+                  Message.SetFormulaSplitPercent({
+                    percent: isCustomSplit ? formula.splitPercent : 70,
+                  }),
+                )
+                .children("Custom"),
+            ),
+            isCustomSplit &&
+              h.div.class("wb-pop-row").children(
+                h.span.class("wb-lens-row-sub").children("Your share %"),
+                h.input
+                  .attr("type", "number")
+                  .class("wb-pop-input")
+                  .attr("min", "1")
+                  .attr("max", "100")
+                  .value(String(formula.splitPercent))
+                  .on("input", ({ value }) => {
+                    const n = Number(value);
+                    if (Number.isFinite(n) && n >= 1 && n <= 100) {
+                      return Message.SetFormulaSplitPercent({ percent: Math.round(n) });
+                    }
+                    return undefined;
+                  }),
+              ),
+            h.div.class("wb-pop-row").children(
+              h.span.class("wb-lens-row-sub").children("Display"),
+              h.select
+                .class("wb-pop-select")
+                .attr("aria-label", "Display currency")
+                .value(formula.currency)
+                .on("change", ({ value }) => Message.SetFormulaDisplayCurrency({ currency: value }))
+                .children(
+                  currencyChoices.map((code) =>
+                    h.option
+                      .key(`cur:${code}`)
+                      .attr("value", code)
+                      .children(code === trip.currency ? `${code} (base)` : code),
+                  ),
+                ),
+            ),
+            h.div.class("wb-pop-foot").children(
+              h.button
+                .attr("type", "button")
+                .class("wb-formula-link")
+                .on("click", Message.Settings())
+                .children("Edit FX rates…"),
+              h.button
+                .attr("type", "button")
+                .class("wb-formula-link")
+                .on("click", Message.OpenBudget({ tab: "budget" }))
+                .children("Full budget…"),
+            ),
+          ),
+      );
+    };
 
     const renderIdeasPanel = () => {
       if (!trip) {
@@ -1680,7 +2244,12 @@ export const App = Html.component({
                     ),
                 ),
               h.aside
-                .class("wb-workspace", sheetDetentClass, s.mode === "travel" && "is-travel-mode")
+                .class(
+                  "wb-workspace",
+                  sheetDetentClass,
+                  s.mode === "travel" && "is-travel-mode",
+                  isRemixPreview && "is-remix-preview",
+                )
                 .attr("aria-label", "Trip workspace")
                 .children(
                   h.div.class("wb-ws-core").children(
@@ -1786,13 +2355,23 @@ export const App = Html.component({
                               ? h.button
                                   .attr("type", "button")
                                   .class("wb-total-pill")
-                                  .attr("title", "Open budget & group split")
-                                  .on("click", Message.OpenBudget({ tab: "budget" }))
-                                  .children(formatCost(trip, budgetTotalMinor))
+                                  .attr("title", "Inspect spend formula")
+                                  .on("click", Message.OpenFormula({ scope: "trip" }))
+                                  .children(headerTotalLabel)
                               : tripDurationLabel !== "" &&
                                   h.span.class("wb-total-pill").children(tripDurationLabel),
                           ),
                           h.div.class("wb-ws-head-actions").children(
+                            h.button
+                              .attr("type", "button")
+                              .class(
+                                "wb-lens-trigger",
+                                (s.lensPickerOpen || activeLensResult !== null) && "is-active",
+                              )
+                              .attr("title", "Disposable lens (⌘K)")
+                              .attr("aria-expanded", s.lensPickerOpen ? "true" : "false")
+                              .on("click", Message.ToggleLensPicker({ open: !s.lensPickerOpen }))
+                              .children("+ Lens"),
                             s.canUndo &&
                               h.button
                                 .attr("type", "button")
@@ -1852,6 +2431,8 @@ export const App = Html.component({
                           ),
                         ),
                         h.div.class("wb-ws-body").children(
+                          renderRemixPreviewBanner(),
+                          renderLensCard(),
                           isReadOnly &&
                             s.readOnlySource !== null &&
                             renderReadOnlyBanner(h, {
@@ -2023,6 +2604,8 @@ export const App = Html.component({
                                         Message.OpenQuickImport(payload),
                                       AcceptProposal: ({ proposalId }) =>
                                         Message.AcceptProposal({ proposalId }),
+                                      PreviewProposal: ({ proposalId }) =>
+                                        Message.PreviewProposal({ proposalId }),
                                       TryProposalOnBranch: ({ proposalId }) =>
                                         Message.TryProposalOnBranch({ proposalId }),
                                       DismissProposal: ({ proposalId }) =>
@@ -2035,6 +2618,8 @@ export const App = Html.component({
                                         Message.ActiveScrollDay({ dayId }),
                                       HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
                                       OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
+                                      OpenFormula: ({ dayId }) =>
+                                        Message.OpenFormula({ scope: "day", dayId }),
                                       VoteOption: ({ entryId, vote }) =>
                                         Message.VoteOption({ entryId, vote }),
                                     },
@@ -3114,6 +3699,7 @@ export const App = Html.component({
               onCopy: (text) => Message.Copy({ text }),
             });
           })(),
+        renderFormulaPopover(),
         s.dialog === "commands" &&
           CommandPalette(h, {
             key: "commands",

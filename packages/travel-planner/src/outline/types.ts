@@ -379,6 +379,7 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
     groupId: Schema.optional(Schema.String),
   },
   AcceptProposal: { proposalId: Schema.String },
+  PreviewProposal: { proposalId: Schema.String },
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
   OptimizeRoute: { dayId: Schema.String },
@@ -386,6 +387,7 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   ActiveScrollDay: { dayId: Schema.String },
   HoverEntry: { entryId: Schema.String },
   OpenBudget: {},
+  OpenFormula: { dayId: Schema.String },
   VoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 
@@ -553,6 +555,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClosedAtMenu: { source: Schema.String },
 
   ClickedAcceptProposal: { proposalId: Schema.String },
+  ClickedPreviewProposal: { proposalId: Schema.String },
   ClickedTryProposalOnBranch: { proposalId: Schema.String },
   ClickedDismissProposal: { proposalId: Schema.String },
   ClickedOptimizeRoute: { dayId: Schema.String },
@@ -564,6 +567,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ActiveScrollDayChanged: { dayId: Schema.String },
   HoveredEntry: { entryId: Schema.String },
   ClickedOpenBudget: {},
+  ClickedOpenFormula: { dayId: Schema.String },
   ClickedVoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 

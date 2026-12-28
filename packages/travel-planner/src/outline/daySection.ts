@@ -191,6 +191,12 @@ export function createSectionRenderers(
             .attr("type", "button")
             .class("wb-out__ghost-btn")
             .disabled(hasConflict)
+            .on("click", LivingOutlineMessage.ClickedPreviewProposal({ proposalId: proposal.id }))
+            .children("Preview"),
+          h.button
+            .attr("type", "button")
+            .class("wb-out__ghost-btn")
+            .disabled(hasConflict)
             .on(
               "click",
               LivingOutlineMessage.ClickedTryProposalOnBranch({ proposalId: proposal.id }),
@@ -575,9 +581,9 @@ export function createSectionRenderers(
                 ? h.button
                     .attr("type", "button")
                     .class("wb-out__ch-spend")
-                    .attr("title", "Open budget & split breakdown")
+                    .attr("title", "Inspect day spend formula")
                     .attr("aria-label", `${day.title} spend ${cardVisual.spendLabel}`)
-                    .on("click", LivingOutlineMessage.ClickedOpenBudget())
+                    .on("click", LivingOutlineMessage.ClickedOpenFormula({ dayId: day.id }))
                     .children(cardVisual.spendLabel)
                 : null,
               h.button

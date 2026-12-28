@@ -2447,6 +2447,9 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
   ClickedAcceptProposal: ($, { proposalId }) =>
     $.set($.model).emit(LivingOutlineEvents.AcceptProposal({ proposalId })),
 
+  ClickedPreviewProposal: ($, { proposalId }) =>
+    $.set($.model).emit(LivingOutlineEvents.PreviewProposal({ proposalId })),
+
   ClickedTryProposalOnBranch: ($, { proposalId }) =>
     $.set($.model).emit(LivingOutlineEvents.TryProposalOnBranch({ proposalId })),
 
@@ -2466,6 +2469,9 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
     $.set($.model).emit(LivingOutlineEvents.HoverEntry({ entryId })),
 
   ClickedOpenBudget: ($) => $.set($.model).emit(LivingOutlineEvents.OpenBudget()),
+
+  ClickedOpenFormula: ($, { dayId }) =>
+    $.set($.model).emit(LivingOutlineEvents.OpenFormula({ dayId })),
 
   ClickedVoteOption: ($, { entryId, vote }) =>
     $.set($.model).emit(LivingOutlineEvents.VoteOption({ entryId, vote })),
