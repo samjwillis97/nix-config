@@ -2473,7 +2473,7 @@ export const App = Html.component({
                       h.p
                         .class("wb-dialog-hint")
                         .children(
-                          "Add this URL in Settings → Connected Apps / Connectors, then paste your trip's Share link and your name on the consent screen (no account needed). Zero storage: the Worker decrypts in memory only during tool calls, and revoking your Share link cuts off access immediately.",
+                          "Connect once in Settings → Connected Apps / Connectors with your name (no account needed). Paste existing Share links on the consent screen or paste new links and create trips right inside chat. Trip keys stay encrypted inside an isolated keyring unlocked only by your app's token; revoking any trip's Share link cuts off access to that trip immediately.",
                         ),
                       h.div.class("wb-code-block").children(
                         h.div.class("wb-code-head").children(

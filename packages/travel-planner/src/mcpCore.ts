@@ -44,6 +44,7 @@ const SERVER_INSTRUCTIONS = [
   'Conventions: minor-unit costs (18500=185.00); "" clears optional strings; waybook_search_places (limit >= 3) before detours/venues; undated trips disable daylight, closed-day checks, booking deadlines & .ics.',
   'Transit days: put long-haul arrival/return flights on "Transit · <Origin> → <Dest>" days so Day 1 stays accurate and false stay/country-guide gaps are skipped.',
   "Auto-geo: waybook_propose_stay_options/places auto-geocode missing coords; use waybook_locate_places to backfill.",
+  "Multi-trip remote MCP: paste a Share link to waybook_join_trip anytime, or waybook_create_trip to start a synced trip and share its openInWaybookUrl.",
   "Branches: waybook_preview_detour -> waybook_preview_route_branch (splice keeps fromDayId & rejoinDayId, replaces between) -> waybook_apply_route_branch (auto-forks & switches activeBranch; waybook_checkout root for main) -> waybook_compare_branches.",
   `Exports: waybook_export_ics, waybook_export_gpx, waybook_export_trip. Help: waybook_describe (topic?) & ${GUIDE_RESOURCE_URI}.`,
 ].join(" ");
@@ -103,9 +104,10 @@ A \`group\` entry (\`kind: "group"\`) holds competing child options (\`parentId\
 - Use \`waybook_get_readiness\` and \`waybook_get_country_guide\` for prep, packing, and booking radar.
 - Run \`waybook_reality_check\` to audit closed days, tight transfers, deadlines, and unverified details (use filters if available).
 
-## 8. Identity & shared-trip attribution
+## 8. Identity, multi-trip remote MCP & shared-trip attribution
 - Set \`WAYBOOK_OWNER\` (e.g. \`Sam\`) and optionally \`WAYBOOK_AGENT_NAME\` (or start with \`--owner <name>\` / \`--agent-name <name>\`), or pass \`ownerName\` / \`agentName\` to \`waybook_join_trip\` / \`waybook_enable_sync\`.
 - Waybook persists these in \`identity.json\` and composes your MCP client name with your owner name so shared-trip History clearly shows e.g. \`"Sam's Antigravity"\` or \`"Sam's Claude Code"\`.
+- **Multi-trip remote MCP (\`/mcp\`):** Users connect once with their name (and optionally initial Share links). During chat, call \`waybook_join_trip\` whenever the user pastes a new Waybook \`#share/...\` link, call \`waybook_create_trip\` (or \`waybook_duplicate_trip\` / \`waybook_import_trip\`) to create a brand-new live-synced trip and hand back its \`openInWaybookUrl\` (co-owner link) or \`shareLink\` so they can open it in Waybook, and call \`waybook_disable_sync\` to disconnect a trip from this AI connection without revoking the room for other collaborators.
 - Revoking a shared room for everyone (\`waybook_disable_sync\` with \`revokeForEveryone: true\`) is cryptographically owner-only: the creating device binds an \`ownerToken\` hash on the relay at room creation, and only the owner (or a device paired via a co-owner link) can revoke or rotate the room. Guests can always disconnect locally without affecting other collaborators.
 
 ## 9. Documents & ticket vault

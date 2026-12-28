@@ -66,6 +66,7 @@ const HTTP_BAD_REQUEST = 400;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
+const HTTP_CONFLICT = 409;
 const HTTP_PAYLOAD_TOO_LARGE = 413;
 const HTTP_UPGRADE_REQUIRED = 426;
 const HTTP_TOO_MANY_REQUESTS = 429;
@@ -80,6 +81,9 @@ const INTERNAL_HOSTNAME = "mailbox.internal";
 const INTERNAL_CHECK_PATH = "/internal/check";
 const INTERNAL_SYNC_PATH = "/internal/sync";
 const INTERNAL_PUSH_PATH = "/internal/push";
+const INTERNAL_SEED_PATH = "/internal/seed";
+const INTERNAL_KEYRING_GET_PATH = "/internal/keyring/get";
+const INTERNAL_KEYRING_PUT_PATH = "/internal/keyring/put";
 const INTERNAL_ATTACHMENTS_PREFIX = "/internal/attachments/";
 const AUTH_HEADER_NAME = "x-waybook-auth";
 const UPGRADE_HEADER = "upgrade";
@@ -96,6 +100,7 @@ const META_AUTH_HASH = "auth_hash";
 const META_OWNER_HASH = "owner_hash";
 const META_LAST_ACTIVE_AT = "last_active_at";
 const META_ALARM_SCHEDULED_AT = "alarm_scheduled_at";
+const META_KEYRING_CIPHERTEXT = "keyring_ciphertext";
 
 const CREATE_MESSAGES_TABLE = `CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -500,6 +505,23 @@ export class BlindMailboxCore {
   // Records when the inactivity alarm was last scheduled.
   setAlarmScheduledAt(timestampMs: number): void {
     this.#sql.exec(UPSERT_META_SQL, META_ALARM_SCHEDULED_AT, String(timestampMs));
+  }
+
+  // Reads the opaque encrypted keyring blob stored in a namespaced keyring DO.
+  getKeyringCiphertext(): string | null {
+    return this.#readMeta(META_KEYRING_CIPHERTEXT) ?? null;
+  }
+
+  // Stores an opaque encrypted keyring blob after validating wire bounds.
+  setKeyringCiphertext(ciphertext: string, nowMs: number): void {
+    if (!isValidCiphertext(ciphertext, MAX_CIPHERTEXT_CHARS)) {
+      throw new MailboxError(
+        ERROR_CODE_INVALID_PAYLOAD,
+        `ciphertext must be 1-${MAX_CIPHERTEXT_CHARS} characters`,
+      );
+    }
+    this.#sql.exec(UPSERT_META_SQL, META_KEYRING_CIPHERTEXT, ciphertext);
+    this.touchActivity(nowMs);
   }
 
   // Stores an encrypted binary attachment in 1 MiB SQLite chunks with room quota enforcement.
@@ -1065,12 +1087,68 @@ export class TripMailbox {
 
     const record = body as Record<string, unknown>;
     const authToken = typeof record.authToken === "string" ? record.authToken : undefined;
+
+    if (url.pathname === INTERNAL_SEED_PATH) {
+      if (this.#core.getAuthHash() !== undefined) {
+        return jsonResponse({ error: "already_claimed" }, HTTP_CONFLICT);
+      }
+      if (authToken === undefined || authToken.length === 0) {
+        return jsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+      }
+      const clientId = typeof record.clientId === "string" ? record.clientId : "";
+      const ciphertext = typeof record.ciphertext === "string" ? record.ciphertext : "";
+      const ownerToken = typeof record.ownerToken === "string" ? record.ownerToken : undefined;
+
+      const authDigest = await hashAuthToken(authToken);
+      this.#core.setAuthHashIfUnset(authDigest);
+      if (ownerToken !== undefined && ownerToken.length > 0) {
+        const ownerDigest = await hashAuthToken(ownerToken);
+        this.#core.setOwnerHashIfUnset(ownerDigest);
+      }
+
+      let item: RelayMessageItem;
+      try {
+        item = this.#core.append(clientId, ciphertext, Date.now());
+      } catch (error) {
+        this.#core.wipe();
+        const message = error instanceof Error ? error.message : "Mailbox seed failed";
+        return jsonResponse({ error: ERROR_CODE_INVALID_PAYLOAD, message }, HTTP_BAD_REQUEST);
+      }
+
+      await this.#recordActivity();
+      return jsonResponse({ item }, HTTP_OK);
+    }
+
+    if (url.pathname === INTERNAL_KEYRING_PUT_PATH) {
+      if (authToken === undefined || authToken.length === 0) {
+        return jsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+      }
+      const authorized = await this.#authorizeFrame(authToken, { allowClaim: true });
+      if (!authorized) {
+        return jsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+      }
+      const ciphertext = typeof record.ciphertext === "string" ? record.ciphertext : "";
+      try {
+        this.#core.setKeyringCiphertext(ciphertext, Date.now());
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Invalid keyring payload";
+        return jsonResponse({ error: ERROR_CODE_INVALID_PAYLOAD, message }, HTTP_BAD_REQUEST);
+      }
+      await this.#recordActivity();
+      return jsonResponse({ ok: true }, HTTP_OK);
+    }
+
     const authorized = await this.#authorizeFrame(authToken, {
       allowClaim: false,
       requireTokenEvenIfUnclaimed: true,
     });
     if (!authorized) {
       return jsonResponse({ error: "unauthorized" }, HTTP_UNAUTHORIZED);
+    }
+
+    if (url.pathname === INTERNAL_KEYRING_GET_PATH) {
+      await this.#recordActivity();
+      return jsonResponse({ ciphertext: this.#core.getKeyringCiphertext() }, HTTP_OK);
     }
 
     if (url.pathname === INTERNAL_CHECK_PATH) {

@@ -12,6 +12,13 @@ import {
   sha256Base64Url,
 } from "../src/syncCrypto.ts";
 import type { RelayEnv } from "./index.ts";
+import {
+  MAX_KEYRING_TRIPS,
+  generateKeyringCredentials,
+  readKeyring,
+  writeKeyring,
+  type KeyringTripEntry,
+} from "./keyring.ts";
 
 const MIN_SECRET_LENGTH = 32;
 const NONCE_BYTES = 12;
@@ -84,8 +91,10 @@ interface FormPayload {
 
 interface CodePayload {
   typ: "code";
-  tripId: string;
-  shareKey: string;
+  keyringId?: string;
+  keyringSecret?: string;
+  tripId?: string;
+  shareKey?: string;
   ownerName: string;
   clientName: string;
   clientId: string;
@@ -95,10 +104,12 @@ interface CodePayload {
   exp: number;
 }
 
-export interface AccessTokenPayload {
+export interface LegacySingleTripAccessTokenPayload {
   typ: "access";
   tripId: string;
   shareKey: string;
+  keyringId?: undefined;
+  keyringSecret?: undefined;
   ownerName: string;
   clientName: string;
   resource?: string;
@@ -106,10 +117,27 @@ export interface AccessTokenPayload {
   exp: number;
 }
 
+export interface KeyringAccessTokenPayload {
+  typ: "access";
+  keyringId: string;
+  keyringSecret: string;
+  tripId?: undefined;
+  shareKey?: undefined;
+  ownerName: string;
+  clientName: string;
+  resource?: string;
+  iat: number;
+  exp: number;
+}
+
+type AccessTokenPayload = LegacySingleTripAccessTokenPayload | KeyringAccessTokenPayload;
+
 interface RefreshTokenPayload {
   typ: "refresh";
-  tripId: string;
-  shareKey: string;
+  keyringId?: string;
+  keyringSecret?: string;
+  tripId?: string;
+  shareKey?: string;
   ownerName: string;
   clientName: string;
   resource?: string;
@@ -271,15 +299,24 @@ export async function unsealAccessToken(
     return null;
   }
   if (
-    typeof payload.tripId !== "string" ||
-    payload.tripId.length === 0 ||
-    typeof payload.shareKey !== "string" ||
-    payload.shareKey.length === 0 ||
     typeof payload.ownerName !== "string" ||
     typeof payload.clientName !== "string" ||
     typeof payload.exp !== "number" ||
     payload.exp <= nowSeconds()
   ) {
+    return null;
+  }
+  const hasKeyring =
+    typeof payload.keyringId === "string" &&
+    payload.keyringId.length > 0 &&
+    typeof payload.keyringSecret === "string" &&
+    payload.keyringSecret.length > 0;
+  const hasLegacyTrip =
+    typeof payload.tripId === "string" &&
+    payload.tripId.length > 0 &&
+    typeof payload.shareKey === "string" &&
+    payload.shareKey.length > 0;
+  if (!hasKeyring && !hasLegacyTrip) {
     return null;
   }
   return payload;
@@ -519,23 +556,36 @@ function renderConsentPage(opts: {
     margin: 0 0 6px;
   }
   input[type="text"],
-  input[type="url"] {
+  input[type="url"],
+  textarea {
     width: 100%;
     min-height: 44px;
     padding: 10px 12px;
     font-size: 15px;
+    font-family: inherit;
     border: 1px solid #d6cec2;
     border-radius: 10px;
     background: #faf8f5;
     color: #1c1917;
     margin-bottom: 16px;
   }
+  textarea {
+    min-height: 88px;
+    resize: vertical;
+    line-height: 1.4;
+  }
   input[type="text"]:focus,
-  input[type="url"]:focus {
+  input[type="url"]:focus,
+  textarea:focus {
     outline: 2px solid #0f766e;
     outline-offset: 1px;
     border-color: #0f766e;
     background: #ffffff;
+  }
+  .hint {
+    font-size: 12px;
+    color: #78716c;
+    margin: -10px 0 16px;
   }
   button {
     width: 100%;
@@ -560,17 +610,18 @@ function renderConsentPage(opts: {
   <main class="card">
     <p class="brand">Waybook</p>
     <h1>Connect ${clientNameEsc}</h1>
-    <p class="subtitle">Paste a shared trip link to let <strong>${clientNameEsc}</strong> read and propose edits on that trip.</p>
+    <p class="subtitle">Connect <strong>${clientNameEsc}</strong> to Waybook once — paste existing trip links now, or add links and create new trips right inside chat.</p>
     ${errorBlock}
     <form method="post" action="${PATH_AUTHORIZE}">
       <input type="hidden" name="form_token" value="${formTokenEsc}">
-      <label for="share_link">Waybook share link</label>
-      <input id="share_link" name="share_link" type="text" required autocomplete="off" spellcheck="false" placeholder="https://waybook.williscloud.org/#share/..." value="${shareLinkEsc}">
       <label for="owner_name">Your name</label>
-      <input id="owner_name" name="owner_name" type="text" required maxlength="40" autocomplete="name" placeholder="Alex" value="${ownerNameEsc}">
+      <input id="owner_name" name="owner_name" type="text" required maxlength="40" autocomplete="name" placeholder="Sam" value="${ownerNameEsc}">
+      <label for="share_links">Waybook share links (optional)</label>
+      <textarea id="share_links" name="share_links" autocomplete="off" spellcheck="false" placeholder="https://waybook.williscloud.org/#share/... (one per line, or leave blank and paste links in chat)">${shareLinkEsc}</textarea>
+      <p class="hint">You can join more trips or create brand-new trips anytime in chat without reconnecting.</p>
       <button type="submit">Allow access</button>
     </form>
-    <p class="privacy">Your share key is sealed inside the token with zero database storage; Waybook decrypts in memory per call and you can revoke access anytime via Share.</p>
+    <p class="privacy">Your trip keys are encrypted with a secret held only in your app's OAuth token. Waybook decrypts in memory only during tool calls, and revoking any trip's Share link cuts off access to that trip immediately.</p>
   </main>
 </body>
 </html>`;
@@ -798,56 +849,90 @@ async function handleAuthorizePost(
     );
   }
 
-  const rawShareLink = fields.share_link ?? "";
+  const rawShareLinks = fields.share_links ?? fields.share_link ?? "";
   const rawOwnerName = fields.owner_name ?? "";
   const ownerName = sanitizeIdentityField(rawOwnerName);
-
-  const hash = extractShareHash(rawShareLink);
-  const parsed = parseShareLink(hash);
-  if (parsed === null) {
-    return renderConsentPage({
-      clientName: form.clientName,
-      formToken,
-      shareLinkValue: rawShareLink,
-      ownerNameValue: rawOwnerName,
-      errorMessage:
-        "That doesn't look like a valid Waybook share link. Paste the full link containing #share/...",
-      status: 400,
-    });
-  }
 
   if (ownerName === "") {
     return renderConsentPage({
       clientName: form.clientName,
       formToken,
-      shareLinkValue: rawShareLink,
+      shareLinkValue: rawShareLinks,
       ownerNameValue: rawOwnerName,
       errorMessage: "Please enter your name so edits are clearly attributed in trip history.",
       status: 400,
     });
   }
 
-  // Explicitly discard any ownerToken — remote MCP tokens only ever carry guest shareKey.
-  const shareKey = parsed.key;
-  const tripId = parsed.tripId;
+  const rawTokens = rawShareLinks
+    .split(/[\s,]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
 
-  const isClaimed = await verifyMailboxClaimed(env, shareKey);
-  if (!isClaimed) {
+  if (rawTokens.length > MAX_KEYRING_TRIPS) {
     return renderConsentPage({
       clientName: form.clientName,
       formToken,
-      shareLinkValue: rawShareLink,
+      shareLinkValue: rawShareLinks,
       ownerNameValue: ownerName,
-      errorMessage:
-        "That share link isn't active or was revoked. Open the trip in Waybook, enable sharing, and paste a fresh link.",
+      errorMessage: `Please paste at most ${MAX_KEYRING_TRIPS} share links at once.`,
       status: 400,
     });
   }
 
+  const initialTrips: KeyringTripEntry[] = [];
+  const seenTripIds = new Set<string>();
+  const nowIso = new Date().toISOString();
+
+  for (const rawLink of rawTokens) {
+    const hash = extractShareHash(rawLink);
+    const parsed = parseShareLink(hash);
+    if (parsed === null) {
+      return renderConsentPage({
+        clientName: form.clientName,
+        formToken,
+        shareLinkValue: rawShareLinks,
+        ownerNameValue: ownerName,
+        errorMessage:
+          "One of those doesn't look like a valid Waybook share link. Paste full links containing #share/...",
+        status: 400,
+      });
+    }
+
+    // Explicitly discard any ownerToken — pasted links only ever carry guest shareKey.
+    const isClaimed = await verifyMailboxClaimed(env, parsed.key);
+    if (!isClaimed) {
+      return renderConsentPage({
+        clientName: form.clientName,
+        formToken,
+        shareLinkValue: rawShareLinks,
+        ownerNameValue: ownerName,
+        errorMessage:
+          "That share link isn't active or was revoked. Open the trip in Waybook, enable sharing, and paste a fresh link.",
+        status: 400,
+      });
+    }
+
+    if (!seenTripIds.has(parsed.tripId)) {
+      seenTripIds.add(parsed.tripId);
+      initialTrips.push({
+        tripId: parsed.tripId,
+        shareKey: parsed.key,
+        addedAt: nowIso,
+      });
+    }
+  }
+
+  const { keyringId, keyringSecret } = generateKeyringCredentials();
+  await writeKeyring(env, keyringId, keyringSecret, {
+    version: 1,
+    trips: initialTrips,
+  });
+
   const codePayload: CodePayload = {
     typ: "code",
-    tripId,
-    shareKey,
+    keyringId,
+    keyringSecret,
     ownerName,
     clientName: form.clientName,
     clientId: form.clientId,
@@ -876,29 +961,39 @@ async function handleAuthorizePost(
 
 async function issueTokenPair(
   secret: string,
-  claims: {
-    tripId: string;
-    shareKey: string;
-    ownerName: string;
-    clientName: string;
-    resource?: string;
-  },
+  claims:
+    | {
+        keyringId: string;
+        keyringSecret: string;
+        ownerName: string;
+        clientName: string;
+        resource?: string;
+      }
+    | {
+        tripId: string;
+        shareKey: string;
+        ownerName: string;
+        clientName: string;
+        resource?: string;
+      },
 ): Promise<Response> {
   const iat = nowSeconds();
-  const accessPayload: AccessTokenPayload = {
-    typ: "access",
-    tripId: claims.tripId,
-    shareKey: claims.shareKey,
+  const baseClaims =
+    "keyringId" in claims
+      ? { keyringId: claims.keyringId, keyringSecret: claims.keyringSecret }
+      : { tripId: claims.tripId, shareKey: claims.shareKey };
+  const accessPayload = {
+    typ: "access" as const,
+    ...baseClaims,
     ownerName: claims.ownerName,
     clientName: claims.clientName,
     ...(claims.resource === undefined ? {} : { resource: claims.resource }),
     iat,
     exp: iat + ACCESS_TTL_SECONDS,
-  };
+  } as AccessTokenPayload;
   const refreshPayload: RefreshTokenPayload = {
     typ: "refresh",
-    tripId: claims.tripId,
-    shareKey: claims.shareKey,
+    ...baseClaims,
     ownerName: claims.ownerName,
     clientName: claims.clientName,
     ...(claims.resource === undefined ? {} : { resource: claims.resource }),
@@ -992,13 +1087,25 @@ async function handleToken(request: Request, env: RelayEnv, secret: string): Pro
       return oauthError("invalid_grant", "PKCE code_verifier verification failed", 400);
     }
 
-    return issueTokenPair(secret, {
-      tripId: code.tripId,
-      shareKey: code.shareKey,
-      ownerName: code.ownerName,
-      clientName: code.clientName,
-      ...(code.resource === undefined ? {} : { resource: code.resource }),
-    });
+    if (code.keyringId !== undefined && code.keyringSecret !== undefined) {
+      return issueTokenPair(secret, {
+        keyringId: code.keyringId,
+        keyringSecret: code.keyringSecret,
+        ownerName: code.ownerName,
+        clientName: code.clientName,
+        ...(code.resource === undefined ? {} : { resource: code.resource }),
+      });
+    }
+    if (code.tripId !== undefined && code.shareKey !== undefined) {
+      return issueTokenPair(secret, {
+        tripId: code.tripId,
+        shareKey: code.shareKey,
+        ownerName: code.ownerName,
+        clientName: code.clientName,
+        ...(code.resource === undefined ? {} : { resource: code.resource }),
+      });
+    }
+    return oauthError("invalid_grant", "Malformed authorization code payload", 400);
   }
 
   if (grantType === "refresh_token") {
@@ -1021,18 +1128,35 @@ async function handleToken(request: Request, env: RelayEnv, secret: string): Pro
       return oauthError("invalid_target", "resource does not match refresh token", 400);
     }
 
-    const isClaimed = await verifyMailboxClaimed(env, refresh.shareKey);
-    if (!isClaimed) {
-      return oauthError("invalid_grant", "Trip sharing was revoked", 400);
+    if (refresh.keyringId !== undefined && refresh.keyringSecret !== undefined) {
+      const keyring = await readKeyring(env, refresh.keyringId, refresh.keyringSecret);
+      if (keyring === null) {
+        return oauthError("invalid_grant", "Waybook session is no longer active", 400);
+      }
+      return issueTokenPair(secret, {
+        keyringId: refresh.keyringId,
+        keyringSecret: refresh.keyringSecret,
+        ownerName: refresh.ownerName,
+        clientName: refresh.clientName,
+        ...(refresh.resource === undefined ? {} : { resource: refresh.resource }),
+      });
     }
 
-    return issueTokenPair(secret, {
-      tripId: refresh.tripId,
-      shareKey: refresh.shareKey,
-      ownerName: refresh.ownerName,
-      clientName: refresh.clientName,
-      ...(refresh.resource === undefined ? {} : { resource: refresh.resource }),
-    });
+    if (refresh.tripId !== undefined && refresh.shareKey !== undefined) {
+      const isClaimed = await verifyMailboxClaimed(env, refresh.shareKey);
+      if (!isClaimed) {
+        return oauthError("invalid_grant", "Trip sharing was revoked", 400);
+      }
+      return issueTokenPair(secret, {
+        tripId: refresh.tripId,
+        shareKey: refresh.shareKey,
+        ownerName: refresh.ownerName,
+        clientName: refresh.clientName,
+        ...(refresh.resource === undefined ? {} : { resource: refresh.resource }),
+      });
+    }
+
+    return oauthError("invalid_grant", "Malformed refresh token payload", 400);
   }
 
   return oauthError("unsupported_grant_type", `Unsupported grant_type: ${grantType ?? ""}`, 400);

@@ -23,6 +23,7 @@ import {
   encryptEnvelope,
   generateOwnerToken,
   generateShareKey,
+  parseShareLink,
   sha256Base64Url,
 } from "../src/syncCrypto.ts";
 import { WS_CLOSE_CODE_REVOKED, type ServerFrame } from "../src/syncProtocol.ts";
@@ -84,7 +85,10 @@ class FakeSocket {
 
 function createHarness(opts?: { secret?: string }) {
   const secret = opts !== undefined && "secret" in opts ? opts.secret : TEST_SECRET;
-  const rooms = new Map<string, { mailbox: TripMailbox; sockets: FakeSocket[] }>();
+  const rooms = new Map<
+    string,
+    { mailbox: TripMailbox; sockets: FakeSocket[]; sql: SqliteAdapter }
+  >();
 
   const env: RelayEnv = {
     ...(secret === undefined ? {} : { MCP_TOKEN_SECRET: secret }),
@@ -113,10 +117,11 @@ function createHarness(opts?: { secret?: string }) {
     let entry = rooms.get(roomId);
     if (entry === undefined) {
       const sockets: FakeSocket[] = [];
+      const sql = new SqliteAdapter();
       const mailbox = new TripMailbox(
         {
           storage: {
-            sql: new SqliteAdapter(),
+            sql,
             async setAlarm() {},
             async deleteAlarm() {},
             async deleteAll() {},
@@ -130,7 +135,7 @@ function createHarness(opts?: { secret?: string }) {
         },
         env,
       );
-      entry = { mailbox, sockets };
+      entry = { mailbox, sockets, sql };
       rooms.set(roomId, entry);
     }
     return entry;
@@ -140,7 +145,7 @@ function createHarness(opts?: { secret?: string }) {
     return worker.fetch(new Request(`${ORIGIN}${path}`, init), env);
   }
 
-  return { env, getOrCreateRoom, callWorker };
+  return { env, rooms, getOrCreateRoom, callWorker };
 }
 
 async function seedSharedTrip(
@@ -277,7 +282,7 @@ async function completeOAuthFlow(
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       form_token: formToken,
-      share_link: shareLink,
+      share_links: shareLink,
       owner_name: ownerName,
     }),
   });
@@ -526,8 +531,29 @@ test("OAuth 2.1 metadata, DCR validation, consent errors, ownerToken stripping, 
   const refreshed = (await refreshRes.json()) as { access_token: string };
   assert.ok(refreshed.access_token.startsWith("wbmcp_v1."));
 
-  // Verify ownerToken was discarded: access token cannot revoke the owner-protected room.
-  // Also verify revoking with the real ownerToken kills refresh_token immediately.
+  // Verify ownerToken was discarded: calling waybook_disable_sync(revokeForEveryone: true)
+  // does NOT revoke the owner-protected room for the real owner.
+  const guestRevokeAttempt = await harness.callWorker("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${oauth.accessToken}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: {
+        name: "waybook_disable_sync",
+        arguments: { tripId: trip.id, revokeForEveryone: true },
+      },
+    }),
+  });
+  assert.equal(guestRevokeAttempt.status, 200);
+  assert.equal(seeded.ownerSocket.closedCode, undefined);
+
+  // Even after the real owner revokes that single trip, the multi-trip keyring
+  // refresh_token remains valid so other trips in the connection stay accessible.
   const room = harness.getOrCreateRoom(seeded.roomId);
   await room.mailbox.webSocketMessage(
     seeded.ownerSocket as unknown as WebSocket,
@@ -538,7 +564,7 @@ test("OAuth 2.1 metadata, DCR validation, consent errors, ownerToken stripping, 
       ownerToken: seeded.ownerToken,
     }),
   );
-  const revokedRefresh = await harness.callWorker("/oauth/token", {
+  const afterRevokeRefresh = await harness.callWorker("/oauth/token", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -546,11 +572,15 @@ test("OAuth 2.1 metadata, DCR validation, consent errors, ownerToken stripping, 
       refresh_token: oauth.refreshToken,
     }),
   });
-  assert.equal(revokedRefresh.status, 400);
-  assert.equal(((await revokedRefresh.json()) as { error: string }).error, "invalid_grant");
+  assert.equal(afterRevokeRefresh.status, 200);
+  assert.ok(
+    ((await afterRevokeRefresh.json()) as { access_token: string }).access_token.startsWith(
+      "wbmcp_v1.",
+    ),
+  );
 });
 
-test("/mcp Streamable HTTP syncs encrypted trip, attributes proposals live, and fails 401 on revoke", async () => {
+test("/mcp Streamable HTTP syncs encrypted trip, attributes proposals live, and isolates per-trip revoke", async () => {
   const harness = createHarness();
   const trip = makeSampleTrip();
   const seeded = await seedSharedTrip(harness, trip, { withOwnerToken: true });
@@ -596,7 +626,7 @@ test("/mcp Streamable HTTP syncs encrypted trip, attributes proposals live, and 
   const initJson = (await initRes.json()) as { result: { serverInfo: { name: string } } };
   assert.equal(initJson.result.serverInfo.name, "waybook-mcp");
 
-  // tools/list excludes admin/sync tools
+  // tools/list enables multi-trip keyring tools and excludes local-daemon/delete tools
   const listRes = await harness.callWorker("/mcp", {
     method: "POST",
     headers: authHeaders,
@@ -605,18 +635,22 @@ test("/mcp Streamable HTTP syncs encrypted trip, attributes proposals live, and 
   assert.equal(listRes.status, 200);
   const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
   const toolNames = new Set(listJson.result.tools.map((tool) => tool.name));
-  assert.ok(toolNames.has("waybook_query_summary"));
-  assert.ok(toolNames.has("waybook_propose_places"));
-  for (const excluded of [
+  for (const included of [
+    "waybook_query_summary",
+    "waybook_propose_places",
     "waybook_create_trip",
+    "waybook_duplicate_trip",
     "waybook_import_trip",
-    "waybook_delete_trip",
     "waybook_join_trip",
-    "waybook_enable_sync",
     "waybook_disable_sync",
     "waybook_sync_status",
-    "waybook_sync_now",
   ]) {
+    assert.ok(
+      toolNames.has(included),
+      `Expected ${included} to be included in multi-trip keyring mode`,
+    );
+  }
+  for (const excluded of ["waybook_remove_trip", "waybook_enable_sync", "waybook_sync_now"]) {
     assert.ok(!toolNames.has(excluded), `Expected ${excluded} to be excluded`);
   }
 
@@ -701,7 +735,8 @@ test("/mcp Streamable HTTP syncs encrypted trip, attributes proposals live, and 
   assert.ok(updatedTrip.proposals !== undefined && updatedTrip.proposals.length === 1);
   assert.equal(updatedTrip.proposals[0].title, "Dinner in Gion");
 
-  // Owner revokes the room: existing unexpired OAuth access token must immediately get 401.
+  // Owner revokes the room: multi-trip keyring returns a clean tool-level error
+  // (not HTTP 401) so other trips in the user's connection stay alive.
   const room = harness.getOrCreateRoom(seeded.roomId);
   await room.mailbox.webSocketMessage(
     seeded.ownerSocket as unknown as WebSocket,
@@ -724,8 +759,12 @@ test("/mcp Streamable HTTP syncs encrypted trip, attributes proposals live, and 
       params: { name: "waybook_query_summary", arguments: { tripId: trip.id } },
     }),
   });
-  assert.equal(afterRevokeRes.status, 401);
-  assert.match(afterRevokeRes.headers.get("www-authenticate") ?? "", /invalid_token/);
+  assert.equal(afterRevokeRes.status, 200);
+  const afterRevokeRpc = (await afterRevokeRes.json()) as {
+    result: { isError?: boolean; content: Array<{ text: string }> };
+  };
+  assert.equal(afterRevokeRpc.result.isError, true);
+  assert.match(afterRevokeRpc.result.content[0].text, /revoked/i);
 });
 
 test("internal mailbox endpoints are unreachable via public worker routes and reject unclaimed rooms", async () => {
@@ -1142,4 +1181,476 @@ test("OAuth consent omits form-action CSP, labels googleusercontent as Gemini, a
   assert.equal(tokenRes.status, 200);
   const tokens = (await tokenRes.json()) as { access_token: string };
   assert.ok(tokens.access_token.startsWith("wbmcp_v1."));
+});
+
+async function callMcpTool(
+  harness: ReturnType<typeof createHarness>,
+  accessToken: string,
+  id: number,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ status: number; isError: boolean; text: string; data: unknown }> {
+  const res = await harness.callWorker("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }),
+  });
+  if (res.status !== 200) {
+    return { status: res.status, isError: true, text: await res.text(), data: null };
+  }
+  const rpc = (await res.json()) as {
+    result: { isError?: boolean; content: Array<{ text: string }> };
+  };
+  const text = rpc.result.content[0]?.text ?? "";
+  if (rpc.result.isError) {
+    return { status: 200, isError: true, text, data: null };
+  }
+  return { status: 200, isError: false, text, data: JSON.parse(text) };
+}
+
+async function sealLegacyTokenForTest(
+  secret: string,
+  prefix: string,
+  payload: Record<string, unknown>,
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, [
+    "deriveKey",
+  ]);
+  const aesKey = await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: encoder.encode("waybook:mcp-oauth:hkdf-salt:v1"),
+      info: encoder.encode("waybook:mcp-oauth:seal-key:v1"),
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"],
+  );
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce, additionalData: encoder.encode(prefix), tagLength: 128 },
+      aesKey,
+      encoder.encode(JSON.stringify(payload)),
+    ),
+  );
+  const combined = new Uint8Array(nonce.byteLength + encrypted.byteLength);
+  combined.set(nonce, 0);
+  combined.set(encrypted, nonce.byteLength);
+  return `${prefix}${Buffer.from(combined).toString("base64url")}`;
+}
+
+test("multi-trip keyring: zero-link onboarding, join multiple trips in chat, live edits, attachments, isolated revoke & disable_sync", async () => {
+  const harness = createHarness();
+  const tripA = validateTrip({
+    ...createTrip("Orient Express"),
+    id: "trip-orient",
+    currency: "AUD",
+    days: [{ id: "day-london", title: "London" }],
+  });
+  const tripB = validateTrip({
+    ...createTrip("Kyoto Autumn"),
+    id: "trip-kyoto-autumn",
+    currency: "JPY",
+    days: [{ id: "day-gion", title: "Gion" }],
+    entries: [{ id: "e-ryokan", kind: "stay", title: "Hoshinoya", dayId: "day-gion" }],
+  });
+  const seededA = await seedSharedTrip(harness, tripA, { withOwnerToken: true });
+  const seededB = await seedSharedTrip(harness, tripB, { withOwnerToken: true });
+
+  // Connect once with ZERO initial share links — only the user's name.
+  const oauth = await completeOAuthFlow(harness, "", "Sam", "Gemini");
+
+  const emptyList = await callMcpTool(harness, oauth.accessToken, 1, "waybook_list_trips");
+  assert.equal(emptyList.isError, false);
+  assert.deepEqual((emptyList.data as { trips: unknown[] }).trips, []);
+
+  // Join Trip A (pasting a co-owner link — ownerToken must be stripped) and Trip B in chat.
+  const joinA = await callMcpTool(harness, oauth.accessToken, 2, "waybook_join_trip", {
+    shareLink: seededA.shareLink,
+  });
+  assert.equal(joinA.isError, false, joinA.text);
+  assert.equal((joinA.data as { tripId: string }).tripId, tripA.id);
+
+  const joinB = await callMcpTool(harness, oauth.accessToken, 3, "waybook_join_trip", {
+    shareLink: seededB.shareLink,
+  });
+  assert.equal(joinB.isError, false, joinB.text);
+  assert.equal((joinB.data as { tripId: string }).tripId, tripB.id);
+
+  // Verify the encrypted keyring DO stores zero plaintext share keys or trip IDs at rest.
+  const keyringEntries = [...harness.rooms.entries()].filter(([name]) =>
+    name.startsWith("keyring:"),
+  );
+  assert.equal(keyringEntries.length, 1);
+  const keyringMetaRows = keyringEntries[0][1].sql
+    .exec("SELECT key, value FROM meta")
+    .toArray()
+    .map((row) => `${String(row.key)}=${String(row.value)}`)
+    .join("\n");
+  assert.ok(keyringMetaRows.includes("keyring_ciphertext="));
+  assert.equal(keyringMetaRows.includes(seededA.shareKey), false);
+  assert.equal(keyringMetaRows.includes(seededB.shareKey), false);
+  assert.equal(keyringMetaRows.includes(tripA.id), false);
+  assert.equal(keyringMetaRows.includes(tripB.id), false);
+
+  // Both trips now appear in waybook_list_trips and waybook_sync_status.
+  const bothList = await callMcpTool(harness, oauth.accessToken, 4, "waybook_list_trips");
+  assert.equal(bothList.isError, false);
+  const listedIds = new Set(
+    (bothList.data as { trips: Array<{ id: string }> }).trips.map((t) => t.id),
+  );
+  assert.deepEqual(listedIds, new Set([tripA.id, tripB.id]));
+
+  const statusBefore = await callMcpTool(harness, oauth.accessToken, 5, "waybook_sync_status");
+  assert.equal(statusBefore.isError, false);
+  const statusesBefore = (statusBefore.data as { trips: Array<{ tripId: string; state: string }> })
+    .trips;
+  assert.equal(statusesBefore.length, 2);
+  assert.ok(statusesBefore.every((s) => s.state === "synced"));
+
+  // Propose on Trip B -> Trip B's socket receives live op attributed to "Sam's Gemini"; Trip A untouched.
+  const sentABefore = seededA.ownerSocket.sent.length;
+  const sentBBefore = seededB.ownerSocket.sent.length;
+  const proposeB = await callMcpTool(harness, oauth.accessToken, 6, "waybook_propose_places", {
+    tripId: tripB.id,
+    revision: tripB.revision,
+    dayId: "day-gion",
+    title: "Tea in Uji",
+    places: [{ name: "Nakamura Tokichi", lat: 34.8893, lon: 135.8007, kind: "meal" }],
+  });
+  assert.equal(proposeB.isError, false, proposeB.text);
+  assert.equal(seededA.ownerSocket.sent.length, sentABefore);
+  const bEvents = seededB.ownerSocket.sent
+    .slice(sentBBefore)
+    .filter((frame) => frame.type === "event");
+  assert.equal(bEvents.length, 1);
+
+  // Upload PDF attachment to Trip B -> browser downloads & decrypts from Trip B's room.
+  const pdfBytes = new TextEncoder().encode("%PDF-1.4\nKyoto Ryokan Voucher\n%%EOF");
+  const uploadB = await callMcpTool(harness, oauth.accessToken, 7, "waybook_upload_attachment", {
+    tripId: tripB.id,
+    revision: (proposeB.data as { revision: number }).revision,
+    entryId: "e-ryokan",
+    name: "ryokan.pdf",
+    contentBase64: Buffer.from(pdfBytes).toString("base64"),
+  });
+  assert.equal(uploadB.isError, false, uploadB.text);
+  const uploadedId = (uploadB.data as { attachment: { id: string } }).attachment.id;
+  const downloaded = await downloadEncryptedAttachment({
+    relayUrl: ORIGIN,
+    shareKey: seededB.shareKey,
+    attachmentId: uploadedId,
+    fetchImpl: (input, init) => worker.fetch(new Request(input, init), harness.env),
+  });
+  assert.deepEqual(downloaded, pdfBytes);
+
+  // Owner revokes Trip A -> Trip A fails cleanly, Trip B remains completely unaffected!
+  const roomA = harness.getOrCreateRoom(seededA.roomId);
+  await roomA.mailbox.webSocketMessage(
+    seededA.ownerSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "owner-browser",
+      authToken: seededA.authToken,
+      ownerToken: seededA.ownerToken,
+    }),
+  );
+
+  const summaryA = await callMcpTool(harness, oauth.accessToken, 8, "waybook_query_summary", {
+    tripId: tripA.id,
+  });
+  assert.equal(summaryA.status, 200);
+  assert.equal(summaryA.isError, true);
+  assert.match(summaryA.text, /revoked/i);
+
+  const summaryB = await callMcpTool(harness, oauth.accessToken, 9, "waybook_query_summary", {
+    tripId: tripB.id,
+  });
+  assert.equal(summaryB.status, 200);
+  assert.equal(summaryB.isError, false);
+  assert.equal((summaryB.data as { tripId: string }).tripId, tripB.id);
+
+  // waybook_list_trips skips revoked Trip A and still lists Trip B; sync_status reports revoked state.
+  const listAfterRevoke = await callMcpTool(harness, oauth.accessToken, 10, "waybook_list_trips");
+  assert.deepEqual(
+    (listAfterRevoke.data as { trips: Array<{ id: string }> }).trips.map((t) => t.id),
+    [tripB.id],
+  );
+  const statusAfterRevoke = await callMcpTool(
+    harness,
+    oauth.accessToken,
+    11,
+    "waybook_sync_status",
+  );
+  const statusMap = new Map(
+    (statusAfterRevoke.data as { trips: Array<{ tripId: string; state: string }> }).trips.map(
+      (s) => [s.tripId, s.state],
+    ),
+  );
+  assert.equal(statusMap.get(tripA.id), "revoked");
+  assert.equal(statusMap.get(tripB.id), "synced");
+
+  // waybook_disable_sync removes Trip B from the keyring without revoking Trip B for browser peers.
+  const disableB = await callMcpTool(harness, oauth.accessToken, 12, "waybook_disable_sync", {
+    tripId: tripB.id,
+  });
+  assert.equal(disableB.isError, false, disableB.text);
+  assert.equal(seededB.ownerSocket.closedCode, undefined);
+
+  const listAfterDisable = await callMcpTool(harness, oauth.accessToken, 13, "waybook_list_trips");
+  assert.deepEqual((listAfterDisable.data as { trips: unknown[] }).trips, []);
+});
+
+test("multi-trip keyring: multi-link consent, waybook_create_trip & waybook_duplicate_trip seed live rooms with co-owner links", async () => {
+  const harness = createHarness();
+  const trip1 = validateTrip({ ...createTrip("Lisbon"), id: "trip-lisbon" });
+  const trip2 = validateTrip({ ...createTrip("Porto"), id: "trip-porto" });
+  const seeded1 = await seedSharedTrip(harness, trip1);
+  const seeded2 = await seedSharedTrip(harness, trip2);
+
+  // Paste 2 share links separated by a newline on the consent screen.
+  const oauth = await completeOAuthFlow(
+    harness,
+    `${seeded1.shareLink}\n${seeded2.shareLink}`,
+    "Sam",
+    "Claude",
+    "https://claude.ai/api/mcp/auth_callback",
+  );
+
+  const initialList = await callMcpTool(harness, oauth.accessToken, 1, "waybook_list_trips");
+  assert.equal(initialList.isError, false);
+  assert.deepEqual(
+    new Set((initialList.data as { trips: Array<{ id: string }> }).trips.map((t) => t.id)),
+    new Set([trip1.id, trip2.id]),
+  );
+
+  // Create a brand-new trip right inside chat!
+  const created = await callMcpTool(harness, oauth.accessToken, 2, "waybook_create_trip", {
+    title: "Sicily Roadtrip",
+    currency: "EUR",
+  });
+  assert.equal(created.isError, false, created.text);
+  const createdData = created.data as {
+    trip: { id: string; title: string; revision: number };
+    shareLink?: string;
+    openInWaybookUrl?: string;
+  };
+  assert.equal(createdData.trip.title, "Sicily Roadtrip");
+  assert.ok(typeof createdData.shareLink === "string" && createdData.shareLink.includes("#share/"));
+  assert.ok(
+    typeof createdData.openInWaybookUrl === "string" &&
+      createdData.openInWaybookUrl.includes("?owner="),
+  );
+
+  // A browser clicking openInWaybookUrl can connect via WebSocket, decrypt the seeded trip,
+  // and receive live ops when the agent keeps editing!
+  const parsedOwner = parseShareLink(new URL(createdData.openInWaybookUrl).hash);
+  assert.ok(parsedOwner !== null && parsedOwner.ownerToken !== undefined);
+  assert.equal(parsedOwner.tripId, createdData.trip.id);
+
+  const newRoomId = await deriveRoomId(parsedOwner.key);
+  const newAuthToken = await deriveAuthToken(parsedOwner.key);
+  const browserSocket = new FakeSocket();
+  const newRoom = harness.getOrCreateRoom(newRoomId);
+  newRoom.sockets.push(browserSocket);
+  await newRoom.mailbox.webSocketMessage(
+    browserSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "sam-browser",
+      lastSeq: 0,
+      authToken: newAuthToken,
+    }),
+  );
+  const syncFrame = browserSocket.sent.find((frame) => frame.type === "sync");
+  assert.ok(syncFrame !== undefined && syncFrame.type === "sync");
+  assert.equal(syncFrame.items.length, 1);
+  const seededPlaintext = await decompressPlaintext(
+    await decryptEnvelope(parsedOwner.key, syncFrame.items[0].ciphertext, newRoomId),
+  );
+  const seededOp = JSON.parse(seededPlaintext) as { op: { trip: Trip; authorLabel: string } };
+  assert.equal(seededOp.op.trip.title, "Sicily Roadtrip");
+  assert.equal(seededOp.op.authorLabel, "Sam's Claude");
+
+  // Agent edits the newly created trip -> browser receives live op!
+  const beforeEditCount = browserSocket.sent.length;
+  const editRes = await callMcpTool(harness, oauth.accessToken, 3, "waybook_apply_batch", {
+    tripId: createdData.trip.id,
+    revision: createdData.trip.revision,
+    label: "Add Palermo day",
+    actions: [{ op: "day.add", day: { id: "day-palermo", title: "Palermo" } }],
+  });
+  assert.equal(editRes.isError, false, editRes.text);
+  assert.ok(
+    browserSocket.sent.slice(beforeEditCount).some((frame) => frame.type === "event"),
+    "Expected live event frame on browser socket after agent edited newly created trip",
+  );
+
+  // Duplicate the trip -> also returns a fresh shareLink & openInWaybookUrl for an isolated room.
+  const dupRes = await callMcpTool(harness, oauth.accessToken, 4, "waybook_duplicate_trip", {
+    tripId: createdData.trip.id,
+  });
+  assert.equal(dupRes.isError, false, dupRes.text);
+  const dupData = dupRes.data as {
+    tripId: string;
+    title: string;
+    shareLink?: string;
+    openInWaybookUrl?: string;
+  };
+  assert.notEqual(dupData.tripId, createdData.trip.id);
+  assert.ok(dupData.shareLink !== undefined && dupData.shareLink !== createdData.shareLink);
+  assert.ok(dupData.openInWaybookUrl?.includes("?owner="));
+});
+
+test("legacy single-trip OAuth tokens remain backward-compatible and return HTTP 401 on revoke", async () => {
+  const harness = createHarness();
+  const trip = makeSampleTrip();
+  const seeded = await seedSharedTrip(harness, trip, { withOwnerToken: true });
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const legacyAccessToken = await sealLegacyTokenForTest(TEST_SECRET, "wbmcp_v1.", {
+    typ: "access",
+    tripId: trip.id,
+    shareKey: seeded.shareKey,
+    ownerName: "Sam",
+    clientName: "Gemini",
+    iat: nowSec,
+    exp: nowSec + 3600,
+  });
+  const legacyRefreshToken = await sealLegacyTokenForTest(TEST_SECRET, "wbrtk_v1.", {
+    typ: "refresh",
+    tripId: trip.id,
+    shareKey: seeded.shareKey,
+    ownerName: "Sam",
+    clientName: "Gemini",
+    iat: nowSec,
+    exp: nowSec + 86400,
+  });
+
+  // tools/list keeps create/join excluded for legacy single-trip tokens.
+  const listRes = await harness.callWorker("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${legacyAccessToken}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  assert.equal(listRes.status, 200);
+  const toolNames = new Set(
+    ((await listRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools.map(
+      (t) => t.name,
+    ),
+  );
+  assert.equal(toolNames.has("waybook_create_trip"), false);
+  assert.equal(toolNames.has("waybook_join_trip"), false);
+
+  // Reading the single bound trip succeeds.
+  const summary = await callMcpTool(harness, legacyAccessToken, 2, "waybook_query_summary", {
+    tripId: trip.id,
+  });
+  assert.equal(summary.isError, false);
+  assert.equal((summary.data as { tripId: string }).tripId, trip.id);
+
+  // Revoking the bound trip causes HTTP 401 on /mcp and 400 invalid_grant on /oauth/token refresh.
+  const room = harness.getOrCreateRoom(seeded.roomId);
+  await room.mailbox.webSocketMessage(
+    seeded.ownerSocket as unknown as WebSocket,
+    JSON.stringify({
+      type: "revoke",
+      clientId: "owner-browser",
+      authToken: seeded.authToken,
+      ownerToken: seeded.ownerToken,
+    }),
+  );
+
+  const afterRevoke = await callMcpTool(harness, legacyAccessToken, 3, "waybook_query_summary", {
+    tripId: trip.id,
+  });
+  assert.equal(afterRevoke.status, 401);
+
+  const revokedRefresh = await harness.callWorker("/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "refresh_token",
+      refresh_token: legacyRefreshToken,
+    }),
+  });
+  assert.equal(revokedRefresh.status, 400);
+  assert.equal(((await revokedRefresh.json()) as { error: string }).error, "invalid_grant");
+});
+
+test("keyring DO namespace is unreachable via public routes and internal keyring/seed endpoints enforce auth", async () => {
+  const harness = createHarness();
+
+  // Public routes reject `keyring:*` names because `:` is not a valid roomId character.
+  const wsRes = await harness.callWorker("/ws/keyring:abcdefghijklmnop");
+  assert.equal(wsRes.status, 400);
+  const attRes = await harness.callWorker(
+    "/api/relay/rooms/keyring:abcdefghijklmnop/attachments/att1",
+    { method: "GET" },
+  );
+  assert.equal(attRes.status, 400);
+
+  // Keyring DO rejects wrong authToken on get/put.
+  const keyringRoom = harness.getOrCreateRoom("keyring:test-isolation");
+  const goodAuth = await deriveAuthToken(generateShareKey());
+  const badAuth = await deriveAuthToken(generateShareKey());
+
+  const putOk = await keyringRoom.mailbox.fetch(
+    new Request("https://mailbox.internal/internal/keyring/put", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authToken: goodAuth, ciphertext: "v1:cipher" }),
+    }),
+  );
+  assert.equal(putOk.status, 200);
+
+  const getBad = await keyringRoom.mailbox.fetch(
+    new Request("https://mailbox.internal/internal/keyring/get", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authToken: badAuth }),
+    }),
+  );
+  assert.equal(getBad.status, 401);
+
+  const putBad = await keyringRoom.mailbox.fetch(
+    new Request("https://mailbox.internal/internal/keyring/put", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authToken: badAuth, ciphertext: "v1:evil" }),
+    }),
+  );
+  assert.equal(putBad.status, 401);
+
+  // /internal/seed returns 409 if room is already claimed.
+  const seeded = await seedSharedTrip(harness, makeSampleTrip());
+  const existingRoom = harness.getOrCreateRoom(seeded.roomId);
+  const seedConflict = await existingRoom.mailbox.fetch(
+    new Request("https://mailbox.internal/internal/seed", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        authToken: seeded.authToken,
+        clientId: "attacker",
+        ciphertext: "v1:overwrite",
+      }),
+    }),
+  );
+  assert.equal(seedConflict.status, 409);
 });
