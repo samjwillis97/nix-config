@@ -3537,146 +3537,265 @@ button.wb-total-pill:hover {
   }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 800px) {
   .wb-desktop-only {
     display: none !important;
   }
 
+  /* Crisp full-width 52px mobile top bar replacing floating desktop islands */
+  .wb-glass-canvas::before {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+    z-index: 33;
+    pointer-events: none;
+  }
+
   .wb-top-left-island {
-    top: calc(10px + env(safe-area-inset-top, 0px));
-    left: 10px;
-    max-width: calc(100vw - 166px);
-    height: 40px;
-    padding: 0 10px 0 4px;
+    top: env(safe-area-inset-top, 0px);
+    left: 4px;
+    max-width: calc(100vw - 148px);
+    height: 52px;
+    padding: 0 6px 0 2px;
+    gap: 4px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 
   .wb-top-left-island .wb-prep-pill {
     display: none;
   }
 
+  .wb-top-left-island .wb-glass-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
   .wb-top-left-island .wb-trip-title {
-    font-size: 13px;
+    font-size: 15.5px;
+    font-weight: 660;
+    letter-spacing: -0.02em;
+  }
+
+  .wb-top-left-island .wb-trip-title-input {
+    width: min(190px, calc(100vw - 196px));
+    font-size: 16px;
   }
 
   .wb-top-right-island {
-    top: calc(10px + env(safe-area-inset-top, 0px));
-    right: 10px;
-    height: 40px;
+    top: env(safe-area-inset-top, 0px);
+    right: 4px;
+    height: 52px;
     gap: 2px;
-    padding: 0 4px;
+    padding: 0 2px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .wb-top-right-island .wb-glass-icon-btn,
+  .wb-top-right-island .wb-mast-menu-btn {
+    width: 36px;
+    height: 36px;
   }
 
   .wb-top-right-island .wb-remix-chip,
   .wb-top-right-island .wb-commands-chip,
   .wb-top-right-island .wb-pill-sep,
-  .wb-top-right-island .wb-share-chip-label {
+  .wb-top-right-island .wb-share-chip-label,
+  .wb-top-right-island .wb-viewonly-pill {
     display: none;
   }
 
   .wb-top-right-island .wb-share-chip {
-    width: 30px;
-    height: 30px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     justify-content: center;
   }
 
+  /* Full-screen itinerary / tab view occupying space between top bar and 5-tab bottom bar */
+  .wb-shell--trip .wb-workspace {
+    top: calc(52px + env(safe-area-inset-top, 0px));
+    left: 0;
+    right: 0;
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    width: 100% !important;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--paper);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .wb-shell--trip .wb-workspace.is-peek,
+  .wb-shell--trip .wb-workspace.is-expanded {
+    top: calc(52px + env(safe-area-inset-top, 0px));
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    height: auto;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-workspace {
+    display: none;
+  }
+
+  .wb-ws-core {
+    flex-direction: column;
+    border: 0;
+    border-radius: 0;
+  }
+
+  /* Desktop slim vertical rail is replaced on mobile by the dedicated 5-tab .wb-m-nav bar */
+  .wb-ws-rail {
+    display: none;
+  }
+
+  .wb-ws-head {
+    padding: 8px 14px;
+  }
+
+  .wb-m-back-days {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: var(--paper-soft);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+    font: 600 12px/1 var(--wb-font-sans);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .wb-ws-body .wb-out__scroll {
+    padding-bottom: 5.5rem;
+  }
+
+  /* Keep the map pane mounted (for WebGL context) but completely hidden off the Map tab */
+  .wb-shell--trip:not(.is-m-tab-map) .wb-map-pane {
+    visibility: hidden;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  .wb-shell--trip:not(.is-m-tab-map) .wb-map-toast {
+    visibility: visible;
+    pointer-events: auto;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 24px);
+  }
+
+  /* Full-screen Map tab between top bar and 5-tab bottom bar */
+  .wb-shell--trip.is-m-tab-map .wb-map-pane {
+    position: fixed;
+    top: calc(52px + env(safe-area-inset-top, 0px));
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: auto;
+    visibility: visible;
+    pointer-events: auto;
+    opacity: 1;
+  }
+
   .wb-glass-canvas .wb-map-search {
-    top: calc(58px + env(safe-area-inset-top, 0px));
+    position: absolute;
+    top: 10px;
     left: 10px;
     right: 10px;
     width: auto;
   }
 
-  .wb-shell--trip .wb-workspace {
-    left: 8px;
-    right: 8px;
-    width: auto !important;
-    top: auto;
-    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-    height: 48dvh;
-    border-radius: 20px;
-  }
-
-  .wb-shell--trip .wb-workspace.is-peek {
-    height: 58px;
-  }
-
-  .wb-shell--trip .wb-workspace.is-expanded {
-    height: 78dvh;
-  }
-
-  .wb-ws-core {
-    flex-direction: column-reverse;
-    border-radius: 15px;
-  }
-
-  .wb-ws-rail {
-    width: 100%;
-    flex: 0 0 54px;
-    height: 54px;
-    flex-direction: row;
-    justify-content: space-around;
-    padding: 4px 6px;
-    border-right: 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .wb-rail-btn {
-    width: auto;
-    flex: 1 1 0;
-    min-width: 0;
-    min-height: 44px;
-    padding: 4px 4px;
-    border-radius: 10px;
-    gap: 2px;
-  }
-
-  .wb-rail-cnt {
-    top: 2px;
-    right: calc(50% - 19px);
-  }
-
-  .wb-rail-spacer {
-    display: none;
+  .wb-m-all-cities-pill {
+    position: absolute;
+    top: 62px;
+    left: 10px;
+    z-index: 24;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font: 600 12px/1 var(--wb-font-sans);
+    color: var(--ink);
   }
 
   .wb-glass-canvas .wb-map-controls {
-    left: 10px;
+    position: absolute;
+    top: auto;
+    bottom: 12px;
+    left: 50%;
     right: auto;
-    bottom: calc(48dvh + 16px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
     height: 36px;
-    max-width: calc(100vw - 84px);
+    width: fit-content;
+    max-width: calc(100% - 20px);
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
-  .wb-shell--trip.is-sheet-peek .wb-map-controls {
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .wb-shell--trip.is-sheet-expand .wb-map-controls {
+  .wb-glass-canvas .wb-map-controls::-webkit-scrollbar {
     display: none;
   }
 
-  .wb-glass-canvas .wb-map-toast {
-    bottom: calc(48dvh + 58px + env(safe-area-inset-bottom, 0px));
+  .wb-glass-canvas .wb-map-controls button {
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+
+  .wb-shell--trip.is-m-tab-map .wb-map-toast {
+    bottom: calc(56px + 58px + env(safe-area-inset-bottom, 0px));
     max-width: calc(100vw - 24px);
   }
 
+  .wb-whisper-input-wrap {
+    bottom: calc(56px + 58px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .wb-whisper-bubble {
+    bottom: calc(56px + 104px + env(safe-area-inset-bottom, 0px));
+  }
+
   .wb-history {
-    left: 8px;
-    right: 8px;
-    top: calc(58px + env(safe-area-inset-top, 0px));
-    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-    width: auto;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: 100%;
+    border-radius: 0;
+  }
+
+  .wb-ideas-panel,
+  .wb-pings-panel {
+    padding-bottom: 32px;
   }
 }
 
 @media (max-width: 480px) {
   .wb-top-left-island {
-    max-width: calc(100vw - 134px);
+    max-width: calc(100vw - 128px);
   }
 
-  .wb-rail-btn {
-    font-size: 10.5px;
+  .wb-dock-kbd {
+    display: none;
+  }
+
+  .wb-glass-canvas .wb-map-controls button {
+    padding: 0 9px;
   }
 }
 
@@ -4865,22 +4984,16 @@ button.wb-total-pill:hover {
 
 @media (max-width: 800px) {
   .wb-ping-popover {
-    left: 12px;
-    right: 12px;
+    left: 10px;
+    right: 10px;
     width: auto;
-    bottom: calc(48dvh + 16px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .wb-shell--trip.is-sheet-peek .wb-ping-popover {
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .wb-shell--trip.is-sheet-expand .wb-ping-popover {
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    bottom: 58px;
+    max-height: calc(100% - 128px);
+    overflow-y: auto;
   }
 
   .wb-ping-mode-hint {
-    top: calc(64px + env(safe-area-inset-top, 0px));
+    top: 62px;
   }
 }
 

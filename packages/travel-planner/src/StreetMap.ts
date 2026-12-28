@@ -819,7 +819,7 @@ const StreetMapMount = Mount.makeStream(
           const sheet = doc.querySelector(".wb-workspace .wb-doc-pane");
           if (sheet !== null) {
             const sheetRect = sheet.getBoundingClientRect();
-            const isMobileSheet = node.clientWidth <= 780;
+            const isMobileSheet = node.clientWidth <= 800;
             if (isMobileSheet && sheetRect.height > 0 && sheetRect.top < mapRect.bottom) {
               const overlapBottom = Math.round(mapRect.bottom - sheetRect.top);
               bottom = Math.max(
@@ -837,7 +837,7 @@ const StreetMapMount = Mount.makeStream(
               left = Math.max(left, Math.min(Math.round(mapRect.width * 0.52), overlapLeft + 28));
             }
           }
-          if (node.clientWidth > 780) {
+          if (node.clientWidth > 800) {
             top = Math.max(top, 84);
           }
           return { top, left, bottom, right };

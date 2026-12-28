@@ -1469,23 +1469,29 @@
   }
 
   .wb-map-search {
-    top: var(--wb-map-inset, 14px);
-    left: var(--wb-map-inset, 14px);
-    width: calc(100% - 2 * var(--wb-map-inset, 14px));
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    width: auto;
   }
 
   .wb-map-controls {
-    left: 10px;
+    position: absolute;
+    top: auto;
+    left: 50%;
     right: auto;
-    bottom: calc(48dvh + 16px + env(safe-area-inset-bottom, 0px));
+    bottom: 12px;
+    transform: translateX(-50%);
     height: 36px;
+    width: fit-content;
     gap: 2px;
-    max-width: calc(100vw - 84px);
+    max-width: calc(100% - 20px);
   }
 
   .street-map__actions {
     right: 10px;
-    bottom: calc(48dvh + 58px + env(safe-area-inset-bottom, 0px));
+    bottom: 58px;
     gap: 0;
   }
 
@@ -1496,91 +1502,88 @@
   }
 
   .street-map__attribution {
-    right: 10px;
-    bottom: calc(48dvh + 16px + env(safe-area-inset-bottom, 0px));
     display: none;
   }
 
   .street-follow-pill {
-    top: calc(var(--wb-map-inset, 14px) + 44px + 8px);
-    right: var(--wb-map-inset, 14px);
+    top: 62px;
+    right: 10px;
   }
 
   .street-map__legend {
-    left: var(--wb-map-inset, 14px);
-    top: calc(var(--wb-map-inset, 14px) + 44px + 8px);
-    bottom: calc(var(--wb-map-inset, 14px) + 38px + 8px);
+    left: 10px;
+    top: 62px;
+    bottom: 58px;
     justify-content: flex-end;
-    max-width: calc(100% - 2 * var(--wb-map-inset, 14px));
+    max-width: calc(100% - 20px);
     pointer-events: none;
   }
 
-  /* Field Notebook mobile full-screen Map tab: clear top search/controls and bottom carousel */
+  /* Field Notebook mobile full-screen Map tab: clear top search pill and bottom dock / optional carousel */
   .wb-shell--trip.is-m-tab-map .wb-map-search {
-    top: var(--wb-map-inset, 14px);
-    left: var(--wb-map-inset, 14px);
-    right: var(--wb-map-inset, 14px);
+    top: 10px;
+    left: 10px;
+    right: 10px;
     width: auto;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-controls {
-    top: calc(var(--wb-map-inset, 14px) + 44px + 8px);
-    left: var(--wb-map-inset, 14px);
+    top: auto;
+    left: 50%;
     right: auto;
-    bottom: auto;
+    bottom: 12px;
+    transform: translateX(-50%);
     width: fit-content;
-    max-width: calc(100% - 2 * var(--wb-map-inset, 14px));
-    height: 38px;
-    gap: 0;
-    padding-bottom: 0;
+    max-width: calc(100% - 20px);
+    height: 36px;
+    gap: 2px;
+    padding: 3px;
     overflow-x: auto;
     overflow-y: hidden;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-controls button {
-    height: 100%;
+    height: 28px;
     min-height: 0;
   }
 
   .wb-shell--trip.is-m-tab-map .street-map__empty-hint {
-    top: calc(var(--wb-map-inset, 14px) + 44px + 8px + 38px + 10px);
+    top: 62px;
   }
 
   .wb-shell--trip.is-m-tab-map .street-follow-pill {
-    top: calc(var(--wb-map-inset, 14px) + 44px + 8px + 38px + 8px);
-    right: var(--wb-map-inset, 14px);
+    top: 62px;
+    right: 10px;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-pane.has-m-carousel .street-map__attribution {
-    right: var(--wb-map-inset, 14px);
-    bottom: 102px;
+    display: none;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-pane.has-m-carousel .street-map__actions {
-    right: var(--wb-map-inset, 14px);
-    bottom: 138px;
+    right: 10px;
+    bottom: 148px;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-pane.has-m-carousel .street-map__legend {
-    left: var(--wb-map-inset, 14px);
-    top: calc(var(--wb-map-inset, 14px) + 44px + 8px + 38px + 8px);
-    bottom: 102px;
+    left: 10px;
+    top: 62px;
+    bottom: 148px;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-pane:not(.has-m-carousel) .street-map__attribution {
-    right: var(--wb-map-inset, 14px);
-    bottom: var(--wb-map-inset, 14px);
+    display: none;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-pane:not(.has-m-carousel) .street-map__actions {
-    right: var(--wb-map-inset, 14px);
-    bottom: calc(var(--wb-map-inset, 14px) + 24px + 8px);
+    right: 10px;
+    bottom: 58px;
   }
 
   .wb-shell--trip.is-m-tab-map .wb-map-pane:not(.has-m-carousel) .street-map__legend {
-    left: var(--wb-map-inset, 14px);
-    top: calc(var(--wb-map-inset, 14px) + 44px + 8px + 38px + 8px);
-    bottom: var(--wb-map-inset, 14px);
+    left: 10px;
+    top: 62px;
+    bottom: 58px;
   }
 
   .street-map__legend > * {
@@ -1684,7 +1687,7 @@
   letter-spacing: 0.01em;
 }
 
-@media (max-width: 780px) {
+@media (max-width: 800px) {
   .street-map .maplibregl-ctrl-bottom-right {
     display: none;
   }

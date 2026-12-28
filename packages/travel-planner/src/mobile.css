@@ -128,18 +128,18 @@
   background: var(--wb-hover);
 }
 
-/* Bottom 4-tab thumb bar */
+/* Bottom 5-tab thumb bar */
 .wb-m-nav {
   position: fixed;
   inset: auto 0 0 0;
   z-index: 45;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   min-height: calc(56px + env(safe-area-inset-bottom, 0px));
   padding: 4px 4px env(safe-area-inset-bottom, 0px);
-  background: color-mix(in srgb, var(--wb-paper) 86%, transparent);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--wb-paper) 94%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
   border-top: 1px solid var(--wb-line);
 }
 
@@ -160,6 +160,18 @@
 .wb-m-nav__item.is-active {
   color: var(--wb-ink);
   font-weight: 600;
+}
+
+.wb-m-nav__item.is-active[data-tab="ideas"] {
+  color: var(--blue);
+}
+
+.wb-m-nav__item.is-active[data-tab="pings"] {
+  color: var(--ping);
+}
+
+.wb-m-nav__item.is-active[data-tab="today"] {
+  color: var(--coral);
 }
 
 .wb-m-nav__item.is-active .wb-m-nav__icon {
@@ -194,14 +206,18 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--wb-r-pill);
-  background: var(--wb-active);
+  background: var(--blue);
   color: #ffffff;
-  font: 600 10px/1 var(--wb-font-sans);
+  font: 600 10px/1 var(--wb-font-mono);
   border: 1.5px solid var(--wb-paper);
 }
 
+.wb-m-nav__badge.is-ping {
+  background: var(--ping);
+}
+
 [data-finish="dark"] .wb-m-nav__badge {
-  color: #191919;
+  color: #141414;
 }
 
 /* Floating monochrome + Quick Capture FAB */
@@ -1040,10 +1056,10 @@
   overflow-x: auto;
 }
 
-/* Mobile Map snap-scroll card carousel */
+/* Mobile Map snap-scroll card carousel (sits cleanly above the bottom map dock) */
 .wb-m-carousel {
   position: fixed;
-  inset: auto 0 calc(62px + env(safe-area-inset-bottom, 0px)) 0;
+  inset: auto 0 calc(56px + 56px + env(safe-area-inset-bottom, 0px)) 0;
   z-index: 38;
   display: flex;
   flex-direction: column;
@@ -1209,20 +1225,11 @@
     overflow: hidden;
   }
 
-  /* Keep the + FAB cleanly above the 48dvh bottom sheet */
+  /* Keep the + FAB cleanly above the 5-tab bottom nav bar on Days view */
   .wb-shell--trip .wb-m-fab {
-    bottom: calc(48dvh + 18px + env(safe-area-inset-bottom, 0px));
-    right: 14px;
-    z-index: 29;
-  }
-
-  .wb-shell--trip.is-sheet-peek .wb-m-fab {
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .wb-shell--trip.is-sheet-expand .wb-m-fab {
-    opacity: 0;
-    pointer-events: none;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    right: 16px;
+    z-index: 42;
   }
 
   /* Gently hide the + FAB while an inline outline input has focus */

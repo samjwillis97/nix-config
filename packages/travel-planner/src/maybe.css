@@ -1050,12 +1050,21 @@
     background: color-mix(in srgb, var(--wb-ink) 34%, transparent);
   }
 
+  .wb-remixes-pane .wb-maybe__backdrop {
+    display: none;
+  }
+
   .wb-maybe {
     top: 0;
     width: 100vw;
     min-width: 0;
     max-width: 100vw;
     border-right: 0;
+  }
+
+  .wb-remixes-pane .wb-maybe {
+    width: 100%;
+    max-width: none;
   }
 }
 

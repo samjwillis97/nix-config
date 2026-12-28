@@ -823,7 +823,7 @@ function beginPinch(model: MapModel, current: View, sizeNow: Size): MapModel {
 
 // Offsets and gently zooms a fitted camera view so markers center inside the visible canvas beside the floating left glass sheet.
 function offsetViewForGlassSheet(view: View, size: Size): View {
-  if (typeof document === "undefined" || size.width <= 780) {
+  if (typeof document === "undefined" || size.width <= 800) {
     return view;
   }
   const sheet = document.querySelector(".wb-workspace .wb-doc-pane");

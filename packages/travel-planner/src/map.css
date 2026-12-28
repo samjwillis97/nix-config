@@ -740,11 +740,28 @@
 
   .journey-map__legend {
     left: 10px;
-    top: 70px;
-    bottom: 70px;
+    top: 62px;
+    bottom: 58px;
     justify-content: flex-end;
     max-width: calc(100% - 20px);
     pointer-events: none;
+  }
+
+  .wb-glass-canvas .journey-map__controls {
+    right: 10px;
+    bottom: 58px;
+  }
+
+  .wb-map-pane.has-m-carousel .journey-map__controls {
+    bottom: 148px;
+  }
+
+  .wb-map-pane.has-m-carousel .journey-map__legend {
+    bottom: 148px;
+  }
+
+  .journey-map__hint {
+    display: none;
   }
 
   .journey-map__legend > * {

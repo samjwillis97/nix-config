@@ -3864,6 +3864,12 @@ function run(store: Store) {
     void syncHistoryGraph(trip);
   }
 
+  function scheduleMapResize() {
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+  }
+
   // Opens the lightweight maybe panel and hydrates the history graph when missing.
   function openMaybePanel() {
     const trip = current();
@@ -3876,6 +3882,7 @@ function run(store: Store) {
       dialog: DIALOG_MAYBE,
       railTab: "remixes",
       mode: "plan",
+      ...(window.innerWidth <= 800 ? { mobileTab: "plan" as const, mapOpen: false } : {}),
       sheetDetent: state.sheetDetent === "peek" ? "default" : state.sheetDetent,
     });
     if (state.historyGraph === null) {
@@ -4300,6 +4307,9 @@ function run(store: Store) {
           mapOpen: window.innerWidth <= 800 ? true : state.mapOpen,
           mobileTab: window.innerWidth <= 800 ? "map" : state.mobileTab,
         });
+        if (window.innerWidth <= 800) {
+          scheduleMapResize();
+        }
         return;
       case "SetMode":
         closeMapPopups();
@@ -4451,11 +4461,17 @@ function run(store: Store) {
         if (!trip || state.readOnlyTrip !== null) {
           return;
         }
+        const enabling = !state.pingMode;
+        const onMobile = window.innerWidth <= 800;
         set({
-          pingMode: !state.pingMode,
+          pingMode: enabling,
           pingDraft: null,
           ...(state.pingMode ? {} : { activePingId: "", pingCommentDraft: "" }),
+          ...(enabling && onMobile ? { mobileTab: "map" as const, mapOpen: true } : {}),
         });
+        if (enabling && onMobile) {
+          scheduleMapResize();
+        }
         return;
       }
       case "StartDropPing": {
@@ -4491,12 +4507,17 @@ function run(store: Store) {
             lon = 2.3522;
           }
         }
+        const onMobile = window.innerWidth <= 800;
         set({
           pingMode: false,
           activePingId: "",
           pingCommentDraft: "",
           pingDraft: { lat, lon, title: "", desc: "" },
+          ...(onMobile ? { mobileTab: "map" as const, mapOpen: true } : {}),
         });
+        if (onMobile) {
+          scheduleMapResize();
+        }
         return;
       }
       case "PingDraftTitle": {
@@ -4559,12 +4580,17 @@ function run(store: Store) {
         return;
       }
       case "SelectPing": {
+        const onMobile = window.innerWidth <= 800;
         set({
           activePingId: event.id,
           pingCommentDraft: "",
           pingDraft: null,
           pingMode: false,
+          ...(onMobile ? { mobileTab: "map" as const, mapOpen: true } : {}),
         });
+        if (onMobile) {
+          scheduleMapResize();
+        }
         return;
       }
       case "ClosePing": {
@@ -4688,6 +4714,7 @@ function run(store: Store) {
         set({
           railTab: "ideas",
           mode: "plan",
+          ...(window.innerWidth <= 800 ? { mobileTab: "plan" as const, mapOpen: false } : {}),
           activePingId: "",
           pingCommentDraft: "",
           selectedId: event.entryId,
@@ -4784,6 +4811,9 @@ function run(store: Store) {
           hoveredEntryId: "",
           dismiss: state.dismiss + 1,
         });
+        if (event.tab === "map") {
+          scheduleMapResize();
+        }
         return;
       }
       case "ToggleMastMenu":
@@ -4974,6 +5004,7 @@ function run(store: Store) {
           selectedId: "",
           focus: null,
         });
+        scheduleMapResize();
         return;
       }
       case "MobileOpenSyncFromAgent": {
@@ -5057,6 +5088,9 @@ function run(store: Store) {
       case "SwitchPane": {
         if (!state.mapOpen) {
           set({ mapOpen: true, mobileTab: window.innerWidth <= 800 ? "map" : state.mobileTab });
+          if (window.innerWidth <= 800) {
+            scheduleMapResize();
+          }
           return;
         }
         closeMapPopups();
@@ -6227,6 +6261,7 @@ function run(store: Store) {
           if (window.innerWidth <= 800) {
             if (target.closest(".wb-out__mention") !== null) {
               set({ mapOpen: true, mobileTab: "map" });
+              scheduleMapResize();
             }
             return;
           }

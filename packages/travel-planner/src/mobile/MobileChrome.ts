@@ -8,6 +8,15 @@ export type MobileBuilder<Msg, Props = unknown> = View.WithTags<Msg, Props, Html
 
 export type MobileSyncTone = "hidden" | "syncing" | "synced" | "offline" | "error";
 
+export type MobileNavTabId = "days" | "map" | "ideas" | "pings" | "today";
+
+export interface MobileBottomNavProps<Msg> {
+  activeTab: MobileNavTabId;
+  ideasCount: number;
+  pingsCount: number;
+  onSelect: (tab: MobileNavTabId) => Msg;
+}
+
 export interface MobileCaptureFabProps<Msg> {
   onPress: Msg;
   label?: string;
@@ -98,6 +107,79 @@ export function renderMobileCaptureFab<Msg, Props>(
     .attr("aria-label", props.label ?? "Quick capture")
     .on("click", props.onPress)
     .children(svgIcon(h, 22, "wb-m-fab__icon", "M12 5v14M5 12h14"));
+}
+
+const MOBILE_NAV_ITEMS: ReadonlyArray<{
+  id: MobileNavTabId;
+  label: string;
+  paths: ReadonlyArray<string>;
+}> = [
+  {
+    id: "days",
+    label: "Days",
+    paths: [
+      "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+      "M16 2v4M8 2v4M3 10h18",
+    ],
+  },
+  {
+    id: "map",
+    label: "Map",
+    paths: ["M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z", "M9 3v15M15 6v15"],
+  },
+  {
+    id: "ideas",
+    label: "Ideas",
+    paths: [
+      "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.7.6 1 1.4 1 2.3h6c0-.9.3-1.7 1-2.3A7 7 0 0 0 12 2z",
+    ],
+  },
+  {
+    id: "pings",
+    label: "Pings",
+    paths: ["M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Z", "M12 11a2 2 0 1 0 0-.01"],
+  },
+  {
+    id: "today",
+    label: "Today",
+    paths: ["M12 7v5l3 2", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z"],
+  },
+];
+
+export function renderMobileBottomNav<Msg, Props>(
+  h: MobileBuilder<Msg, Props>,
+  props: MobileBottomNavProps<Msg>,
+) {
+  return h.nav
+    .class("wb-m-nav wb-mobile-only")
+    .attr("aria-label", "Workspace tabs")
+    .children(
+      MOBILE_NAV_ITEMS.map((item) => {
+        const active = props.activeTab === item.id;
+        const badgeCount =
+          item.id === "ideas" ? props.ideasCount : item.id === "pings" ? props.pingsCount : 0;
+        const badgeLabel = badgeCount > 99 ? "99+" : String(badgeCount);
+        return h.button
+          .key(`m-nav:${item.id}`)
+          .attr("type", "button")
+          .attr("data-tab", item.id)
+          .class("wb-m-nav__item", active && "is-active")
+          .attr("aria-current", active ? "page" : "false")
+          .on("click", props.onSelect(item.id))
+          .children(
+            h.span
+              .class("wb-m-nav__icon-wrap")
+              .children(
+                svgIcon(h, 20, "wb-m-nav__icon", ...item.paths),
+                badgeCount > 0 &&
+                  h.span
+                    .class("wb-m-nav__badge", item.id === "pings" && "is-ping")
+                    .children(badgeLabel),
+              ),
+            h.span.class("wb-m-nav__label").children(item.label),
+          );
+      }),
+    );
 }
 
 export function renderMobileOverflowSheet<Msg, Props>(

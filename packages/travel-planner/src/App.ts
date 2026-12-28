@@ -31,9 +31,11 @@ import type { PasteImportMode } from "./pasteImport.ts";
 import { computeTripTilePlan, formatOfflineBytes } from "./offlineTiles.ts";
 import { buildOverviewCityClusters } from "./street/clusters.ts";
 import {
+  renderMobileBottomNav,
   renderMobileCaptureFab,
   renderMobileOverflowSheet,
   resolveMobileSyncTone,
+  type MobileNavTabId,
 } from "./mobile/MobileChrome.ts";
 import { renderMobileAgentTab } from "./mobile/MobileAgentTab.ts";
 import { renderMobileMapCarousel } from "./mobile/MobileMapCarousel.ts";
@@ -1066,6 +1068,22 @@ export const App = Html.component({
             includeIdeas: s.formulaIncludeIdeas,
           })
         : null;
+    const showMobileMapCarousel =
+      s.mobileTab === "map" &&
+      (s.scopeId !== "" || s.selectedId !== "") &&
+      s.activePingId === "" &&
+      s.pingDraft === null &&
+      mobileMapCards.length > 0;
+    const activeMobileNavTab: MobileNavTabId =
+      s.mobileTab === "map"
+        ? "map"
+        : s.mobileTab === "today" || activeRailTab === "today"
+          ? "today"
+          : activeRailTab === "ideas"
+            ? "ideas"
+            : activeRailTab === "pings"
+              ? "pings"
+              : "days";
     const sheetTitle =
       activeRailTab === "ideas"
         ? "Ideas"
@@ -1162,6 +1180,12 @@ export const App = Html.component({
               .attr("role", "menuitem")
               .on("click", Message.MastMenuAction({ action: "settings" }))
               .children("Trip settings"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item wb-mobile-only")
+            .attr("role", "menuitem")
+            .on("click", Message.Commands())
+            .children("Commands (⌘K)"),
           h.button
             .attr("type", "button")
             .class("wb-mast-menu__item wb-mobile-only")
@@ -2264,7 +2288,7 @@ export const App = Html.component({
             )
           : h.main.class("wb-glass-canvas", drawerOpen && "is-drawer-open").children(
               h.section
-                .class("wb-map-pane", mobileMapCards.length > 0 && "has-m-carousel")
+                .class("wb-map-pane", showMobileMapCarousel && "has-m-carousel")
                 .attr("aria-label", "Trip map")
                 .children(
                   s.street
@@ -2337,15 +2361,15 @@ export const App = Html.component({
                           ? button("Undo", Message.UndoLastAgent())
                           : s.canUndo && button("Undo", Message.Undo()),
                       ),
+                  s.mobileTab === "map" &&
+                    s.scopeId !== "" &&
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-m-all-cities-pill wb-glass-pill wb-mobile-only")
+                      .attr("title", "Show all cities")
+                      .on("click", Message.Scope({ id: "" }))
+                      .children("← All cities"),
                   h.div.class("wb-map-controls wb-glass-pill", !s.street && "is-atlas").children(
-                    s.mobileTab === "map" &&
-                      s.scopeId !== "" &&
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-mobile-only")
-                        .attr("title", "Show all cities")
-                        .on("click", Message.Scope({ id: "" }))
-                        .children("← All"),
                     h.button
                       .attr("type", "button")
                       .attr(
@@ -2465,7 +2489,7 @@ export const App = Html.component({
                       ),
                   renderPingComposer(),
                   renderActivePingCard(),
-                  s.mobileTab === "map" &&
+                  showMobileMapCarousel &&
                     renderMobileMapCarousel(h, {
                       cards: mobileMapCards,
                       activeCardId: activeMobileMapCardId,
@@ -2848,6 +2872,12 @@ export const App = Html.component({
                       .children(
                         h.header.class("wb-ws-head").children(
                           h.div.class("wb-ws-head-left").children(
+                            activeRailTab === "remixes" &&
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-m-back-days wb-mobile-only")
+                                .on("click", Message.SetRailTab({ tab: "days" }))
+                                .children("← Days"),
                             h.span.class("wb-ws-head-title").children(sheetTitle),
                             budgetTotalMinor > 0
                               ? h.button
@@ -2880,7 +2910,7 @@ export const App = Html.component({
                                 .children(icon("M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2", 14)),
                             h.button
                               .attr("type", "button")
-                              .class("wb-detent-btn")
+                              .class("wb-detent-btn wb-desktop-only")
                               .attr(
                                 "aria-label",
                                 s.sheetDetent === "peek" ? "Restore panel" : "Collapse panel",
@@ -2903,7 +2933,7 @@ export const App = Html.component({
                               ),
                             h.button
                               .attr("type", "button")
-                              .class("wb-detent-btn")
+                              .class("wb-detent-btn wb-desktop-only")
                               .attr(
                                 "aria-label",
                                 s.sheetDetent === "expand" ? "Standard width" : "Expand panel",
@@ -3197,6 +3227,17 @@ export const App = Html.component({
             onDismissProposal: (proposalId) => Message.DismissProposal({ proposalId }),
             onOpenPasteCapture: Message.MobileOpenCapture({ mode: "paste" }),
             onCopyCliCommand: (command) => Message.Copy({ text: command }),
+          }),
+        trip &&
+          !drawerOpen &&
+          s.mobileCaptureMode === null &&
+          !s.mobileOverflowOpen &&
+          renderMobileBottomNav(h, {
+            activeTab: activeMobileNavTab,
+            ideasCount: ideaEntries.length,
+            pingsCount: unelevatedPings.length,
+            onSelect: (tab) =>
+              tab === "map" ? Message.MobileTab({ tab: "map" }) : Message.SetRailTab({ tab }),
           }),
         trip &&
           s.mobileTab === "plan" &&
