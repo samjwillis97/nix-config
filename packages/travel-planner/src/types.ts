@@ -130,6 +130,25 @@ export interface TripFieldCard {
   detail?: string;
 }
 
+export interface MapPingComment {
+  id: Id;
+  author?: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface MapPing {
+  id: Id;
+  title: string;
+  desc?: string;
+  lat: number;
+  lon: number;
+  author?: string;
+  createdAt: string;
+  elevatedEntryId?: Id;
+  comments: MapPingComment[];
+}
+
 // Array order defines sibling order. An absent dayId means the notebook.
 export interface Trip {
   id: Id;
@@ -145,6 +164,7 @@ export interface Trip {
   checklist?: readonly ChecklistItem[];
   attachments?: readonly TripAttachment[];
   travelers?: readonly Traveler[];
+  pings?: MapPing[];
   days: Day[];
   entries: Entry[];
   places: Place[];
@@ -188,7 +208,17 @@ export type Action =
   | { op: "checklist.edit"; id: Id; fields: Partial<Omit<ChecklistItem, "id">> }
   | { op: "checklist.delete"; id: Id }
   | { op: "attachment.add"; attachment: TripAttachment }
-  | { op: "attachment.delete"; id: Id };
+  | { op: "attachment.delete"; id: Id }
+  | { op: "ping.add"; ping: MapPing }
+  | {
+      op: "ping.edit";
+      id: Id;
+      patch: Partial<
+        Pick<MapPing, "title" | "desc" | "lat" | "lon" | "author" | "elevatedEntryId">
+      >;
+    }
+  | { op: "ping.comment"; id: Id; comment: MapPingComment }
+  | { op: "ping.delete"; id: Id };
 export interface Batch {
   tripId: Id;
   revision: number;

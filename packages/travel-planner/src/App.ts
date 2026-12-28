@@ -227,7 +227,13 @@ const ChangeItemSchema = Schema.Struct({
 });
 
 const ModeSchema = Schema.Literals(["plan", "travel"]);
-const RailTabSchema = Schema.Literals(["days", "ideas", "remixes", "today"]);
+const RailTabSchema = Schema.Literals(["days", "ideas", "pings", "remixes", "today"]);
+const PingDraftSchema = Schema.Struct({
+  lat: Schema.Number,
+  lon: Schema.Number,
+  title: Schema.String,
+  desc: Schema.String,
+});
 const SheetDetentSchema = Schema.Literals(["default", "peek", "expand"]);
 const MobileTabSchema = Schema.Literals(["today", "plan", "map", "agent"]);
 const QuickCaptureModeSchema = Schema.Literals(["add", "paste"]);
@@ -361,6 +367,10 @@ const State = Schema.Struct({
   railTab: RailTabSchema,
   sheetDetent: SheetDetentSchema,
   ideaDraft: Schema.String,
+  pingMode: Schema.Boolean,
+  activePingId: Schema.String,
+  pingDraft: Schema.NullOr(PingDraftSchema),
+  pingCommentDraft: Schema.String,
   mobileTab: MobileTabSchema,
   mobileOverflowOpen: Schema.Boolean,
   mobileCaptureMode: Schema.NullOr(QuickCaptureModeSchema),
@@ -552,6 +562,20 @@ export const Message = UiSchema.TaggedEnum({
   IdeaDraft: { value: Schema.String },
   AddQuickIdea: {},
   ScheduleIdeaToDay: { entryId: Schema.String, dayId: Schema.String },
+  TogglePingMode: {},
+  StartDropPing: { lat: Schema.Number, lon: Schema.Number },
+  StartDropPingAtCenter: {},
+  PingDraftTitle: { value: Schema.String },
+  PingDraftDesc: { value: Schema.String },
+  ConfirmDropPing: {},
+  CancelDropPing: {},
+  SelectPing: { id: Schema.String },
+  ClosePing: {},
+  PingCommentDraft: { value: Schema.String },
+  SubmitPingComment: { id: Schema.String },
+  DeletePing: { id: Schema.String },
+  ElevatePingToIdea: { id: Schema.String },
+  ViewElevatedIdea: { entryId: Schema.String },
   MobileTab: { tab: MobileTabSchema },
   MobileToggleOverflow: { open: Schema.Boolean },
   MobileOverflowAction: { action: MobileOverflowActionSchema },
@@ -911,6 +935,8 @@ export const App = Html.component({
     const mapEvents = {
       Select: ({ id }: { id: string }) => Message.Select({ id }),
       Locate: ({ lat, lon }: { lat: number; lon: number }) => Message.Locate({ lat, lon }),
+      DropPing: ({ lat, lon }: { lat: number; lon: number }) => Message.StartDropPing({ lat, lon }),
+      SelectPing: ({ id }: { id: string }) => Message.SelectPing({ id }),
     };
 
     const storageSafety =
@@ -979,6 +1005,18 @@ export const App = Html.component({
       const parentDay = trip?.days.find((day) => day.id === entry.dayId);
       return parentDay?.kind !== "bucket" && entry.isIdea === true;
     });
+    const pings = trip?.pings ?? [];
+    const unelevatedPings = pings.filter((ping) => ping.elevatedEntryId === undefined);
+    const elevatedPings = pings.filter((ping) => ping.elevatedEntryId !== undefined);
+    const activePing =
+      s.activePingId !== "" ? (pings.find((ping) => ping.id === s.activePingId) ?? null) : null;
+    const formatPingTime = (iso: string): string => {
+      const parsed = Date.parse(iso);
+      if (!Number.isFinite(parsed)) {
+        return "";
+      }
+      return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    };
     const headerFormula = trip
       ? computeSpendFormula(trip, {
           includeIdeas: s.formulaIncludeIdeas,
@@ -1009,11 +1047,13 @@ export const App = Html.component({
     const sheetTitle =
       activeRailTab === "ideas"
         ? "Ideas"
-        : activeRailTab === "remixes"
-          ? "Remixes"
-          : activeRailTab === "today"
-            ? "Today"
-            : "Itinerary";
+        : activeRailTab === "pings"
+          ? "Pings"
+          : activeRailTab === "remixes"
+            ? "Remixes"
+            : activeRailTab === "today"
+              ? "Today"
+              : "Itinerary";
     const sheetDetentClass =
       s.sheetDetent === "expand"
         ? "is-expanded"
@@ -1100,6 +1140,12 @@ export const App = Html.component({
               .attr("role", "menuitem")
               .on("click", Message.MastMenuAction({ action: "settings" }))
               .children("Trip settings"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item wb-mobile-only")
+            .attr("role", "menuitem")
+            .on("click", Message.Agent())
+            .children(s.bridgeConnected ? "AI Agent · Live" : "AI Agent"),
           h.button
             .attr("type", "button")
             .class("wb-mast-menu__item wb-mobile-only")
@@ -1715,6 +1761,295 @@ export const App = Html.component({
       );
     };
 
+    const renderPingsPanel = () => {
+      if (!trip) {
+        return null;
+      }
+      const renderPingCard = (ping: (typeof pings)[number]) => {
+        const isElevated = ping.elevatedEntryId !== undefined;
+        const isSelected = ping.id === s.activePingId;
+        const commentCount = ping.comments.length;
+        return h.article
+          .key(`ping-card:${ping.id}`)
+          .class("wb-ping-list-card", isElevated && "is-elevated", isSelected && "is-selected")
+          .attrs({ "data-ping-card": ping.id })
+          .children(
+            h.button
+              .attr("type", "button")
+              .class("wb-ping-list-card__body")
+              .on("click", Message.SelectPing({ id: ping.id }))
+              .children(
+                h.span
+                  .class("wb-ping-list-card__top")
+                  .children(
+                    h.span.class("wb-ping-list-card__dot").attr("aria-hidden", "true"),
+                    h.span.class("wb-ping-list-card__title").children(ping.title),
+                    isElevated
+                      ? h.span.class("wb-ping-list-card__badge is-elevated").children("Elevated")
+                      : commentCount > 0
+                        ? h.span.class("wb-ping-list-card__badge").children(`${commentCount}`)
+                        : null,
+                  ),
+                ping.desc && h.span.class("wb-ping-list-card__desc").children(ping.desc),
+                h.span
+                  .class("wb-ping-list-card__meta")
+                  .children(
+                    [
+                      ping.author ?? "",
+                      formatPingTime(ping.createdAt),
+                      commentCount > 0
+                        ? `${commentCount} ${commentCount === 1 ? "reply" : "replies"}`
+                        : "No replies yet",
+                    ]
+                      .filter(Boolean)
+                      .join(" · "),
+                  ),
+              ),
+            !isReadOnly &&
+              h.div.class("wb-ping-list-card__actions").children(
+                isElevated
+                  ? h.button
+                      .attr("type", "button")
+                      .class("wb-ping-mini-btn is-elevated")
+                      .on("click", Message.ViewElevatedIdea({ entryId: ping.elevatedEntryId! }))
+                      .children("View in Ideas →")
+                  : h.button
+                      .attr("type", "button")
+                      .class("wb-ping-mini-btn is-promote")
+                      .disabled(s.busy)
+                      .on("click", Message.ElevatePingToIdea({ id: ping.id }))
+                      .children("↑ Elevate to Idea"),
+                h.button
+                  .attr("type", "button")
+                  .class("wb-ping-mini-btn")
+                  .on("click", Message.SelectPing({ id: ping.id }))
+                  .children("Reply"),
+              ),
+          );
+      };
+
+      return h.div.class("wb-pings-panel").children(
+        h.div.class("wb-pings-panel__intro").children(
+          h.p.children(
+            "Quick spots dropped on the map with threaded comments. Keep chatter off the itinerary until you elevate a ping into an Idea.",
+          ),
+          !isReadOnly &&
+            h.div.class("wb-pings-panel__cta").children(
+              h.button
+                .attr("type", "button")
+                .class("wb-btn wb-btn--small wb-btn--ping")
+                .disabled(s.busy)
+                .on("click", Message.StartDropPingAtCenter())
+                .children("+ Ping"),
+              h.button
+                .attr("type", "button")
+                .class("wb-btn wb-btn--small")
+                .attr("aria-pressed", s.pingMode ? "true" : "false")
+                .on("click", Message.TogglePingMode())
+                .children(s.pingMode ? "Cancel map pick" : "Pick on map"),
+            ),
+        ),
+        pings.length === 0
+          ? h.div
+              .class("wb-pings-empty")
+              .children(
+                h.p.children("No map pings yet."),
+                h.p
+                  .class("wb-pings-empty__hint")
+                  .children(
+                    "Click + Ping above, tap Ping on the map dock, or right-click any spot on the map.",
+                  ),
+              )
+          : [
+              unelevatedPings.length > 0 &&
+                h.section.class("wb-pings-group").children(
+                  h.h3
+                    .class("wb-pings-group__title")
+                    .children(`Open pings · ${unelevatedPings.length}`),
+                  unelevatedPings.map((ping) => renderPingCard(ping)),
+                ),
+              elevatedPings.length > 0 &&
+                h.section.class("wb-pings-group").children(
+                  h.h3
+                    .class("wb-pings-group__title")
+                    .children(`Elevated to Ideas · ${elevatedPings.length}`),
+                  elevatedPings.map((ping) => renderPingCard(ping)),
+                ),
+            ],
+      );
+    };
+
+    const renderPingComposer = () => {
+      if (!s.pingDraft || isReadOnly) {
+        return null;
+      }
+      const draft = s.pingDraft;
+      return h.form
+        .class("wb-ping-popover wb-glass-panel")
+        .attrs({
+          role: "dialog",
+          "aria-label": "Drop a map ping",
+          "data-wb-ping-composer": "",
+        })
+        .on("submit", Message.ConfirmDropPing(), { preventDefault: true })
+        .children(
+          h.div
+            .class("wb-ping-popover__head")
+            .children(
+              h.div.children(
+                h.span.class("wb-ping-popover__eyebrow").children("NEW MAP PING"),
+                h.p
+                  .class("wb-ping-popover__coords")
+                  .children(`${draft.lat.toFixed(4)}, ${draft.lon.toFixed(4)}`),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-ping-popover__close")
+                .attr("aria-label", "Cancel ping")
+                .on("click", Message.CancelDropPing())
+                .children("×"),
+            ),
+          h.input
+            .attr("type", "text")
+            .class("wb-ping-popover__input")
+            .attr("aria-label", "Ping title")
+            .attr("placeholder", "Title (e.g. Canal bakery)")
+            .attr("autocomplete", "off")
+            .attr("autofocus", "")
+            .value(draft.title)
+            .on("input", ({ value }) => Message.PingDraftTitle({ value })),
+          h.textarea
+            .class("wb-ping-popover__textarea")
+            .attr("rows", "2")
+            .attr("aria-label", "Ping description")
+            .attr("placeholder", "Short note or question (optional)")
+            .value(draft.desc)
+            .on("input", ({ value }) => Message.PingDraftDesc({ value })),
+          h.div.class("wb-ping-popover__foot").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-btn wb-btn--small")
+              .on("click", Message.CancelDropPing())
+              .children("Cancel"),
+            h.button
+              .attr("type", "submit")
+              .class("wb-btn wb-btn--small wb-btn--ping-solid")
+              .disabled(draft.title.trim() === "" || s.busy)
+              .children("Drop ping"),
+          ),
+        );
+    };
+
+    const renderActivePingCard = () => {
+      if (!activePing) {
+        return null;
+      }
+      const isElevated = activePing.elevatedEntryId !== undefined;
+      return h.div
+        .class("wb-ping-popover wb-ping-detail wb-glass-panel", isElevated && "is-elevated")
+        .attrs({
+          role: "dialog",
+          "aria-label": `Map ping: ${activePing.title}`,
+          "data-wb-ping-detail": activePing.id,
+        })
+        .children(
+          h.div
+            .class("wb-ping-popover__head")
+            .children(
+              h.div.children(
+                h.span
+                  .class("wb-ping-popover__eyebrow", isElevated && "is-elevated")
+                  .children(isElevated ? "ELEVATED TO IDEA" : "MAP PING"),
+                h.h3.class("wb-ping-detail__title").children(activePing.title),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-ping-popover__close")
+                .attr("aria-label", "Close ping")
+                .on("click", Message.ClosePing())
+                .children("×"),
+            ),
+          activePing.desc && h.p.class("wb-ping-detail__desc").children(activePing.desc),
+          h.p
+            .class("wb-ping-detail__meta")
+            .children(
+              [
+                activePing.author ?? "You",
+                formatPingTime(activePing.createdAt),
+                `${activePing.lat.toFixed(4)}, ${activePing.lon.toFixed(4)}`,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            ),
+          h.div.class("wb-ping-thread").children(
+            activePing.comments.length === 0
+              ? h.p.class("wb-ping-thread__empty").children("No comments yet — start a thread.")
+              : activePing.comments.map((comment) =>
+                  h.div
+                    .key(`cmt:${comment.id}`)
+                    .class("wb-ping-cmt")
+                    .children(
+                      h.div
+                        .class("wb-ping-cmt__meta")
+                        .children(
+                          h.span
+                            .class("wb-ping-cmt__author")
+                            .children(comment.author ?? "Traveler"),
+                          h.span
+                            .class("wb-ping-cmt__time")
+                            .children(formatPingTime(comment.createdAt)),
+                        ),
+                      h.p.class("wb-ping-cmt__text").children(comment.text),
+                    ),
+                ),
+          ),
+          !isReadOnly &&
+            h.form
+              .class("wb-ping-reply")
+              .on("submit", Message.SubmitPingComment({ id: activePing.id }), {
+                preventDefault: true,
+              })
+              .children(
+                h.input
+                  .attr("type", "text")
+                  .class("wb-ping-reply__input")
+                  .attr("aria-label", "Reply to ping")
+                  .attr("placeholder", "Add a comment…")
+                  .attr("autocomplete", "off")
+                  .value(s.pingCommentDraft)
+                  .on("input", ({ value }) => Message.PingCommentDraft({ value })),
+                h.button
+                  .attr("type", "submit")
+                  .class("wb-ping-reply__btn")
+                  .disabled(s.pingCommentDraft.trim() === "" || s.busy)
+                  .children("Post"),
+              ),
+          h.div.class("wb-ping-popover__foot").children(
+            isElevated
+              ? h.button
+                  .attr("type", "button")
+                  .class("wb-elevate-btn is-done")
+                  .on("click", Message.ViewElevatedIdea({ entryId: activePing.elevatedEntryId! }))
+                  .children("✓ Elevated · View in Ideas")
+              : !isReadOnly
+                ? h.button
+                    .attr("type", "button")
+                    .class("wb-elevate-btn")
+                    .disabled(s.busy)
+                    .on("click", Message.ElevatePingToIdea({ id: activePing.id }))
+                    .children("↑ Elevate to Idea")
+                : h.span(""),
+            !isReadOnly &&
+              h.button
+                .attr("type", "button")
+                .class("wb-ping-delete-btn")
+                .disabled(s.busy)
+                .on("click", Message.DeletePing({ id: activePing.id }))
+                .children("Delete"),
+          ),
+        );
+    };
+
     return h.div
       .class(
         "wb-shell",
@@ -1924,6 +2259,8 @@ export const App = Html.component({
                           lon: s.focus?.lon ?? null,
                           label: s.focus?.name ?? "",
                           detour: detourPreview,
+                          pingMode: s.pingMode,
+                          activePingId: s.activePingId,
                         },
                         onEmit: {
                           ...mapEvents,
@@ -1938,6 +2275,8 @@ export const App = Html.component({
                           selectedId: s.selectedId,
                           scopeId: s.scopeId,
                           detour: detourPreview,
+                          pingMode: s.pingMode,
+                          activePingId: s.activePingId,
                         },
                         onEmit: mapEvents,
                       }),
@@ -2016,7 +2355,32 @@ export const App = Html.component({
                         )
                         .on("click", Message.Flights())
                         .children(s.flights ? "Flights ✓" : "Flights"),
+                    !isReadOnly &&
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-dock-ping-btn", s.pingMode && "is-active")
+                        .attr("aria-pressed", s.pingMode ? "true" : "false")
+                        .attr("title", "Drop a map ping (click anywhere on the map)")
+                        .on("click", Message.TogglePingMode())
+                        .children(
+                          h.span.class("wb-dock-ping-dot").attr("aria-hidden", "true"),
+                          "Ping",
+                        ),
                   ),
+                  s.pingMode &&
+                    s.pingDraft === null &&
+                    h.div
+                      .class("wb-ping-mode-hint wb-glass-pill")
+                      .attr("role", "status")
+                      .children(
+                        h.span("Click anywhere on the map to drop a ping"),
+                        h.button
+                          .attr("type", "button")
+                          .on("click", Message.TogglePingMode())
+                          .children("Cancel"),
+                      ),
+                  renderPingComposer(),
+                  renderActivePingCard(),
                   s.mobileTab === "map" &&
                     renderMobileMapCarousel(h, {
                       cards: mobileMapCards,
@@ -2287,6 +2651,23 @@ export const App = Html.component({
                           ),
                         h.button
                           .attr("type", "button")
+                          .class("wb-rail-btn", activeRailTab === "pings" && "is-active")
+                          .attr("data-tab", "pings")
+                          .attr("aria-pressed", activeRailTab === "pings" ? "true" : "false")
+                          .on("click", Message.SetRailTab({ tab: "pings" }))
+                          .children(
+                            unelevatedPings.length > 0 &&
+                              h.span
+                                .class("wb-rail-cnt wb-rail-cnt--ping")
+                                .children(String(unelevatedPings.length)),
+                            icon(
+                              "M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Zm0-8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
+                              17,
+                            ),
+                            h.span("Pings"),
+                          ),
+                        h.button
+                          .attr("type", "button")
                           .class("wb-rail-btn", activeRailTab === "remixes" && "is-active")
                           .attr("data-tab", "remixes")
                           .attr("aria-pressed", activeRailTab === "remixes" ? "true" : "false")
@@ -2324,7 +2705,7 @@ export const App = Html.component({
                             ),
                         h.button
                           .attr("type", "button")
-                          .class("wb-rail-btn wb-rail-btn--agent")
+                          .class("wb-rail-btn wb-rail-btn--agent wb-desktop-only")
                           .attr(
                             "title",
                             s.bridgeConnected
@@ -2568,62 +2949,66 @@ export const App = Html.component({
                               )
                             : activeRailTab === "ideas"
                               ? renderIdeasPanel()
-                              : activeRailTab === "today"
-                                ? TravelDay(h, {
-                                    key: `${trip.id}:travel`,
-                                    props: {
-                                      trip,
-                                      selectedId: s.selectedId,
-                                      offlineReady,
-                                      attachmentCounts: s.attachmentCounts,
-                                    },
-                                    onEmit: {
-                                      Select: ({ id }) => Message.Select({ id }),
-                                      Inspect: ({ entry }) => Message.Edit({ entry }),
-                                      Commit: ({ actions }) => Message.Commit({ actions }),
-                                      OpenTicket: ({ entryId }) => Message.OpenTicket({ entryId }),
-                                      OpenFieldGuide: () =>
-                                        Message.OpenFieldGuide({ tab: "countries" }),
-                                    },
-                                  })
-                                : LivingOutline(h, {
-                                    key: trip.id,
-                                    props: {
-                                      trip,
-                                      selectedId: s.selectedId,
-                                      scopeId: s.scopeId,
-                                      gapFilter: s.gapFilter,
-                                    },
-                                    onEmit: {
-                                      Select: ({ id }) => Message.Select({ id }),
-                                      Scope: ({ id }) => Message.Scope({ id }),
-                                      Inspect: ({ entry }) => Message.Edit({ entry }),
-                                      Commit: ({ actions }) => Message.Commit({ actions }),
-                                      RunCommand: ({ id }) => Message.RunCommand({ id }),
-                                      OpenQuickImport: (payload) =>
-                                        Message.OpenQuickImport(payload),
-                                      AcceptProposal: ({ proposalId }) =>
-                                        Message.AcceptProposal({ proposalId }),
-                                      PreviewProposal: ({ proposalId }) =>
-                                        Message.PreviewProposal({ proposalId }),
-                                      TryProposalOnBranch: ({ proposalId }) =>
-                                        Message.TryProposalOnBranch({ proposalId }),
-                                      DismissProposal: ({ proposalId }) =>
-                                        Message.DismissProposal({ proposalId }),
-                                      OptimizeRoute: ({ dayId }) =>
-                                        Message.OptimizeRoute({ dayId }),
-                                      LocateDayPlaces: ({ dayId }) =>
-                                        Message.LocateUnlocatedPlaces({ dayId }),
-                                      ActiveScrollDay: ({ dayId }) =>
-                                        Message.ActiveScrollDay({ dayId }),
-                                      HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
-                                      OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
-                                      OpenFormula: ({ dayId }) =>
-                                        Message.OpenFormula({ scope: "day", dayId }),
-                                      VoteOption: ({ entryId, vote }) =>
-                                        Message.VoteOption({ entryId, vote }),
-                                    },
-                                  }),
+                              : activeRailTab === "pings"
+                                ? renderPingsPanel()
+                                : activeRailTab === "today"
+                                  ? TravelDay(h, {
+                                      key: `${trip.id}:travel`,
+                                      props: {
+                                        trip,
+                                        selectedId: s.selectedId,
+                                        offlineReady,
+                                        attachmentCounts: s.attachmentCounts,
+                                      },
+                                      onEmit: {
+                                        Select: ({ id }) => Message.Select({ id }),
+                                        Inspect: ({ entry }) => Message.Edit({ entry }),
+                                        Commit: ({ actions }) => Message.Commit({ actions }),
+                                        OpenTicket: ({ entryId }) =>
+                                          Message.OpenTicket({ entryId }),
+                                        OpenFieldGuide: () =>
+                                          Message.OpenFieldGuide({ tab: "countries" }),
+                                      },
+                                    })
+                                  : LivingOutline(h, {
+                                      key: trip.id,
+                                      props: {
+                                        trip,
+                                        selectedId: s.selectedId,
+                                        scopeId: s.scopeId,
+                                        gapFilter: s.gapFilter,
+                                      },
+                                      onEmit: {
+                                        Select: ({ id }) => Message.Select({ id }),
+                                        Scope: ({ id }) => Message.Scope({ id }),
+                                        Inspect: ({ entry }) => Message.Edit({ entry }),
+                                        Commit: ({ actions }) => Message.Commit({ actions }),
+                                        RunCommand: ({ id }) => Message.RunCommand({ id }),
+                                        OpenQuickImport: (payload) =>
+                                          Message.OpenQuickImport(payload),
+                                        AcceptProposal: ({ proposalId }) =>
+                                          Message.AcceptProposal({ proposalId }),
+                                        PreviewProposal: ({ proposalId }) =>
+                                          Message.PreviewProposal({ proposalId }),
+                                        TryProposalOnBranch: ({ proposalId }) =>
+                                          Message.TryProposalOnBranch({ proposalId }),
+                                        DismissProposal: ({ proposalId }) =>
+                                          Message.DismissProposal({ proposalId }),
+                                        OptimizeRoute: ({ dayId }) =>
+                                          Message.OptimizeRoute({ dayId }),
+                                        LocateDayPlaces: ({ dayId }) =>
+                                          Message.LocateUnlocatedPlaces({ dayId }),
+                                        ActiveScrollDay: ({ dayId }) =>
+                                          Message.ActiveScrollDay({ dayId }),
+                                        HoverEntry: ({ entryId }) =>
+                                          Message.HoverEntry({ entryId }),
+                                        OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
+                                        OpenFormula: ({ dayId }) =>
+                                          Message.OpenFormula({ scope: "day", dayId }),
+                                        VoteOption: ({ entryId, vote }) =>
+                                          Message.VoteOption({ entryId, vote }),
+                                      },
+                                    }),
                         ),
                       ),
                   ),

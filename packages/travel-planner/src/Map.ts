@@ -92,6 +92,8 @@ type PointerPosition = typeof PointerSchema.Type;
 const JourneyMapEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  DropPing: { lat: Schema.Number, lon: Schema.Number },
+  SelectPing: { id: Schema.String },
 });
 
 const PointerFields = {
@@ -110,6 +112,8 @@ const JourneyMapMessage = UiSchema.TaggedEnum({
   MovedPointer: PointerFields,
   ReleasedPointer: PointerFields,
   DropPin: { x: Schema.Number, y: Schema.Number },
+  DropPingAtPoint: { x: Schema.Number, y: Schema.Number },
+  SelectPing: { id: Schema.String },
   CancelledPointer: PointerFields,
   ScrolledWheel: {
     anchorX: Schema.Number,
@@ -1141,7 +1145,12 @@ const ObserveJourneyMap = Mount.makeStream("ObserveJourneyMap", {}, (node: HTMLE
         () => offer(JourneyMapMessage.LoadedWorld({ paths: [], failed: true })),
       );
       const activePointers = new Set<number>();
-      bindPinMenu(node, signal, (point) => offer(JourneyMapMessage.DropPin(point)));
+      bindPinMenu(
+        node,
+        signal,
+        (point) => offer(JourneyMapMessage.DropPin(point)),
+        (point) => offer(JourneyMapMessage.DropPingAtPoint(point)),
+      );
       node.addEventListener(
         "pointerdown",
         (event) => {
@@ -1263,6 +1272,8 @@ export const JourneyMap = Html.component({
     scopeId: Schema.String,
     flights: Schema.Boolean,
     detour: Schema.optional(Schema.NullOr(DetourSchema)),
+    pingMode: Schema.optional(Schema.Boolean),
+    activePingId: Schema.optional(Schema.String),
   }),
   model: JourneyMapModel,
   message: JourneyMapMessage,
@@ -1295,6 +1306,8 @@ export const JourneyMap = Html.component({
     props.selectedId !== previous.selectedId ||
     props.scopeId !== previous.scopeId ||
     props.flights !== previous.flights ||
+    props.pingMode !== previous.pingMode ||
+    props.activePingId !== previous.activePingId ||
     detourKeyOf(props.detour) !== detourKeyOf(previous.detour) ||
     (props.detour?.label ?? "") !== (previous.detour?.label ?? "") ||
     (props.detour?.delta ?? "") !== (previous.detour?.delta ?? "")
@@ -1364,6 +1377,10 @@ export const JourneyMap = Html.component({
     MovedPointer: ($, message) => movedPointer($.model, message),
     ReleasedPointer: ($, message) => {
       const result = releasedPointer($.model, message, false);
+      if (result.dismiss && $.props.pingMode === true && $.model.view !== null) {
+        const world = screenToWorld(message, $.model.view, $.model);
+        return $.set(result.model).emit(JourneyMapEvents.DropPing(unproject(world.x, world.y)));
+      }
       return result.dismiss
         ? $.set(result.model).emit(JourneyMapEvents.Select({ id: "" }))
         : $.set(result.model);
@@ -1375,6 +1392,14 @@ export const JourneyMap = Html.component({
       const world = screenToWorld(point, $.model.view, $.model);
       return $.emit(JourneyMapEvents.Locate(unproject(world.x, world.y)));
     },
+    DropPingAtPoint: ($, point) => {
+      if (!$.model.view) {
+        return $.model;
+      }
+      const world = screenToWorld(point, $.model.view, $.model);
+      return $.emit(JourneyMapEvents.DropPing(unproject(world.x, world.y)));
+    },
+    SelectPing: ($, { id }) => $.emit(JourneyMapEvents.SelectPing({ id })),
     CancelledPointer: ($, message) => $.set(releasedPointer($.model, message, true).model),
     ScrolledWheel: ($, message) => {
       if (
@@ -2284,13 +2309,67 @@ export const JourneyMap = Html.component({
       );
     const legend = h.div.class("journey-map__legend").children(legendCard, legendToggle);
 
+    const centerLatLon = view !== null ? unproject(view.centerX, view.centerY) : null;
+    const pingLayer =
+      view !== null && (h.props.trip.pings?.length ?? 0) > 0
+        ? h.div
+            .class("journey-ping-layer")
+            .attr("aria-label", "Map pings")
+            .children(
+              (h.props.trip.pings ?? []).map((ping) => {
+                const worldPt = project(ping.lat, ping.lon);
+                const screenPt = worldToScreen(worldPt, view, size);
+                const elevated = ping.elevatedEntryId !== undefined;
+                const open = ping.id === (h.props.activePingId ?? "");
+                const count = ping.comments.length;
+                return h.button
+                  .key(`ping-${ping.id}`)
+                  .attr("type", "button")
+                  .class("journey-ping-marker", elevated && "is-elevated", open && "is-open")
+                  .attr("data-ping-id", ping.id)
+                  .attr("aria-pressed", open ? "true" : "false")
+                  .attr(
+                    "aria-label",
+                    elevated
+                      ? `Map ping (elevated): ${ping.title}`
+                      : count > 0
+                        ? `Map ping: ${ping.title} (${count} ${count === 1 ? "comment" : "comments"})`
+                        : `Map ping: ${ping.title}`,
+                  )
+                  .style({
+                    left: `${screenPt.x}px`,
+                    top: `${screenPt.y}px`,
+                  })
+                  .on("click", JourneyMapMessage.SelectPing({ id: ping.id }))
+                  .children(
+                    h.span.class("journey-ping-marker__dot").attr("aria-hidden", "true"),
+                    elevated
+                      ? h.span.class("journey-ping-marker__check").children("✓")
+                      : count > 0
+                        ? h.span.class("journey-ping-marker__cnt").children(String(count))
+                        : null,
+                    h.span.class("journey-ping-marker__lbl").children(ping.title),
+                  );
+              }),
+            )
+        : null;
+
     return h.div
       .class(
         "journey-map",
         model.dragging && "journey-map--dragging",
+        h.props.pingMode === true && "is-ping-mode",
         view !== null && view.zoom < IDEA_LABEL_MIN_ZOOM && "journey-map--zoomed-out",
       )
+      .attrs(
+        centerLatLon !== null
+          ? {
+              "data-center-lat": centerLatLon.lat.toFixed(6),
+              "data-center-lon": centerLatLon.lon.toFixed(6),
+            }
+          : {},
+      )
       .onMount(ObserveJourneyMap())
-      .children(surface, controls, legend, empty, hint);
+      .children(surface, pingLayer, controls, legend, empty, hint);
   },
 });

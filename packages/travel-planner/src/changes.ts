@@ -63,6 +63,7 @@ const TRIP_STRUCTURAL_KEYS = new Set([
   "startDate",
   "proposals",
   "attachments",
+  "pings",
   "days",
   "entries",
   "places",
@@ -684,6 +685,58 @@ export function describeChanges(before: Trip, after: Trip): ChangeItem[] {
         id: `attachment-delete-${attachment.id}`,
         kind: "delete",
         summary: `Remove attachment “${attachment.name}”`,
+      });
+    }
+  }
+
+  const beforePings = new Map((before.pings ?? []).map((ping) => [ping.id, ping]));
+  const afterPings = new Map((after.pings ?? []).map((ping) => [ping.id, ping]));
+  for (const ping of after.pings ?? []) {
+    if (!beforePings.has(ping.id)) {
+      items.push({
+        id: `ping-add-${ping.id}`,
+        kind: "add",
+        summary: `Drop map ping “${ping.title}”`,
+        ...(ping.desc ? { detail: ping.desc } : {}),
+      });
+    }
+  }
+  for (const ping of before.pings ?? []) {
+    const next = afterPings.get(ping.id);
+    if (next === undefined) {
+      items.push({
+        id: `ping-delete-${ping.id}`,
+        kind: "delete",
+        summary: `Remove map ping “${ping.title}”`,
+      });
+      continue;
+    }
+    if (next.comments.length > ping.comments.length) {
+      const added = next.comments.length - ping.comments.length;
+      items.push({
+        id: `ping-comment-${ping.id}`,
+        kind: "edit",
+        summary:
+          added === 1
+            ? `Comment on ping “${next.title}”`
+            : `Add ${added} comments on ping “${next.title}”`,
+      });
+    }
+    if (
+      ping.title !== next.title ||
+      ping.desc !== next.desc ||
+      ping.lat !== next.lat ||
+      ping.lon !== next.lon ||
+      ping.elevatedEntryId !== next.elevatedEntryId
+    ) {
+      const note =
+        ping.elevatedEntryId !== next.elevatedEntryId && next.elevatedEntryId !== undefined
+          ? `Elevate ping “${next.title}” to Idea`
+          : `Update map ping “${next.title}”`;
+      items.push({
+        id: `ping-edit-${ping.id}`,
+        kind: "edit",
+        summary: note,
       });
     }
   }

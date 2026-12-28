@@ -75,6 +75,7 @@ export function encode(trip: Trip): string {
       checklist: wireChecklist(canonical),
       attachments: wireAttachments(canonical),
       travelers: wireTravelers(canonical),
+      pings: wirePings(canonical),
       days: canonical.days.map(wireDay),
       entries: canonical.entries.map(wireEntry),
       places: canonical.places.map(wirePlace),
@@ -136,6 +137,9 @@ function normalizeWireTrip(raw: unknown): unknown {
   }
   if (record.travelers === null) {
     delete record.travelers;
+  }
+  if (record.pings === null) {
+    delete record.pings;
   }
   if (Array.isArray(record.entries)) {
     record.entries = record.entries.map(normalizeWireEntry);
@@ -223,6 +227,13 @@ function wireTravelers(trip: Trip) {
     return null;
   }
   return trip.travelers.map((traveler) => ({ id: traveler.id, name: traveler.name }));
+}
+
+function wirePings(trip: Trip) {
+  if (trip.pings === undefined || trip.pings.length === 0) {
+    return null;
+  }
+  return structuredClone(trip.pings);
 }
 
 function wireDay(day: Day) {

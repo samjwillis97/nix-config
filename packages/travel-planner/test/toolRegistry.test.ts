@@ -211,7 +211,7 @@ test("waybook_describe supports all topics and overview is MCP-native", async ()
     sample: unknown;
   };
   assert.equal(batch.topic, "batch");
-  assert.equal(batch.actions.length, 17);
+  assert.equal(batch.actions.length, 21);
   assert.ok(batch.sample);
 
   for (const topic of ["proposals", "branching", "readiness", "exports", "sync"]) {

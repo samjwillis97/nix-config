@@ -11,6 +11,8 @@ import type {
   FxRate,
   Id,
   Kind,
+  MapPing,
+  MapPingComment,
   Mode,
   Place,
   ProposalSource,
@@ -112,10 +114,24 @@ const TRIP_KEYS = [
   "checklist",
   "attachments",
   "travelers",
+  "pings",
   "days",
   "entries",
   "places",
 ] as const;
+const MAP_PING_COMMENT_KEYS = ["id", "author", "text", "createdAt"] as const;
+const MAP_PING_KEYS = [
+  "id",
+  "title",
+  "desc",
+  "lat",
+  "lon",
+  "author",
+  "createdAt",
+  "elevatedEntryId",
+  "comments",
+] as const;
+const MAP_PING_EDIT_KEYS = ["title", "desc", "lat", "lon", "author", "elevatedEntryId"] as const;
 const ATTACHMENT_KEYS = [
   "id",
   "entryId",
@@ -681,6 +697,108 @@ function readQuantityOption(value: unknown, path: string): number | undefined {
   return value;
 }
 
+function validatePingComment(raw: unknown, path: string): MapPingComment {
+  const record = assertObject(raw, path, MAP_PING_COMMENT_KEYS);
+  assertRequired(record, ["id", "text", "createdAt"], path);
+  const author = readOptionalString(record.author, `${path}.author`);
+  return {
+    id: readId(record.id, `${path}.id`),
+    ...(author === undefined ? {} : { author }),
+    text: readRequiredString(record.text, `${path}.text`),
+    createdAt: readTimestamp(record.createdAt, `${path}.createdAt`),
+  };
+}
+
+function validatePing(raw: unknown, path: string): MapPing {
+  const record = assertObject(raw, path, MAP_PING_KEYS);
+  assertRequired(record, ["id", "title", "lat", "lon", "createdAt", "comments"], path);
+  const lat = readCoordinate(record.lat, `${path}.lat`, -90, 90);
+  const lon = readCoordinate(record.lon, `${path}.lon`, -180, 180);
+  if (lat === undefined || lon === undefined) {
+    throw new Error(`${path} requires finite lat and lon coordinates`);
+  }
+  if (!Array.isArray(record.comments)) {
+    throw new Error(`${path}.comments must be an array`);
+  }
+  const comments = record.comments.map((comment, index) =>
+    validatePingComment(comment, `${path}.comments[${index}]`),
+  );
+  const commentIds = new Set<Id>();
+  for (const comment of comments) {
+    if (commentIds.has(comment.id)) {
+      throw new Error(`Duplicate ping comment ID "${comment.id}" in ${path}`);
+    }
+    commentIds.add(comment.id);
+  }
+  const desc = readOptionalString(record.desc, `${path}.desc`);
+  const author = readOptionalString(record.author, `${path}.author`);
+  const elevatedEntryId = readOptionalId(record.elevatedEntryId, `${path}.elevatedEntryId`);
+  return {
+    id: readId(record.id, `${path}.id`),
+    title: readRequiredString(record.title, `${path}.title`),
+    ...(desc === undefined ? {} : { desc }),
+    lat,
+    lon,
+    ...(author === undefined ? {} : { author }),
+    createdAt: readTimestamp(record.createdAt, `${path}.createdAt`),
+    ...(elevatedEntryId === undefined ? {} : { elevatedEntryId }),
+    comments,
+  };
+}
+
+function editPing(trip: Trip | undefined, ping: MapPing, patch: unknown, path: string): MapPing {
+  const record = assertObject(patch, `${path}.patch`, MAP_PING_EDIT_KEYS);
+  const next: Record<string, unknown> = { ...ping, comments: [...ping.comments] };
+  for (const [key, value] of Object.entries(record)) {
+    switch (key) {
+      case "title": {
+        next.title = readRequiredString(value, `${path}.patch.title`);
+        break;
+      }
+      case "desc": {
+        applyOptionalOrDelete(next, "desc", readOptionalString(value, `${path}.patch.desc`));
+        break;
+      }
+      case "author": {
+        applyOptionalOrDelete(next, "author", readOptionalString(value, `${path}.patch.author`));
+        break;
+      }
+      case "lat": {
+        const lat = readCoordinate(value, `${path}.patch.lat`, -90, 90);
+        if (lat === undefined) {
+          throw new Error(`${path}.patch.lat must be a finite coordinate between -90 and 90`);
+        }
+        next.lat = lat;
+        break;
+      }
+      case "lon": {
+        const lon = readCoordinate(value, `${path}.patch.lon`, -180, 180);
+        if (lon === undefined) {
+          throw new Error(`${path}.patch.lon must be a finite coordinate between -180 and 180`);
+        }
+        next.lon = lon;
+        break;
+      }
+      case "elevatedEntryId": {
+        const elevatedEntryId = readOptionalId(value, `${path}.patch.elevatedEntryId`);
+        if (
+          trip !== undefined &&
+          elevatedEntryId !== undefined &&
+          !findEntry(trip, elevatedEntryId)
+        ) {
+          throw new Error(`Unknown entry "${elevatedEntryId}" in ${path}.patch.elevatedEntryId`);
+        }
+        applyOptionalOrDelete(next, "elevatedEntryId", elevatedEntryId);
+        break;
+      }
+      default: {
+        throw new Error(`Unexpected field "${key}" in ${path}.patch`);
+      }
+    }
+  }
+  return next as unknown as MapPing;
+}
+
 function validateChecklistItem(raw: unknown, path: string): ChecklistItem {
   const record = assertObject(raw, path, CHECKLIST_ITEM_KEYS);
   assertRequired(record, ["id", "text", "category", "done"], path);
@@ -1101,6 +1219,44 @@ function validateProposalAction(rawAction: unknown, path: string): Action {
       readId(action.id, `${path}.id`);
       return structuredClone(action) as unknown as Action;
     }
+    case "ping.add": {
+      const action = assertObject(rawAction, path, ["op", "ping"]);
+      assertRequired(action, ["op", "ping"], path);
+      validatePing(action.ping, `${path}.ping`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "ping.edit": {
+      const action = assertObject(rawAction, path, ["op", "id", "patch"]);
+      assertRequired(action, ["op", "id", "patch"], path);
+      readId(action.id, `${path}.id`);
+      editPing(
+        undefined,
+        {
+          id: action.id as Id,
+          title: "Ping",
+          lat: 0,
+          lon: 0,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          comments: [],
+        },
+        action.patch,
+        path,
+      );
+      return structuredClone(action) as unknown as Action;
+    }
+    case "ping.comment": {
+      const action = assertObject(rawAction, path, ["op", "id", "comment"]);
+      assertRequired(action, ["op", "id", "comment"], path);
+      readId(action.id, `${path}.id`);
+      validatePingComment(action.comment, `${path}.comment`);
+      return structuredClone(action) as unknown as Action;
+    }
+    case "ping.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      readId(action.id, `${path}.id`);
+      return structuredClone(action) as unknown as Action;
+    }
     default: {
       throw new Error(`Unknown action op "${rawAction.op}"`);
     }
@@ -1307,6 +1463,27 @@ export function validateTrip(input: unknown): Trip {
     }
     if (items.length > 0) {
       trip.attachments = items;
+    }
+  }
+  if (record.pings !== undefined && record.pings !== null) {
+    if (!Array.isArray(record.pings)) {
+      throw new Error("trip.pings must be an array");
+    }
+    const pings = record.pings.map((ping, index) => validatePing(ping, `trip.pings[${index}]`));
+    const pingIds = new Set<Id>();
+    for (const ping of pings) {
+      if (pingIds.has(ping.id)) {
+        throw new Error(`Duplicate ping ID "${ping.id}" in trip`);
+      }
+      if (ping.elevatedEntryId !== undefined && !entryById.has(ping.elevatedEntryId)) {
+        throw new Error(
+          `Ping "${ping.id}" references unknown elevatedEntryId "${ping.elevatedEntryId}"`,
+        );
+      }
+      pingIds.add(ping.id);
+    }
+    if (pings.length > 0) {
+      trip.pings = pings;
     }
   }
   assertEntryTree(trip, entryById, placeIds);
@@ -1606,6 +1783,30 @@ export function duplicateTrip(trip: Trip): Trip {
         ...(item.url === undefined ? {} : { url: item.url }),
         ...(item.quantity === undefined ? {} : { quantity: item.quantity }),
         ...(item.note === undefined ? {} : { note: item.note }),
+      };
+    });
+  }
+  if (source.pings !== undefined && source.pings.length > 0) {
+    const pingForbidden = new Set<Id>(forbidden);
+    copy.pings = source.pings.map((ping) => {
+      const id = allocateId(pingForbidden);
+      const elevatedEntryId =
+        ping.elevatedEntryId === undefined ? undefined : idMap.get(ping.elevatedEntryId);
+      return {
+        id,
+        title: ping.title,
+        ...(ping.desc === undefined ? {} : { desc: ping.desc }),
+        lat: ping.lat,
+        lon: ping.lon,
+        ...(ping.author === undefined ? {} : { author: ping.author }),
+        createdAt: ping.createdAt,
+        ...(elevatedEntryId === undefined ? {} : { elevatedEntryId }),
+        comments: ping.comments.map((comment) => ({
+          id: allocateId(pingForbidden),
+          ...(comment.author === undefined ? {} : { author: comment.author }),
+          text: comment.text,
+          createdAt: comment.createdAt,
+        })),
       };
     });
   }
@@ -2254,6 +2455,16 @@ function deleteEntry(trip: Trip, id: Id): void {
       trip.attachments = remaining;
     }
   }
+  if (trip.pings !== undefined) {
+    trip.pings = trip.pings.map((ping) => {
+      if (ping.elevatedEntryId !== id) {
+        return ping;
+      }
+      const next = { ...ping };
+      delete next.elevatedEntryId;
+      return next;
+    });
+  }
 }
 
 function applyAction(trip: Trip, rawAction: unknown, path: string): void {
@@ -2519,6 +2730,74 @@ function applyAction(trip: Trip, rawAction: unknown, path: string): void {
         delete trip.attachments;
       } else {
         trip.attachments = next;
+      }
+      return;
+    }
+    case "ping.add": {
+      const action = assertObject(rawAction, path, ["op", "ping"]);
+      assertRequired(action, ["op", "ping"], path);
+      const ping = validatePing(action.ping, `${path}.ping`);
+      if (trip.pings?.some((candidate) => candidate.id === ping.id)) {
+        throw new Error(`Duplicate ping ID "${ping.id}" in trip`);
+      }
+      if (ping.elevatedEntryId !== undefined && !findEntry(trip, ping.elevatedEntryId)) {
+        throw new Error(
+          `Ping "${ping.id}" references unknown elevatedEntryId "${ping.elevatedEntryId}"`,
+        );
+      }
+      trip.pings = [...(trip.pings ?? []), ping];
+      return;
+    }
+    case "ping.edit": {
+      const action = assertObject(rawAction, path, ["op", "id", "patch"]);
+      assertRequired(action, ["op", "id", "patch"], path);
+      const id = readId(action.id, `${path}.id`);
+      const index = trip.pings?.findIndex((candidate) => candidate.id === id) ?? -1;
+      if (index === -1 || trip.pings === undefined) {
+        throw new Error(`Unknown ping "${id}"`);
+      }
+      const updated = editPing(trip, trip.pings[index], action.patch, path);
+      const next = [...trip.pings];
+      next[index] = updated;
+      trip.pings = next;
+      return;
+    }
+    case "ping.comment": {
+      const action = assertObject(rawAction, path, ["op", "id", "comment"]);
+      assertRequired(action, ["op", "id", "comment"], path);
+      const id = readId(action.id, `${path}.id`);
+      const comment = validatePingComment(action.comment, `${path}.comment`);
+      const index = trip.pings?.findIndex((candidate) => candidate.id === id) ?? -1;
+      if (index === -1 || trip.pings === undefined) {
+        throw new Error(`Unknown ping "${id}"`);
+      }
+      const current = trip.pings[index];
+      if (current.comments.some((candidate) => candidate.id === comment.id)) {
+        throw new Error(`Duplicate ping comment ID "${comment.id}" on ping "${id}"`);
+      }
+      const next = [...trip.pings];
+      next[index] = {
+        ...current,
+        comments: [...current.comments, comment],
+      };
+      trip.pings = next;
+      return;
+    }
+    case "ping.delete": {
+      const action = assertObject(rawAction, path, ["op", "id"]);
+      assertRequired(action, ["op", "id"], path);
+      const id = readId(action.id, `${path}.id`);
+      if (trip.pings === undefined) {
+        throw new Error(`Unknown ping "${id}"`);
+      }
+      const next = trip.pings.filter((candidate) => candidate.id !== id);
+      if (next.length === trip.pings.length) {
+        throw new Error(`Unknown ping "${id}"`);
+      }
+      if (next.length === 0) {
+        delete trip.pings;
+      } else {
+        trip.pings = next;
       }
       return;
     }

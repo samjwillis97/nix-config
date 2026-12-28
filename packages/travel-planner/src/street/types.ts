@@ -383,17 +383,23 @@ export const StreetMapProps = Schema.Struct({
   detour: Schema.optional(Schema.NullOr(StreetDetourSchema)),
   scrollDayId: Schema.optional(Schema.String),
   hoveredEntryId: Schema.optional(Schema.String),
+  pingMode: Schema.optional(Schema.Boolean),
+  activePingId: Schema.optional(Schema.String),
 });
 
 export const StreetMapEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  DropPing: { lat: Schema.Number, lon: Schema.Number },
+  SelectPing: { id: Schema.String },
   Offline: {},
 });
 
 export const StreetMapMessage = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  DropPing: { lat: Schema.Number, lon: Schema.Number },
+  SelectPing: { id: Schema.String },
   Offline: {},
   ClickedZoomIn: {},
   ClickedZoomOut: {},
@@ -433,6 +439,8 @@ export const StreetMapMountArgs = Schema.Struct({
   fit: Schema.Number,
   fitFocus: Schema.Number,
   legendOpen: Schema.optional(Schema.Boolean),
+  pingMode: Schema.optional(Schema.Boolean),
+  activePingId: Schema.optional(Schema.String),
 });
 
 export type PopupIcon = "close" | "street" | "external";

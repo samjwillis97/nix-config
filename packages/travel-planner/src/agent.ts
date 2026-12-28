@@ -235,6 +235,44 @@ const ACTION_DOCS: ActionDoc[] = [
     required: ["id"],
     optional: [],
   },
+  {
+    op: "ping.add",
+    description: "Drop a threaded map ping with coordinates, optional description, and comments.",
+    required: ["ping"],
+    optional: [],
+    fields: {
+      ping: "{ id, title, desc?, lat, lon, author?, createdAt, elevatedEntryId?, comments }",
+    },
+  },
+  {
+    op: "ping.edit",
+    description: "Edit fields on a map ping (use empty string or null to clear optional fields).",
+    required: ["id", "patch"],
+    optional: [],
+    fields: {
+      title: "string",
+      desc: "string, or empty string to clear",
+      lat: "number (-90..90)",
+      lon: "number (-180..180)",
+      author: "string, or empty string to clear",
+      elevatedEntryId: "entry ID, or empty string to clear",
+    },
+  },
+  {
+    op: "ping.comment",
+    description: "Append a comment to a map ping thread.",
+    required: ["id", "comment"],
+    optional: [],
+    fields: {
+      comment: "{ id, author?, text, createdAt }",
+    },
+  },
+  {
+    op: "ping.delete",
+    description: "Delete a map ping by ID.",
+    required: ["id"],
+    optional: [],
+  },
 ];
 
 const SAMPLE_BATCH: Batch = {

@@ -250,6 +250,15 @@ const StreetMapMount = Mount.makeStream(
         let detourBounds: ViewBounds | null = null;
         let detourMarkers: DetourMarkerRecord[] = [];
         let proposalMarkers: ProposalMarkerRecord[] = [];
+        let pingMarkers: Array<{
+          key: string;
+          marker: Maplibre.Marker;
+          element: HTMLButtonElement;
+          lat: number;
+          lon: number;
+          signature: string;
+        }> = [];
+        let currentPingMode = initialArgs.pingMode === true;
         const markerRecords = new Map<string, MarkerRecord>();
         interface ClusterMarkerRecord {
           readonly marker: Maplibre.Marker;
@@ -1168,9 +1177,16 @@ const StreetMapMount = Mount.makeStream(
           if (
             target instanceof Element &&
             target.closest(
-              ".street-marker, .street-cluster-marker, .maplibregl-marker, .maplibregl-popup, .maplibregl-ctrl, button, a",
+              ".street-marker, .street-cluster-marker, .street-ping-marker, .maplibregl-marker, .maplibregl-popup, .maplibregl-ctrl, button, a",
             ) !== null
           ) {
+            return;
+          }
+          if (currentPingMode) {
+            const coords = validCoordinates(event.lngLat.lat, event.lngLat.lng);
+            if (coords) {
+              offer(StreetMapMessage.DropPing(coords));
+            }
             return;
           }
           const hitLayers = [LEGS_HIT_LAYER, LEGS_LABELS_LAYER].filter(
@@ -1188,12 +1204,20 @@ const StreetMapMount = Mount.makeStream(
           dismiss();
         };
 
+        const syncCenterDataset = (): void => {
+          const center = map.getCenter();
+          node.dataset.centerLat = center.lat.toFixed(6);
+          node.dataset.centerLon = center.lng.toFixed(6);
+        };
+
         const handleMapMoveEnd = (): void => {
+          syncCenterDataset();
           updateZoomClass();
           updateClusterMode();
           updateIdeaLabelDirections();
           repositionDetourMarkers();
           repositionProposalMarkers();
+          repositionPingMarkers();
           if (pendingPopupClamp) {
             pendingPopupClamp = false;
             schedulePopupPan();
@@ -1303,13 +1327,24 @@ const StreetMapMount = Mount.makeStream(
           schedulePopupPan();
         };
         const abort = new AbortController();
-        bindPinMenu(node, abort.signal, ({ x, y }) => {
-          const location = map.unproject([x, y]);
-          const coords = validCoordinates(location.lat, location.lng);
-          if (coords) {
-            offer(StreetMapMessage.Locate(coords));
-          }
-        });
+        bindPinMenu(
+          node,
+          abort.signal,
+          ({ x, y }) => {
+            const location = map.unproject([x, y]);
+            const coords = validCoordinates(location.lat, location.lng);
+            if (coords) {
+              offer(StreetMapMessage.Locate(coords));
+            }
+          },
+          ({ x, y }) => {
+            const location = map.unproject([x, y]);
+            const coords = validCoordinates(location.lat, location.lng);
+            if (coords) {
+              offer(StreetMapMessage.DropPing(coords));
+            }
+          },
+        );
         // Escape closes the selected visit along with the native popup.
         doc.addEventListener(
           "keydown",
@@ -1374,6 +1409,7 @@ const StreetMapMount = Mount.makeStream(
             clearClusterMarkers();
             removeDetourMarkers();
             removeProposalMarkers();
+            removePingMarkers();
             if (searchMarker !== null) {
               searchMarker.remove();
               searchMarker = null;
@@ -1817,6 +1853,7 @@ const StreetMapMount = Mount.makeStream(
           const specs: StreetProposalGhostPin[] = extractProposalGhostPins(trip, scopeId);
           if (specs.length === 0) {
             removeProposalMarkers();
+            removePingMarkers();
             return;
           }
           const existing = new Map<string, ProposalMarkerRecord>();
@@ -1862,6 +1899,124 @@ const StreetMapMount = Mount.makeStream(
             stale.marker.remove();
           }
           proposalMarkers = nextRecords;
+        }
+
+        function removePingMarkers(): void {
+          for (const record of pingMarkers) {
+            record.marker.remove();
+          }
+          pingMarkers = [];
+        }
+
+        function syncPingMarkers(trip: Trip, activePingId: string): void {
+          const pings = trip.pings ?? [];
+          if (pings.length === 0) {
+            removePingMarkers();
+            return;
+          }
+          const existing = new Map(pingMarkers.map((record) => [record.key, record]));
+          const nextRecords: typeof pingMarkers = [];
+          const referenceLon = map.getCenter().lng;
+          for (const ping of pings) {
+            const coords = validCoordinates(ping.lat, ping.lon);
+            if (coords === null) {
+              continue;
+            }
+            const alignedLon = alignLonToReference(coords.lon, referenceLon);
+            const elevated = ping.elevatedEntryId !== undefined;
+            const open = ping.id === activePingId;
+            const count = ping.comments.length;
+            const signature = `${ping.title}|${count}|${elevated ? 1 : 0}|${open ? 1 : 0}`;
+            let record = existing.get(ping.id);
+            if (record === undefined) {
+              const element = doc.createElement("button");
+              element.type = "button";
+              element.className = "street-ping-marker";
+              element.setAttribute("data-ping-id", ping.id);
+              element.addEventListener("click", (event) => {
+                event.stopPropagation();
+                offer(StreetMapMessage.SelectPing({ id: ping.id }));
+              });
+              const marker = new Api.Marker({
+                element,
+                anchor: "center",
+                subpixelPositioning: true,
+                opacity: 1,
+              })
+                .setLngLat([alignedLon, coords.lat])
+                .addTo(map);
+              record = {
+                key: ping.id,
+                marker,
+                element,
+                lat: coords.lat,
+                lon: coords.lon,
+                signature: "",
+              };
+            } else {
+              existing.delete(ping.id);
+              record.marker.setLngLat([alignedLon, coords.lat]);
+              record.lat = coords.lat;
+              record.lon = coords.lon;
+            }
+            if (record.signature !== signature) {
+              record.signature = signature;
+              record.element.classList.toggle("is-elevated", elevated);
+              record.element.classList.toggle("is-open", open);
+              record.element.setAttribute("aria-pressed", open ? "true" : "false");
+              record.element.setAttribute(
+                "aria-label",
+                elevated
+                  ? `Map ping (elevated): ${ping.title}`
+                  : count > 0
+                    ? `Map ping: ${ping.title} (${count} ${count === 1 ? "comment" : "comments"})`
+                    : `Map ping: ${ping.title}`,
+              );
+              record.element.setAttribute("title", ping.title);
+              record.element.replaceChildren();
+              const dot = doc.createElement("span");
+              dot.className = "street-ping-marker__dot";
+              dot.setAttribute("aria-hidden", "true");
+              record.element.append(dot);
+              if (elevated) {
+                const check = doc.createElement("span");
+                check.className = "street-ping-marker__check";
+                check.textContent = "✓";
+                record.element.append(check);
+              } else if (count > 0) {
+                const badge = doc.createElement("span");
+                badge.className = "street-ping-marker__cnt";
+                badge.textContent = String(count);
+                record.element.append(badge);
+              }
+              const lbl = doc.createElement("span");
+              lbl.className = "street-ping-marker__lbl";
+              lbl.textContent = ping.title;
+              record.element.append(lbl);
+            }
+            nextRecords.push(record);
+          }
+          for (const stale of existing.values()) {
+            stale.marker.remove();
+          }
+          pingMarkers = nextRecords;
+        }
+
+        function repositionPingMarkers(): void {
+          if (pingMarkers.length === 0) {
+            return;
+          }
+          const referenceLon = map.getCenter().lng;
+          for (const record of pingMarkers) {
+            const aligned = alignLonToReference(record.lon, referenceLon);
+            const current = record.marker.getLngLat();
+            if (
+              Math.abs(current.lng - aligned) > COORD_EPSILON ||
+              Math.abs(current.lat - record.lat) > COORD_EPSILON
+            ) {
+              record.marker.setLngLat([aligned, record.lat]);
+            }
+          }
         }
 
         function repositionProposalMarkers(): void {
@@ -2408,6 +2563,10 @@ const StreetMapMount = Mount.makeStream(
           const detourFitRequested = syncDetour(args.detour ?? null);
           syncMarkers(projection.pins, args.selectedId, args.scopeId);
           syncProposalMarkers(args.trip, args.scopeId);
+          currentPingMode = args.pingMode === true;
+          node.classList.toggle("is-ping-mode", currentPingMode);
+          syncPingMarkers(args.trip, args.activePingId ?? "");
+          syncCenterDataset();
 
           // Always close open popups when changing focus day/scope so stale cards never linger.
           if (scopeChanged) {
@@ -2506,6 +2665,8 @@ export const StreetMap = Html.component({
   update: {
     Select: ($, { id }) => $.emit(StreetMapEvents.Select({ id })),
     Locate: ($, { lat, lon }) => $.emit(StreetMapEvents.Locate({ lat, lon })),
+    DropPing: ($, { lat, lon }) => $.emit(StreetMapEvents.DropPing({ lat, lon })),
+    SelectPing: ($, { id }) => $.emit(StreetMapEvents.SelectPing({ id })),
     Offline: ($) => $.emit(StreetMapEvents.Offline()),
     ClickedZoomIn: ($) => $.evolve({ zoomIn: (value) => value + 1 }),
     ClickedZoomOut: ($) => $.evolve({ zoomOut: (value) => value + 1 }),
@@ -2714,6 +2875,8 @@ export const StreetMap = Html.component({
             fit: model.fit,
             fitFocus: model.fitFocus,
             legendOpen: model.legendOpen,
+            pingMode: h.props.pingMode === true,
+            activePingId: h.props.activePingId ?? "",
           }),
         ),
       h.div

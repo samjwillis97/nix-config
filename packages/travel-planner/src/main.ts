@@ -423,6 +423,10 @@ const initial: State = {
   railTab: initialLocation.mode === "travel" ? "today" : "days",
   sheetDetent: "default",
   ideaDraft: "",
+  pingMode: false,
+  activePingId: "",
+  pingDraft: null,
+  pingCommentDraft: "",
   mobileTab: initialLocation.mode === "travel" ? "today" : "plan",
   mobileOverflowOpen: false,
   mobileCaptureMode: null,
@@ -3090,6 +3094,10 @@ function run(store: Store) {
       scrollDayId: "",
       hoveredEntryId: "",
       gapFilter: "all",
+      pingMode: false,
+      activePingId: "",
+      pingDraft: null,
+      pingCommentDraft: "",
       mode: nextMode,
       railTab: nextMode === "travel" ? "today" : "days",
       sheetDetent: "default",
@@ -4010,6 +4018,21 @@ function run(store: Store) {
       return;
     }
     if (event.key === "Escape") {
+      if (state.pingDraft !== null) {
+        event.preventDefault();
+        set({ pingDraft: null });
+        return;
+      }
+      if (state.pingMode) {
+        event.preventDefault();
+        set({ pingMode: false });
+        return;
+      }
+      if (state.activePingId !== "") {
+        event.preventDefault();
+        set({ activePingId: "", pingCommentDraft: "" });
+        return;
+      }
       if (state.mastMenuOpen) {
         event.preventDefault();
         set({ mastMenuOpen: false });
@@ -4144,6 +4167,10 @@ function run(store: Store) {
       switch (event._tag) {
         case "Commit":
         case "Save":
+        case "ConfirmDropPing":
+        case "SubmitPingComment":
+        case "DeletePing":
+        case "ElevatePingToIdea":
         case "SaveSettings":
         case "Remove":
         case "ConfirmRemove":
@@ -4338,6 +4365,253 @@ function run(store: Store) {
             set({ busy: false });
           }
         })();
+        return;
+      }
+      case "TogglePingMode": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        set({
+          pingMode: !state.pingMode,
+          pingDraft: null,
+          ...(state.pingMode ? {} : { activePingId: "", pingCommentDraft: "" }),
+        });
+        return;
+      }
+      case "StartDropPing": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        set({
+          pingMode: false,
+          activePingId: "",
+          pingCommentDraft: "",
+          pingDraft: { lat: event.lat, lon: event.lon, title: "", desc: "" },
+        });
+        return;
+      }
+      case "StartDropPingAtCenter": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const mapEl = document.querySelector<HTMLElement>(".street-map, .journey-map");
+        const dsLat = mapEl ? Number.parseFloat(mapEl.dataset.centerLat ?? "") : Number.NaN;
+        const dsLon = mapEl ? Number.parseFloat(mapEl.dataset.centerLon ?? "") : Number.NaN;
+        let lat = dsLat;
+        let lon = dsLon;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          const located = trip.places.filter(
+            (place) => typeof place.lat === "number" && typeof place.lon === "number",
+          );
+          if (located.length > 0) {
+            lat = located.reduce((sum, place) => sum + (place.lat ?? 0), 0) / located.length;
+            lon = located.reduce((sum, place) => sum + (place.lon ?? 0), 0) / located.length;
+          } else {
+            lat = 48.8566;
+            lon = 2.3522;
+          }
+        }
+        set({
+          pingMode: false,
+          activePingId: "",
+          pingCommentDraft: "",
+          pingDraft: { lat, lon, title: "", desc: "" },
+        });
+        return;
+      }
+      case "PingDraftTitle": {
+        if (state.pingDraft === null) {
+          return;
+        }
+        set({ pingDraft: { ...state.pingDraft, title: event.value } });
+        return;
+      }
+      case "PingDraftDesc": {
+        if (state.pingDraft === null) {
+          return;
+        }
+        set({ pingDraft: { ...state.pingDraft, desc: event.value } });
+        return;
+      }
+      case "CancelDropPing": {
+        set({ pingDraft: null });
+        return;
+      }
+      case "ConfirmDropPing": {
+        if (!trip || state.readOnlyTrip !== null || state.pingDraft === null) {
+          return;
+        }
+        const title = state.pingDraft.title.trim();
+        if (title === "") {
+          return;
+        }
+        const desc = state.pingDraft.desc.trim();
+        const author = state.identityPersonName.trim() || undefined;
+        const pingId = `ping-${crypto.randomUUID().slice(0, 8)}`;
+        const ping = {
+          id: pingId,
+          title,
+          ...(desc === "" ? {} : { desc }),
+          lat: state.pingDraft.lat,
+          lon: state.pingDraft.lon,
+          ...(author === undefined ? {} : { author }),
+          createdAt: new Date().toISOString(),
+          comments: [],
+        };
+        set({ pingDraft: null, pingMode: false, busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "ping.add", ping }],
+            });
+            await refresh();
+            set({ activePingId: pingId, pingCommentDraft: "", railTab: "pings" });
+            markSaved();
+            notify(`Dropped ping “${title}”`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "SelectPing": {
+        set({
+          activePingId: event.id,
+          pingCommentDraft: "",
+          pingDraft: null,
+          pingMode: false,
+        });
+        return;
+      }
+      case "ClosePing": {
+        set({ activePingId: "", pingCommentDraft: "" });
+        return;
+      }
+      case "PingCommentDraft": {
+        set({ pingCommentDraft: event.value });
+        return;
+      }
+      case "SubmitPingComment": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const text = state.pingCommentDraft.trim();
+        if (text === "") {
+          return;
+        }
+        const author = state.identityPersonName.trim() || "You";
+        const comment = {
+          id: `cmt-${crypto.randomUUID().slice(0, 8)}`,
+          author,
+          text,
+          createdAt: new Date().toISOString(),
+        };
+        set({ pingCommentDraft: "", busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "ping.comment", id: event.id, comment }],
+            });
+            await refresh();
+            markSaved();
+            notify("Posted comment");
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "DeletePing": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const existing = trip.pings?.find((item) => item.id === event.id);
+        if (!existing) {
+          return;
+        }
+        set({ busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "ping.delete", id: existing.id }],
+            });
+            await refresh();
+            set({ activePingId: "", pingCommentDraft: "" });
+            markSaved();
+            notify(`Deleted ping “${existing.title}”`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "ElevatePingToIdea": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const ping = trip.pings?.find((item) => item.id === event.id);
+        if (!ping || ping.elevatedEntryId !== undefined) {
+          return;
+        }
+        const placeId = `plc-${crypto.randomUUID().slice(0, 8)}`;
+        const entryId = `idea-${crypto.randomUUID().slice(0, 8)}`;
+        const place = {
+          id: placeId,
+          name: ping.title,
+          lat: ping.lat,
+          lon: ping.lon,
+        };
+        const entry: Entry = {
+          id: entryId,
+          kind: "visit",
+          title: ping.title,
+          ...(ping.desc === undefined ? {} : { note: ping.desc }),
+          placeId,
+          isIdea: true,
+        };
+        set({ busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [
+                { op: "place.add", place },
+                { op: "entry.add", entry },
+                { op: "ping.edit", id: ping.id, patch: { elevatedEntryId: entryId } },
+              ],
+            });
+            await refresh();
+            markSaved();
+            notify(`Elevated “${ping.title}” to Idea`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "ViewElevatedIdea": {
+        set({
+          railTab: "ideas",
+          mode: "plan",
+          activePingId: "",
+          pingCommentDraft: "",
+          selectedId: event.entryId,
+        });
         return;
       }
       case "MobileTab": {
