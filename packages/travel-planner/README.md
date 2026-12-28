@@ -104,20 +104,32 @@ access: this is not a remote MCP service.
 Waybook supports three MCP connection modes using the same tool schemas,
 validation, revision checks, and undo history:
 
-| Setup                                          | Best for                                                                                       | Where decryption runs                                 | Auth & revocation                                                                                                                  | Sync requirement                                                       |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| **Stateless Remote MCP Worker (`/mcp`)**       | `gemini.google.com`, Claude.ai, Claude mobile, ChatGPT                                         | Cloudflare Worker RAM only (zero DB storage per call) | Zero-account OAuth 2.1 + PKCE — paste your trip's Share link + name; revoking/replacing the Share link cuts off access immediately | Active Share link                                                      |
-| **Self-hosted `waybook-mcp --http`**           | Remote/mobile AI clients when you want keys strictly on your own hardware                      | Your machine / homelab only                           | Bearer token (`WAYBOOK_HTTP_TOKEN` / `--token`) over Streamable HTTP; expose via Tailscale Funnel or Cloudflare Tunnel             | Local files + direct blind-relay sync                                  |
-| **Local `waybook-mcp` stdio & Browser WebMCP** | Antigravity, Claude Code, Claude Desktop, OpenCode, Gemini in Chrome (`document.modelContext`) | Your device only (100% E2EE)                          | Local process / paired share link (`waybook-mcp pair` or `waybook_join_trip`)                                                      | Direct blind-relay sync (no browser tab needed) or live tab for WebMCP |
+| Setup                                          | Best for                                                                                       | Where decryption runs                                                           | Auth & revocation                                                                                                                                                         | Sync requirement                                                       |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| **Remote MCP Worker (`/mcp`)**                 | `gemini.google.com`, Claude.ai, Claude mobile, ChatGPT                                         | Cloudflare Worker RAM only; multi-trip keyring stored as AES-256-GCM ciphertext | Zero-account OAuth 2.1 + PKCE — connect once with your name (+ optional Share links); add or create trips in chat; revoking any Share link cuts off that trip immediately | Active Share link (or create in chat)                                  |
+| **Self-hosted `waybook-mcp --http`**           | Remote/mobile AI clients when you want keys strictly on your own hardware                      | Your machine / homelab only                                                     | Bearer token (`WAYBOOK_HTTP_TOKEN` / `--token`) over Streamable HTTP; expose via Tailscale Funnel or Cloudflare Tunnel                                                    | Local files + direct blind-relay sync                                  |
+| **Local `waybook-mcp` stdio & Browser WebMCP** | Antigravity, Claude Code, Claude Desktop, OpenCode, Gemini in Chrome (`document.modelContext`) | Your device only (100% E2EE)                                                    | Local process / paired share link (`waybook-mcp pair` or `waybook_join_trip`)                                                                                             | Direct blind-relay sync (no browser tab needed) or live tab for WebMCP |
 
-### 1. Stateless Remote MCP Worker (`/mcp`)
+### 1. Remote MCP Worker (`/mcp`) — Multi-trip Encrypted Keyring
 
 Point your AI client (**Settings → Connected Apps / Connectors**) at your
-deployment's `/mcp` URL (for example `https://waybook.williscloud.org/mcp`),
-then paste your trip's Share link and your name on the consent screen. No
-account is needed, the Worker persists zero trip data or keys (it decrypts in
-RAM only for the duration of each tool call), and replacing or stopping your
-Share link revokes access immediately.
+deployment's `/mcp` URL (for example `https://waybook.williscloud.org/mcp`)
+**once**. On the consent screen, enter your name and optionally paste one or
+more existing Waybook Share links (one per line). No account is needed:
+
+- **Encrypted per-connection keyring:** Your connected app's trip list is
+  stored in an isolated Durable Object instance as AES-256-GCM ciphertext whose
+  decryption key (`keyringSecret`) lives **only** inside your client's sealed
+  OAuth token — Cloudflare never holds plaintext trip keys at rest.
+- **Add or create trips right in chat:** Paste any new Waybook `#share/...`
+  link in chat (the agent calls `waybook_join_trip`), or ask the agent to start
+  a brand-new trip (`waybook_create_trip` seeds an encrypted relay room and
+  returns an `openInWaybookUrl` co-owner link you can click to open it live in
+  Waybook).
+- **Per-trip revocation:** Replacing or stopping a trip's Share link cuts off
+  access to that trip immediately without affecting any other trips connected to
+  your AI assistant. Call `waybook_disable_sync` to remove a trip from the AI's
+  keyring without disturbing other collaborators.
 
 When deploying the Cloudflare Worker relay, configure a signing secret (32+
 random bytes) for OAuth tokens:

@@ -246,11 +246,12 @@ export interface WaybookSyncApi {
     tripId: string;
     relayUrl?: string;
   }): Promise<SyncTripStatusSummary & { shareLink: string }>;
-  disableSync(tripId: string): void;
+  disableSync(tripId: string): void | Promise<void>;
   stopSharingForEveryone?(tripId: string): Promise<void>;
   syncNow(tripId?: string): Promise<SyncTripStatusSummary[]>;
   syncBeforeRead?(tripId?: string): Promise<void>;
   flushAfterWrite?(tripId?: string): Promise<void>;
+  onTripCreated?(trip: Trip): Promise<{ shareLink: string; ownerShareLink?: string } | undefined>;
   uploadAttachment?(tripId: string, attachmentId: string, bytes: Uint8Array): Promise<boolean>;
   downloadAttachment?(
     tripId: string,
@@ -3059,7 +3060,19 @@ async function handleCreateTrip(api: WaybookToolApi, args: unknown): Promise<unk
     nodeId: attribution.nodeId,
     branch: attribution.branch,
   });
-  return { trip: canonical, ...attribution };
+  const createdSync = await api.sync?.onTripCreated?.(canonical);
+  return {
+    trip: canonical,
+    ...attribution,
+    ...(createdSync === undefined
+      ? {}
+      : {
+          shareLink: createdSync.shareLink,
+          ...(createdSync.ownerShareLink === undefined
+            ? {}
+            : { openInWaybookUrl: createdSync.ownerShareLink }),
+        }),
+  };
 }
 
 async function handleDuplicateTrip(api: WaybookToolApi, args: unknown): Promise<unknown> {
@@ -3077,12 +3090,21 @@ async function handleDuplicateTrip(api: WaybookToolApi, args: unknown): Promise<
     nodeId: attribution.nodeId,
     branch: attribution.branch,
   });
+  const createdSync = await api.sync?.onTripCreated?.(copy);
   const result: Record<string, unknown> = {
     sourceTripId: tripId,
     tripId: copy.id,
     revision: copy.revision,
     title: copy.title,
     ...attribution,
+    ...(createdSync === undefined
+      ? {}
+      : {
+          shareLink: createdSync.shareLink,
+          ...(createdSync.ownerShareLink === undefined
+            ? {}
+            : { openInWaybookUrl: createdSync.ownerShareLink }),
+        }),
   };
   if (includeTrip) {
     result.trip = copy;
@@ -4697,7 +4719,19 @@ async function handleImportTrip(api: WaybookToolApi, args: unknown): Promise<unk
     nodeId: attribution.nodeId,
     branch: attribution.branch,
   });
-  return { trip, ...attribution };
+  const createdSync = await api.sync?.onTripCreated?.(trip);
+  return {
+    trip,
+    ...attribution,
+    ...(createdSync === undefined
+      ? {}
+      : {
+          shareLink: createdSync.shareLink,
+          ...(createdSync.ownerShareLink === undefined
+            ? {}
+            : { openInWaybookUrl: createdSync.ownerShareLink }),
+        }),
+  };
 }
 
 async function handleGetGaps(api: WaybookToolApi, args: unknown): Promise<unknown> {
@@ -5017,7 +5051,7 @@ async function handleDisableSync(api: WaybookToolApi, args: unknown): Promise<un
     await sync.stopSharingForEveryone(tripId);
     return { tripId, disabled: true, revokedForEveryone: true };
   }
-  sync.disableSync(tripId);
+  await sync.disableSync(tripId);
   return { tripId, disabled: true, revokedForEveryone: false };
 }
 

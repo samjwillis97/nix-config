@@ -399,7 +399,7 @@ export function renderMobileAgentTab<Msg, Props>(
               h.p
                 .class("wb-m-cli-disclosure__hint")
                 .children(
-                  "Add the Remote MCP URL in Gemini, Claude.ai, Claude mobile, or ChatGPT, then paste your trip's Share link and name on the consent screen. Zero storage; revoking your Share link cuts off access immediately.",
+                  "Connect once in Gemini, Claude.ai, Claude mobile, or ChatGPT with your name, then paste any trip's Share link or start new trips right in chat. Keys stay encrypted in an isolated keyring unlocked only by your app's token; revoking a Share link cuts off that trip immediately.",
                 ),
               renderCliSnippet("Remote MCP URL", remoteMcpUrl),
               h.p
