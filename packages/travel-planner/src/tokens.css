@@ -58,6 +58,24 @@
   --card-line: rgba(23, 24, 28, 0.085);
   --card-shadow: 0 1px 2px rgba(23, 24, 28, 0.045), 0 4px 14px -8px rgba(23, 24, 28, 0.12);
 
+  /* City chapter whisper tints (rotating per city/group) */
+  --ch-transit: #666c78;
+  --ch-transit-wash: rgba(102, 108, 120, 0.06);
+  --ch-bucket: #603e88;
+  --ch-bucket-wash: rgba(96, 62, 136, 0.06);
+  --ch-0: #b5492e;
+  --ch-0-wash: rgba(196, 86, 58, 0.065);
+  --ch-1: #2e7a5d;
+  --ch-1-wash: rgba(46, 122, 93, 0.065);
+  --ch-2: #356396;
+  --ch-2-wash: rgba(53, 99, 150, 0.065);
+  --ch-3: #a66f14;
+  --ch-3-wash: rgba(166, 111, 20, 0.07);
+  --ch-4: #0e7c82;
+  --ch-4-wash: rgba(14, 124, 130, 0.065);
+  --ch-5: #6d4996;
+  --ch-5-wash: rgba(109, 73, 150, 0.065);
+
   /* Cartography ground */
   --map-bg: #eeeae1;
   --map-pin-stroke: #ffffff;
@@ -224,6 +242,24 @@
   --tray-bg: #0c0f14;
   --card-line: rgba(255, 255, 255, 0.085);
   --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 6px 18px -10px rgba(0, 0, 0, 0.55);
+
+  /* City chapter whisper tints — dark obsidian */
+  --ch-transit: #9aa2b1;
+  --ch-transit-wash: rgba(154, 162, 177, 0.09);
+  --ch-bucket: #b18ee0;
+  --ch-bucket-wash: rgba(177, 142, 224, 0.09);
+  --ch-0: #f07b60;
+  --ch-0-wash: rgba(240, 123, 96, 0.095);
+  --ch-1: #52c297;
+  --ch-1-wash: rgba(82, 194, 151, 0.095);
+  --ch-2: #76a8e8;
+  --ch-2-wash: rgba(118, 168, 232, 0.095);
+  --ch-3: #ebb052;
+  --ch-3-wash: rgba(235, 176, 82, 0.095);
+  --ch-4: #38c4c9;
+  --ch-4-wash: rgba(56, 196, 201, 0.095);
+  --ch-5: #b18ee0;
+  --ch-5-wash: rgba(177, 142, 224, 0.095);
 
   --map-bg: #141820;
   --map-pin-stroke: #12151b;

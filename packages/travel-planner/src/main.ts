@@ -26,6 +26,7 @@ import { fetchLiveFxRates, parseDecimalInput } from "./fx.ts";
 import { previewDetour, previewRouteBranch } from "./detour.ts";
 import type { RouteBranchInput, RouteBranchStop } from "./detour.ts";
 import { activeOptionOf } from "./model.ts";
+import { parseInlineCost, stripInlineCost } from "./smartTime.ts";
 import {
   clearOfflineCityPack,
   downloadOfflineCityPack,
@@ -419,6 +420,7 @@ const initial: State = {
   mode: initialLocation.mode,
   railTab: initialLocation.mode === "travel" ? "today" : "days",
   sheetDetent: "default",
+  ideaDraft: "",
   mobileTab: initialLocation.mode === "travel" ? "today" : "plan",
   mobileOverflowOpen: false,
   mobileCaptureMode: null,
@@ -3893,6 +3895,89 @@ function run(store: Store) {
       case "SetSheetDetent":
         set({ sheetDetent: event.detent });
         return;
+      case "IdeaDraft":
+        set({ ideaDraft: event.value });
+        return;
+      case "AddQuickIdea": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const raw = state.ideaDraft.trim();
+        if (raw === "") {
+          return;
+        }
+        const inlineCost = parseInlineCost(raw);
+        let title = raw;
+        let costMinor: number | undefined;
+        let costCurrency: string | undefined;
+        if (inlineCost !== null) {
+          costMinor = inlineCost.costMinor;
+          costCurrency = inlineCost.costCurrency;
+          const stripped = stripInlineCost(raw, inlineCost);
+          if (stripped !== "") {
+            title = stripped;
+          }
+        }
+        const entry: Entry = {
+          id: `idea-${crypto.randomUUID().slice(0, 8)}`,
+          kind: "visit",
+          title,
+          isIdea: true,
+          ...(costMinor !== undefined ? { costMinor, costCurrency } : {}),
+        };
+        set({ ideaDraft: "", busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "entry.add", entry }],
+            });
+            await refresh();
+            markSaved();
+            notify("Added idea");
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "ScheduleIdeaToDay": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const entry = trip.entries.find((item) => item.id === event.entryId);
+        const day = trip.days.find((item) => item.id === event.dayId);
+        if (!entry || !day) {
+          return;
+        }
+        set({ busy: true, error: "" });
+        void (async () => {
+          try {
+            const actions: Action[] = [
+              { op: "entry.move", id: entry.id, dayId: day.id, parentId: undefined },
+            ];
+            if (day.kind !== "bucket" && entry.isIdea === true) {
+              actions.push({ op: "entry.edit", id: entry.id, fields: { isIdea: undefined } });
+            }
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions,
+            });
+            await refresh();
+            markSaved();
+            notify(`Scheduled to ${day.title || "day"}`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
       case "MobileTab": {
         closeMapPopups();
         initializedMobileTabTripId = state.id;

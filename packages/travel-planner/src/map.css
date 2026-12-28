@@ -793,6 +793,25 @@
   }
 }
 
+/* Glass Canvas bottom-right cluster alignment for offline Natural Earth atlas */
+.wb-glass-canvas .journey-map__controls {
+  right: var(--wb-map-inset, 14px);
+  bottom: 90px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+.wb-glass-canvas .journey-map__control {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .journey-map__pin,
   .journey-map__pin-disc,

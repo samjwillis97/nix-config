@@ -311,6 +311,7 @@ const State = Schema.Struct({
   mode: ModeSchema,
   railTab: RailTabSchema,
   sheetDetent: SheetDetentSchema,
+  ideaDraft: Schema.String,
   mobileTab: MobileTabSchema,
   mobileOverflowOpen: Schema.Boolean,
   mobileCaptureMode: Schema.NullOr(QuickCaptureModeSchema),
@@ -489,6 +490,9 @@ export const Message = UiSchema.TaggedEnum({
   SetMode: { mode: ModeSchema },
   SetRailTab: { tab: RailTabSchema },
   SetSheetDetent: { detent: SheetDetentSchema },
+  IdeaDraft: { value: Schema.String },
+  AddQuickIdea: {},
+  ScheduleIdeaToDay: { entryId: Schema.String, dayId: Schema.String },
   MobileTab: { tab: MobileTabSchema },
   MobileToggleOverflow: { open: Schema.Boolean },
   MobileOverflowAction: { action: MobileOverflowActionSchema },
@@ -1007,8 +1011,18 @@ export const App = Html.component({
       if (!trip) {
         return null;
       }
+      const schedulableDays = trip.days.filter((day) => day.kind !== "bucket");
       const renderIdeaCard = (entry: (typeof trip.entries)[number], dayChip?: string) => {
         const isSelected = s.selectedId === entry.id;
+        const costLabel =
+          entry.costMinor !== undefined ? formatCost(trip, entry.costMinor) : undefined;
+        const placeName =
+          entry.placeId !== undefined
+            ? trip.places.find((p) => p.id === entry.placeId)?.name
+            : undefined;
+        const metaText = [dayChip, placeName, costLabel, entry.note?.slice(0, 72)]
+          .filter(Boolean)
+          .join(" · ");
         return h.div
           .key(`idea:${entry.id}`)
           .class("wb-idea-card", isSelected && "is-selected")
@@ -1019,31 +1033,65 @@ export const App = Html.component({
               .on("click", Message.Select({ id: entry.id }))
               .children(
                 h.span.class("wb-idea-card__title").children(entry.title || "Untitled idea"),
-                (dayChip || entry.note) &&
-                  h.span
-                    .class("wb-idea-card__meta")
-                    .children([dayChip, entry.note?.slice(0, 80)].filter(Boolean).join(" · ")),
+                metaText !== "" && h.span.class("wb-idea-card__meta").children(metaText),
               ),
             h.div.class("wb-idea-card__actions").children(
-              entry.dayId !== undefined &&
-                h.button
-                  .attr("type", "button")
-                  .class("wb-idea-card__btn")
-                  .on("click", Message.SetRailTab({ tab: "days" }))
-                  .children("Days"),
+              !isReadOnly &&
+                schedulableDays.length > 0 &&
+                h.select
+                  .class("wb-idea-card__schedule")
+                  .attr("aria-label", `Schedule ${entry.title || "idea"} to a day`)
+                  .attr("title", "Schedule to a day")
+                  .value("")
+                  .on("change", ({ value }) =>
+                    value === ""
+                      ? undefined
+                      : Message.ScheduleIdeaToDay({ entryId: entry.id, dayId: value }),
+                  )
+                  .children(
+                    h.option.attr("value", "").children("Schedule…"),
+                    ...schedulableDays.map((day, idx) => {
+                      const info = dayLabelsMap?.get(day.id);
+                      const label =
+                        info?.chipLabel ||
+                        (day.title.trim() !== "" ? day.title.trim() : `Day ${idx + 1}`);
+                      return h.option.key(`sch:${day.id}`).attr("value", day.id).children(label);
+                    }),
+                  ),
               h.button
                 .attr("type", "button")
                 .class("wb-idea-card__btn")
+                .attr("title", "Open full details")
                 .on("click", Message.Edit({ entry }))
-                .children("Edit"),
+                .children("Details"),
             ),
           );
       };
 
       return h.div.class("wb-ideas-panel").children(
+        !isReadOnly &&
+          h.form
+            .class("wb-ideas-add-form")
+            .on("submit", Message.AddQuickIdea(), { preventDefault: true })
+            .children(
+              h.span.class("wb-ideas-add-plus").attr("aria-hidden", "true").children("+"),
+              h.input
+                .attr("type", "text")
+                .class("wb-ideas-add-input")
+                .attr("aria-label", "Add an idea")
+                .attr("placeholder", "Add an idea, e.g. Saint-Martin wine bar €35…")
+                .attr("autocomplete", "off")
+                .value(s.ideaDraft)
+                .on("input", ({ value }) => Message.IdeaDraft({ value })),
+              h.button
+                .attr("type", "submit")
+                .class("wb-ideas-add-btn")
+                .disabled(s.ideaDraft.trim() === "" || s.busy)
+                .children("Add"),
+            ),
         h.div.class("wb-ideas-panel__intro").children(
           h.p.children(
-            "Unscheduled thoughts, idea buckets, and saved possibilities. Pick one to inspect on the map or edit details.",
+            "Loose thoughts, idea buckets, and saved possibilities. Click to focus the map, or schedule straight into a day.",
           ),
           !isReadOnly &&
             h.div.class("wb-ideas-panel__cta").children(
@@ -1056,7 +1104,7 @@ export const App = Html.component({
                 .attr("type", "button")
                 .class("wb-btn wb-btn--small")
                 .on("click", Message.SetRailTab({ tab: "days" }))
-                .children("Manage in Days"),
+                .children("View in Days"),
             ),
         ),
         ideaEntries.length === 0
@@ -1066,9 +1114,7 @@ export const App = Html.component({
                 h.p.children("No ideas saved yet."),
                 h.p
                   .class("wb-ideas-empty__hint")
-                  .children(
-                    "Add loose ideas or bucket lists inside the Days outline, or paste notes with Import.",
-                  ),
+                  .children("Type above to capture a loose thought, or paste notes with Import."),
               )
           : [
               looseIdeas.length > 0 &&
@@ -1520,6 +1566,7 @@ export const App = Html.component({
                       return h.button
                         .key(`arc:${day.id}`)
                         .attr("type", "button")
+                        .attr("data-arc-drop-day", day.id)
                         .class("wb-arc-pill", active && "is-active")
                         .attr("aria-pressed", active ? "true" : "false")
                         .attr("title", rawTitle || numText)

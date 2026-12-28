@@ -14,12 +14,16 @@ export interface PointerDropCandidate {
   readonly targetId: string;
   readonly top: number;
   readonly bottom: number;
+  readonly left?: number;
+  readonly right?: number;
+  readonly isArcPill?: boolean;
 }
 
 export interface PointerDropTarget {
   readonly zone: PointerDropZone;
   readonly targetId: string;
   readonly position: PointerDropPosition;
+  readonly isArcPill?: boolean;
 }
 
 // Pure hit-testing helper for pointer drag-to-reorder.
@@ -27,7 +31,9 @@ export interface PointerDropTarget {
 export function resolvePointerDropTarget(
   pointerY: number,
   candidates: ReadonlyArray<PointerDropCandidate>,
+  pointerX?: number,
 ): PointerDropTarget | null {
+  let arcPillMatch: PointerDropTarget | null = null;
   let rowMatch: PointerDropTarget | null = null;
   let groupMatch: PointerDropTarget | null = null;
   let dayIdeasMatch: PointerDropTarget | null = null;
@@ -36,6 +42,23 @@ export function resolvePointerDropTarget(
 
   for (const candidate of candidates) {
     if (pointerY < candidate.top || pointerY > candidate.bottom) {
+      continue;
+    }
+    if (
+      pointerX !== undefined &&
+      candidate.left !== undefined &&
+      candidate.right !== undefined &&
+      (pointerX < candidate.left || pointerX > candidate.right)
+    ) {
+      continue;
+    }
+    if (candidate.isArcPill === true) {
+      arcPillMatch = {
+        zone: candidate.zone,
+        targetId: candidate.targetId,
+        position: "on",
+        isArcPill: true,
+      };
       continue;
     }
     const height = candidate.bottom - candidate.top;
@@ -61,7 +84,7 @@ export function resolvePointerDropTarget(
     }
   }
 
-  return rowMatch ?? groupMatch ?? dayIdeasMatch ?? dayMatch ?? looseMatch;
+  return arcPillMatch ?? rowMatch ?? groupMatch ?? dayIdeasMatch ?? dayMatch ?? looseMatch;
 }
 
 // Pure auto-scroll step calculation near top/bottom edges of a scrollable container.
@@ -99,8 +122,35 @@ export function sameDropTarget(
     return false;
   }
   return (
-    left.zone === right.zone && left.targetId === right.targetId && left.position === right.position
+    left.zone === right.zone &&
+    left.targetId === right.targetId &&
+    left.position === right.position &&
+    left.isArcPill === right.isArcPill
   );
+}
+
+export function collectArcPillDropCandidates(doc: Document): PointerDropCandidate[] {
+  const candidates: PointerDropCandidate[] = [];
+  for (const el of doc.querySelectorAll<HTMLElement>("[data-arc-drop-day]")) {
+    const targetId = el.getAttribute("data-arc-drop-day");
+    if (targetId === null || targetId === "") {
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      continue;
+    }
+    candidates.push({
+      zone: "day",
+      targetId,
+      top: rect.top - 6,
+      bottom: rect.bottom + 6,
+      left: rect.left,
+      right: rect.right,
+      isArcPill: true,
+    });
+  }
+  return candidates;
 }
 
 export function collectPointerDropCandidates(

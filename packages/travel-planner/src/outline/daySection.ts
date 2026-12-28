@@ -25,13 +25,11 @@ import { dayMarginalia } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
 import {
   renderAlertIcon,
-  renderCalendarIcon,
   renderClockIcon,
   renderExternalLinkIcon,
   renderFocusIcon,
   renderIdeaIcon,
   renderInboxIcon,
-  renderKindIcon,
   renderSparkIcon,
   renderSunIcon,
 } from "./icons.ts";
@@ -73,8 +71,17 @@ export function createSectionRenderers(
   capture: CaptureRenderers,
   row: RowRenderers,
 ) {
-  const { h, model, trip, scope, gapFilter, gapFilterActive, dayLabels, entryMatchesGapFilter } =
-    state;
+  const {
+    h,
+    model,
+    trip,
+    scope,
+    gapFilter,
+    gapFilterActive,
+    dayLabels,
+    dayCardVisuals,
+    entryMatchesGapFilter,
+  } = state;
   const { renderCaptureRow, renderDayPopover } = capture;
   const { renderChevronIcon, renderEntryNode } = row;
 
@@ -418,39 +425,43 @@ export function createSectionRenderers(
           rawTitle.toLowerCase() === dayLabel.shortLabel.toLowerCase()
         ));
     const displayTitle = strippedTitle !== "" ? strippedTitle : rawTitle;
+    const cardVisual = dayCardVisuals.get(day.id) ?? {
+      emblem: bucket ? "IDEAS" : transitDay ? "⇄" : "DAY",
+      toneKey: bucket ? ("bucket" as const) : transitDay ? ("transit" as const) : ("0" as const),
+      spendLabel: "",
+    };
+    const isActiveDayCard = isHoisted;
+
+    const marginaliaParts = marginalia.text
+      .split(" · ")
+      .filter((part) => !(cardVisual.spendLabel !== "" && part.trim() === cardVisual.spendLabel));
+    const displayMarginaliaText = marginaliaParts.join(" · ");
 
     return h.section
       .key(`day:${day.id}`)
       .ref(SectionRef.at(day.id))
       .class(
         "wb-out__section",
+        "wb-out__day-card",
         bucket ? "wb-out__section--bucket" : "wb-out__section--day",
         transitDay && "wb-out__section--transit",
+        collapsed && "is-collapsed",
+        isActiveDayCard && "is-active-day",
       )
       .attr("data-day-id", bucket ? undefined : day.id)
+      .attr("data-ch-tone", cardVisual.toneKey)
       .attr("aria-label", day.title)
       .children(
         h.header
-          .class("wb-out__section-head")
+          .class("wb-out__section-head", "wb-out__ch-head")
           .on("focusout", ({ within }) =>
             within ? undefined : LivingOutlineMessage.LeftDayHead({ dayId: day.id }),
           )
           .children(
-            h.button
-              .attr("type", "button")
-              .class("wb-out__chevron", collapsed && "is-collapsed")
-              .attr("aria-expanded", collapsed ? "false" : "true")
-              .attr("aria-label", collapsed ? `Expand ${day.title}` : `Collapse ${day.title}`)
-              .on("click", LivingOutlineMessage.ClickedToggleDay({ dayId: day.id }))
-              .children(renderChevronIcon()),
-            bucket
-              ? renderIdeaIcon(h, "14", "wb-out__icon--header")
-              : transitDay
-                ? renderKindIcon(h, "leg", "13", "wb-out__icon--header")
-                : resolvedDate !== ""
-                  ? renderCalendarIcon(h, "13", "wb-out__icon--header")
-                  : null,
-            hasCustomTitle ? h.span.class("wb-out__day-index").children(dayLabel.shortLabel) : null,
+            h.span
+              .class("wb-out__day-emblem")
+              .attr("aria-hidden", "true")
+              .children(cardVisual.emblem),
             h.div.class("wb-out__section-head-main").children(
               h.div.class("wb-out__section-title-row").children(
                 isEditingTitle
@@ -521,7 +532,7 @@ export function createSectionRenderers(
                       )
                       .children(dateBadgeText)
                   : null,
-                daylightBadge !== null
+                daylightBadge !== null && !collapsed
                   ? h.span
                       .class("wb-out__daylight-pill")
                       .attr("title", daylightBadge.title)
@@ -535,7 +546,7 @@ export function createSectionRenderers(
                   marginalia.warnings.length > 0 ? marginalia.warnings.join("\n") : undefined,
                 )
                 .children(
-                  marginalia.text,
+                  displayMarginaliaText,
                   marginalia.warnings.length > 0
                     ? h.span
                         .class("wb-out__warn-mark")
@@ -545,209 +556,150 @@ export function createSectionRenderers(
                     : null,
                 ),
             ),
-            h.div.class("wb-out__section-actions", isConfirmingDelete && "is-open").children(
+            h.div.class("wb-out__ch-head-right").children(
+              dayGaps.length > 0
+                ? h.button
+                    .attr("type", "button")
+                    .class("wb-out__ch-gap-dot", hasRealGap ? "is-warn" : "is-info")
+                    .attr("title", gapSummaryText)
+                    .attr("aria-label", gapSummaryText)
+                    .on(
+                      "click",
+                      LivingOutlineMessage.ClickedToggleDayGaps({
+                        dayId: day.id,
+                      }),
+                    )
+                    .children("")
+                : null,
+              cardVisual.spendLabel !== ""
+                ? h.button
+                    .attr("type", "button")
+                    .class("wb-out__ch-spend")
+                    .attr("title", "Open budget & split breakdown")
+                    .attr("aria-label", `${day.title} spend ${cardVisual.spendLabel}`)
+                    .on("click", LivingOutlineMessage.ClickedOpenBudget())
+                    .children(cardVisual.spendLabel)
+                : null,
               h.button
                 .attr("type", "button")
-                .class("wb-out__ghost-btn", "wb-out__focus-btn", isHoisted && "is-active")
-                .attr("title", isHoisted ? "Show all trip" : "Focus this section on the map")
-                .on(
-                  "click",
-                  LivingOutlineMessage.ClickedScope({
-                    id: isHoisted ? "" : day.id,
-                  }),
-                )
-                .children(renderFocusIcon(h), isHoisted ? "Unfocus" : "Focus"),
-              h.div.class("wb-out__section-actions-extra").children(
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .attr("title", "Edit date / flex / note")
-                  .attr("data-popover-toggle", `day:${day.id}`)
-                  .on("click", LivingOutlineMessage.OpenedDayPopover({ dayId: day.id }))
-                  .children("Date"),
-                optimizable
-                  ? h.button
-                      .attr("type", "button")
-                      .class("wb-out__ghost-btn")
-                      .attr(
-                        "title",
-                        "Reorder flexible stops to reduce backtracking (creates a suggestion)",
-                      )
-                      .on("click", LivingOutlineMessage.ClickedOptimizeRoute({ dayId: day.id }))
-                      .children("Optimize order")
-                  : null,
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .attr("title", "Add option group to compare alternatives")
-                  .on("click", LivingOutlineMessage.ClickedAddGroup({ dayId: day.id }))
-                  .children("+ Compare"),
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .disabled(dayIdx === 0)
-                  .attr("aria-label", "Move section up")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.ClickedMoveDay({
-                      dayId: day.id,
-                      direction: MOVE_UP,
-                    }),
-                  )
-                  .children("↑"),
-                h.button
-                  .attr("type", "button")
-                  .class("wb-out__ghost-btn")
-                  .disabled(dayIdx >= trip.days.length - 1)
-                  .attr("aria-label", "Move section down")
-                  .on(
-                    "click",
-                    LivingOutlineMessage.ClickedMoveDay({
-                      dayId: day.id,
-                      direction: MOVE_DOWN,
-                    }),
-                  )
-                  .children("↓"),
-                isConfirmingDelete
-                  ? h.span.class("wb-out__confirm").children(
-                      "Delete?",
+                .class("wb-out__chevron", "wb-out__ch-collapse", collapsed && "is-collapsed")
+                .attr("aria-expanded", collapsed ? "false" : "true")
+                .attr("aria-label", collapsed ? `Expand ${day.title}` : `Collapse ${day.title}`)
+                .attr("title", collapsed ? "Expand day" : "Collapse day")
+                .on("click", LivingOutlineMessage.ClickedToggleDay({ dayId: day.id }))
+                .children(renderChevronIcon()),
+              h.details
+                .class("wb-out__day-menu", "wb-out__ch-menu")
+                .attr("open", isConfirmingDelete ? "" : undefined)
+                .children(
+                  h.summary
+                    .class("wb-out__day-menu-toggle")
+                    .attr("aria-label", `Day actions for ${day.title}`)
+                    .attr("title", "Day actions")
+                    .children(MORE_ACTIONS_GLYPH),
+                  h.div
+                    .class("wb-out__day-menu-panel")
+                    .attr("role", "group")
+                    .attr("aria-label", `Actions for ${day.title}`)
+                    .children(
                       h.button
                         .attr("type", "button")
-                        .class("wb-out__ghost-btn")
-                        .on("click", LivingOutlineMessage.CanceledDeleteDay())
-                        .children("Cancel"),
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-out__btn-danger")
+                        .class("wb-out__day-menu-item", isHoisted && "is-active")
                         .on(
                           "click",
-                          LivingOutlineMessage.ConfirmedDeleteDay({
-                            dayId: day.id,
+                          LivingOutlineMessage.ClickedScope({
+                            id: isHoisted ? "" : day.id,
                           }),
                         )
-                        .children("Delete"),
-                    )
-                  : h.button
-                      .attr("type", "button")
-                      .class("wb-out__ghost-btn", "wb-out__ghost-btn--danger")
-                      .attr("aria-label", `Delete ${day.title}`)
-                      .on(
-                        "click",
-                        LivingOutlineMessage.RequestedDeleteDay({
-                          dayId: day.id,
-                        }),
-                      )
-                      .children("×"),
-              ),
-            ),
-            h.details
-              .class("wb-out__day-menu")
-              .attr("open", isConfirmingDelete ? "" : undefined)
-              .children(
-                h.summary
-                  .class("wb-out__day-menu-toggle")
-                  .attr("aria-label", `Day actions for ${day.title}`)
-                  .attr("title", "Day actions")
-                  .children(MORE_ACTIONS_GLYPH),
-                h.div
-                  .class("wb-out__day-menu-panel")
-                  .attr("role", "group")
-                  .attr("aria-label", `Actions for ${day.title}`)
-                  .children(
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-out__day-menu-item", isHoisted && "is-active")
-                      .on(
-                        "click",
-                        LivingOutlineMessage.ClickedScope({
-                          id: isHoisted ? "" : day.id,
-                        }),
-                      )
-                      .children(renderFocusIcon(h), isHoisted ? "Unfocus" : "Focus"),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-out__day-menu-item")
-                      .attr("data-popover-toggle", `day:${day.id}`)
-                      .on("click", LivingOutlineMessage.OpenedDayPopover({ dayId: day.id }))
-                      .children("Date"),
-                    optimizable
-                      ? h.button
-                          .attr("type", "button")
-                          .class("wb-out__day-menu-item")
-                          .on("click", LivingOutlineMessage.ClickedOptimizeRoute({ dayId: day.id }))
-                          .children("Optimize order")
-                      : null,
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-out__day-menu-item")
-                      .on("click", LivingOutlineMessage.ClickedAddGroup({ dayId: day.id }))
-                      .children("+ Compare"),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-out__day-menu-item")
-                      .disabled(dayIdx === 0)
-                      .attr("aria-label", "Move section up")
-                      .on(
-                        "click",
-                        LivingOutlineMessage.ClickedMoveDay({
-                          dayId: day.id,
-                          direction: MOVE_UP,
-                        }),
-                      )
-                      .children("↑ Move up"),
-                    h.button
-                      .attr("type", "button")
-                      .class("wb-out__day-menu-item")
-                      .disabled(dayIdx >= trip.days.length - 1)
-                      .attr("aria-label", "Move section down")
-                      .on(
-                        "click",
-                        LivingOutlineMessage.ClickedMoveDay({
-                          dayId: day.id,
-                          direction: MOVE_DOWN,
-                        }),
-                      )
-                      .children("↓ Move down"),
-                    h.div.class("wb-out__day-menu-sep").attr("aria-hidden", "true"),
-                    isConfirmingDelete
-                      ? h.span.class("wb-out__confirm", "wb-out__day-menu-confirm").children(
-                          "Delete?",
-                          h.button
+                        .children(renderFocusIcon(h), isHoisted ? "Unfocus" : "Focus"),
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-out__day-menu-item")
+                        .attr("data-popover-toggle", `day:${day.id}`)
+                        .on("click", LivingOutlineMessage.OpenedDayPopover({ dayId: day.id }))
+                        .children("Date"),
+                      optimizable
+                        ? h.button
                             .attr("type", "button")
-                            .class("wb-out__ghost-btn")
-                            .on("click", LivingOutlineMessage.CanceledDeleteDay())
-                            .children("Cancel"),
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-out__btn-danger")
+                            .class("wb-out__day-menu-item")
                             .on(
                               "click",
-                              LivingOutlineMessage.ConfirmedDeleteDay({
+                              LivingOutlineMessage.ClickedOptimizeRoute({ dayId: day.id }),
+                            )
+                            .children("Optimize order")
+                        : null,
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-out__day-menu-item")
+                        .on("click", LivingOutlineMessage.ClickedAddGroup({ dayId: day.id }))
+                        .children("+ Compare"),
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-out__day-menu-item")
+                        .disabled(dayIdx === 0)
+                        .attr("aria-label", "Move section up")
+                        .on(
+                          "click",
+                          LivingOutlineMessage.ClickedMoveDay({
+                            dayId: day.id,
+                            direction: MOVE_UP,
+                          }),
+                        )
+                        .children("↑ Move up"),
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-out__day-menu-item")
+                        .disabled(dayIdx >= trip.days.length - 1)
+                        .attr("aria-label", "Move section down")
+                        .on(
+                          "click",
+                          LivingOutlineMessage.ClickedMoveDay({
+                            dayId: day.id,
+                            direction: MOVE_DOWN,
+                          }),
+                        )
+                        .children("↓ Move down"),
+                      h.div.class("wb-out__day-menu-sep").attr("aria-hidden", "true"),
+                      isConfirmingDelete
+                        ? h.span.class("wb-out__confirm", "wb-out__day-menu-confirm").children(
+                            "Delete?",
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-out__ghost-btn")
+                              .on("click", LivingOutlineMessage.CanceledDeleteDay())
+                              .children("Cancel"),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-out__btn-danger")
+                              .on(
+                                "click",
+                                LivingOutlineMessage.ConfirmedDeleteDay({
+                                  dayId: day.id,
+                                }),
+                              )
+                              .children("Delete"),
+                          )
+                        : h.button
+                            .attr("type", "button")
+                            .class("wb-out__day-menu-item", "wb-out__day-menu-item--danger")
+                            .attr("aria-label", `Delete ${day.title}`)
+                            .on(
+                              "click",
+                              LivingOutlineMessage.RequestedDeleteDay({
                                 dayId: day.id,
                               }),
                             )
                             .children("Delete"),
-                        )
-                      : h.button
-                          .attr("type", "button")
-                          .class("wb-out__day-menu-item", "wb-out__day-menu-item--danger")
-                          .attr("aria-label", `Delete ${day.title}`)
-                          .on(
-                            "click",
-                            LivingOutlineMessage.RequestedDeleteDay({
-                              dayId: day.id,
-                            }),
-                          )
-                          .children("Delete"),
-                  ),
-              ),
+                    ),
+                ),
+            ),
           ),
         renderDayPopover(day.id),
-        day.note !== undefined && day.note.trim() !== ""
+        !collapsed && day.note !== undefined && day.note.trim() !== ""
           ? h.p.class("wb-out__day-note").children(day.note)
           : null,
-        gapsNode,
-        transitSearchNode,
+        !collapsed ? gapsNode : null,
+        !collapsed ? transitSearchNode : null,
         !collapsed
           ? h.div.class("wb-out__rows").children(
               h.div

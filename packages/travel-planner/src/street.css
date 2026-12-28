@@ -1658,6 +1658,38 @@
   }
 }
 
+/* Frosted glass cartographic scalebar pill sitting cleanly beside the bottom-right zoom cluster */
+.street-map .maplibregl-ctrl-bottom-right {
+  right: calc(var(--wb-map-inset, 14px) + 46px);
+  bottom: 92px;
+  z-index: 895;
+  pointer-events: none;
+}
+
+.street-map .maplibregl-ctrl-bottom-right .maplibregl-ctrl {
+  margin: 0;
+}
+
+.street-map .maplibregl-ctrl-scale {
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid var(--glass-border);
+  border-top: 1px solid var(--glass-border);
+  border-radius: 999px;
+  box-shadow: var(--glass-shadow-sm);
+  color: var(--ink-2);
+  font: 600 11px/1.2 var(--wb-font-mono);
+  padding: 2px 8px;
+  letter-spacing: 0.01em;
+}
+
+@media (max-width: 780px) {
+  .street-map .maplibregl-ctrl-bottom-right {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .street-pin,
   .street-pin-label,

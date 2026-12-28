@@ -350,6 +350,7 @@ const StreetMapMount = Mount.makeStream(
             renderWorldCopies: true,
             fadeDuration: 160,
           });
+          map.addControl(new Api.ScaleControl({ maxWidth: 96, unit: "metric" }), "bottom-right");
         } catch {
           emitOffline();
           return;

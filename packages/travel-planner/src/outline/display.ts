@@ -1,4 +1,5 @@
-import { formatCost, resolveEntryCost } from "../model.ts";
+import { daySummary, formatCost, isActiveEntry, resolveEntryCost } from "../model.ts";
+import { computeLegTiming } from "../timezones.ts";
 import { formatMoney } from "../fx.ts";
 import type { Suggestion } from "../recognize.ts";
 import { parseInlineCost, type SmartToken } from "../smartTime.ts";
@@ -261,7 +262,10 @@ export function draftCostLabel(trip: Trip, draft: CaptureDraft): string {
   return formatMoney(draft.costMinor, currency);
 }
 
-export function dayLabelFor(dayLabels: Map<string, DayDisplayLabel>, day: Day): DayDisplayLabel {
+export function dayLabelFor(
+  dayLabels: ReadonlyMap<string, DayDisplayLabel>,
+  day: Day,
+): DayDisplayLabel {
   const existing = dayLabels.get(day.id);
   if (existing !== undefined) {
     return existing;
@@ -439,6 +443,230 @@ export function groupDaysByCity(
 // Only collapse the day rail when at least two consecutive days actually share a city.
 export function shouldUseCityDayRail(groups: readonly CityDayGroup[]): boolean {
   return groups.some((group) => group.dayIds.length > 1);
+}
+
+// Day Card visual metadata: padded emblem text and rotating city tint key.
+export interface DayCardVisualMeta {
+  readonly emblem: string;
+  readonly toneKey: "transit" | "bucket" | "0" | "1" | "2" | "3" | "4" | "5";
+  readonly spendLabel: string;
+}
+
+const CITY_TONE_KEYS = ["0", "1", "2", "3", "4", "5"] as const;
+
+export function buildDayCardVisualMap(
+  trip: Trip,
+  dayLabels: ReadonlyMap<string, DayDisplayLabel>,
+): Map<Id, DayCardVisualMeta> {
+  const result = new Map<Id, DayCardVisualMeta>();
+  const cityToTone = new Map<string, (typeof CITY_TONE_KEYS)[number]>();
+  let nextToneIndex = 0;
+
+  for (const day of trip.days) {
+    const label = dayLabelFor(dayLabels, day);
+    const bucket = isBucketDay(day);
+    let toneKey: DayCardVisualMeta["toneKey"];
+    let emblem: string;
+
+    if (bucket) {
+      toneKey = "bucket";
+      emblem = "IDEAS";
+    } else if (label.kind === "transit") {
+      toneKey = "transit";
+      const raw = label.shortLabel.toLowerCase();
+      emblem = raw.includes("before") ? "00" : raw.includes("after") ? "OUT" : "⇄";
+    } else {
+      const cityInfo = extractDayCityInfo(day, label);
+      const cityNorm = (cityInfo?.stayCity ?? cityInfo?.startCity ?? day.title)
+        .trim()
+        .toLowerCase();
+      let assigned = cityToTone.get(cityNorm);
+      if (assigned === undefined) {
+        assigned = CITY_TONE_KEYS[nextToneIndex % CITY_TONE_KEYS.length];
+        nextToneIndex += 1;
+        cityToTone.set(cityNorm, assigned);
+      }
+      toneKey = assigned;
+      emblem =
+        label.dayNumber !== null && label.dayNumber >= 0
+          ? String(label.dayNumber).padStart(2, "0")
+          : "DAY";
+    }
+
+    const summary = bucket ? null : daySummary(trip, day.id);
+    const totalMinor = summary !== null ? summary.bookedMinor + summary.plannedMinor : 0;
+    const spendLabel = totalMinor > 0 ? formatCost(trip, totalMinor) : "";
+
+    result.set(day.id, { emblem, toneKey, spendLabel });
+  }
+
+  return result;
+}
+
+// Inter-Day Transit Connector Bridge linking two consecutive rendered Day Cards.
+export interface InterDayBridge {
+  readonly entryId: Id;
+  readonly mode: Entry["mode"];
+  readonly label: string;
+  readonly durationLabel: string;
+}
+
+const ARROW_ROUTE_RE = /([^·.\n]{2,36}?)\s*(?:→|->|to)\s*([^·.\n]{2,36})/i;
+const INTER_CITY_MODES = new Set<NonNullable<Entry["mode"]>>([
+  "flight",
+  "train",
+  "bus",
+  "ferry",
+  "drive",
+]);
+
+function extractCityName(trip: Trip, day: Day, label?: DayDisplayLabel): string {
+  if (label !== undefined) {
+    const info = extractDayCityInfo(day, label);
+    if (info !== null) {
+      return info.stayCity;
+    }
+  }
+  return day.title.replace(CITY_DAY_PREFIX_RE, "").trim();
+}
+
+function buildBridgeLabel(
+  trip: Trip,
+  leg: Entry,
+  prevDay: Day,
+  nextDay: Day,
+  dayLabels: ReadonlyMap<string, DayDisplayLabel>,
+): string {
+  const modeLabel = transitModeLabel(leg.mode);
+  const fromPlace =
+    leg.placeId !== undefined ? trip.places.find((p) => p.id === leg.placeId) : undefined;
+  const toPlace =
+    leg.toPlaceId !== undefined ? trip.places.find((p) => p.id === leg.toPlaceId) : undefined;
+
+  if (fromPlace !== undefined && toPlace !== undefined && fromPlace.id !== toPlace.id) {
+    return `${modeLabel} · ${fromPlace.name} → ${toPlace.name}`;
+  }
+
+  // Check explicit route arrow in title or note (e.g. "Sydney → Paris").
+  const titleArrow = ARROW_ROUTE_RE.exec(leg.title);
+  if (titleArrow !== null) {
+    const from = titleArrow[1].replace(/^(?:fly|flight|train|bus|ferry|drive)\s+/i, "").trim();
+    const to = titleArrow[2].replace(/[.,;]+$/, "").trim();
+    if (from !== "" && to !== "" && from.toLowerCase() !== to.toLowerCase()) {
+      return `${modeLabel} · ${from} → ${to}`;
+    }
+  }
+  if (leg.note !== undefined) {
+    const firstSentence = leg.note.split(/[.!?\n]/)[0] ?? "";
+    const noteArrow = ARROW_ROUTE_RE.exec(firstSentence);
+    if (noteArrow !== null) {
+      const from = noteArrow[1].trim();
+      const to = noteArrow[2].trim();
+      if (from !== "" && to !== "" && from.toLowerCase() !== to.toLowerCase()) {
+        return `${modeLabel} · ${from} → ${to}`;
+      }
+    }
+  }
+
+  const fromCity = extractCityName(trip, prevDay, dayLabels.get(prevDay.id));
+  const toCity = extractCityName(trip, nextDay, dayLabels.get(nextDay.id));
+  if (
+    fromCity !== "" &&
+    toCity !== "" &&
+    fromCity.toLowerCase() !== toCity.toLowerCase() &&
+    !CITY_TRANSIT_SEGMENT_RE.test(fromCity) &&
+    !CITY_TRANSIT_SEGMENT_RE.test(toCity)
+  ) {
+    return `${modeLabel} · ${fromCity} → ${toCity}`;
+  }
+
+  if (leg.title.trim() !== "") {
+    return `${modeLabel} · ${leg.title.trim()}`;
+  }
+  return modeLabel;
+}
+
+function bridgeDurationText(leg: Entry): string {
+  const timing =
+    leg.time !== undefined || leg.endTime !== undefined || leg.endDate !== undefined
+      ? computeLegTiming({
+          date: leg.date,
+          time: leg.time,
+          zone: leg.zone,
+          endDate: leg.endDate,
+          endTime: leg.endTime,
+          endZone: leg.endZone,
+        })
+      : null;
+  if (timing !== null && !timing.invalidOrder && timing.formatted !== "") {
+    return timing.dayShiftLabel !== ""
+      ? `${timing.formatted} ${timing.dayShiftLabel}`
+      : timing.formatted;
+  }
+  if (leg.durationMin !== undefined && leg.durationMin > 0) {
+    return formatDuration(leg.durationMin);
+  }
+  if (leg.number !== undefined && leg.number.trim() !== "") {
+    return leg.number.trim();
+  }
+  return "";
+}
+
+function isInterCityLeg(leg: Entry): boolean {
+  if (leg.kind !== "leg" || leg.isIdea === true || leg.parentId !== undefined) {
+    return false;
+  }
+  if (leg.mode === undefined || !INTER_CITY_MODES.has(leg.mode)) {
+    return false;
+  }
+  return true;
+}
+
+export function interDayTransitBridge(
+  trip: Trip,
+  prevDay: Day,
+  nextDay: Day,
+  dayLabels: ReadonlyMap<string, DayDisplayLabel>,
+): InterDayBridge | null {
+  if (isBucketDay(prevDay) || isBucketDay(nextDay)) {
+    return null;
+  }
+  const prevLabel = dayLabels.get(prevDay.id);
+  const nextLabel = dayLabels.get(nextDay.id);
+  const prevCity = extractCityName(trip, prevDay, prevLabel).toLowerCase();
+  const nextCity = extractCityName(trip, nextDay, nextLabel).toLowerCase();
+  const changesDayContext =
+    prevCity !== nextCity || prevLabel?.kind === "transit" || nextLabel?.kind === "transit";
+  if (!changesDayContext) {
+    return null;
+  }
+
+  const nextLegs = trip.entries.filter(
+    (entry) => entry.dayId === nextDay.id && isActiveEntry(trip, entry) && isInterCityLeg(entry),
+  );
+  const candidateFromNext =
+    nextLegs.find((leg) => leg.mode === "flight") ??
+    nextLegs.find((leg) => leg.mode === "train" || leg.mode === "ferry" || leg.mode === "bus") ??
+    nextLegs[0];
+
+  const prevLegs =
+    prevLabel?.kind === "transit"
+      ? trip.entries.filter(
+          (entry) =>
+            entry.dayId === prevDay.id && isActiveEntry(trip, entry) && isInterCityLeg(entry),
+        )
+      : [];
+  const candidate = candidateFromNext ?? prevLegs[prevLegs.length - 1];
+  if (candidate === undefined) {
+    return null;
+  }
+
+  return {
+    entryId: candidate.id,
+    mode: candidate.mode,
+    label: buildBridgeLabel(trip, candidate, prevDay, nextDay, dayLabels),
+    durationLabel: bridgeDurationText(candidate),
+  };
 }
 
 export function entryKindLabel(kind: Kind): string {
