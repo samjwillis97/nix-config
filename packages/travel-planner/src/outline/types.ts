@@ -388,6 +388,7 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   HoverEntry: { entryId: Schema.String },
   OpenBudget: {},
   OpenFormula: { dayId: Schema.String },
+  OpenDayJump: {},
   VoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 
@@ -568,6 +569,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   HoveredEntry: { entryId: Schema.String },
   ClickedOpenBudget: {},
   ClickedOpenFormula: { dayId: Schema.String },
+  ClickedOpenDayJump: {},
   ClickedVoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 

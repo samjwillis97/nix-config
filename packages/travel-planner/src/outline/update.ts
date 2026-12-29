@@ -2473,6 +2473,8 @@ export const livingOutlineUpdate = LivingOutlineComponent.update({
   ClickedOpenFormula: ($, { dayId }) =>
     $.set($.model).emit(LivingOutlineEvents.OpenFormula({ dayId })),
 
+  ClickedOpenDayJump: ($) => $.set($.model).emit(LivingOutlineEvents.OpenDayJump()),
+
   ClickedVoteOption: ($, { entryId, vote }) =>
     $.set($.model).emit(LivingOutlineEvents.VoteOption({ entryId, vote })),
 });

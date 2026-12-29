@@ -39,6 +39,13 @@ import {
 } from "./presence.ts";
 import { defaultLensConfig, loadKeptLens, parseLensCommandId, saveKeptLens } from "./lenses.ts";
 import {
+  buildDayArcItems,
+  clampDayJumpIndex,
+  filterDayArcItems,
+  resolveDayJumpKeyIndex,
+} from "./dayArc.ts";
+import { attachDayArcDomController, type DayArcDomController } from "./dayArcDom.ts";
+import {
   clearOfflineCityPack,
   downloadOfflineCityPack,
   getOfflineCityPackStatus,
@@ -429,6 +436,9 @@ const initial: State = {
   street: navigator.onLine && localStorage.getItem("waybook-map") !== "atlas",
   mapOpen: false,
   mastMenuOpen: false,
+  dayJumpOpen: false,
+  dayJumpQuery: "",
+  dayJumpActiveIndex: 0,
   mode: initialLocation.mode,
   railTab: initialLocation.mode === "travel" ? "today" : "days",
   sheetDetent: "default",
@@ -569,6 +579,7 @@ function run(store: Store) {
     identityDeviceName: currentIdentity.deviceName,
   };
   let render = (_state: State) => {};
+  let dayArcController: DayArcDomController | null = null;
   let readVersion = 0;
   let savedTimer: number | undefined;
   let dialogReturnFocus: HTMLElement | null = null;
@@ -888,6 +899,9 @@ function run(store: Store) {
       ...closed,
       dialog: "readiness",
       mastMenuOpen: false,
+      dayJumpOpen: false,
+      dayJumpQuery: "",
+      dayJumpActiveIndex: 0,
       mobileOverflowOpen: false,
       readinessTab: tab,
       readinessDraftText: "",
@@ -3388,6 +3402,9 @@ function run(store: Store) {
       sheetDetent: "default",
       mobileTab: nextMobileTab,
       mastMenuOpen: false,
+      dayJumpOpen: false,
+      dayJumpQuery: "",
+      dayJumpActiveIndex: 0,
       mobileOverflowOpen: false,
       mobileCaptureMode: null,
       mobileMapCardId: "",
@@ -4340,6 +4357,11 @@ function run(store: Store) {
         set({ mastMenuOpen: false });
         return;
       }
+      if (state.dayJumpOpen) {
+        event.preventDefault();
+        set({ dayJumpOpen: false, dayJumpQuery: "", dayJumpActiveIndex: 0 });
+        return;
+      }
       if (state.fieldCardFullscreen) {
         event.preventDefault();
         set({ fieldCardFullscreen: false });
@@ -5076,7 +5098,110 @@ function run(store: Store) {
         return;
       }
       case "ToggleMastMenu":
-        set({ mastMenuOpen: event.open });
+        set({
+          mastMenuOpen: event.open,
+          ...(event.open ? { dayJumpOpen: false, dayJumpQuery: "", dayJumpActiveIndex: 0 } : {}),
+        });
+        return;
+      case "ToggleDayJump": {
+        if (!event.open) {
+          set({ dayJumpOpen: false, dayJumpQuery: "", dayJumpActiveIndex: 0 });
+          return;
+        }
+        const items = trip ? buildDayArcItems(trip) : [];
+        const activeId = state.scopeId !== "" ? state.scopeId : state.scrollDayId;
+        const activeIdx =
+          activeId !== ""
+            ? Math.max(
+                0,
+                items.findIndex((item) => item.dayId === activeId),
+              )
+            : 0;
+        set({
+          dayJumpOpen: true,
+          dayJumpQuery: "",
+          dayJumpActiveIndex: activeIdx,
+          mastMenuOpen: false,
+          lensPickerOpen: false,
+          formulaTarget: null,
+        });
+        dayArcController?.focusJumpInput();
+        return;
+      }
+      case "DayJumpQuery":
+        set({ dayJumpQuery: event.value, dayJumpActiveIndex: 0 });
+        return;
+      case "DayJumpKey": {
+        if (event.key === "Escape") {
+          set({ dayJumpOpen: false, dayJumpQuery: "", dayJumpActiveIndex: 0 });
+          return;
+        }
+        if (!trip) {
+          return;
+        }
+        const filtered = filterDayArcItems(buildDayArcItems(trip), state.dayJumpQuery);
+        if (event.key === "Enter") {
+          if (filtered.length === 0) {
+            return;
+          }
+          const picked = filtered[clampDayJumpIndex(state.dayJumpActiveIndex, filtered.length)];
+          if (!picked) {
+            return;
+          }
+          set({
+            scopeId: picked.dayId,
+            scrollDayId: "",
+            dayJumpOpen: false,
+            dayJumpQuery: "",
+            dayJumpActiveIndex: 0,
+            ...(state.railTab === "remixes"
+              ? {
+                  railTab: "days" as const,
+                  dialog: "",
+                  detourCandidate: null,
+                  detourSlots: [],
+                  activeDetourIndex: 0,
+                  routeBranchPreview: null,
+                }
+              : {}),
+          });
+          scrollOutlineToDay(picked.dayId);
+          window.requestAnimationFrame(() => dayArcController?.centerActive(true));
+          return;
+        }
+        const nextIdx = resolveDayJumpKeyIndex(
+          state.dayJumpActiveIndex,
+          event.key,
+          filtered.length,
+        );
+        if (nextIdx !== null) {
+          set({ dayJumpActiveIndex: nextIdx });
+          window.requestAnimationFrame(() => dayArcController?.scrollJumpActiveIntoView());
+        }
+        return;
+      }
+      case "SelectDayJump":
+        set({
+          scopeId: event.dayId,
+          scrollDayId: "",
+          dayJumpOpen: false,
+          dayJumpQuery: "",
+          dayJumpActiveIndex: 0,
+          ...(state.railTab === "remixes" && event.dayId !== ""
+            ? {
+                railTab: "days" as const,
+                dialog: "",
+                detourCandidate: null,
+                detourSlots: [],
+                activeDetourIndex: 0,
+                routeBranchPreview: null,
+              }
+            : {}),
+        });
+        if (event.dayId !== "") {
+          scrollOutlineToDay(event.dayId);
+        }
+        window.requestAnimationFrame(() => dayArcController?.centerActive(true));
         return;
       case "MastMenuAction": {
         const fromReadiness = state.dialog === "readiness";
@@ -5292,6 +5417,9 @@ function run(store: Store) {
         set({
           scopeId: event.id,
           scrollDayId: "",
+          dayJumpOpen: false,
+          dayJumpQuery: "",
+          dayJumpActiveIndex: 0,
           ...(state.railTab === "remixes" && event.id !== ""
             ? {
                 railTab: "days" as const,
@@ -5303,6 +5431,7 @@ function run(store: Store) {
               }
             : {}),
         });
+        window.requestAnimationFrame(() => dayArcController?.centerActive(true));
         return;
       case "ActiveScrollDay":
         if (state.scopeId !== "" || state.mode !== "plan" || window.innerWidth <= 800) {
@@ -5310,6 +5439,7 @@ function run(store: Store) {
         }
         if (state.scrollDayId !== event.dayId) {
           set({ scrollDayId: event.dayId });
+          window.requestAnimationFrame(() => dayArcController?.centerActive(false));
         }
         return;
       case "HoverEntry":
@@ -6505,6 +6635,9 @@ function run(store: Store) {
           onEmit: receive,
         });
         render = root.setProps;
+        dayArcController = attachDayArcDomController(container, () =>
+          state.scopeId !== "" ? state.scopeId : state.scrollDayId,
+        );
         window.addEventListener("hashchange", applyLocationHash);
         window.addEventListener("keydown", handleGlobalKeydown);
         window.addEventListener("resize", () => {
@@ -6590,6 +6723,15 @@ function run(store: Store) {
               ) {
                 closeWhisperAndClearPeers();
               }
+            }
+            if (
+              state.dayJumpOpen &&
+              (!(target instanceof Element) ||
+                (target.closest(".wb-arc-jump-popover") === null &&
+                  target.closest(".wb-arc-jump-btn") === null &&
+                  target.closest(".wb-out__jump-all-btn") === null))
+            ) {
+              set({ dayJumpOpen: false, dayJumpQuery: "", dayJumpActiveIndex: 0 });
             }
             if (!state.mastMenuOpen) {
               return;
