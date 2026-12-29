@@ -45,7 +45,6 @@ import {
   renderEntryIcon,
   renderExternalLinkIcon,
   renderLockIcon,
-  renderSplitIcon,
 } from "./icons.ts";
 import {
   ACTIONS_ID_PREFIX,
@@ -1311,7 +1310,6 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
             groupDragHandle,
             collapseButton,
             h.div.class("wb-out__group-meta").children(
-              h.span.class("wb-out__group-tag").children(renderSplitIcon(h), "OPTIONS · pick one"),
               isEditing
                 ? h.input
                     .attr("type", "text")

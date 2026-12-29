@@ -167,8 +167,8 @@
   --wb-transition-slow: 280ms cubic-bezier(0.22, 1, 0.36, 1);
   --wb-transition: var(--wb-transition-base);
 
-  /* Focus treatment */
-  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-active) 32%, transparent);
+  /* Focus treatment — calm neutral ink ring (no alarming red on initial dialog focus) */
+  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-ink) 26%, transparent);
 
   /* Legacy aliases — keep existing components unified */
   --bg: var(--wb-bg);
@@ -317,8 +317,8 @@
   --wb-shadow-md: 0 8px 24px -8px rgba(0, 0, 0, 0.52), 0 1px 4px rgba(0, 0, 0, 0.28);
   --wb-shadow-lg: 0 18px 46px -12px rgba(0, 0, 0, 0.64), 0 2px 8px rgba(0, 0, 0, 0.34);
 
-  /* Dark focus treatment */
-  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-active) 42%, transparent);
+  /* Dark focus treatment — calm neutral ink ring */
+  --wb-focus-ring: 0 0 0 2.5px color-mix(in srgb, var(--wb-ink) 34%, transparent);
 
   /* Legacy aliases re-resolve in dark mode */
   --bg: var(--wb-bg);

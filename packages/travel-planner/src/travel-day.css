@@ -269,19 +269,20 @@
   transition: width var(--wb-transition-base);
 }
 
-/* Up Next spotlight card (scrolls with timeline so mobile reclaims full viewport) */
+/* Up Next spotlight band — edge-to-edge warm wash matching .td-stop gutter */
 .td-upnext {
   flex-shrink: 0;
-  margin: 10px 14px 4px;
-  padding: 13px 14px 12px;
-  border: 1px solid color-mix(in srgb, var(--wb-active) 22%, var(--wb-line));
-  border-radius: var(--wb-r-md);
-  background: color-mix(in srgb, var(--wb-active) 3.5%, var(--wb-paper));
+  margin: 0;
+  padding: 14px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--wb-line);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--wb-active) 5%, var(--wb-paper));
 }
 
 .td-upnext.is-selected {
-  background: color-mix(in srgb, var(--wb-active) 5%, var(--wb-elevated));
-  border-color: color-mix(in srgb, var(--wb-active) 34%, var(--wb-line-strong));
+  background: color-mix(in srgb, var(--wb-active) 7.5%, var(--wb-elevated));
+  border-bottom-color: color-mix(in srgb, var(--wb-active) 28%, var(--wb-line));
 }
 
 .td-upnext__eyebrow-row {
@@ -293,10 +294,10 @@
 }
 
 .td-upnext__eyebrow {
-  font-family: var(--wb-font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-family: var(--wb-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
   color: var(--wb-active);
 }
 
@@ -454,12 +455,12 @@
 
 .td-timeline__label {
   margin: 0;
-  padding: 10px 14px 4px;
-  font-family: var(--wb-font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  padding: 12px 16px 4px;
+  font-family: var(--wb-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--wb-muted);
 }
 
@@ -639,11 +640,11 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-family: var(--wb-font-mono);
+  font-family: var(--wb-font-sans);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--wb-ink-2);
 }
 
@@ -655,11 +656,11 @@
 }
 
 .td-next-tag {
-  font-family: var(--wb-font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-family: var(--wb-font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--wb-active);
 }
 
@@ -1083,16 +1084,17 @@
   }
 
   .td-upnext {
-    margin: 10px 16px 4px;
-    padding: 13px 16px;
-    border: 1px solid color-mix(in srgb, var(--wb-active) 22%, var(--wb-line));
-    border-radius: var(--wb-r-md);
-    background: color-mix(in srgb, var(--wb-active) 3.5%, var(--wb-paper));
+    margin: 0;
+    padding: 14px 16px;
+    border: 0;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--wb-active) 5%, var(--wb-paper));
   }
 
   .td-upnext.is-selected {
-    background: color-mix(in srgb, var(--wb-active) 5%, var(--wb-elevated));
-    border-color: color-mix(in srgb, var(--wb-active) 34%, var(--wb-line-strong));
+    background: color-mix(in srgb, var(--wb-active) 7.5%, var(--wb-elevated));
+    border-bottom-color: color-mix(in srgb, var(--wb-active) 28%, var(--wb-line));
   }
 
   .td-done-btn,
@@ -1114,7 +1116,7 @@
 
   .td-stop {
     grid-template-columns: 34px minmax(0, 1fr);
-    padding: 10px 16px 10px 10px;
+    padding: 12px 16px 12px 12px;
   }
 
   .td-stop__actions {
@@ -1185,16 +1187,17 @@
   }
 
   .td-upnext {
-    margin: 10px 12px 2px;
-    padding: 12px;
-    border: 1px solid color-mix(in srgb, var(--wb-active) 24%, var(--wb-line));
-    border-radius: var(--wb-r-md);
-    background: color-mix(in srgb, var(--wb-active) 3.5%, var(--wb-elevated));
-    box-shadow: var(--wb-shadow-sm);
+    margin: 0;
+    padding: 14px 14px;
+    border: 0;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--wb-active) 5%, var(--wb-paper));
+    box-shadow: none;
   }
 
   .td-upnext.is-selected {
-    border-color: color-mix(in srgb, var(--wb-active) 36%, var(--wb-line-strong));
+    border-bottom-color: color-mix(in srgb, var(--wb-active) 32%, var(--wb-line));
   }
 
   /* Avoid repeating both Directions and Apple Maps side-by-side on narrow screens. */
