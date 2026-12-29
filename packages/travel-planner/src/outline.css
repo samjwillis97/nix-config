@@ -1489,9 +1489,9 @@
 .wb-out__row:hover .wb-out__grip,
 .wb-out__row:focus-within .wb-out__grip,
 .wb-out__row.is-selected .wb-out__grip,
-.wb-out__group:hover .wb-out__grip,
-.wb-out__group:focus-within .wb-out__grip,
-.wb-out__group.is-selected .wb-out__grip {
+.wb-out__group:hover > .wb-out__group-head .wb-out__grip,
+.wb-out__group:focus-within > .wb-out__group-head .wb-out__grip,
+.wb-out__group.is-selected > .wb-out__group-head .wb-out__grip {
   opacity: 0.55;
 }
 
@@ -2329,29 +2329,29 @@
   box-shadow: var(--wb-focus-ring);
 }
 
-/* First-class Option Group comparison block */
+/* First-class Option Group — unboxed header above side-by-side option cards */
 .wb-out__group {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  margin: 0.5rem 0;
-  padding: 0.6rem 0.7rem 0.5rem;
-  background: var(--wb-surface);
-  border: 1px solid var(--wb-line);
-  border-radius: var(--wb-r-md);
+  gap: 6px;
+  margin: 10px 0;
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   transition:
     border-color var(--wb-transition-fast),
     box-shadow var(--wb-transition-fast);
 }
 
-.wb-out__group.is-selected {
-  border-color: color-mix(in srgb, var(--wb-active) 52%, var(--wb-line-strong));
+.wb-out__group.is-selected .wb-out__group-title-btn {
+  color: var(--wb-active);
 }
 
 .wb-out__group.is-collapsed {
-  gap: 0.3rem;
-  padding-bottom: 0.5rem;
+  gap: 4px;
+  padding-bottom: 4px;
 }
 
 .wb-out__group-head {
@@ -2390,11 +2390,11 @@
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  font-family: var(--wb-font-mono);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-family: var(--wb-font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--wb-muted);
   flex-shrink: 0;
 }
@@ -3061,7 +3061,7 @@
   color: var(--wb-muted);
 }
 
-/* Compact inline popover (time / cost / day date-flex) */
+/* Compact inline popover (time / cost / day date-flex) — flat tonal inset */
 .wb-out__popover {
   box-sizing: border-box;
   display: flex;
@@ -3069,11 +3069,11 @@
   flex-wrap: wrap;
   gap: 0.65rem 0.6rem;
   margin-top: 0.45rem;
-  padding: 0.75rem 0.85rem;
-  background: var(--wb-elevated);
-  border: 1px solid var(--wb-line-strong);
+  padding: 0.7rem 0.8rem;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-line);
   border-radius: var(--wb-r-md);
-  box-shadow: var(--wb-shadow-md);
+  box-shadow: none;
   max-width: 100%;
 }
 
@@ -3089,11 +3089,11 @@
 }
 
 .wb-out__field-label {
-  font-family: var(--wb-font-mono);
-  font-size: 0.68rem;
+  font-family: var(--wb-font-sans);
+  font-size: 11px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--wb-muted);
 }
 
@@ -4013,8 +4013,8 @@
 }
 
 .wb-out__scroll {
-  background: var(--tray-bg);
-  padding: 10px 10px 28px;
+  background: var(--paper);
+  padding: 0 0 28px;
 }
 
 .wb-out__doc {
@@ -4022,24 +4022,23 @@
   max-width: 48rem;
 }
 
-/* Raised warm-paper Day Card, Bucket Card, and Loose Thoughts Card */
+/* Edge-to-edge architectural Day sections & Loose thoughts row — zero boxes-in-boxes */
 .wb-out__section--inbox,
 .wb-out__day-card {
   position: relative;
   background: var(--paper);
-  border: 1px solid var(--card-line);
-  border-radius: 15px;
-  box-shadow: var(--card-shadow);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   padding: 0 0 8px;
   gap: 0;
-  transition:
-    border-color 180ms ease,
-    box-shadow 180ms ease;
+  transition: background-color 160ms ease;
 }
 
 .wb-out__section--inbox {
-  margin-bottom: 10px;
-  padding: 0 0 6px;
+  margin-bottom: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .wb-out__section--inbox.is-collapsed {
@@ -4047,20 +4046,21 @@
 }
 
 .wb-out__section--proposals {
-  margin-bottom: 10px;
+  margin: 8px 14px;
 }
 
-/* Breathing gap when two Day Cards sit directly adjacent (no bridge pill between them) */
+/* Subtle hairline separator when two Day sections sit directly adjacent (no bridge pill between them) */
 .wb-out__day-card + .wb-out__day-card {
-  margin-top: 10px;
+  margin-top: 0;
+  border-top: 1px solid var(--line);
 }
 
 .wb-out__day-card.is-collapsed {
   padding-bottom: 0;
 }
 
-.wb-out__day-card.is-active-day {
-  border-color: color-mix(in srgb, var(--ch-tone, var(--coral)) 36%, var(--card-line));
+.wb-out__day-card.is-active-day > .wb-out__ch-head {
+  border-bottom-color: color-mix(in srgb, var(--ch-tone, var(--coral)) 32%, var(--line));
 }
 
 /* Rotating city chapter tint variables */
@@ -4097,38 +4097,33 @@
   --ch-wash: var(--ch-5-wash);
 }
 
-/* Sticky city-tinted Day Header Band */
+/* Sticky flat opaque city-tinted Day Header Band */
 .wb-out__ch-head {
   position: sticky;
-  top: -8px;
+  top: 0;
   z-index: 12;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-height: 0;
-  padding: 9px 10px 8px 11px;
-  border-radius: 14px 14px 0 0;
-  background-color: var(--paper);
-  background-image: linear-gradient(
-    180deg,
-    var(--ch-wash, transparent) 0%,
-    color-mix(in srgb, var(--ch-wash, transparent) 52%, transparent) 100%
-  );
+  padding: 10px 14px;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--ch-tone, var(--ink)) 6.5%, var(--paper));
   border-bottom: 1px solid var(--line);
 }
 
 .wb-out__day-card.is-collapsed .wb-out__ch-head {
-  border-radius: 14px;
+  border-radius: 0;
   border-bottom-color: transparent;
 }
 
 .wb-out__section-head--inbox {
-  padding: 8px 12px 7px;
-  border-radius: 14px 14px 0 0;
+  padding: 10px 14px;
+  border-radius: 0;
   border-bottom: 1px solid var(--line);
 }
 
 .wb-out__section--inbox.is-collapsed .wb-out__section-head--inbox {
-  border-radius: 14px;
+  border-radius: 0;
   border-bottom-color: transparent;
 }
 
@@ -4296,9 +4291,11 @@
     color 120ms ease;
 }
 
-.wb-out__ch-spend:hover {
-  background: var(--paper-active);
-  color: var(--ink);
+@media (hover: hover) {
+  .wb-out__ch-spend:hover {
+    background: var(--paper-active);
+    color: var(--ink);
+  }
 }
 
 .wb-out__ch-collapse {
@@ -4307,18 +4304,18 @@
   border-radius: 7px;
 }
 
-/* Inner body padding inside each warm-paper Day Card */
+/* Consistent horizontal gutter inside each edge-to-edge Day section */
 .wb-out__day-card > .wb-out__rows,
 .wb-out__section--inbox > .wb-out__rows {
-  padding: 4px 10px 2px;
+  padding: 6px 14px 4px;
 }
 
 .wb-out__day-card > .wb-out__day-note {
-  margin: 6px 14px 2px;
+  margin: 8px 14px 2px;
 }
 
 .wb-out__day-card > .wb-out__gaps {
-  margin: 6px 14px 2px;
+  margin: 8px 14px 2px;
 }
 
 .wb-out__day-card > .wb-out__transit-search {
@@ -4326,19 +4323,22 @@
 }
 
 .wb-out__footer {
-  margin-top: 12px;
-  padding: 4px 2px 0;
-  border-top: 0;
+  margin-top: 8px;
+  padding: 8px 14px 0;
+  border-top: 1px solid var(--line);
 }
 
-/* Inter-Day Transit Connector Bridges */
+/* Inter-Day Transit Connector Bridges — calm full-width hairline trough */
 .wb-day-bridge {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
+  height: 32px;
   margin: 0;
+  background: var(--paper-soft);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 .wb-day-bridge::before {
@@ -4346,7 +4346,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 28px;
+  left: 31px;
   width: 1px;
   background: repeating-linear-gradient(to bottom, var(--line-strong) 0 3px, transparent 3px 6px);
 }
@@ -4358,12 +4358,12 @@
   align-items: center;
   gap: 6px;
   max-width: calc(100% - 20px);
-  height: 23px;
+  height: 22px;
   padding: 0 10px;
   border-radius: 999px;
-  background: var(--glass-bg-strong);
-  border: 1px solid var(--card-line);
-  box-shadow: 0 1px 3px rgba(23, 24, 28, 0.06);
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  box-shadow: none;
   font-family: var(--wb-font-sans);
   font-size: 11px;
   font-weight: 560;
@@ -4377,11 +4377,13 @@
     transform 120ms ease;
 }
 
-.wb-bridge-pill:hover {
-  background: var(--paper);
-  border-color: var(--line-strong);
-  color: var(--ink);
-  transform: translateY(-0.5px);
+@media (hover: hover) {
+  .wb-bridge-pill:hover {
+    background: var(--paper);
+    border-color: var(--line-strong);
+    color: var(--ink);
+    transform: translateY(-0.5px);
+  }
 }
 
 .wb-bridge-pill:focus-visible {
@@ -4406,14 +4408,14 @@
   flex-shrink: 0;
 }
 
-/* Side-by-Side Choice Option Cards inside Option Groups */
+/* Side-by-Side Choice Option Cards — clean header directly above comparison cards (zero outer box) */
 .wb-out__group {
   background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 10px 12px;
-  gap: 0.45rem;
-  margin: 8px 2px;
+  border: 0;
+  border-radius: 0;
+  padding: 6px 0 4px;
+  gap: 6px;
+  margin: 8px 0;
 }
 
 .wb-out__options--cards {
@@ -4562,9 +4564,11 @@
   padding-right: 28px;
 }
 
-.wb-out__option-row:hover {
-  background: var(--paper-soft);
-  border-color: var(--line-strong);
+@media (hover: hover) {
+  .wb-out__option-row:hover {
+    background: var(--paper-soft);
+    border-color: var(--line-strong);
+  }
 }
 
 .wb-out__option-row.is-active-option {
@@ -4587,9 +4591,22 @@
 
 .wb-out__option-row > .wb-out__grip {
   position: absolute;
-  top: 7px;
-  left: 2px;
+  top: 8px;
+  left: 3px;
   z-index: 2;
+  opacity: 0;
+}
+
+.wb-out__option-row:hover > .wb-out__grip,
+.wb-out__option-row:focus-within > .wb-out__grip,
+.wb-out__option-row.is-selected > .wb-out__grip {
+  opacity: 0.55;
+}
+
+.wb-out__option-row:hover > .wb-out__opt-top,
+.wb-out__option-row:focus-within > .wb-out__opt-top,
+.wb-out__option-row.is-selected > .wb-out__opt-top {
+  padding-left: 14px;
 }
 
 .wb-out__opt-top {
@@ -4614,18 +4631,20 @@
   color: var(--faint);
   font-family: var(--wb-font-sans);
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   cursor: pointer;
   transition:
     background-color 130ms ease,
     color 130ms ease;
 }
 
-.wb-out__opt-status:hover {
-  background: var(--paper-active);
-  color: var(--ink);
+@media (hover: hover) {
+  .wb-out__opt-status:hover {
+    background: var(--paper-active);
+    color: var(--ink);
+  }
 }
 
 .wb-out__opt-status.is-active {
@@ -4639,6 +4658,10 @@
   border-radius: 999px;
   border: 1.5px solid currentColor;
   flex-shrink: 0;
+}
+
+.wb-out__opt-status:not(.is-active) .wb-out__opt-dot {
+  display: none;
 }
 
 .wb-out__opt-status.is-active .wb-out__opt-dot {
@@ -4662,9 +4685,11 @@
   cursor: pointer;
 }
 
-.wb-out__opt-price:hover {
-  background: var(--paper-active);
-  color: var(--ink);
+@media (hover: hover) {
+  .wb-out__opt-price:hover {
+    background: var(--paper-active);
+    color: var(--ink);
+  }
 }
 
 .wb-out__opt-price.is-cheaper {

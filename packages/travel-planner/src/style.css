@@ -33,8 +33,72 @@ summary:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--wb-active) 58%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--wb-ink) 44%, transparent);
   outline-offset: 2px;
+}
+
+/* Quiet thin scrollbars with reserved gutter so content edges stay aligned */
+.wb-dialog,
+.wb-out__scroll,
+.td-scroll,
+.wb-palette__results,
+.wb-history__scroll,
+.wb-maybe__scroll,
+.wb-drawer__body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-line-strong) transparent;
+  scrollbar-gutter: stable;
+}
+
+.wb-code-block pre {
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-line-strong) transparent;
+}
+
+.wb-dialog::-webkit-scrollbar,
+.wb-out__scroll::-webkit-scrollbar,
+.td-scroll::-webkit-scrollbar,
+.wb-palette__results::-webkit-scrollbar,
+.wb-history__scroll::-webkit-scrollbar,
+.wb-maybe__scroll::-webkit-scrollbar,
+.wb-drawer__body::-webkit-scrollbar,
+.wb-code-block pre::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.wb-dialog::-webkit-scrollbar-track,
+.wb-out__scroll::-webkit-scrollbar-track,
+.td-scroll::-webkit-scrollbar-track,
+.wb-palette__results::-webkit-scrollbar-track,
+.wb-history__scroll::-webkit-scrollbar-track,
+.wb-maybe__scroll::-webkit-scrollbar-track,
+.wb-drawer__body::-webkit-scrollbar-track,
+.wb-code-block pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.wb-dialog::-webkit-scrollbar-thumb,
+.wb-out__scroll::-webkit-scrollbar-thumb,
+.td-scroll::-webkit-scrollbar-thumb,
+.wb-palette__results::-webkit-scrollbar-thumb,
+.wb-history__scroll::-webkit-scrollbar-thumb,
+.wb-maybe__scroll::-webkit-scrollbar-thumb,
+.wb-drawer__body::-webkit-scrollbar-thumb,
+.wb-code-block pre::-webkit-scrollbar-thumb {
+  background: var(--wb-line-strong);
+  border-radius: 999px;
+}
+
+.wb-dialog::-webkit-scrollbar-thumb:hover,
+.wb-out__scroll::-webkit-scrollbar-thumb:hover,
+.td-scroll::-webkit-scrollbar-thumb:hover,
+.wb-palette__results::-webkit-scrollbar-thumb:hover,
+.wb-history__scroll::-webkit-scrollbar-thumb:hover,
+.wb-maybe__scroll::-webkit-scrollbar-thumb:hover,
+.wb-drawer__body::-webkit-scrollbar-thumb:hover,
+.wb-code-block pre::-webkit-scrollbar-thumb:hover {
+  background: var(--wb-muted);
 }
 
 /* Monochrome 15×15 entry/mode SVG icon glyph */
@@ -1028,11 +1092,12 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 14px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--wb-danger) 28%, var(--wb-line));
-  border-radius: var(--wb-r-md);
-  background: var(--wb-danger-soft);
+  margin-top: 18px;
+  padding: 16px 0 4px;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--wb-danger) 24%, var(--wb-line));
+  border-radius: 0;
+  background: transparent;
 }
 
 .wb-danger-zone__label {
@@ -1426,8 +1491,8 @@ select:focus-visible {
 
 /* Trip settings FX rate manager — flat hairline rhythm, zero card-in-card nesting */
 .wb-fx {
-  margin: 14px 0 12px;
-  padding: 16px 0 4px;
+  margin: 18px 0 0;
+  padding: 18px 0 4px;
   border-top: 1px solid var(--wb-line);
   background: transparent;
 }
@@ -1514,12 +1579,28 @@ select:focus-visible {
 }
 
 .wb-fx-pill {
-  padding: 2px 6px;
-  border-radius: 999px;
+  padding: 2px 7px;
+  border-radius: var(--wb-r-pill);
   background: var(--wb-surface);
   color: var(--wb-muted);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-family: var(--wb-font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.wb-fx-source-text {
+  color: var(--wb-faint);
+  font-family: var(--wb-font-sans);
+  font-size: 11px;
+}
+
+.wb-fx-source-text + .wb-fx-used::before,
+.wb-fx-source-text + .wb-fx-updated::before {
+  content: "·";
+  margin-right: 8px;
+  opacity: 0.65;
 }
 
 .wb-fx-pill--live {
@@ -1585,8 +1666,8 @@ select:focus-visible {
 }
 
 .wb-agent-connect .wb-code-block {
-  border: 1px solid var(--wb-line-subtle);
-  background: var(--wb-paper);
+  border: 0;
+  background: var(--wb-surface);
 }
 
 .wb-agent-connect .wb-code-head .wb-btn {
@@ -1595,16 +1676,18 @@ select:focus-visible {
   color: var(--wb-muted);
 }
 
-.wb-agent-connect .wb-code-head .wb-btn:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--wb-hover);
-  color: var(--wb-ink);
+@media (hover: hover) {
+  .wb-agent-connect .wb-code-head .wb-btn:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--wb-hover);
+    color: var(--wb-ink);
+  }
 }
 
 .wb-code-block {
-  margin: 0 0 10px;
-  border: 1px solid var(--wb-line-subtle);
-  border-radius: var(--wb-r-sm);
+  margin: 0 0 12px;
+  border: 0;
+  border-radius: var(--wb-r-md);
   background: var(--wb-surface);
   overflow: hidden;
 }
@@ -1614,8 +1697,8 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px 6px 10px;
-  border-bottom: 1px solid var(--wb-line);
+  padding: 8px 8px 2px 12px;
+  border-bottom: 0;
 }
 
 .wb-code-label {
@@ -1678,13 +1761,14 @@ select:focus-visible {
   margin: 0;
 }
 
-/* Trip settings Share & Live Sync panel — calm tonal grouping */
+/* Trip settings Share & Live Sync panel — flat hairline rhythm */
 .wb-sync {
-  margin: 4px 0 14px;
-  padding: 14px;
+  margin: 18px 0 0;
+  padding: 18px 0 2px;
   border: 0;
-  border-radius: var(--wb-r-md);
-  background: var(--wb-surface);
+  border-top: 1px solid var(--wb-line);
+  border-radius: 0;
+  background: transparent;
 }
 
 .wb-sync-heading h3 {
@@ -1759,13 +1843,14 @@ select:focus-visible {
   color: var(--wb-danger);
 }
 
-/* Trip settings offline street map pack */
+/* Trip settings offline street map pack — flat hairline rhythm */
 .wb-offline-map {
-  margin: 4px 0 14px;
-  padding: 14px;
-  border: 1px solid var(--wb-line);
-  border-radius: var(--wb-r-md);
-  background: var(--wb-paper);
+  margin: 18px 0 0;
+  padding: 18px 0 2px;
+  border: 0;
+  border-top: 1px solid var(--wb-line);
+  border-radius: 0;
+  background: transparent;
   display: grid;
   gap: 10px;
 }
@@ -3001,7 +3086,7 @@ select:focus-visible {
   color: var(--ink-2);
 }
 
-/* Floating Collapsible Left Glass Sheet */
+/* Floating Collapsible Left Glass Sheet — single outer shell, zero inner frame */
 .wb-shell--trip .wb-workspace {
   position: fixed;
   top: 70px;
@@ -3011,7 +3096,7 @@ select:focus-visible {
   z-index: 25;
   display: flex;
   flex-direction: column;
-  padding: 5px;
+  padding: 0;
   border-radius: 22px;
   background: var(--glass-bg);
   backdrop-filter: blur(22px) saturate(165%);
@@ -3051,8 +3136,8 @@ select:focus-visible {
   height: 100%;
   display: flex;
   background: var(--paper);
-  border-radius: 17px;
-  border: 1px solid var(--line);
+  border-radius: 0;
+  border: 0;
   overflow: hidden;
 }
 
@@ -3087,9 +3172,11 @@ select:focus-visible {
     transform 120ms ease;
 }
 
-.wb-rail-btn:hover {
-  background: var(--paper-hover);
-  color: var(--ink);
+@media (hover: hover) {
+  .wb-rail-btn:hover {
+    background: var(--paper-hover);
+    color: var(--ink);
+  }
 }
 
 .wb-rail-btn:active {
@@ -3334,7 +3421,7 @@ button.wb-total-pill:hover {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  background: var(--tray-bg);
+  background: var(--paper);
 }
 
 .wb-ideas-add-form {
@@ -3342,10 +3429,10 @@ button.wb-total-pill:hover {
   align-items: center;
   gap: 7px;
   padding: 6px 6px 6px 11px;
-  border-radius: 13px;
-  background: var(--paper);
-  border: 1px solid var(--card-line);
-  box-shadow: var(--card-shadow);
+  border-radius: var(--wb-r-md);
+  background: var(--paper-soft);
+  border: 1px solid var(--line);
+  box-shadow: none;
   transition:
     border-color 140ms ease,
     box-shadow 140ms ease;
@@ -3444,15 +3531,17 @@ button.wb-total-pill:hover {
 .wb-ideas-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
 }
 
 .wb-ideas-group__title {
   margin: 0;
-  font: 700 11px/1.2 var(--wb-font-mono);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  padding: 6px 2px 6px;
+  font: 600 12px/1.2 var(--wb-font-sans);
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--muted);
+  border-bottom: 1px solid var(--line);
 }
 
 .wb-idea-card {
@@ -3460,24 +3549,24 @@ button.wb-total-pill:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 10px;
-  border-radius: 13px;
-  background: var(--paper);
-  border: 1px solid var(--card-line);
-  box-shadow: var(--card-shadow);
-  transition:
-    border-color 140ms ease,
-    background-color 140ms ease;
+  padding: 10px 2px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  box-shadow: none;
+  transition: background-color 140ms ease;
 }
 
-.wb-idea-card:hover {
-  background: var(--paper-hover);
-  border-color: var(--line-strong);
+@media (hover: hover) {
+  .wb-idea-card:hover {
+    background: var(--paper-hover);
+  }
 }
 
 .wb-idea-card.is-selected {
   background: var(--blue-soft);
-  border-color: color-mix(in srgb, var(--blue) 38%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--blue) 32%, transparent);
 }
 
 .wb-idea-card__main {
@@ -3567,10 +3656,12 @@ button.wb-total-pill:hover {
   }
 }
 
-.wb-idea-card__schedule:hover {
-  background: var(--coral-soft);
-  border-color: color-mix(in srgb, var(--coral) 45%, transparent);
-  color: var(--coral);
+@media (hover: hover) {
+  .wb-idea-card__schedule:hover {
+    background: var(--coral-soft);
+    border-color: color-mix(in srgb, var(--coral) 45%, transparent);
+    color: var(--coral);
+  }
 }
 
 .wb-idea-card__btn {
@@ -3585,9 +3676,20 @@ button.wb-total-pill:hover {
   white-space: nowrap;
 }
 
-.wb-idea-card__btn:hover {
-  background: var(--paper-active);
-  color: var(--ink);
+@media (hover: hover) {
+  .wb-idea-card__btn:hover {
+    background: var(--paper-active);
+    color: var(--ink);
+  }
+}
+
+/* Override base height on compact mobile so Details matches the 34px Schedule select */
+@media (max-width: 480px) {
+  .wb-idea-card__btn {
+    flex: 0 0 auto;
+    height: 34px;
+    padding: 0 12px;
+  }
 }
 
 /* Floating Toast notification */
@@ -4185,7 +4287,7 @@ button.wb-total-pill:hover {
 }
 
 .wb-shell--trip .wb-workspace.is-remix-preview .wb-ws-core {
-  border-color: color-mix(in srgb, var(--remix) 32%, var(--line));
+  border-color: transparent;
 }
 
 .wb-remix-preview-banner {
@@ -4720,10 +4822,10 @@ button.wb-total-pill:hover {
 
 .wb-pings-group__title {
   margin: 0;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--muted);
 }
 
@@ -4731,13 +4833,12 @@ button.wb-total-pill:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 11px;
-  border-radius: 14px;
-  background: var(--paper-soft);
-  border: 1px solid var(--line);
-  transition:
-    border-color 140ms ease,
-    background-color 140ms ease;
+  padding: 10px 2px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  transition: background-color 140ms ease;
 }
 
 .wb-ping-list-card:hover,

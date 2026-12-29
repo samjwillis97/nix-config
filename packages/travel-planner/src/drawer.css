@@ -528,9 +528,9 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 9px 10px;
-  border-radius: var(--wb-r-sm);
-  border: 1px solid var(--wb-line);
+  padding: 10px 12px;
+  border-radius: var(--wb-r-md);
+  border: 0;
   background: var(--wb-surface);
 }
 
@@ -616,9 +616,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: var(--wb-r-sm);
-  border: 1px solid var(--wb-line);
+  padding: 9px 12px;
+  border-radius: var(--wb-r-md);
+  border: 0;
   background: var(--wb-surface);
 }
 
@@ -1406,10 +1406,10 @@
 
 /* Bundle B: Place hours, official URL, verification date & closed weekdays */
 .wb-drawer__hours {
-  margin-top: 8px;
-  border: 1px solid var(--wb-line);
-  border-radius: var(--wb-r-md);
-  background: var(--wb-surface);
+  margin-top: 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .wb-drawer__hours-summary {
@@ -1417,10 +1417,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 11px;
+  padding: 6px 0;
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--wb-ink-2);
+  color: var(--wb-muted);
   cursor: pointer;
 }
 
@@ -1438,7 +1438,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 0 11px 11px;
+  padding: 8px 0 4px;
 }
 
 .wb-drawer__verify-btn {

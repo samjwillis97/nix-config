@@ -471,8 +471,8 @@
 }
 
 .wb-history__node.is-current {
-  border-color: color-mix(in srgb, var(--wb-active) 28%, var(--wb-line));
-  background: color-mix(in srgb, var(--wb-active) 4.5%, var(--wb-elevated));
+  border-color: transparent;
+  background: color-mix(in srgb, var(--wb-active) 5.5%, var(--wb-elevated));
 }
 
 .wb-history__node.is-compared {

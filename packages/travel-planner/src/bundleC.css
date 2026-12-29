@@ -508,11 +508,11 @@
 
 .wb-bc-section-title {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--wb-muted);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--wb-ink);
 }
 
 .wb-bc-quick-grid {
@@ -1002,15 +1002,16 @@
   gap: 8px;
 }
 
-/* Share -> Live Sync identity card */
+/* Share -> Live Sync identity section — flat hairline rhythm, zero box-in-box */
 .wb-bc-identity-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 11px 12px;
-  border: 1px solid var(--wb-line);
-  border-radius: var(--wb-r-md);
-  background: var(--wb-surface);
+  gap: 10px;
+  padding: 14px 0 4px;
+  border: 0;
+  border-top: 1px solid var(--wb-line);
+  border-radius: 0;
+  background: transparent;
   min-width: 0;
 }
 
@@ -1019,20 +1020,20 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 4px 10px;
 }
 
 .wb-bc-identity-preview {
   display: inline-flex;
   align-items: center;
   max-width: 100%;
-  padding: 2px 8px;
-  border: 1px solid var(--wb-line-strong);
-  border-radius: var(--wb-r-pill);
-  background: var(--wb-paper);
-  color: var(--wb-ink-2);
-  font-family: var(--wb-font-mono);
-  font-size: 11px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  font-family: var(--wb-font-sans);
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;

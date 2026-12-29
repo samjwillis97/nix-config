@@ -30,7 +30,6 @@ import {
   renderFocusIcon,
   renderIdeaIcon,
   renderInboxIcon,
-  renderSparkIcon,
   renderSunIcon,
 } from "./icons.ts";
 import type { RowRenderers } from "./row.ts";
@@ -129,9 +128,7 @@ export function createSectionRenderers(
         h.div
           .class("wb-out__proposal-head")
           .children(
-            h.span
-              .class("wb-out__proposal-badge")
-              .children(renderSparkIcon(h, "12", "wb-out__icon--spark"), proposal.authorLabel),
+            h.span.class("wb-out__proposal-badge").children(proposal.authorLabel),
             h.p.class("wb-out__proposal-title").children(proposal.title),
           ),
         proposal.rationale !== undefined && proposal.rationale.trim() !== ""

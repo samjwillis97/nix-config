@@ -1750,9 +1750,7 @@ export const App = Html.component({
                 .children("Add"),
             ),
         h.div.class("wb-ideas-panel__intro").children(
-          h.p.children(
-            "Loose thoughts, idea buckets, and saved possibilities. Click to focus the map, or schedule straight into a day.",
-          ),
+          h.p.children("Unscheduled spots and saved possibilities."),
           !isReadOnly &&
             h.div.class("wb-ideas-panel__cta").children(
               h.button
@@ -1835,7 +1833,7 @@ export const App = Html.component({
                     h.span.class("wb-ping-list-card__dot").attr("aria-hidden", "true"),
                     h.span.class("wb-ping-list-card__title").children(ping.title),
                     isElevated
-                      ? h.span.class("wb-ping-list-card__badge is-elevated").children("Elevated")
+                      ? h.span.class("wb-ping-list-card__badge is-elevated").children("In Ideas")
                       : commentCount > 0
                         ? h.span.class("wb-ping-list-card__badge").children(`${commentCount}`)
                         : null,
@@ -1868,7 +1866,7 @@ export const App = Html.component({
                       .class("wb-ping-mini-btn is-promote")
                       .disabled(s.busy)
                       .on("click", Message.ElevatePingToIdea({ id: ping.id }))
-                      .children("↑ Elevate to Idea"),
+                      .children("Move to Ideas"),
                 h.button
                   .attr("type", "button")
                   .class("wb-ping-mini-btn")
@@ -1880,9 +1878,7 @@ export const App = Html.component({
 
       return h.div.class("wb-pings-panel").children(
         h.div.class("wb-pings-panel__intro").children(
-          h.p.children(
-            "Quick spots dropped on the map with threaded comments. Keep chatter off the itinerary until you elevate a ping into an Idea.",
-          ),
+          h.p.children("Quick map spots with threaded comments."),
           !isReadOnly &&
             h.div.class("wb-pings-panel__cta").children(
               h.button
@@ -2009,7 +2005,7 @@ export const App = Html.component({
               h.div.children(
                 h.span
                   .class("wb-ping-popover__eyebrow", isElevated && "is-elevated")
-                  .children(isElevated ? "ELEVATED TO IDEA" : "MAP PING"),
+                  .children(isElevated ? "In Ideas" : "Map ping"),
                 h.h3.class("wb-ping-detail__title").children(activePing.title),
               ),
               h.button
@@ -2080,14 +2076,14 @@ export const App = Html.component({
                   .attr("type", "button")
                   .class("wb-elevate-btn is-done")
                   .on("click", Message.ViewElevatedIdea({ entryId: activePing.elevatedEntryId! }))
-                  .children("✓ Elevated · View in Ideas")
+                  .children("Saved in Ideas")
               : !isReadOnly
                 ? h.button
                     .attr("type", "button")
                     .class("wb-elevate-btn")
                     .disabled(s.busy)
                     .on("click", Message.ElevatePingToIdea({ id: activePing.id }))
-                    .children("↑ Elevate to Idea")
+                    .children("Move to Ideas")
                 : h.span(""),
             !isReadOnly &&
               h.button
@@ -2862,10 +2858,7 @@ export const App = Html.component({
                               h.span.class("wb-rail-live-dot").attr("aria-hidden", "true"),
                             proposalCount > 0 &&
                               h.span.class("wb-rail-cnt").children(String(proposalCount)),
-                            icon(
-                              "m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3ZM19 2v6m-3-3h6",
-                              16,
-                            ),
+                            icon("M4 6.5 8 10 4 13.5M10 13.5h5", 16),
                             h.span("Agent"),
                           ),
                       ),
@@ -3706,9 +3699,13 @@ export const App = Html.component({
                                   h.div
                                     .class("wb-fx-meta")
                                     .children(
-                                      h.span
-                                        .class("wb-fx-pill", `wb-fx-pill--${row.source}`)
-                                        .children(FX_SOURCE_LABELS[row.source] ?? row.source),
+                                      row.source === "manual"
+                                        ? h.span
+                                            .class("wb-fx-source-text")
+                                            .children(FX_SOURCE_LABELS[row.source] ?? row.source)
+                                        : h.span
+                                            .class("wb-fx-pill", `wb-fx-pill--${row.source}`)
+                                            .children(FX_SOURCE_LABELS[row.source] ?? row.source),
                                       row.used &&
                                         h.span.class("wb-fx-used").children("Used in trip"),
                                       row.updatedAt !== "" &&

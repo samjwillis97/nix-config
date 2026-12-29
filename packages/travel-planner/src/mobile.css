@@ -1258,15 +1258,25 @@
     min-height: 0;
   }
 
-  /* Raise Agent/Settings error banner cleanly when desktop header is hidden */
+  /* Anchor transient error/atlas fallback banner cleanly above the 5-tab bottom nav so it never covers sheet headers */
   .wb-shell--trip > .wb-error {
     position: fixed;
-    top: calc(62px + env(safe-area-inset-top, 0px));
+    top: auto;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
     left: 10px;
     right: 10px;
-    z-index: 50;
+    z-index: 41;
     margin: 0;
     border-radius: 12px;
+    box-shadow: var(--glass-shadow-sm);
+  }
+
+  .wb-shell--trip.is-m-tab-today > .wb-error {
+    bottom: calc(132px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .wb-shell--trip.is-m-tab-plan > .wb-error {
+    right: 78px;
   }
 }
 
