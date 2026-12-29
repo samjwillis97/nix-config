@@ -9,7 +9,7 @@ import type {
   RouteBranchStop,
 } from "./detour.ts";
 import { listBranchAnchorDays, suggestRejoinDayId } from "./detour.ts";
-import { searchPhoton } from "./photon.ts";
+import { searchRemotePlaces } from "./location.ts";
 import type { Trip } from "./types.ts";
 import type { UndoGraph } from "./undoTree.ts";
 import { BaseRemoteSearchStateSchema, FoundPlaceBaseSchema } from "./uiShared.ts";
@@ -297,7 +297,7 @@ const SearchCities = Command.make(
   },
   ({ query, bias }) =>
     Effect.tryPromise({
-      try: () => searchPhoton(query, undefined, bias),
+      try: () => searchRemotePlaces(query, bias),
       catch: (error) => (error instanceof Error ? error.message : SEARCH_FAILURE_FALLBACK),
     }).pipe(
       Effect.match({

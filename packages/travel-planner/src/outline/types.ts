@@ -1,7 +1,7 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Command, Component, Mount, UiSchema, View } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { searchPhoton } from "../photon.ts";
+import { searchRemotePlaces } from "../location.ts";
 import type { Entry, Id, Trip } from "../types.ts";
 import { Actions, EntryData, TripData } from "../ui.ts";
 import { FoundPlaceSchema, PHOTON_SEARCH_ERROR, RemoteSearchStateSchema } from "../uiShared.ts";
@@ -1198,7 +1198,7 @@ export const SearchPhoton = Command.make(
   { args: { query: Schema.String } },
   ({ query }) =>
     Effect.tryPromise({
-      try: () => searchPhoton(query),
+      try: () => searchRemotePlaces(query),
       catch: (error) => (error instanceof Error ? error.message : PHOTON_FAILURE_FALLBACK),
     }).pipe(
       Effect.match({

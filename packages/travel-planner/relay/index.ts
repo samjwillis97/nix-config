@@ -22,8 +22,10 @@ import {
 import type { ClientFrame, RelayMessageItem, ServerFrame, SyncRole } from "../src/syncProtocol.ts";
 import { handleRemoteMcpRequest } from "./mcpWorker.ts";
 import { handleOAuthRequest, isOAuthPath } from "./oauth.ts";
+import { LocationBudget, handleLocationRequest, type LocationEnv } from "./locationProxy.ts";
 
 export type { RelayMessageItem } from "../src/syncProtocol.ts";
+export { LocationBudget };
 
 // Minimal structural type for the Durable Object SQLite synchronous API.
 export interface SqlLike {
@@ -800,7 +802,7 @@ export interface AssetsBindingLike {
 }
 
 // Worker environment consumed by the default fetch handler.
-export interface RelayEnv {
+export interface RelayEnv extends LocationEnv {
   TRIP_MAILBOX: DurableObjectNamespaceLike;
   ASSETS: AssetsBindingLike;
   MCP_TOKEN_SECRET?: string;
@@ -1796,7 +1798,7 @@ function parsePublicAttachmentPath(
   return { roomId, attachmentId };
 }
 
-// Default Worker entrypoint: health, attachment vault, WebSocket room routing, then static assets with CSP.
+// Default Worker entrypoint: OAuth/MCP, attachment vault, health, location proxy, WebSocket rooms, then static assets with CSP.
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -1882,6 +1884,11 @@ export default {
         mode: "blind-mailbox",
         protocol: SYNC_PROTOCOL_VERSION,
       });
+    }
+
+    const locationResponse = await handleLocationRequest(request, env);
+    if (locationResponse !== null) {
+      return locationResponse;
     }
 
     if (url.pathname.startsWith(RELAY_WS_PATH_PREFIX)) {
