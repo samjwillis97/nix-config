@@ -28,8 +28,13 @@ import type { RouteBranchInput, RouteBranchStop } from "./detour.ts";
 import { activeOptionOf } from "./model.ts";
 import { parseInlineCost, stripInlineCost } from "./smartTime.ts";
 import {
+  CURSOR_CHAT_EMPTY_IDLE_MS,
+  CURSOR_CHAT_FADE_MS,
+  CURSOR_CHAT_SUBMIT_IDLE_MS,
+  CURSOR_CHAT_TYPED_IDLE_MS,
   computeAnchoredCardPlacement,
   computeCursorChatPlacement,
+  createCursorChatFadeController,
   createWhisperThrottle,
 } from "./presence.ts";
 import { defaultLensConfig, loadKeptLens, parseLensCommandId, saveKeptLens } from "./lenses.ts";
@@ -496,6 +501,7 @@ const initial: State = {
   whisperOpen: false,
   whisperDraft: "",
   whisperLocked: false,
+  whisperFading: false,
   offlineMapStatus: null,
   offlineMapProgress: null,
   offlineMapBusy: false,
@@ -2081,7 +2087,8 @@ function run(store: Store) {
   // Tracks the latest pointer/map coordinates for Figma-style cursor chat and anchored pings.
   let lastPointerLatLon: { lat: number; lon: number } | null = null;
   let lastPointerInMapPane: { x: number; y: number } | null = null;
-  let localWhisperTimer: number | null = null;
+  let pendingWhisperFocus = false;
+  let ignoreNextWhisperBlur = false;
   let observedPingPopover: HTMLElement | null = null;
   let pingPopoverResizeObserver: ResizeObserver | null = null;
   let lastAnchorDetail: { x: number; y: number; kind: string } | null = null;
@@ -2125,32 +2132,62 @@ function run(store: Store) {
     });
   }, 80);
 
-  function clearWhisperTimer(): void {
-    if (localWhisperTimer !== null) {
-      window.clearTimeout(localWhisperTimer);
-      localWhisperTimer = null;
-    }
-  }
+  const cursorChatFade = createCursorChatFadeController({
+    fadeMs: CURSOR_CHAT_FADE_MS,
+    onStartFade() {
+      if (state.whisperOpen && !state.whisperFading) {
+        set({ whisperFading: true });
+      }
+    },
+    onCancelFade() {
+      if (state.whisperOpen && state.whisperFading) {
+        set({ whisperFading: false });
+      }
+    },
+    onClose() {
+      closeWhisperAndClearPeers();
+    },
+  });
 
   function closeWhisperAndClearPeers(): void {
-    clearWhisperTimer();
+    cursorChatFade.cancel();
+    pendingWhisperFocus = false;
+    ignoreNextWhisperBlur = false;
+    if (!state.whisperOpen) {
+      return;
+    }
+    const input = container.querySelector<HTMLInputElement>(".wb-cursor-chat__input");
     const coords = getWhisperCoords();
+    set({ whisperOpen: false, whisperDraft: "", whisperLocked: false, whisperFading: false });
+    if (input && document.activeElement === input) {
+      input.blur();
+    }
     whisperThrottle.flushImmediate({ lat: coords.lat, lon: coords.lon, text: "" });
-    set({ whisperOpen: false, whisperDraft: "", whisperLocked: false });
   }
 
-  function scheduleWhisperAutoClear(delayMs: number): void {
-    clearWhisperTimer();
-    localWhisperTimer = window.setTimeout(() => {
-      localWhisperTimer = null;
-      closeWhisperAndClearPeers();
-    }, delayMs);
+  function openWhisper(): void {
+    cursorChatFade.cancel();
+    pendingWhisperFocus = true;
+    ignoreNextWhisperBlur = false;
+    set({ whisperOpen: true, whisperDraft: "", whisperLocked: false, whisperFading: false });
+    cursorChatFade.scheduleIdle(CURSOR_CHAT_EMPTY_IDLE_MS);
+    focusCursorChatInput();
+    requestAnimationFrame(() => {
+      positionCursorChat();
+      focusCursorChatInput();
+    });
   }
 
   function focusCursorChatInput(): void {
     const input = container.querySelector<HTMLInputElement>(".wb-cursor-chat__input");
-    if (input) {
+    if (!input) {
+      return;
+    }
+    if (document.activeElement !== input) {
       input.focus({ preventScroll: true });
+    }
+    if (document.activeElement === input) {
+      pendingWhisperFocus = false;
     }
   }
 
@@ -4353,12 +4390,7 @@ function run(store: Store) {
           target.tagName === "SELECT");
       if (!inEditable && state.dialog === "" && state.id !== EMPTY_TRIP_ID) {
         event.preventDefault();
-        clearWhisperTimer();
-        set({ whisperOpen: true, whisperDraft: "", whisperLocked: false });
-        requestAnimationFrame(() => {
-          positionCursorChat();
-          focusCursorChatInput();
-        });
+        openWhisper();
         return;
       }
     }
@@ -4933,13 +4965,17 @@ function run(store: Store) {
       case "CursorMove": {
         lastPointerLatLon = { lat: event.lat, lon: event.lon };
         if (trip) {
-          if (state.whisperOpen && !state.whisperLocked && state.whisperDraft.trim() !== "") {
+          if (
+            state.whisperOpen &&
+            !state.whisperLocked &&
+            !state.whisperFading &&
+            state.whisperDraft.trim() !== ""
+          ) {
             whisperThrottle.push({
               lat: event.lat,
               lon: event.lon,
               text: state.whisperDraft.trim().slice(0, 180),
             });
-            scheduleWhisperAutoClear(5_000);
           } else {
             syncManager.sendPresence(trip.id, {
               kind: "cursor",
@@ -4967,13 +5003,9 @@ function run(store: Store) {
         return;
       }
       case "ToggleWhisper": {
+        ignoreNextWhisperBlur = false;
         if (event.open) {
-          clearWhisperTimer();
-          set({ whisperOpen: true, whisperDraft: "", whisperLocked: false });
-          requestAnimationFrame(() => {
-            positionCursorChat();
-            focusCursorChatInput();
-          });
+          openWhisper();
         } else {
           closeWhisperAndClearPeers();
         }
@@ -4981,17 +5013,27 @@ function run(store: Store) {
       }
       case "WhisperDraft": {
         const text = event.value.trim().slice(0, 180);
-        set({ whisperDraft: event.value, whisperLocked: false });
+        set({ whisperDraft: event.value, whisperLocked: false, whisperFading: false });
         const coords = getWhisperCoords();
         whisperThrottle.push({ lat: coords.lat, lon: coords.lon, text });
-        if (text !== "") {
-          scheduleWhisperAutoClear(5_000);
-        } else {
-          clearWhisperTimer();
-        }
+        cursorChatFade.scheduleIdle(
+          text !== "" ? CURSOR_CHAT_TYPED_IDLE_MS : CURSOR_CHAT_EMPTY_IDLE_MS,
+        );
         requestAnimationFrame(() => {
           positionCursorChat();
         });
+        return;
+      }
+      case "WhisperBlur": {
+        if (
+          !state.whisperOpen ||
+          state.whisperLocked ||
+          pendingWhisperFocus ||
+          ignoreNextWhisperBlur
+        ) {
+          return;
+        }
+        closeWhisperAndClearPeers();
         return;
       }
       case "SubmitWhisper": {
@@ -5002,9 +5044,9 @@ function run(store: Store) {
         }
         const coords = getWhisperCoords();
         whisperThrottle.flushImmediate({ lat: coords.lat, lon: coords.lon, text });
-        set({ whisperLocked: true });
+        set({ whisperLocked: true, whisperFading: false });
         container.querySelector<HTMLInputElement>(".wb-cursor-chat__input")?.blur();
-        scheduleWhisperAutoClear(3_000);
+        cursorChatFade.scheduleIdle(CURSOR_CHAT_SUBMIT_IDLE_MS);
         return;
       }
       case "MobileTab": {
@@ -6493,14 +6535,17 @@ function run(store: Store) {
             };
             if (state.whisperOpen) {
               positionCursorChat();
-              if (!state.whisperLocked && state.whisperDraft.trim() !== "") {
+              if (
+                !state.whisperLocked &&
+                !state.whisperFading &&
+                state.whisperDraft.trim() !== ""
+              ) {
                 const coords = getWhisperCoords();
                 whisperThrottle.push({
                   lat: coords.lat,
                   lon: coords.lon,
                   text: state.whisperDraft.trim().slice(0, 180),
                 });
-                scheduleWhisperAutoClear(5_000);
               }
             }
           },
@@ -6521,6 +6566,9 @@ function run(store: Store) {
           }
           if (state.whisperOpen && container.querySelector(".wb-cursor-chat") !== null) {
             positionCursorChat();
+            if (pendingWhisperFocus) {
+              focusCursorChatInput();
+            }
           }
         });
         mapOverlayObserver.observe(container, {
@@ -6532,10 +6580,20 @@ function run(store: Store) {
         document.addEventListener(
           "pointerdown",
           (event) => {
+            const target = event.target;
+            if (state.whisperOpen) {
+              if (target instanceof Element && target.closest(".wb-dock-chat-btn") !== null) {
+                ignoreNextWhisperBlur = true;
+              } else if (
+                !(target instanceof Element) ||
+                target.closest(".wb-cursor-chat") === null
+              ) {
+                closeWhisperAndClearPeers();
+              }
+            }
             if (!state.mastMenuOpen) {
               return;
             }
-            const target = event.target;
             if (target instanceof Element && target.closest(".wb-mast-menu-wrap") !== null) {
               return;
             }

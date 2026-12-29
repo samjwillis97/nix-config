@@ -445,6 +445,7 @@ const State = Schema.Struct({
   whisperOpen: Schema.Boolean,
   whisperDraft: Schema.String,
   whisperLocked: Schema.Boolean,
+  whisperFading: Schema.Boolean,
   offlineMapStatus: Schema.NullOr(OfflinePackStatusSchema),
   offlineMapProgress: Schema.NullOr(OfflineTileProgressSchema),
   attachmentCounts: Schema.Array(AttachmentCountSchema),
@@ -592,6 +593,7 @@ export const Message = UiSchema.TaggedEnum({
   StopFollowing: {},
   ToggleWhisper: { open: Schema.Boolean },
   WhisperDraft: { value: Schema.String },
+  WhisperBlur: {},
   SubmitWhisper: {},
   MobileTab: { tab: MobileTabSchema },
   MobileToggleOverflow: { open: Schema.Boolean },
@@ -2431,7 +2433,11 @@ export const App = Html.component({
                   ),
                   s.whisperOpen &&
                     h.div
-                      .class("wb-cursor-chat", s.whisperLocked && "is-locked")
+                      .class(
+                        "wb-cursor-chat",
+                        s.whisperLocked && "is-locked",
+                        s.whisperFading && "is-fading",
+                      )
                       .attrs({
                         role: "dialog",
                         "aria-label": "Live cursor chat",
@@ -2444,6 +2450,7 @@ export const App = Html.component({
                           .children(
                             h.input
                               .attr("type", "text")
+                              .attr("size", "1")
                               .class("wb-cursor-chat__input")
                               .attr("placeholder", "Say something…")
                               .attr("aria-label", "Live cursor chat message")
@@ -2451,6 +2458,7 @@ export const App = Html.component({
                               .attr("autocomplete", "off")
                               .value(s.whisperDraft)
                               .on("input", ({ value }) => Message.WhisperDraft({ value }))
+                              .on("blur", Message.WhisperBlur())
                               .on("keydown", (payload) => {
                                 if (payload.composing) {
                                   return undefined;
