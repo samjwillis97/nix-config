@@ -6,22 +6,17 @@
 
 /* Budget summary button in trip masthead (ZERO new topbar buttons!) */
 .wb-out__summary-row {
-  flex-wrap: nowrap;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
 }
 
 .wb-out__summary {
   flex: 1 1 auto;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: 0.25rem 0.55rem;
+  flex-wrap: wrap;
+  gap: 0.28rem 0.6rem;
   font-size: 0.78rem;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.wb-out__summary::-webkit-scrollbar {
-  display: none;
+  overflow: visible;
 }
 
 .wb-out__window,
@@ -74,9 +69,10 @@
 .wb-out__summary-btn {
   display: inline-flex;
   align-items: center;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
-  gap: 0.45rem;
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  row-gap: 4px;
+  column-gap: 8px;
   min-width: 0;
   margin: -3px -7px;
   padding: 2px 7px;
@@ -90,6 +86,7 @@
   line-height: 1.4;
   text-align: left;
   white-space: nowrap;
+  overflow: visible;
   cursor: pointer;
   transition:
     background-color 120ms ease,

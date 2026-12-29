@@ -347,6 +347,13 @@
   --sh-illustration: var(--wb-active);
 }
 
+/* Gently widen the floating sheet on desktop so option cards and popovers breathe cleanly. */
+@media (min-width: 1280px) {
+  :root {
+    --wb-sheet-width: 484px;
+  }
+}
+
 /* Global reduced motion safeguard for Glass Canvas transitions */
 @media (prefers-reduced-motion: reduce) {
   .wb-workspace,
