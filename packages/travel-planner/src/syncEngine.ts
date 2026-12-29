@@ -992,12 +992,16 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     const existing = runtime.peers.get(clientId);
     const name = payload.name ?? existing?.name ?? "Co-planner";
     const color = payload.color ?? existing?.color ?? colorForClientId(clientId);
-    const isWhisper = payload.kind === "whisper" && payload.text !== undefined;
+    const isWhisperClear =
+      payload.kind === "whisper" && (payload.text === undefined || payload.text === "");
+    const isWhisper =
+      payload.kind === "whisper" && payload.text !== undefined && payload.text !== "";
     const whisperActive =
-      isWhisper ||
-      (existing?.whisperText !== undefined &&
-        existing.whisperExpiresAt !== undefined &&
-        existing.whisperExpiresAt > now);
+      !isWhisperClear &&
+      (isWhisper ||
+        (existing?.whisperText !== undefined &&
+          existing.whisperExpiresAt !== undefined &&
+          existing.whisperExpiresAt > now));
     runtime.peers.set(clientId, {
       clientId,
       name,

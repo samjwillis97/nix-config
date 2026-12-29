@@ -37,7 +37,12 @@ import {
   worldToScreen,
   zoomViewAt,
 } from "./geo.ts";
-import { PEER_POINTER_SVG_PATH, PeerCursorSchema, computeEdgeIndicator } from "./presence.ts";
+import {
+  DraftPingSchema,
+  PEER_POINTER_SVG_PATH,
+  PeerCursorSchema,
+  computeEdgeIndicator,
+} from "./presence.ts";
 import { bindPinMenu } from "./pinMenu.ts";
 import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
 import {
@@ -1279,6 +1284,7 @@ export const JourneyMap = Html.component({
     detour: Schema.optional(Schema.NullOr(DetourSchema)),
     pingMode: Schema.optional(Schema.Boolean),
     activePingId: Schema.optional(Schema.String),
+    draftPing: Schema.optional(Schema.NullOr(DraftPingSchema)),
     peers: Schema.optional(Schema.Array(PeerCursorSchema)),
     followingClientId: Schema.optional(Schema.String),
   }),
@@ -1315,6 +1321,8 @@ export const JourneyMap = Html.component({
     props.flights !== previous.flights ||
     props.pingMode !== previous.pingMode ||
     props.activePingId !== previous.activePingId ||
+    props.draftPing?.lat !== previous.draftPing?.lat ||
+    props.draftPing?.lon !== previous.draftPing?.lon ||
     props.followingClientId !== previous.followingClientId ||
     props.peers !== previous.peers ||
     detourKeyOf(props.detour) !== detourKeyOf(previous.detour) ||
@@ -1392,6 +1400,42 @@ export const JourneyMap = Html.component({
               { width: next.width, height: next.height },
             ),
           };
+        }
+      }
+      const activePingId = $.props.activePingId ?? "";
+      if (
+        activePingId !== "" &&
+        ($.props.draftPing ?? null) === null &&
+        next.view !== null &&
+        next.width > 0 &&
+        next.height > 0
+      ) {
+        const ping = ($.props.trip.pings ?? []).find((item) => item.id === activePingId);
+        if (ping !== undefined) {
+          const worldPt = project(ping.lat, ping.lon);
+          const screenPt = worldToScreen(worldPt, next.view, {
+            width: next.width,
+            height: next.height,
+          });
+          const isMobile = next.width <= 800;
+          const leftSafe = isMobile ? 24 : 380;
+          const offscreen =
+            screenPt.x < leftSafe ||
+            screenPt.x > next.width - 28 ||
+            screenPt.y < 88 ||
+            screenPt.y > next.height - 96;
+          if (offscreen) {
+            const nextView = clampView(
+              { centerX: worldPt.x, centerY: worldPt.y, zoom: next.view.zoom },
+              { width: next.width, height: next.height },
+            );
+            next = {
+              ...next,
+              view: isMobile
+                ? nextView
+                : offsetViewForGlassSheet(nextView, { width: next.width, height: next.height }),
+            };
+          }
         }
       }
       return syncSelection(next, projection, $.props.selectedId);
@@ -2348,8 +2392,9 @@ export const JourneyMap = Html.component({
     const legend = h.div.class("journey-map__legend").children(legendCard, legendToggle);
 
     const centerLatLon = view !== null ? unproject(view.centerX, view.centerY) : null;
+    const draftPing = h.props.draftPing ?? null;
     const pingLayer =
-      view !== null && (h.props.trip.pings?.length ?? 0) > 0
+      view !== null && ((h.props.trip.pings?.length ?? 0) > 0 || draftPing !== null)
         ? h.div
             .class("journey-ping-layer")
             .attr("aria-label", "Map pings")
@@ -2389,8 +2434,51 @@ export const JourneyMap = Html.component({
                     h.span.class("journey-ping-marker__lbl").children(ping.title),
                   );
               }),
+              draftPing !== null
+                ? (() => {
+                    const worldPt = project(draftPing.lat, draftPing.lon);
+                    const screenPt = worldToScreen(worldPt, view, size);
+                    return h.div
+                      .key("ping-draft")
+                      .class("journey-ping-marker is-draft")
+                      .attr("aria-hidden", "true")
+                      .style({
+                        left: `${screenPt.x}px`,
+                        top: `${screenPt.y}px`,
+                      })
+                      .children(
+                        h.span.class("journey-ping-marker__pulse"),
+                        h.span.class("journey-ping-marker__dot"),
+                      );
+                  })()
+                : null,
             )
         : null;
+
+    let activeAnchorAttrs: Record<string, string> = {};
+    if (view !== null) {
+      if (draftPing !== null) {
+        const pt = worldToScreen(project(draftPing.lat, draftPing.lon), view, size);
+        activeAnchorAttrs = {
+          "data-anchor-x": String(Math.round(pt.x * 10) / 10),
+          "data-anchor-y": String(Math.round(pt.y * 10) / 10),
+          "data-anchor-kind": "draft",
+        };
+      } else {
+        const activeId = h.props.activePingId ?? "";
+        if (activeId !== "") {
+          const ping = (h.props.trip.pings ?? []).find((item) => item.id === activeId);
+          if (ping !== undefined) {
+            const pt = worldToScreen(project(ping.lat, ping.lon), view, size);
+            activeAnchorAttrs = {
+              "data-anchor-x": String(Math.round(pt.x * 10) / 10),
+              "data-anchor-y": String(Math.round(pt.y * 10) / 10),
+              "data-anchor-kind": "ping",
+            };
+          }
+        }
+      }
+    }
 
     const peers = h.props.peers ?? [];
     const peerLayer =
@@ -2462,14 +2550,15 @@ export const JourneyMap = Html.component({
         h.props.pingMode === true && "is-ping-mode",
         view !== null && view.zoom < IDEA_LABEL_MIN_ZOOM && "journey-map--zoomed-out",
       )
-      .attrs(
-        centerLatLon !== null
+      .attrs({
+        ...(centerLatLon !== null
           ? {
               "data-center-lat": centerLatLon.lat.toFixed(6),
               "data-center-lon": centerLatLon.lon.toFixed(6),
             }
-          : {},
-      )
+          : {}),
+        ...activeAnchorAttrs,
+      })
       .onMount(ObserveJourneyMap())
       .children(surface, pingLayer, peerLayer, controls, legend, empty, hint);
   },

@@ -27,6 +27,11 @@ import { previewDetour, previewRouteBranch } from "./detour.ts";
 import type { RouteBranchInput, RouteBranchStop } from "./detour.ts";
 import { activeOptionOf } from "./model.ts";
 import { parseInlineCost, stripInlineCost } from "./smartTime.ts";
+import {
+  computeAnchoredCardPlacement,
+  computeCursorChatPlacement,
+  createWhisperThrottle,
+} from "./presence.ts";
 import { defaultLensConfig, loadKeptLens, parseLensCommandId, saveKeptLens } from "./lenses.ts";
 import {
   clearOfflineCityPack,
@@ -490,7 +495,7 @@ const initial: State = {
   followingClientId: "",
   whisperOpen: false,
   whisperDraft: "",
-  localWhisperText: "",
+  whisperLocked: false,
   offlineMapStatus: null,
   offlineMapProgress: null,
   offlineMapBusy: false,
@@ -2073,9 +2078,196 @@ function run(store: Store) {
     notify(formatRemoteHumanSyncNotice(event.authorLabel, REMOTE_SYNC_NOTICE));
   }
 
-  // Tracks the latest pointer/map coordinates for `/` cursor chat whispers.
+  // Tracks the latest pointer/map coordinates for Figma-style cursor chat and anchored pings.
   let lastPointerLatLon: { lat: number; lon: number } | null = null;
+  let lastPointerInMapPane: { x: number; y: number } | null = null;
   let localWhisperTimer: number | null = null;
+  let observedPingPopover: HTMLElement | null = null;
+  let pingPopoverResizeObserver: ResizeObserver | null = null;
+  let lastAnchorDetail: { x: number; y: number; kind: string } | null = null;
+
+  function getWhisperCoords(): { lat: number; lon: number } {
+    if (lastPointerLatLon !== null) {
+      return lastPointerLatLon;
+    }
+    const mapEl = container.querySelector<HTMLElement>(".street-map, .journey-map");
+    if (mapEl) {
+      const dsLat = Number.parseFloat(mapEl.dataset.centerLat ?? "");
+      const dsLon = Number.parseFloat(mapEl.dataset.centerLon ?? "");
+      if (Number.isFinite(dsLat) && Number.isFinite(dsLon)) {
+        return { lat: dsLat, lon: dsLon };
+      }
+    }
+    const trip = current();
+    const fallbackPlace = trip?.places.find(
+      (place) => place.lat !== undefined && place.lon !== undefined,
+    );
+    if (
+      fallbackPlace !== undefined &&
+      fallbackPlace.lat !== undefined &&
+      fallbackPlace.lon !== undefined
+    ) {
+      return { lat: fallbackPlace.lat, lon: fallbackPlace.lon };
+    }
+    return { lat: 0, lon: 0 };
+  }
+
+  const whisperThrottle = createWhisperThrottle(({ lat, lon, text }) => {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    syncManager.sendPresence(trip.id, {
+      kind: "whisper",
+      lat,
+      lon,
+      text,
+    });
+  }, 80);
+
+  function clearWhisperTimer(): void {
+    if (localWhisperTimer !== null) {
+      window.clearTimeout(localWhisperTimer);
+      localWhisperTimer = null;
+    }
+  }
+
+  function closeWhisperAndClearPeers(): void {
+    clearWhisperTimer();
+    const coords = getWhisperCoords();
+    whisperThrottle.flushImmediate({ lat: coords.lat, lon: coords.lon, text: "" });
+    set({ whisperOpen: false, whisperDraft: "", whisperLocked: false });
+  }
+
+  function scheduleWhisperAutoClear(delayMs: number): void {
+    clearWhisperTimer();
+    localWhisperTimer = window.setTimeout(() => {
+      localWhisperTimer = null;
+      closeWhisperAndClearPeers();
+    }, delayMs);
+  }
+
+  function focusCursorChatInput(): void {
+    const input = container.querySelector<HTMLInputElement>(".wb-cursor-chat__input");
+    if (input) {
+      input.focus({ preventScroll: true });
+    }
+  }
+
+  function computeMapPaneInsets(mapPane: HTMLElement): {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+  } {
+    const mapRect = mapPane.getBoundingClientRect();
+    const isMobile = mapRect.width <= 800;
+    if (isMobile) {
+      return { top: 64, right: 10, bottom: 76, left: 10 };
+    }
+    const workspace = container.querySelector<HTMLElement>(".wb-workspace");
+    let leftInset = 14;
+    if (workspace) {
+      const wsRect = workspace.getBoundingClientRect();
+      if (wsRect.width > 0 && wsRect.right > mapRect.left) {
+        leftInset = Math.max(14, Math.round(wsRect.right - mapRect.left + 12));
+      }
+    }
+    return { top: 76, right: 14, bottom: 76, left: leftInset };
+  }
+
+  function positionCursorChat(): void {
+    const chatEl = container.querySelector<HTMLElement>(".wb-cursor-chat");
+    const mapPane = container.querySelector<HTMLElement>(".wb-map-pane");
+    if (!chatEl || !mapPane) {
+      return;
+    }
+    const mapRect = mapPane.getBoundingClientRect();
+    if (mapRect.width <= 0 || mapRect.height <= 0) {
+      return;
+    }
+    const insets = computeMapPaneInsets(mapPane);
+    const defaultX = Math.round(insets.left + (mapRect.width - insets.left - insets.right) / 2);
+    const defaultY = Math.round(insets.top + (mapRect.height - insets.top - insets.bottom) / 2);
+    const pointer = lastPointerInMapPane ?? { x: defaultX, y: defaultY };
+    const bubbleW = chatEl.offsetWidth || 156;
+    const bubbleH = chatEl.offsetHeight || 36;
+    const placement = computeCursorChatPlacement(
+      pointer.x,
+      pointer.y,
+      bubbleW,
+      bubbleH,
+      mapRect.width,
+      mapRect.height,
+      { top: 72, right: 12, bottom: 72, left: 12 },
+    );
+    chatEl.style.transform = `translate3d(${placement.left}px, ${placement.top}px, 0)`;
+  }
+
+  function positionAnchoredPingPopover(
+    explicit?: { x: number; y: number; kind: string } | null,
+  ): void {
+    const popover = container.querySelector<HTMLElement>(".wb-ping-popover");
+    const mapPane = container.querySelector<HTMLElement>(".wb-map-pane");
+    if (!popover || !mapPane) {
+      if (observedPingPopover !== null) {
+        pingPopoverResizeObserver?.disconnect();
+        observedPingPopover = null;
+      }
+      return;
+    }
+    if (popover !== observedPingPopover && typeof ResizeObserver !== "undefined") {
+      pingPopoverResizeObserver?.disconnect();
+      observedPingPopover = popover;
+      pingPopoverResizeObserver = new ResizeObserver(() => {
+        positionAnchoredPingPopover();
+      });
+      pingPopoverResizeObserver.observe(popover);
+    }
+
+    const mapRect = mapPane.getBoundingClientRect();
+    if (mapRect.width <= 0 || mapRect.height <= 0) {
+      return;
+    }
+
+    let anchorX = Number.NaN;
+    let anchorY = Number.NaN;
+    if (explicit !== undefined && explicit !== null) {
+      anchorX = explicit.x;
+      anchorY = explicit.y;
+      lastAnchorDetail = explicit;
+    } else {
+      const mapEl = mapPane.querySelector<HTMLElement>(".street-map, .journey-map");
+      if (mapEl?.dataset.anchorX !== undefined && mapEl.dataset.anchorY !== undefined) {
+        anchorX = Number.parseFloat(mapEl.dataset.anchorX);
+        anchorY = Number.parseFloat(mapEl.dataset.anchorY);
+      } else if (lastAnchorDetail !== null) {
+        anchorX = lastAnchorDetail.x;
+        anchorY = lastAnchorDetail.y;
+      }
+    }
+
+    const insets = computeMapPaneInsets(mapPane);
+    if (!Number.isFinite(anchorX) || !Number.isFinite(anchorY)) {
+      anchorX = Math.round(insets.left + (mapRect.width - insets.left - insets.right) / 2);
+      anchorY = Math.round(insets.top + (mapRect.height - insets.top - insets.bottom) / 2);
+    }
+
+    const cardW = popover.offsetWidth || Math.min(312, mapRect.width - 24);
+    const cardH = popover.offsetHeight || 220;
+    const placement = computeAnchoredCardPlacement(
+      anchorX,
+      anchorY,
+      cardW,
+      cardH,
+      mapRect.width,
+      mapRect.height,
+      insets,
+    );
+    popover.style.transform = `translate3d(${placement.left}px, ${placement.top}px, 0)`;
+    popover.dataset.placement = placement.placement;
+    popover.style.setProperty("--wb-ping-arrow-x", `${placement.arrowOffsetX}px`);
+  }
 
   // Reacts to status, error, presence, and remote-edit events from the sync engine.
   function handleSyncEngineEvent(event: SyncEngineEvent): void {
@@ -4083,7 +4275,7 @@ function run(store: Store) {
     if (event.key === "Escape") {
       if (state.whisperOpen) {
         event.preventDefault();
-        set({ whisperOpen: false, whisperDraft: "" });
+        closeWhisperAndClearPeers();
         return;
       }
       if (state.followingClientId !== "") {
@@ -4161,7 +4353,12 @@ function run(store: Store) {
           target.tagName === "SELECT");
       if (!inEditable && state.dialog === "" && state.id !== EMPTY_TRIP_ID) {
         event.preventDefault();
-        set({ whisperOpen: true });
+        clearWhisperTimer();
+        set({ whisperOpen: true, whisperDraft: "", whisperLocked: false });
+        requestAnimationFrame(() => {
+          positionCursorChat();
+          focusCursorChatInput();
+        });
         return;
       }
     }
@@ -4484,6 +4681,12 @@ function run(store: Store) {
           pingCommentDraft: "",
           pingDraft: { lat: event.lat, lon: event.lon, title: "", desc: "" },
         });
+        requestAnimationFrame(() => {
+          positionAnchoredPingPopover();
+          container.querySelector<HTMLInputElement>(".wb-ping-popover__input")?.focus({
+            preventScroll: true,
+          });
+        });
         return;
       }
       case "StartDropPingAtCenter": {
@@ -4518,6 +4721,12 @@ function run(store: Store) {
         if (onMobile) {
           scheduleMapResize();
         }
+        requestAnimationFrame(() => {
+          positionAnchoredPingPopover();
+          container.querySelector<HTMLInputElement>(".wb-ping-popover__input")?.focus({
+            preventScroll: true,
+          });
+        });
         return;
       }
       case "PingDraftTitle": {
@@ -4724,11 +4933,20 @@ function run(store: Store) {
       case "CursorMove": {
         lastPointerLatLon = { lat: event.lat, lon: event.lon };
         if (trip) {
-          syncManager.sendPresence(trip.id, {
-            kind: "cursor",
-            lat: event.lat,
-            lon: event.lon,
-          });
+          if (state.whisperOpen && !state.whisperLocked && state.whisperDraft.trim() !== "") {
+            whisperThrottle.push({
+              lat: event.lat,
+              lon: event.lon,
+              text: state.whisperDraft.trim().slice(0, 180),
+            });
+            scheduleWhisperAutoClear(5_000);
+          } else {
+            syncManager.sendPresence(trip.id, {
+              kind: "cursor",
+              lat: event.lat,
+              lon: event.lon,
+            });
+          }
         }
         return;
       }
@@ -4749,45 +4967,44 @@ function run(store: Store) {
         return;
       }
       case "ToggleWhisper": {
-        set({ whisperOpen: event.open, ...(event.open ? {} : { whisperDraft: "" }) });
+        if (event.open) {
+          clearWhisperTimer();
+          set({ whisperOpen: true, whisperDraft: "", whisperLocked: false });
+          requestAnimationFrame(() => {
+            positionCursorChat();
+            focusCursorChatInput();
+          });
+        } else {
+          closeWhisperAndClearPeers();
+        }
         return;
       }
       case "WhisperDraft": {
-        set({ whisperDraft: event.value });
+        const text = event.value.trim().slice(0, 180);
+        set({ whisperDraft: event.value, whisperLocked: false });
+        const coords = getWhisperCoords();
+        whisperThrottle.push({ lat: coords.lat, lon: coords.lon, text });
+        if (text !== "") {
+          scheduleWhisperAutoClear(5_000);
+        } else {
+          clearWhisperTimer();
+        }
+        requestAnimationFrame(() => {
+          positionCursorChat();
+        });
         return;
       }
       case "SubmitWhisper": {
         const text = state.whisperDraft.trim().slice(0, 180);
         if (text === "") {
-          set({ whisperOpen: false, whisperDraft: "" });
+          closeWhisperAndClearPeers();
           return;
         }
-        const fallbackPlace = trip?.places.find(
-          (place) => place.lat !== undefined && place.lon !== undefined,
-        );
-        const coords =
-          lastPointerLatLon ??
-          (fallbackPlace !== undefined &&
-          fallbackPlace.lat !== undefined &&
-          fallbackPlace.lon !== undefined
-            ? { lat: fallbackPlace.lat, lon: fallbackPlace.lon }
-            : { lat: 0, lon: 0 });
-        if (trip) {
-          syncManager.sendPresence(trip.id, {
-            kind: "whisper",
-            lat: coords.lat,
-            lon: coords.lon,
-            text,
-          });
-        }
-        if (localWhisperTimer !== null) {
-          window.clearTimeout(localWhisperTimer);
-        }
-        set({ whisperOpen: false, whisperDraft: "", localWhisperText: text });
-        localWhisperTimer = window.setTimeout(() => {
-          localWhisperTimer = null;
-          set({ localWhisperText: "" });
-        }, 5_000);
+        const coords = getWhisperCoords();
+        whisperThrottle.flushImmediate({ lat: coords.lat, lon: coords.lon, text });
+        set({ whisperLocked: true });
+        container.querySelector<HTMLInputElement>(".wb-cursor-chat__input")?.blur();
+        scheduleWhisperAutoClear(3_000);
         return;
       }
       case "MobileTab": {
@@ -6248,6 +6465,70 @@ function run(store: Store) {
         render = root.setProps;
         window.addEventListener("hashchange", applyLocationHash);
         window.addEventListener("keydown", handleGlobalKeydown);
+        window.addEventListener("resize", () => {
+          positionAnchoredPingPopover();
+          if (state.whisperOpen) {
+            positionCursorChat();
+          }
+        });
+        container.addEventListener(
+          "pointermove",
+          (event) => {
+            const mapPane = container.querySelector<HTMLElement>(".wb-map-pane");
+            if (!mapPane) {
+              return;
+            }
+            const rect = mapPane.getBoundingClientRect();
+            const inside =
+              event.clientX >= rect.left &&
+              event.clientX <= rect.right &&
+              event.clientY >= rect.top &&
+              event.clientY <= rect.bottom;
+            if (!inside) {
+              return;
+            }
+            lastPointerInMapPane = {
+              x: event.clientX - rect.left,
+              y: event.clientY - rect.top,
+            };
+            if (state.whisperOpen) {
+              positionCursorChat();
+              if (!state.whisperLocked && state.whisperDraft.trim() !== "") {
+                const coords = getWhisperCoords();
+                whisperThrottle.push({
+                  lat: coords.lat,
+                  lon: coords.lon,
+                  text: state.whisperDraft.trim().slice(0, 180),
+                });
+                scheduleWhisperAutoClear(5_000);
+              }
+            }
+          },
+          { passive: true },
+        );
+        container.addEventListener("wb-anchor-change", (event) => {
+          const detail = (event as CustomEvent<{ x: number; y: number; kind: string } | null>)
+            .detail;
+          if (detail === null) {
+            lastAnchorDetail = null;
+            return;
+          }
+          positionAnchoredPingPopover(detail);
+        });
+        const mapOverlayObserver = new MutationObserver(() => {
+          if (container.querySelector(".wb-ping-popover") !== null) {
+            positionAnchoredPingPopover();
+          }
+          if (state.whisperOpen && container.querySelector(".wb-cursor-chat") !== null) {
+            positionCursorChat();
+          }
+        });
+        mapOverlayObserver.observe(container, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-anchor-x", "data-anchor-y", "data-anchor-kind"],
+        });
         document.addEventListener(
           "pointerdown",
           (event) => {

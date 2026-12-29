@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { describeChanges } from "../src/changes.ts";
 import { createTrip, duplicateTrip, propose, validateTrip } from "../src/model.ts";
+import {
+  computeAnchoredCardPlacement,
+  computeCursorChatPlacement,
+  createWhisperThrottle,
+} from "../src/presence.ts";
 import { decode, encode } from "../src/store.ts";
 import { applyPatch, diffTrips, isEmptyPatch, type TripPatch } from "../src/tripPatch.ts";
 import type { MapPing, Trip } from "../src/types.ts";
@@ -318,4 +323,74 @@ test("store encode/decode round-trips pings and stays compatible with legacy bac
   const patchedLegacy = applyPatch(withPing, legacyPatch);
   assert.equal(patchedLegacy.title, "Renamed");
   assert.equal(patchedLegacy.pings?.length, 1);
+});
+
+test("computeAnchoredCardPlacement anchors above, flips below, and clamps to safe viewport insets", () => {
+  const insets = { top: 76, right: 14, bottom: 76, left: 420 };
+
+  // Plenty of room in open map area -> anchored directly above pin, centered.
+  const centered = computeAnchoredCardPlacement(920, 440, 312, 200, 1440, 900, insets);
+  assert.equal(centered.placement, "above");
+  assert.equal(centered.left, Math.round(920 - 156));
+  assert.equal(centered.top, Math.round(440 - 18 - 200));
+  assert.equal(centered.offscreen, false);
+  assert.equal(centered.arrowOffsetX, 156);
+
+  // Near top islands -> flips cleanly below pin.
+  const nearTop = computeAnchoredCardPlacement(920, 110, 312, 200, 1440, 900, insets);
+  assert.equal(nearTop.placement, "below");
+  assert.equal(nearTop.top, 110 + 18);
+  assert.equal(nearTop.offscreen, false);
+
+  // Near left floating workspace sheet -> clamps right of sheet with arrow pointing toward pin.
+  const nearSheet = computeAnchoredCardPlacement(460, 440, 312, 200, 1440, 900, insets);
+  assert.equal(nearSheet.left, 420);
+  assert.equal(nearSheet.arrowOffsetX, 40);
+
+  // Near right edge -> clamps inside right margin.
+  const nearRight = computeAnchoredCardPlacement(1410, 440, 312, 200, 1440, 900, insets);
+  assert.equal(nearRight.left, 1440 - 14 - 312);
+  assert.equal(nearRight.offscreen, false);
+  assert.ok(nearRight.arrowOffsetX >= 20 && nearRight.arrowOffsetX <= 292);
+
+  // Off-screen left -> reports offscreen and stays clamped cleanly inside viewport.
+  const offscreenLeft = computeAnchoredCardPlacement(200, 440, 312, 200, 1440, 900, insets);
+  assert.equal(offscreenLeft.offscreen, true);
+  assert.equal(offscreenLeft.left, 420);
+  assert.equal(offscreenLeft.arrowOffsetX, 20);
+});
+
+test("computeCursorChatPlacement follows cursor tip and clamps inside map bounds", () => {
+  const normal = computeCursorChatPlacement(860, 420, 180, 36, 1440, 900);
+  assert.equal(normal.left, 874);
+  assert.equal(normal.top, 434);
+
+  const bottomRight = computeCursorChatPlacement(1400, 880, 180, 36, 1440, 900, {
+    right: 12,
+    bottom: 72,
+  });
+  assert.equal(bottomRight.left, 1440 - 12 - 180);
+  assert.equal(bottomRight.top, 900 - 72 - 36);
+});
+
+test("createWhisperThrottle delivers leading keystroke immediately and flushes trailing update", async () => {
+  const sent: Array<{ lat: number; lon: number; text: string }> = [];
+  const throttle = createWhisperThrottle((payload) => sent.push(payload), 40);
+
+  throttle.push({ lat: 48.85, lon: 2.35, text: "M" });
+  throttle.push({ lat: 48.85, lon: 2.35, text: "Me" });
+  throttle.push({ lat: 48.86, lon: 2.36, text: "Meet?" });
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.text, "M");
+
+  await new Promise((resolve) => setTimeout(resolve, 65));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]?.text, "Meet?");
+  assert.equal(sent[1]?.lat, 48.86);
+
+  // Immediate flush (e.g. Esc clear) sends right away and cancels pending trailing update.
+  throttle.push({ lat: 48.87, lon: 2.37, text: "Wait" });
+  throttle.flushImmediate({ lat: 48.87, lon: 2.37, text: "" });
+  assert.equal(sent.at(-1)?.text, "");
 });
