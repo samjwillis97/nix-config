@@ -2165,7 +2165,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 0.55rem;
-  padding: 1.25rem 0.25rem;
+  padding: 1.25rem 14px;
 }
 
 .wb-out__filter-empty-title {
@@ -3510,7 +3510,7 @@
   }
 
   .wb-out__scroll {
-    padding: 0.5rem 0.9rem 5rem;
+    padding: 0 0 5rem;
   }
 
   .wb-out__ghost-btn,
@@ -4019,7 +4019,8 @@
 
 .wb-out__doc {
   gap: 0;
-  max-width: 48rem;
+  max-width: none;
+  width: 100%;
 }
 
 /* Edge-to-edge architectural Day sections & Loose thoughts row — zero boxes-in-boxes */
@@ -4047,6 +4048,13 @@
 
 .wb-out__section--proposals {
   margin: 8px 14px;
+}
+
+.wb-out__doc
+  > .wb-out__section:not(.wb-out__section--inbox):not(.wb-out__day-card):not(
+    .wb-out__section--proposals
+  ):not(.wb-out__filter-empty) {
+  padding: 8px 14px;
 }
 
 /* Subtle hairline separator when two Day sections sit directly adjacent (no bridge pill between them) */

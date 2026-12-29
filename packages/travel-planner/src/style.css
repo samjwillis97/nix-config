@@ -39,7 +39,6 @@ select:focus-visible {
 
 /* Quiet thin scrollbars with reserved gutter so content edges stay aligned */
 .wb-dialog,
-.wb-out__scroll,
 .td-scroll,
 .wb-palette__results,
 .wb-history__scroll,
@@ -50,13 +49,20 @@ select:focus-visible {
   scrollbar-gutter: stable;
 }
 
+.wb-out__scroll {
+  scrollbar-width: none;
+}
+
+.wb-out__scroll::-webkit-scrollbar {
+  display: none;
+}
+
 .wb-code-block pre {
   scrollbar-width: thin;
   scrollbar-color: var(--wb-line-strong) transparent;
 }
 
 .wb-dialog::-webkit-scrollbar,
-.wb-out__scroll::-webkit-scrollbar,
 .td-scroll::-webkit-scrollbar,
 .wb-palette__results::-webkit-scrollbar,
 .wb-history__scroll::-webkit-scrollbar,
@@ -68,7 +74,6 @@ select:focus-visible {
 }
 
 .wb-dialog::-webkit-scrollbar-track,
-.wb-out__scroll::-webkit-scrollbar-track,
 .td-scroll::-webkit-scrollbar-track,
 .wb-palette__results::-webkit-scrollbar-track,
 .wb-history__scroll::-webkit-scrollbar-track,
@@ -79,7 +84,6 @@ select:focus-visible {
 }
 
 .wb-dialog::-webkit-scrollbar-thumb,
-.wb-out__scroll::-webkit-scrollbar-thumb,
 .td-scroll::-webkit-scrollbar-thumb,
 .wb-palette__results::-webkit-scrollbar-thumb,
 .wb-history__scroll::-webkit-scrollbar-thumb,
@@ -91,7 +95,6 @@ select:focus-visible {
 }
 
 .wb-dialog::-webkit-scrollbar-thumb:hover,
-.wb-out__scroll::-webkit-scrollbar-thumb:hover,
 .td-scroll::-webkit-scrollbar-thumb:hover,
 .wb-palette__results::-webkit-scrollbar-thumb:hover,
 .wb-history__scroll::-webkit-scrollbar-thumb:hover,
@@ -3360,7 +3363,7 @@ button.wb-total-pill:hover {
 
 .wb-ws-body .wb-out__scroll {
   overflow-x: hidden;
-  padding-inline: 14px;
+  padding-inline: 0;
 }
 
 .wb-ws-body .wb-out__topbar {
