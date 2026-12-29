@@ -1260,19 +1260,22 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
     return pin;
   });
 
-  // Connect consecutive active committed scheduled stops in outline order.
+  // Connect consecutive active committed scheduled stops within the same day in outline order.
   const stopPins = pins.filter((pin) => pin.role === PIN_ROLE_STOP);
   const derivedLegs: ProjectedLeg[] = [];
   for (let index = 1; index < stopPins.length; index += 1) {
     const from = stopPins[index - 1];
     const to = stopPins[index];
+    if (from.dayId === undefined || to.dayId === undefined || from.dayId !== to.dayId) {
+      continue;
+    }
     if (
       Math.abs(from.x - to.x) < COLLISION_EPSILON &&
       Math.abs(from.y - to.y) < COLLISION_EPSILON
     ) {
       continue;
     }
-    const dayId = to.dayId ?? from.dayId;
+    const dayId = from.dayId;
     const distanceKm = greatCircleDistanceKm(from, to);
     const fromOrder = Math.max(
       ...from.visitIds.map((entryId) => orderIndexByEntryId.get(entryId) ?? -1),
@@ -1357,14 +1360,12 @@ export function buildMapProjection(trip: Trip, options: MapProjectionOptions = {
       toPlaceId: to.placeId,
       fromEntryId: from.entryId,
       toEntryId: to.entryId,
+      dayId,
       mode,
       inScope,
       ghost: false,
       ...legMetrics(from, to, mode),
     };
-    if (dayId !== undefined) {
-      leg.dayId = dayId;
-    }
     derivedLegs.push(leg);
   }
 

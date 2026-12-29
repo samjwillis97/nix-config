@@ -582,8 +582,9 @@ test("buildMapProjection groups same-day-repeat visits without merging close cro
   assert.equal(stayPins[0].number, undefined);
   assert.deepEqual(stayPins[0].visitIds, ["stay-a", "stay-b"]);
 
-  // Derived legs connect only stop pins, skipping the unnumbered stay.
-  assert.equal(projection.legs.length, 2);
+  // Derived legs connect only consecutive same-day stop pins, skipping stays and cross-day gaps.
+  assert.equal(projection.legs.length, 1);
+  assert.equal(projection.legs[0].dayId, "d2");
   assert.ok(projection.legs.every((leg) => leg.ghost === false));
 });
 
@@ -627,7 +628,7 @@ test("buildMapProjection merges consecutive same-place stops across adjacent day
   const stays = projection.pins.filter((pin) => pin.role === "stay");
   assert.equal(stays.length, 1);
   assert.deepEqual(stays[0].visitIds, ["paris-stay"]);
-  assert.equal(projection.legs.length, 2);
+  assert.equal(projection.legs.length, 0);
 
   // The example trip's multi-day cities merge into numbered stops with no skipped numbers.
   const exampleStops = buildMapProjection(exampleTrip()).pins.filter((pin) => pin.role === "stop");
@@ -693,9 +694,9 @@ test("buildMapProjection scopes by inbox, day or entry subtree without dropping 
   assert.equal(subtree.pins.find((pin) => pin.entryId === "parent")?.inScope, true);
   assert.equal(subtree.pins.find((pin) => pin.entryId === "child")?.inScope, true);
   assert.equal(subtree.pins.find((pin) => pin.entryId === "day2-stop")?.inScope, false);
-  assert.equal(subtree.legs.length, 2);
-  assert.equal(subtree.legs.find((leg) => leg.fromLat === 48.8566)?.inScope, true);
-  assert.equal(subtree.legs.find((leg) => leg.toLat === 43.7102)?.inScope, false);
+  assert.equal(subtree.legs.length, 1);
+  assert.equal(subtree.legs[0].fromLat, 48.8566);
+  assert.equal(subtree.legs[0].inScope, true);
 });
 
 // Option groups expose the active branch as stops and hide inactive branches as ghosts.
@@ -778,7 +779,7 @@ test("buildMapProjection enriches derived and explicit legs with endpoint labels
     places: [place("paris", "Paris", 48.8566, 2.3522), place("lyon", "Lyon", 45.764, 4.8357)],
     entries: [
       entry("paris-stop", { dayId: "d1", placeId: "paris" }),
-      entry("lyon-stop", { dayId: "d2", placeId: "lyon" }),
+      entry("lyon-stop", { dayId: "d1", placeId: "lyon" }),
       entry("ferry-leg", {
         kind: "leg",
         dayId: "d2",
@@ -830,7 +831,7 @@ test("buildMapProjection annotates derived and explicit legs with distance, time
         mode: "train",
       }),
       entry("lyon-visit", { dayId: "d2", placeId: "lyon" }),
-      entry("marseille-visit", { dayId: "d3", placeId: "marseille" }),
+      entry("marseille-visit", { dayId: "d2", placeId: "marseille" }),
     ],
   });
   const projection = buildMapProjection(trip);
@@ -1055,7 +1056,7 @@ test("buildMapProjection treats isIdea entries as unnumbered, unrouted idea pins
         isIdea: true,
         title: "Bucket idea",
       }),
-      entry("lyon-stop", { dayId: "d2", placeId: "lyon" }),
+      entry("lyon-stop", { dayId: "d1", placeId: "lyon" }),
     ],
   });
 
@@ -1218,28 +1219,26 @@ test("buildMapProjection suppresses duplicate derived legs bridged by explicit t
   assert.equal(hasParisWalk1, true);
   assert.equal(hasParisWalk2, true);
 
-  // The outbound ferry suppresses Spice Bazaar -> Kadıköy Market, but not the unbridged return.
+  // The outbound ferry suppresses Spice Bazaar -> Kadıköy Market, and Kadıköy Market -> Istanbul
+  // spans Day 14 -> Day 15 so no cross-day derived link is drawn.
   assert.equal(
     derivedLegs.some((leg) => leg.fromLabel === "Spice Bazaar" && leg.toLabel === "Kadıköy Market"),
     false,
   );
   assert.equal(
     derivedLegs.some((leg) => leg.fromLabel === "Kadıköy Market" && leg.toLabel === "Istanbul"),
-    true,
+    false,
   );
 });
 
-// Simple multi-city trips without explicit transit entries keep their derived connecting leg.
-test("buildMapProjection emits derived leg between cities when no explicit transit leg exists", () => {
+// Same-day multi-city trips without explicit transit entries keep their derived connecting leg.
+test("buildMapProjection emits derived leg between cities on the same day when no explicit transit leg exists", () => {
   const trip = makeTrip({
-    days: [
-      { id: "d1", title: "Day 1" },
-      { id: "d2", title: "Day 2" },
-    ],
+    days: [{ id: "d1", title: "Day 1" }],
     places: [place("paris", "Paris", 48.8566, 2.3522), place("lyon", "Lyon", 45.764, 4.8357)],
     entries: [
       entry("paris-stop", { dayId: "d1", placeId: "paris" }),
-      entry("lyon-stop", { dayId: "d2", placeId: "lyon" }),
+      entry("lyon-stop", { dayId: "d1", placeId: "lyon" }),
     ],
   });
   const projection = buildMapProjection(trip);
@@ -1247,15 +1246,70 @@ test("buildMapProjection emits derived leg between cities when no explicit trans
   assert.equal(projection.legs[0].id, "link:paris-stop:lyon-stop");
   assert.equal(projection.legs[0].fromPlaceId, "paris");
   assert.equal(projection.legs[0].toPlaceId, "lyon");
+  assert.equal(projection.legs[0].dayId, "d1");
+});
+
+// Derived stop-to-stop links never bridge different days even for nearby stops; explicit legs still do.
+test("buildMapProjection never draws derived links across different days", () => {
+  const noExplicitTrip = makeTrip({
+    days: [
+      { id: "sat", title: "Saturday" },
+      { id: "sun", title: "Sunday" },
+    ],
+    places: [
+      place("aami-park", "AAMI Park", -37.8251, 144.9838),
+      place("mcg", "MCG", -37.82, 144.9834),
+      place("station", "Flinders Street", -37.8183, 144.9671),
+    ],
+    entries: [
+      entry("sat-aami", { dayId: "sat", placeId: "aami-park" }),
+      entry("sun-mcg", { dayId: "sun", placeId: "mcg" }),
+      entry("sun-station", { dayId: "sun", placeId: "station" }),
+    ],
+  });
+  const withoutExplicit = buildMapProjection(noExplicitTrip);
+  // 1. Cross-day nearby stops (AAMI Park on Sat -> MCG on Sun, ~600m apart) produce zero derived links.
+  assert.equal(
+    withoutExplicit.legs.some(
+      (leg) =>
+        leg.id.startsWith("link:") && leg.fromPlaceId === "aami-park" && leg.toPlaceId === "mcg",
+    ),
+    false,
+  );
+  // 2. Same-day stops (MCG -> Flinders Street on Sun) still get a derived walking link.
+  assert.equal(withoutExplicit.legs.length, 1);
+  assert.equal(withoutExplicit.legs[0].id, "link:sun-mcg:sun-station");
+  assert.equal(withoutExplicit.legs[0].dayId, "sun");
+  assert.equal(withoutExplicit.legs[0].mode, "walk");
+
+  // 3. Explicit cross-day transport legs still render normally.
+  const withExplicitTrip = makeTrip({
+    ...noExplicitTrip,
+    entries: [
+      ...noExplicitTrip.entries,
+      entry("cross-day-train", {
+        kind: "leg",
+        dayId: "sun",
+        placeId: "aami-park",
+        toPlaceId: "mcg",
+        mode: "train",
+      }),
+    ],
+  });
+  const withExplicit = buildMapProjection(withExplicitTrip);
+  const explicit = withExplicit.legs.find((leg) => leg.id === "cross-day-train");
+  assert.ok(explicit);
+  assert.equal(explicit.fromPlaceId, "aami-park");
+  assert.equal(explicit.toPlaceId, "mcg");
+  assert.equal(explicit.mode, "train");
+  assert.equal(explicit.dayId, "sun");
+  assert.equal(withExplicit.legs.filter((leg) => leg.id.startsWith("link:")).length, 1);
 });
 
 // An inactive option-group explicit leg must not suppress the active derived stop-to-stop link.
 test("buildMapProjection does not suppress derived leg for an inactive ghost explicit leg", () => {
   const trip = makeTrip({
-    days: [
-      { id: "d1", title: "Day 1" },
-      { id: "d2", title: "Day 2" },
-    ],
+    days: [{ id: "d2", title: "Day 2" }],
     places: [
       place("paris", "Paris", 48.8566, 2.3522),
       place("lyon", "Lyon", 45.764, 4.8357),
@@ -1263,7 +1317,7 @@ test("buildMapProjection does not suppress derived leg for an inactive ghost exp
       place("part-dieu", "Lyon Part-Dieu", 45.7606, 4.8594),
     ],
     entries: [
-      entry("paris-stop", { dayId: "d1", placeId: "paris" }),
+      entry("paris-stop", { dayId: "d2", placeId: "paris" }),
       optionGroup("transit-choice", "opt-drive", { dayId: "d2" }),
       entry("opt-drive", { dayId: "d2", parentId: "transit-choice", kind: "note" }),
       entry("opt-train", { dayId: "d2", parentId: "transit-choice", kind: "note" }),
