@@ -6,7 +6,12 @@ import { bindPinMenu } from "./pinMenu.ts";
 import { computeDayLabels } from "./dayLabels.ts";
 import type { LatLon, MapCameraState, ProjectedLeg, ProjectedPin } from "./geo.ts";
 import { shouldFitMapCamera } from "./geo.ts";
-import { probeLocationStatus, rewriteAwsMapUrlToProxy, type MapProvider } from "./location.ts";
+import {
+  peekCachedLocationStatus,
+  probeLocationStatus,
+  rewriteAwsMapUrlToProxy,
+  type MapProvider,
+} from "./location.ts";
 import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
 import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "./outline/icons.ts";
 import type { Mode, Trip } from "./types.ts";
@@ -222,15 +227,9 @@ const StreetMapMount = Mount.makeStream(
   (node: HTMLElement, initialArgs, changes) =>
     Stream.callback<StreetMapMessage>((queue) =>
       Effect.gen(function* () {
-        const [loaded, locationStatus] = yield* Effect.all([
-          Effect.tryPromise(() => loadMapLibre()).pipe(Effect.orElseSucceed(() => null)),
-          Effect.tryPromise(() => probeLocationStatus()).pipe(
-            Effect.orElseSucceed(() => ({
-              enabled: false,
-              provider: "fallback" as const,
-            })),
-          ),
-        ]);
+        const loaded = yield* Effect.tryPromise(() => loadMapLibre()).pipe(
+          Effect.orElseSucceed(() => null),
+        );
         if (loaded === null) {
           Queue.offerUnsafe(queue, StreetMapMessage.Offline());
           return;
@@ -242,9 +241,9 @@ const StreetMapMount = Mount.makeStream(
         let offlineEmitted = false;
         let tileHealth = INITIAL_TILE_HEALTH;
         let styleLoaded = false;
-        let activeProvider: MapProvider = locationStatus.enabled
-          ? "amazon-location"
-          : "openfreemap";
+        const cachedStatus = peekCachedLocationStatus();
+        let activeProvider: MapProvider =
+          cachedStatus?.enabled === true ? "amazon-location" : "openfreemap";
         let activeStyleUrl = styleUrlForFinish(currentFinish(doc), activeProvider);
         let routeLayersInstalled = false;
         let lastZoomIn = initialArgs.zoomIn;
@@ -419,6 +418,31 @@ const StreetMapMount = Mount.makeStream(
 
         if (activeProvider === "amazon-location") {
           offer(StreetMapMessage.MapProviderChanged({ provider: activeProvider }));
+        } else if (cachedStatus === null) {
+          // Probe in the background so initial MapLibre mount never blocks on a network RTT.
+          void probeLocationStatus().then((status) => {
+            if (
+              disposed ||
+              offlineEmitted ||
+              !status.enabled ||
+              activeProvider === "amazon-location"
+            ) {
+              return;
+            }
+            activeProvider = "amazon-location";
+            activeStyleUrl = styleUrlForFinish(currentFinish(doc), "amazon-location");
+            tileHealth = INITIAL_TILE_HEALTH;
+            styleLoaded = false;
+            routeLayersInstalled = false;
+            reFitOnStyleLoad = true;
+            offer(StreetMapMessage.MapProviderChanged({ provider: "amazon-location" }));
+            try {
+              map.setStyle(activeStyleUrl, { diff: false });
+            } catch {
+              reFitOnStyleLoad = false;
+              fallbackToOpenFreeMap();
+            }
+          });
         }
 
         // Degrade gracefully from Amazon Location (e.g. daily budget reached) to

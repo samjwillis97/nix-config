@@ -17,7 +17,7 @@ import { defaultDayId } from "./dayLabels.ts";
 import { savePlaceActions } from "./savePlace.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
-import { confirmActionsForAwsStorage } from "./location.ts";
+import { confirmActionsForAwsStorage, probeLocationStatus } from "./location.ts";
 import { describeChanges } from "./changes.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
 import { encode, openStore, type Store } from "./store.ts";
@@ -6644,6 +6644,10 @@ function run(store: Store) {
       );
     });
   }
+}
+
+if (typeof fetch === "function") {
+  void probeLocationStatus();
 }
 
 openStore()

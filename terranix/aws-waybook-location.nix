@@ -29,8 +29,7 @@ in
   };
 
   terraform.backend.s3 = {
-    inherit (stateSettings) bucket;
-    region = stateSettings.region;
+    inherit (stateSettings) bucket region;
     key = "waybook-location/terraform.tfstate";
     encrypt = true;
     use_lockfile = true;

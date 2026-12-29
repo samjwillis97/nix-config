@@ -101,6 +101,14 @@ export function resetLocationClientState(): void {
   confirmedAwsPlaceIds.clear();
 }
 
+// Synchronously returns the cached proxy status when fresh, or null before first probe.
+export function peekCachedLocationStatus(nowMs: number = Date.now()): LocationStatus | null {
+  if (cachedStatus !== null && nowMs - cachedStatus.fetchedAt < STATUS_CACHE_TTL_MS) {
+    return cachedStatus.status;
+  }
+  return null;
+}
+
 export function amazonStyleUrlForFinish(finish: "light" | "dark"): string {
   return finish === "dark" ? AMAZON_DARK_STYLE_URL : AMAZON_LIGHT_STYLE_URL;
 }
