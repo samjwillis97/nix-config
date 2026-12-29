@@ -581,6 +581,43 @@ export const LivingOutlineComponent = Html.component({
   events: LivingOutlineEvents,
 });
 
+export const CloseDayMenuOnEscape = Mount.makeStream(
+  "LivingOutline.CloseDayMenuOnEscape",
+  {},
+  (node: HTMLDetailsElement) =>
+    Stream.callback<LivingOutlineMessageValue>(() =>
+      Effect.gen(function* () {
+        const doc = node.ownerDocument;
+        const abort = new AbortController();
+        yield* Effect.addFinalizer(() => Effect.sync(() => abort.abort()));
+        doc.addEventListener(
+          "keydown",
+          (event) => {
+            if (event.key === KEY_ESCAPE && node.open) {
+              event.preventDefault();
+              node.open = false;
+            }
+          },
+          { capture: true, signal: abort.signal },
+        );
+        doc.addEventListener(
+          "pointerdown",
+          (event) => {
+            if (!node.open) {
+              return;
+            }
+            const target = event.target;
+            if (target instanceof Node && node.contains(target)) {
+              return;
+            }
+            node.open = false;
+          },
+          { capture: true, signal: abort.signal },
+        );
+      }),
+    ),
+);
+
 export const CloseActionsOnOutsideClick = Mount.makeStream(
   "LivingOutline.CloseActionsOnOutsideClick",
   {},

@@ -244,6 +244,12 @@
   transform: scale(0.95);
 }
 
+/* Keep the Quick Capture FAB out of the way while editing an inline popover. */
+.wb-shell--trip:has(.wb-out__popover) .wb-m-fab {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .wb-m-fab__icon {
   display: block;
 }

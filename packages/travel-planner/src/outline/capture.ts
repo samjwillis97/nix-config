@@ -636,6 +636,8 @@ export function createCaptureRenderers(state: OutlineViewState) {
       return null;
     }
     const data = model.popover.data;
+    const costEntry = findEntry(trip, entryId);
+    const costCurrency = costEntry?.costCurrency ?? trip.currency;
     return h.form
       .class("wb-out__popover")
       .attr("data-popover-for", `cost:${entryId}`)
@@ -643,7 +645,7 @@ export function createCaptureRenderers(state: OutlineViewState) {
       .on("submit", LivingOutlineMessage.SubmittedCostPopover())
       .children(
         h.label.class("wb-out__field").children(
-          h.span.class("wb-out__field-label").children(`Cost (${trip.currency})`),
+          h.span.class("wb-out__field-label").children(`Cost (${costCurrency})`),
           h.input
             .attr("type", "text")
             .attr("inputmode", "decimal")

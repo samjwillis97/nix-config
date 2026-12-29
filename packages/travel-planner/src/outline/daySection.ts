@@ -37,6 +37,7 @@ import type { RowRenderers } from "./row.ts";
 import {
   DAY_IDEAS_CAPTURE_PLACEHOLDER,
   DAY_IDEAS_LABEL,
+  CloseDayMenuOnEscape,
   DAY_IDEAS_ZONE_PREFIX,
   DayTitleInputRef,
   DEFAULT_BUCKET_TITLE,
@@ -597,6 +598,7 @@ export function createSectionRenderers(
               h.details
                 .class("wb-out__day-menu", "wb-out__ch-menu")
                 .attr("open", isConfirmingDelete ? "" : undefined)
+                .onMount(CloseDayMenuOnEscape())
                 .children(
                   h.summary
                     .class("wb-out__day-menu-toggle")

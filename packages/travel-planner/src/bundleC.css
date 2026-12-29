@@ -553,6 +553,11 @@
 }
 
 .wb-bc-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
   accent-color: var(--wb-action);
 }
 
@@ -864,6 +869,13 @@
 .wb-bc-vote-btn:hover {
   background: var(--wb-hover);
   color: var(--wb-ink);
+}
+
+@media (pointer: coarse) {
+  .wb-bc-vote-btn {
+    min-height: 28px;
+    padding: 0 8px;
+  }
 }
 
 .wb-bc-vote-btn.is-up.is-active {

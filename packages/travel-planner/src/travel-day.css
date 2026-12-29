@@ -1207,9 +1207,8 @@
 /* Keep UP NEXT action buttons on a single calm row on compact phones. */
 @media (max-width: 420px) {
   .td-upnext__actions {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex-wrap: wrap;
+    overflow: visible;
     gap: 6px;
   }
 
