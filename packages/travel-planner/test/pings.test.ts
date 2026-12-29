@@ -5,6 +5,7 @@ import { createTrip, duplicateTrip, propose, validateTrip } from "../src/model.t
 import {
   computeAnchoredCardPlacement,
   computeCursorChatPlacement,
+  createCursorChatFadeController,
   createWhisperThrottle,
 } from "../src/presence.ts";
 import { decode, encode } from "../src/store.ts";
@@ -393,4 +394,29 @@ test("createWhisperThrottle delivers leading keystroke immediately and flushes t
   throttle.push({ lat: 48.87, lon: 2.37, text: "Wait" });
   throttle.flushImmediate({ lat: 48.87, lon: 2.37, text: "" });
   assert.equal(sent.at(-1)?.text, "");
+});
+
+test("createCursorChatFadeController fades after idle, restores on new input, and closes cleanly", async () => {
+  const events: string[] = [];
+  const fade = createCursorChatFadeController({
+    fadeMs: 40,
+    onStartFade: () => events.push("start-fade"),
+    onCancelFade: () => events.push("cancel-fade"),
+    onClose: () => events.push("close"),
+  });
+
+  // Starts fading after idle, then typing during fade cancels close and restores opacity.
+  fade.scheduleIdle(30);
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.deepEqual(events, ["start-fade"]);
+  assert.equal(fade.isFading(), true);
+
+  fade.scheduleIdle(40);
+  assert.deepEqual(events, ["start-fade", "cancel-fade"]);
+  assert.equal(fade.isFading(), false);
+
+  // Without further input, fades and closes automatically.
+  await new Promise((resolve) => setTimeout(resolve, 105));
+  assert.deepEqual(events, ["start-fade", "cancel-fade", "start-fade", "close"]);
+  assert.equal(fade.isFading(), false);
 });

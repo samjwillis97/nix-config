@@ -272,3 +272,66 @@ export function createWhisperThrottle(
     },
   };
 }
+
+export const CURSOR_CHAT_TYPED_IDLE_MS = 3_500;
+export const CURSOR_CHAT_EMPTY_IDLE_MS = 5_000;
+export const CURSOR_CHAT_SUBMIT_IDLE_MS = 2_500;
+export const CURSOR_CHAT_FADE_MS = 450;
+
+export interface CursorChatFadeController {
+  scheduleIdle(delayMs: number): void;
+  cancel(): void;
+  isFading(): boolean;
+}
+
+// Manages the idle auto-fade lifecycle for the local cursor-chat pill.
+// Reset only on open, typing, or Enter — never on pointer movement.
+export function createCursorChatFadeController(options: {
+  readonly fadeMs?: number;
+  readonly onStartFade: () => void;
+  readonly onCancelFade?: () => void;
+  readonly onClose: () => void;
+}): CursorChatFadeController {
+  const fadeMs = options.fadeMs ?? CURSOR_CHAT_FADE_MS;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let fading = false;
+
+  const clearTimers = (): void => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (closeTimer !== null) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  };
+
+  return {
+    scheduleIdle(delayMs) {
+      clearTimers();
+      if (fading) {
+        fading = false;
+        options.onCancelFade?.();
+      }
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        fading = true;
+        options.onStartFade();
+        closeTimer = setTimeout(() => {
+          closeTimer = null;
+          fading = false;
+          options.onClose();
+        }, fadeMs);
+      }, delayMs);
+    },
+    cancel() {
+      clearTimers();
+      fading = false;
+    },
+    isFading() {
+      return fading;
+    },
+  };
+}

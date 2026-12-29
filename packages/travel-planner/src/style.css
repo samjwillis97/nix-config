@@ -5498,70 +5498,75 @@ button.wb-total-pill:hover {
   display: inline-flex;
   align-items: center;
   min-height: 36px;
-  padding: 0 14px;
+  padding: 0 13px;
   border-radius: 4px 18px 18px 18px;
   background: #0a7369;
   color: #ffffff;
   box-shadow:
     0 12px 28px -8px rgba(10, 115, 105, 0.55),
     0 2px 8px rgba(17, 24, 39, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 0;
+  outline: 0 none;
   pointer-events: auto;
-  will-change: transform;
+  will-change: transform, opacity;
   transform: translate3d(0, 0, 0);
-  transition: opacity 260ms ease;
+  opacity: 1;
+  transition: opacity 160ms ease-out;
 }
 
 .wb-cursor-chat.is-locked {
   pointer-events: none;
-  animation: wbCursorChatFade 3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wb-cursor-chat.is-fading {
+  opacity: 0;
+  transition: opacity 450ms ease-out;
 }
 
 .wb-cursor-chat__mirror {
   display: inline-grid;
   align-items: center;
-  min-width: 11ch;
+  min-width: 2px;
   max-width: min(260px, calc(100vw - 48px));
 }
 
 .wb-cursor-chat__mirror::after {
-  content: attr(data-value) " ";
+  content: attr(data-value);
   grid-area: 1 / 1;
   visibility: hidden;
   white-space: pre;
   overflow: hidden;
   font: 500 13px/1.35 var(--wb-font-sans, system-ui, sans-serif);
   letter-spacing: normal;
-  padding: 7px 0;
+  padding: 7px 2px 7px 0;
 }
 
-.wb-cursor-chat__input {
+.wb-cursor-chat__input,
+.wb-cursor-chat__input:hover,
+.wb-cursor-chat__input:focus,
+.wb-cursor-chat__input:focus-visible,
+.wb-cursor-chat__input:active {
   grid-area: 1 / 1;
   width: 100%;
   min-width: 0;
-  padding: 7px 0;
+  padding: 7px 2px 7px 0;
   margin: 0;
   background: transparent;
   border: 0;
+  border-radius: 0;
+  box-shadow: none;
   color: #ffffff;
   caret-color: #ffffff;
   font: 500 13px/1.35 var(--wb-font-sans, system-ui, sans-serif);
   letter-spacing: normal;
-  outline: none;
+  outline: 0 none;
+  outline-offset: 0;
+  appearance: none;
+  -webkit-appearance: none;
 }
 
 .wb-cursor-chat__input::placeholder {
   color: rgba(255, 255, 255, 0.78);
-}
-
-@keyframes wbCursorChatFade {
-  0%,
-  72% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-  }
 }
 
 @media (max-width: 800px) {
@@ -5585,7 +5590,8 @@ button.wb-total-pill:hover {
     transition: none;
   }
 
-  .wb-cursor-chat.is-locked {
-    animation: none;
+  .wb-cursor-chat,
+  .wb-cursor-chat.is-fading {
+    transition: none;
   }
 }
