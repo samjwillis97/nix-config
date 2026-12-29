@@ -1069,7 +1069,7 @@ select:focus-visible {
   font-weight: 500;
 }
 
-.wb-dialog input,
+.wb-dialog input:not([type="checkbox"]):not([type="radio"]),
 .wb-dialog textarea,
 .wb-dialog select {
   min-width: 0;
@@ -1085,10 +1085,27 @@ select:focus-visible {
     box-shadow var(--wb-transition-fast);
 }
 
-.wb-dialog input,
+.wb-dialog input:not([type="checkbox"]):not([type="radio"]),
 .wb-dialog select {
   height: 36px;
   padding: 0 11px;
+}
+
+.wb-dialog label.wb-bc-check {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0;
+  cursor: pointer;
+}
+
+.wb-dialog label.wb-bc-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
 }
 
 .wb-dialog textarea {
@@ -1488,6 +1505,12 @@ select:focus-visible {
   gap: 8px;
   color: var(--wb-faint);
   font: 500 10.5px/1.2 var(--wb-font-mono);
+}
+
+.wb-fx-used + .wb-fx-updated::before {
+  content: "·";
+  margin-right: 8px;
+  opacity: 0.65;
 }
 
 .wb-fx-pill {
@@ -3198,7 +3221,7 @@ button.wb-total-pill:hover {
 .wb-ws-head-actions {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -3253,18 +3276,20 @@ button.wb-total-pill:hover {
   padding-inline: 14px;
 }
 
-.wb-ws-body .wb-out__summary-row {
+.wb-ws-body .wb-out__topbar {
   padding-inline: 14px;
+}
+
+.wb-ws-body .wb-out__summary-row {
+  padding-inline: 0;
 }
 
 .wb-ws-body .wb-out__summary-btn {
   max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.wb-ws-body .wb-out__summary-btn::-webkit-scrollbar {
-  display: none;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
+  overflow: visible;
 }
 
 .wb-share-chip-icon {
@@ -3501,6 +3526,47 @@ button.wb-total-pill:hover {
   cursor: pointer;
 }
 
+@media (max-width: 800px), (pointer: coarse) {
+  .wb-ideas-add-input,
+  .wb-idea-card__schedule {
+    font-size: 16px;
+  }
+
+  .wb-idea-card__schedule {
+    height: 34px;
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .wb-idea-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .wb-idea-card__actions {
+    width: 100%;
+    min-width: 0;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .wb-idea-card__schedule {
+    flex: 1 1 0%;
+    width: 0;
+    min-width: 0;
+    max-width: 100%;
+    text-overflow: ellipsis;
+  }
+
+  .wb-idea-card__btn {
+    flex: 0 0 auto;
+    height: 34px;
+    padding: 0 12px;
+  }
+}
+
 .wb-idea-card__schedule:hover {
   background: var(--coral-soft);
   border-color: color-mix(in srgb, var(--coral) 45%, transparent);
@@ -3634,7 +3700,7 @@ button.wb-total-pill:hover {
     top: env(safe-area-inset-top, 0px);
     right: 4px;
     height: 52px;
-    gap: 2px;
+    gap: 4px;
     padding: 0 2px;
     background: transparent;
     border: 0;

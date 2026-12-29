@@ -4857,7 +4857,7 @@ function run(store: Store) {
         }
       }
       case "MobileToggleOverflow":
-        set({ mobileOverflowOpen: event.open });
+        set({ mobileOverflowOpen: event.open, ...(event.open ? { mastMenuOpen: false } : {}) });
         return;
       case "MobileOverflowAction": {
         set({ mobileOverflowOpen: false });
@@ -5127,9 +5127,15 @@ function run(store: Store) {
         runAction(() => undoLastAgentEdit());
         return;
       case "History":
+        if (state.mastMenuOpen) {
+          set({ mastMenuOpen: false });
+        }
         openHistoryPanel();
         return;
       case "Commands":
+        if (state.mastMenuOpen) {
+          set({ mastMenuOpen: false });
+        }
         toggleCommandPalette();
         return;
       case "CloseCommands":
@@ -5340,6 +5346,9 @@ function run(store: Store) {
         void handleLocateUnlocatedPlaces(event.dayId);
         return;
       case "OpenReadiness":
+        if (state.mastMenuOpen) {
+          set({ mastMenuOpen: false });
+        }
         openReadinessDialog(event.tab ?? "radar");
         return;
       case "OpenBudget":
@@ -5906,6 +5915,7 @@ function run(store: Store) {
           };
           set({
             ...closed,
+            mastMenuOpen: false,
             dialog: "agent",
             draftTrip: trip,
             json: JSON.stringify(sample, null, 2),

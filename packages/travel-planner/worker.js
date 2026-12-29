@@ -20,8 +20,41 @@ async function matchOfflineTile(request) {
   return null;
 }
 
+async function cleanResponse(response) {
+  if (!response || !response.redirected) {
+    return response;
+  }
+  const nullBody = response.status === 204 || response.status === 205 || response.status === 304;
+  return new Response(nullBody ? null : await response.arrayBuffer(), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: new Headers(response.headers),
+  });
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(assets)));
+  event.waitUntil(
+    caches
+      .open(cacheName)
+      .then((cache) =>
+        Promise.all(
+          assets.map(async (asset) => {
+            // Fetch index.html from registration scope (/) so canonical 307 /index.html -> / never taints CacheStorage.
+            const fetchUrl =
+              asset === "index.html"
+                ? self.registration.scope
+                : new URL(asset, self.registration.scope).href;
+            const response = await fetch(fetchUrl, { cache: "reload" });
+            if (!response.ok) {
+              throw new Error(`Failed to precache ${asset}: ${response.status}`);
+            }
+            const clean = await cleanResponse(response);
+            await cache.put(asset, clean);
+          }),
+        ),
+      )
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener("message", (event) => {
@@ -80,16 +113,23 @@ self.addEventListener("fetch", (event) => {
   }
   event.respondWith(
     (async () => {
-      if (isCurrentAsset) {
-        const cache = await caches.open(cacheName);
-        const hit = await cache.match(relative);
-        if (hit) {
-          return hit;
+      try {
+        if (isCurrentAsset) {
+          const cache = await caches.open(cacheName);
+          const hit = await cache.match(relative);
+          if (hit) {
+            return await cleanResponse(hit);
+          }
         }
-      }
-      const fallback = await caches.match(relative);
-      if (fallback) {
-        return fallback;
+        const fallback = await caches.match(relative);
+        if (fallback) {
+          return await cleanResponse(fallback);
+        }
+      } catch (err) {
+        if (event.request.mode === "navigate") {
+          return fetch(event.request);
+        }
+        throw err;
       }
       return fetch(event.request);
     })(),
