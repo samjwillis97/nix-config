@@ -1087,3 +1087,159 @@ test("TripMailbox internal attachment routes enforce auth, 413, CORS, and wipe o
   assert.equal(inactiveSql.getAttachmentCount(), 0);
   assert.equal(inactiveSql.totalChunkRows(), 0);
 });
+
+test("TripMailbox enforces cryptographic read-only write_token_hash and broadcasts ephemeral without persistence", async () => {
+  const editor = new MockRelaySocket();
+  const viewer = new MockRelaySocket();
+  const badWriter = new MockRelaySocket();
+  const sql = new MemorySql();
+  const messageCount = () =>
+    Number(sql.exec("SELECT COUNT(*) AS total FROM messages").toArray()[0]?.total ?? 0);
+  const { mailbox } = makeMailbox({
+    sql,
+    sockets: [editor, viewer, badWriter],
+  });
+
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  const writeToken = "wrte_1234567890abcdef1234567890abcdef";
+  const wrongToken = "wrng_1234567890abcdef1234567890abcdef";
+  const writeTokenHash = await hashAuthToken(writeToken);
+
+  // Editor creates the room with writeTokenHash + matching writeToken.
+  await mailbox.webSocketMessage(
+    editor as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "editor",
+      lastSeq: 0,
+      authToken,
+      writeToken,
+      writeTokenHash,
+    }),
+  );
+  const editorSync = editor.sent.find((f) => f.type === "sync");
+  assert.equal(editorSync?.type === "sync" ? editorSync.role : undefined, "editor");
+
+  // Viewer connects without writeToken -> role is viewer.
+  await mailbox.webSocketMessage(
+    viewer as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "viewer",
+      lastSeq: 0,
+      authToken,
+    }),
+  );
+  const viewerSync = viewer.sent.find((f) => f.type === "sync");
+  assert.equal(viewerSync?.type === "sync" ? viewerSync.role : undefined, "viewer");
+
+  // Wrong writeToken is downgraded to viewer.
+  await mailbox.webSocketMessage(
+    badWriter as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "bad-writer",
+      lastSeq: 0,
+      authToken,
+      writeToken: wrongToken,
+    }),
+  );
+  const badSync = badWriter.sent.find((f) => f.type === "sync");
+  assert.equal(badSync?.type === "sync" ? badSync.role : undefined, "viewer");
+
+  // Editor pushes -> stored and broadcast to viewer.
+  await mailbox.webSocketMessage(
+    editor as unknown as WebSocket,
+    JSON.stringify({
+      type: "push",
+      clientId: "editor",
+      localId: "ed-1",
+      ciphertext: "editor-cipher-1",
+      authToken,
+    }),
+  );
+  assert.equal(messageCount(), 1);
+  assert.equal(viewer.sent.filter((f) => f.type === "event").length, 1);
+
+  // Viewer attempts push -> forbidden, ZERO SQLite writes, ZERO broadcasts!
+  await mailbox.webSocketMessage(
+    viewer as unknown as WebSocket,
+    JSON.stringify({
+      type: "push",
+      clientId: "viewer",
+      localId: "vw-1",
+      ciphertext: "viewer-forbidden-cipher",
+      authToken,
+    }),
+  );
+  const viewerErr = viewer.sent.find((f) => f.type === "error");
+  assert.equal(viewerErr?.type === "error" ? viewerErr.code : undefined, "forbidden");
+  assert.equal(messageCount(), 1);
+  assert.equal(editor.sent.filter((f) => f.type === "event").length, 0);
+
+  // Wrong writeToken attempts push -> forbidden, ZERO SQLite writes.
+  await mailbox.webSocketMessage(
+    badWriter as unknown as WebSocket,
+    JSON.stringify({
+      type: "push",
+      clientId: "bad-writer",
+      localId: "bw-1",
+      ciphertext: "wrong-token-cipher",
+      authToken,
+    }),
+  );
+  const badErr = badWriter.sent.find((f) => f.type === "error");
+  assert.equal(badErr?.type === "error" ? badErr.code : undefined, "forbidden");
+  assert.equal(messageCount(), 1);
+
+  // Ephemeral from viewer IS broadcast to editor & badWriter with ZERO DB writes and ZERO ack!
+  const beforeViewerFrames = viewer.sent.length;
+  await mailbox.webSocketMessage(
+    viewer as unknown as WebSocket,
+    JSON.stringify({
+      type: "ephemeral",
+      clientId: "viewer",
+      ciphertext: "opaque-cursor-cipher",
+    }),
+  );
+  assert.equal(messageCount(), 1);
+  assert.equal(viewer.sent.length, beforeViewerFrames);
+  const editorEph = editor.sent.find((f) => f.type === "ephemeral");
+  assert.deepEqual(editorEph, {
+    type: "ephemeral",
+    clientId: "viewer",
+    ciphertext: "opaque-cursor-cipher",
+  });
+});
+
+test("TripMailbox keeps legacy rooms without write_token_hash editable", async () => {
+  const peer = new MockRelaySocket();
+  const { mailbox } = makeMailbox({ sockets: [peer] });
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  await mailbox.webSocketMessage(
+    peer as unknown as WebSocket,
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      clientId: "legacy",
+      lastSeq: 0,
+      authToken,
+    }),
+  );
+  const sync = peer.sent.find((f) => f.type === "sync");
+  assert.equal(sync?.type === "sync" ? sync.role : undefined, "editor");
+  await mailbox.webSocketMessage(
+    peer as unknown as WebSocket,
+    JSON.stringify({
+      type: "push",
+      clientId: "legacy",
+      localId: "leg-1",
+      ciphertext: "legacy-ok",
+      authToken,
+    }),
+  );
+  assert.equal(peer.sent.filter((f) => f.type === "ack").length, 1);
+});

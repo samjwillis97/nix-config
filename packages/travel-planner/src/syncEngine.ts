@@ -21,11 +21,14 @@ import {
 } from "./syncClient.ts";
 import {
   buildOwnerShareLink,
+  buildReadOnlyShareLink,
   buildShareLink,
   generateOwnerToken,
   generateShareKey,
+  generateWriteToken,
+  hashWriteToken,
 } from "./syncCrypto.ts";
-import { RELAY_ERROR_UNAUTHORIZED } from "./syncProtocol.ts";
+import { RELAY_ERROR_UNAUTHORIZED, type SyncRole } from "./syncProtocol.ts";
 import { applyPatch, diffTrips, isEmptyPatch, type TripPatch } from "./tripPatch.ts";
 import type { Trip } from "./types.ts";
 
@@ -42,6 +45,19 @@ const REVOKE_TIMEOUT_MS = 5_000;
 const ROTATE_ACK_TIMEOUT_MS = 10_000;
 const FLUSH_TIMEOUT_MS = 5_000;
 const OP_POLL_INTERVAL_MS = 25;
+const EPHEMERAL_THROTTLE_MS = 80;
+const PEER_CURSOR_TTL_MS = 8_000;
+const WHISPER_TTL_MS = 5_000;
+const PEER_PRUNE_INTERVAL_MS = 1_500;
+const MAX_WHISPER_CHARS = 180;
+const PEER_COLORS = [
+  "#0f766e", // deep teal (AA on white)
+  "#1d4ed8", // royal blue
+  "#b45309", // warm amber-brown
+  "#7c3aed", // violet
+  "#be123c", // rose
+  "#0369a1", // ocean blue
+] as const;
 const OP_KIND = "op" as const;
 const SNAPSHOT_KIND = "snapshot" as const;
 const MISSING_SNAPSHOT_ERROR =
@@ -70,6 +86,29 @@ export interface SyncDeviceSummary {
   author: SyncAuthor;
   lastSeenAt: string;
   isOwner?: boolean;
+}
+
+interface EphemeralPresencePayload {
+  kind: "cursor" | "whisper" | "hover" | "leave";
+  lat: number;
+  lon: number;
+  text?: string;
+  entryId?: string;
+  name?: string;
+  color?: string;
+  ts: number;
+}
+
+interface PeerPresence {
+  clientId: string;
+  name: string;
+  color: string;
+  lat: number;
+  lon: number;
+  entryId?: string;
+  whisperText?: string;
+  whisperExpiresAt?: number;
+  updatedAt: number;
 }
 
 interface OpAttribution {
@@ -109,6 +148,8 @@ export interface PersistedSyncConfig {
   relayUrl: string;
   clientId: string;
   ownerToken?: string;
+  writeToken?: string;
+  role?: SyncRole;
   seenDevices?: Record<string, SyncDeviceSummary>;
   confirmed: Trip | null;
   confirmedSeq: number;
@@ -128,6 +169,7 @@ export interface KeyValueStorage {
 export type SyncEngineEvent =
   | { type: "status"; tripId: string; status: SyncStatus }
   | ({ type: "remote-applied"; tripId: string } & OpAttribution)
+  | { type: "presence"; tripId: string; peers: PeerPresence[] }
   | { type: "error"; tripId: string; message: string };
 
 export interface SyncManagerOptions {
@@ -148,6 +190,8 @@ interface JoinSharedTripInput {
   shareKey: string;
   relayUrl: string;
   ownerToken?: string;
+  writeToken?: string;
+  readOnly?: boolean;
 }
 
 export interface SyncManager {
@@ -175,9 +219,15 @@ export interface SyncManager {
   getStatus(tripId: string): SyncStatus | null;
   getConfig(tripId: string): PersistedSyncConfig | null;
   getShareLink(tripId: string, origin: string): string | null;
+  getReadOnlyShareLink(tripId: string, origin: string): string | null;
+  getRole(tripId: string): SyncRole;
   isTripOwner(tripId: string): boolean;
   getCoOwnerLink(tripId: string, origin: string): string | null;
   getSeenDevices(tripId: string): SyncDeviceSummary[];
+  // Broadcasts an encrypted ephemeral cursor/whisper/hover packet (suppressed when solo).
+  sendPresence(tripId: string, payload: Omit<EphemeralPresencePayload, "ts">): void;
+  // Returns currently live peer cursors for a trip.
+  getPeers(tripId: string): PeerPresence[];
 }
 
 interface JoinWaiter {
@@ -192,6 +242,9 @@ interface TripRuntime {
   queue: Promise<void>;
   isActive: boolean;
   joinWaiter: JoinWaiter | null;
+  peers: Map<string, PeerPresence>;
+  lastCursorSentAt: number;
+  pruneTimer: ReturnType<typeof setInterval> | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -237,12 +290,17 @@ export function loadSyncConfig(
 
     const config = parsed as unknown as PersistedSyncConfig;
     const ownerToken = isNonEmptyString(parsed.ownerToken) ? parsed.ownerToken : undefined;
+    const writeToken = isNonEmptyString(parsed.writeToken) ? parsed.writeToken : undefined;
+    const role: SyncRole | undefined =
+      parsed.role === "editor" || parsed.role === "viewer" ? parsed.role : undefined;
     const seenDevices = isRecord(parsed.seenDevices)
       ? (parsed.seenDevices as unknown as Record<string, SyncDeviceSummary>)
       : undefined;
     return {
       ...config,
       ...(ownerToken === undefined ? { ownerToken: undefined } : { ownerToken }),
+      ...(writeToken === undefined ? { writeToken: undefined } : { writeToken }),
+      ...(role === undefined ? { role: undefined } : { role }),
       ...(seenDevices === undefined ? { seenDevices: undefined } : { seenDevices }),
       confirmed: config.confirmed === null ? null : validateTrip(config.confirmed),
     };
@@ -366,6 +424,70 @@ function parsePayload(plaintext: string): SyncPayload | null {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Deterministically assigns an accessible peer accent color from a clientId.
+function colorForClientId(clientId: string): string {
+  let hash = 0;
+  for (let i = 0; i < clientId.length; i += 1) {
+    hash = ((hash << 5) - hash + clientId.charCodeAt(i)) | 0;
+  }
+  return PEER_COLORS[Math.abs(hash) % PEER_COLORS.length];
+}
+
+// Validates and normalizes an incoming decrypted ephemeral presence payload.
+function parseEphemeralPayload(plaintext: string): EphemeralPresencePayload | null {
+  try {
+    const parsed: unknown = JSON.parse(plaintext);
+    if (!isRecord(parsed)) {
+      return null;
+    }
+    const kind = parsed.kind;
+    if (kind !== "cursor" && kind !== "whisper" && kind !== "hover" && kind !== "leave") {
+      return null;
+    }
+    const lat = parsed.lat;
+    const lon = parsed.lon;
+    if (
+      typeof lat !== "number" ||
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90 ||
+      typeof lon !== "number" ||
+      !Number.isFinite(lon) ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      return null;
+    }
+    const ts = typeof parsed.ts === "number" && Number.isFinite(parsed.ts) ? parsed.ts : Date.now();
+    const text =
+      typeof parsed.text === "string" ? parsed.text.trim().slice(0, MAX_WHISPER_CHARS) : undefined;
+    const entryId =
+      typeof parsed.entryId === "string" && parsed.entryId.length > 0
+        ? parsed.entryId.slice(0, 128)
+        : undefined;
+    const name =
+      typeof parsed.name === "string" && parsed.name.trim().length > 0
+        ? parsed.name.trim().slice(0, 48)
+        : undefined;
+    const color =
+      typeof parsed.color === "string" && /^#[0-9a-fA-F]{6}$/.test(parsed.color)
+        ? parsed.color
+        : undefined;
+    return {
+      kind,
+      lat,
+      lon,
+      ts,
+      ...(text !== undefined && text.length > 0 ? { text } : {}),
+      ...(entryId !== undefined ? { entryId } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(color !== undefined ? { color } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function createSyncManager(options: SyncManagerOptions): SyncManager {
@@ -522,7 +644,12 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   // Publishes whatever changed in the store since the last synced view, and
   // returns the stored trip that the capture covered.
   async function captureLocal(runtime: TripRuntime): Promise<Trip | null> {
-    const { config } = runtime;
+    const { config, client } = runtime;
+    // Viewers receive live updates but never push local mutations to the relay.
+    if (config.role === "viewer" || client.getStatus().role === "viewer") {
+      return readStored(config.tripId);
+    }
+
     const stored = await readStored(config.tripId);
     const view = viewOf(config);
     if (view === null) {
@@ -772,10 +899,142 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
     await confirmOp(runtime, payload.op, seq, meta);
   }
 
+  function snapshotPeers(runtime: TripRuntime): PeerPresence[] {
+    const now = Date.now();
+    const list: PeerPresence[] = [];
+    for (const peer of runtime.peers.values()) {
+      const whisperActive =
+        peer.whisperText !== undefined &&
+        peer.whisperExpiresAt !== undefined &&
+        peer.whisperExpiresAt > now;
+      list.push({
+        clientId: peer.clientId,
+        name: peer.name,
+        color: peer.color,
+        lat: peer.lat,
+        lon: peer.lon,
+        ...(peer.entryId !== undefined ? { entryId: peer.entryId } : {}),
+        ...(whisperActive
+          ? { whisperText: peer.whisperText, whisperExpiresAt: peer.whisperExpiresAt }
+          : {}),
+        updatedAt: peer.updatedAt,
+      });
+    }
+    return list;
+  }
+
+  function emitPresence(runtime: TripRuntime): void {
+    if (!runtime.isActive) {
+      return;
+    }
+    options.onEvent?.({
+      type: "presence",
+      tripId: runtime.config.tripId,
+      peers: snapshotPeers(runtime),
+    });
+  }
+
+  function stopPruneTimer(runtime: TripRuntime): void {
+    if (runtime.pruneTimer !== null) {
+      clearInterval(runtime.pruneTimer);
+      runtime.pruneTimer = null;
+    }
+  }
+
+  function ensurePruneTimer(runtime: TripRuntime): void {
+    if (runtime.pruneTimer !== null) {
+      return;
+    }
+    runtime.pruneTimer = setInterval(() => {
+      if (!runtime.isActive) {
+        stopPruneTimer(runtime);
+        return;
+      }
+      const now = Date.now();
+      let changed = false;
+      for (const [id, peer] of runtime.peers.entries()) {
+        if (now - peer.updatedAt >= PEER_CURSOR_TTL_MS) {
+          runtime.peers.delete(id);
+          changed = true;
+        } else if (peer.whisperExpiresAt !== undefined && peer.whisperExpiresAt <= now) {
+          peer.whisperText = undefined;
+          peer.whisperExpiresAt = undefined;
+          changed = true;
+        }
+      }
+      if (runtime.peers.size === 0) {
+        stopPruneTimer(runtime);
+      }
+      if (changed) {
+        emitPresence(runtime);
+      }
+    }, PEER_PRUNE_INTERVAL_MS);
+  }
+
+  function handleEphemeral(runtime: TripRuntime, plaintext: string, clientId: string): void {
+    if (!runtime.isActive || clientId === runtime.config.clientId) {
+      return;
+    }
+    const payload = parseEphemeralPayload(plaintext);
+    if (payload === null) {
+      return;
+    }
+    if (payload.kind === "leave") {
+      if (runtime.peers.delete(clientId)) {
+        if (runtime.peers.size === 0) {
+          stopPruneTimer(runtime);
+        }
+        emitPresence(runtime);
+      }
+      return;
+    }
+    const now = Date.now();
+    const existing = runtime.peers.get(clientId);
+    const name = payload.name ?? existing?.name ?? "Co-planner";
+    const color = payload.color ?? existing?.color ?? colorForClientId(clientId);
+    const isWhisper = payload.kind === "whisper" && payload.text !== undefined;
+    const whisperActive =
+      isWhisper ||
+      (existing?.whisperText !== undefined &&
+        existing.whisperExpiresAt !== undefined &&
+        existing.whisperExpiresAt > now);
+    runtime.peers.set(clientId, {
+      clientId,
+      name,
+      color,
+      lat: payload.lat,
+      lon: payload.lon,
+      ...(payload.entryId !== undefined
+        ? { entryId: payload.entryId }
+        : existing?.entryId !== undefined
+          ? { entryId: existing.entryId }
+          : {}),
+      ...(isWhisper
+        ? { whisperText: payload.text, whisperExpiresAt: now + WHISPER_TTL_MS }
+        : whisperActive
+          ? { whisperText: existing!.whisperText, whisperExpiresAt: existing!.whisperExpiresAt }
+          : {}),
+      updatedAt: now,
+    });
+    ensurePruneTimer(runtime);
+    emitPresence(runtime);
+  }
+
   // Fails a join when the relay has answered but holds no trip for the key.
   function handleStatus(runtime: TripRuntime, status: SyncStatus): void {
     if (!runtime.isActive) {
       return;
+    }
+
+    if (status.role !== undefined && runtime.config.role !== status.role) {
+      runtime.config.role = status.role;
+      save(runtime);
+    }
+
+    if (status.peerCount < 2 && runtime.peers.size > 0) {
+      runtime.peers.clear();
+      stopPruneTimer(runtime);
+      emitPresence(runtime);
     }
 
     options.onEvent?.({
@@ -794,11 +1053,13 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
   }
 
   // Creates and registers the live state for one shared trip.
-  function start(config: PersistedSyncConfig): TripRuntime {
+  function start(config: PersistedSyncConfig, writeTokenHash?: string): TripRuntime {
     const client = createBlindSyncClient({
       relayUrl: config.relayUrl,
       shareKey: config.shareKey,
       ...(isNonEmptyString(config.ownerToken) ? { ownerToken: config.ownerToken } : {}),
+      ...(isNonEmptyString(config.writeToken) ? { writeToken: config.writeToken } : {}),
+      ...(isNonEmptyString(writeTokenHash) ? { writeTokenHash } : {}),
       clientId: config.clientId,
       lastSeq: config.confirmedSeq,
       outbox: config.pending.map(({ localId, ciphertext }) => ({
@@ -811,6 +1072,9 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       },
       onSnapshot: (plaintext, seq) => {
         void enqueue(runtime, () => receive(runtime, plaintext, seq));
+      },
+      onEphemeral: (plaintext, meta) => {
+        handleEphemeral(runtime, plaintext, meta.clientId);
       },
       onAck: (localId, seq) => {
         void enqueue(runtime, async () => {
@@ -848,6 +1112,9 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       queue: Promise.resolve(),
       isActive: true,
       joinWaiter: null,
+      peers: new Map(),
+      lastCursorSentAt: 0,
+      pruneTimer: null,
     };
     runtimes.set(config.tripId, runtime);
     return runtime;
@@ -855,6 +1122,15 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
   function stop(runtime: TripRuntime): void {
     runtime.isActive = false;
+    stopPruneTimer(runtime);
+    if (runtime.peers.size > 0) {
+      runtime.peers.clear();
+      options.onEvent?.({
+        type: "presence",
+        tripId: runtime.config.tripId,
+        peers: [],
+      });
+    }
     runtimes.delete(runtime.config.tripId);
     runtime.client.disconnect();
     runtime.joinWaiter?.reject(new Error(SYNC_STOPPED_ERROR));
@@ -882,6 +1158,10 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       relayUrl,
       clientId: `client-${crypto.randomUUID()}`,
       ...(isNonEmptyString(input.ownerToken) ? { ownerToken: input.ownerToken } : {}),
+      ...(isNonEmptyString(input.writeToken) ? { writeToken: input.writeToken } : {}),
+      ...(input.readOnly === true && !isNonEmptyString(input.writeToken)
+        ? { role: "viewer" as const }
+        : {}),
       confirmed: null,
       confirmedSeq: 0,
       compactedSeq: 0,
@@ -902,6 +1182,7 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       relayUrl: config.relayUrl,
       shareKey: config.shareKey,
       ...(isNonEmptyString(config.ownerToken) ? { ownerToken: config.ownerToken } : {}),
+      ...(isNonEmptyString(config.writeToken) ? { writeToken: config.writeToken } : {}),
       clientId: config.clientId,
       lastSeq: config.confirmedSeq,
       createSocket: options.createSocket,
@@ -989,14 +1270,17 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
   return {
     async enableTripSync(trip, relayUrl) {
+      const writeToken = generateWriteToken();
+      const writeTokenHash = await hashWriteToken(writeToken);
       const config = createConfig({
         tripId: trip.id,
         shareKey: generateShareKey(),
         relayUrl,
         ownerToken: generateOwnerToken(),
+        writeToken,
       });
       disableTripSync(trip.id);
-      const runtime = start(config);
+      const runtime = start(config, writeTokenHash);
 
       // Queue the whole trip first; it uploads once the relay is reachable.
       const initialAuthorLabel = localAuthorLabel();
@@ -1018,13 +1302,18 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       }
 
       // Reopening a link that is already joined must keep unsent edits.
-      // If a co-owner link is opened over an existing guest join, upgrade ownership locally.
+      // If a co-owner or edit link is opened over an existing guest/viewer join, upgrade locally.
       const saved = loadSyncConfig(storage, input.tripId);
       if (saved?.shareKey === input.shareKey && viewOf(saved) !== null) {
-        if (isNonEmptyString(input.ownerToken) && saved.ownerToken !== input.ownerToken) {
+        const upgradeOwner =
+          isNonEmptyString(input.ownerToken) && saved.ownerToken !== input.ownerToken;
+        const upgradeWrite =
+          isNonEmptyString(input.writeToken) && saved.writeToken !== input.writeToken;
+        if (upgradeOwner || upgradeWrite) {
           const upgraded: PersistedSyncConfig = {
             ...saved,
-            ownerToken: input.ownerToken,
+            ...(upgradeOwner ? { ownerToken: input.ownerToken } : {}),
+            ...(upgradeWrite ? { writeToken: input.writeToken, role: "editor" as const } : {}),
           };
           saveSyncConfig(storage, upgraded);
           const existingRuntime = runtimes.get(input.tripId);
@@ -1127,18 +1416,21 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         throw new Error(MISSING_TRIP_ERROR);
       }
 
+      const writeToken = generateWriteToken();
+      const writeTokenHash = await hashWriteToken(writeToken);
       const newConfig = createConfig({
         tripId,
         shareKey: generateShareKey(),
         relayUrl: oldConfig.relayUrl,
         ownerToken: generateOwnerToken(),
+        writeToken,
       });
 
       if (oldLive !== undefined) {
         stop(oldLive);
       }
 
-      const runtime = start(newConfig);
+      const runtime = start(newConfig, writeTokenHash);
       const rotatedAuthorLabel = localAuthorLabel();
       await enqueue(runtime, () =>
         pushOp(runtime, {
@@ -1247,7 +1539,27 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
 
     getShareLink(tripId, origin) {
       const config = runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
-      return config === null ? null : buildShareLink(origin, tripId, config.shareKey);
+      return config === null
+        ? null
+        : buildShareLink(origin, tripId, config.shareKey, config.writeToken);
+    },
+
+    getReadOnlyShareLink(tripId, origin) {
+      const config = runtimes.get(tripId)?.config ?? loadSyncConfig(storage, tripId);
+      return config === null ? null : buildReadOnlyShareLink(origin, tripId, config.shareKey);
+    },
+
+    getRole(tripId) {
+      const runtime = runtimes.get(tripId);
+      const liveRole = runtime?.client.getStatus().role;
+      if (liveRole !== undefined) {
+        return liveRole;
+      }
+      const config = runtime?.config ?? loadSyncConfig(storage, tripId);
+      if (config?.role !== undefined) {
+        return config.role;
+      }
+      return "editor";
     },
 
     isTripOwner(tripId) {
@@ -1261,7 +1573,13 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
         return null;
       }
 
-      return buildOwnerShareLink(origin, tripId, config.shareKey, config.ownerToken);
+      return buildOwnerShareLink(
+        origin,
+        tripId,
+        config.shareKey,
+        config.ownerToken,
+        config.writeToken,
+      );
     },
 
     getSeenDevices(tripId) {
@@ -1273,6 +1591,41 @@ export function createSyncManager(options: SyncManagerOptions): SyncManager {
       return Object.values(config.seenDevices)
         .map((device) => ({ ...device }))
         .sort((left, right) => right.lastSeenAt.localeCompare(left.lastSeenAt));
+    },
+
+    sendPresence(tripId, payload) {
+      const runtime = runtimes.get(tripId);
+      if (runtime === undefined || !runtime.isActive) {
+        return;
+      }
+      // Suppress when solo before serializing or encrypting anything.
+      if (runtime.client.getStatus().peerCount < 2) {
+        return;
+      }
+      const now = Date.now();
+      if (payload.kind === "cursor") {
+        if (now - runtime.lastCursorSentAt < EPHEMERAL_THROTTLE_MS) {
+          return;
+        }
+        runtime.lastCursorSentAt = now;
+      }
+      const name = payload.name ?? localAuthorLabel() ?? "Co-planner";
+      const color = payload.color ?? colorForClientId(runtime.config.clientId);
+      const envelope: EphemeralPresencePayload = {
+        ...payload,
+        name,
+        color,
+        ...(payload.text !== undefined
+          ? { text: payload.text.trim().slice(0, MAX_WHISPER_CHARS) }
+          : {}),
+        ts: now,
+      };
+      void runtime.client.sendEphemeral(JSON.stringify(envelope)).catch(() => undefined);
+    },
+
+    getPeers(tripId) {
+      const runtime = runtimes.get(tripId);
+      return runtime === undefined ? [] : snapshotPeers(runtime);
     },
   };
 }

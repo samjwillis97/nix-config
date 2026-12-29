@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import type * as Maplibre from "maplibre-gl";
 import type { MapStop, ProjectedPin, ProjectedPinRole } from "../geo.ts";
+import { PeerCursorSchema } from "../presence.ts";
 import type { Mode } from "../types.ts";
 import { TripData } from "../ui.ts";
 
@@ -383,17 +384,31 @@ export const StreetMapProps = Schema.Struct({
   detour: Schema.optional(Schema.NullOr(StreetDetourSchema)),
   scrollDayId: Schema.optional(Schema.String),
   hoveredEntryId: Schema.optional(Schema.String),
+  pingMode: Schema.optional(Schema.Boolean),
+  activePingId: Schema.optional(Schema.String),
+  peers: Schema.optional(Schema.Array(PeerCursorSchema)),
+  followingClientId: Schema.optional(Schema.String),
 });
 
 export const StreetMapEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  DropPing: { lat: Schema.Number, lon: Schema.Number },
+  SelectPing: { id: Schema.String },
+  CursorMove: { lat: Schema.Number, lon: Schema.Number },
+  UserPan: {},
+  FocusPeer: { clientId: Schema.String },
   Offline: {},
 });
 
 export const StreetMapMessage = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  DropPing: { lat: Schema.Number, lon: Schema.Number },
+  SelectPing: { id: Schema.String },
+  CursorMove: { lat: Schema.Number, lon: Schema.Number },
+  UserPan: {},
+  FocusPeer: { clientId: Schema.String },
   Offline: {},
   ClickedZoomIn: {},
   ClickedZoomOut: {},
@@ -433,6 +448,10 @@ export const StreetMapMountArgs = Schema.Struct({
   fit: Schema.Number,
   fitFocus: Schema.Number,
   legendOpen: Schema.optional(Schema.Boolean),
+  pingMode: Schema.optional(Schema.Boolean),
+  activePingId: Schema.optional(Schema.String),
+  peers: Schema.optional(Schema.Array(PeerCursorSchema)),
+  followingClientId: Schema.optional(Schema.String),
 });
 
 export type PopupIcon = "close" | "street" | "external";

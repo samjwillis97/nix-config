@@ -128,18 +128,18 @@
   background: var(--wb-hover);
 }
 
-/* Bottom 4-tab thumb bar */
+/* Bottom 5-tab thumb bar */
 .wb-m-nav {
   position: fixed;
   inset: auto 0 0 0;
   z-index: 45;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   min-height: calc(56px + env(safe-area-inset-bottom, 0px));
   padding: 4px 4px env(safe-area-inset-bottom, 0px);
-  background: color-mix(in srgb, var(--wb-paper) 86%, transparent);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--wb-paper) 94%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
   border-top: 1px solid var(--wb-line);
 }
 
@@ -160,6 +160,18 @@
 .wb-m-nav__item.is-active {
   color: var(--wb-ink);
   font-weight: 600;
+}
+
+.wb-m-nav__item.is-active[data-tab="ideas"] {
+  color: var(--blue);
+}
+
+.wb-m-nav__item.is-active[data-tab="pings"] {
+  color: var(--ping);
+}
+
+.wb-m-nav__item.is-active[data-tab="today"] {
+  color: var(--coral);
 }
 
 .wb-m-nav__item.is-active .wb-m-nav__icon {
@@ -194,14 +206,18 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--wb-r-pill);
-  background: var(--wb-active);
+  background: var(--blue);
   color: #ffffff;
-  font: 600 10px/1 var(--wb-font-sans);
+  font: 600 10px/1 var(--wb-font-mono);
   border: 1.5px solid var(--wb-paper);
 }
 
+.wb-m-nav__badge.is-ping {
+  background: var(--ping);
+}
+
 [data-finish="dark"] .wb-m-nav__badge {
-  color: #191919;
+  color: #141414;
 }
 
 /* Floating monochrome + Quick Capture FAB */
@@ -1040,10 +1056,10 @@
   overflow-x: auto;
 }
 
-/* Mobile Map snap-scroll card carousel */
+/* Mobile Map snap-scroll card carousel (sits cleanly above the bottom map dock) */
 .wb-m-carousel {
   position: fixed;
-  inset: auto 0 calc(62px + env(safe-area-inset-bottom, 0px)) 0;
+  inset: auto 0 calc(56px + 56px + env(safe-area-inset-bottom, 0px)) 0;
   z-index: 38;
   display: flex;
   flex-direction: column;
@@ -1202,89 +1218,18 @@
   flex: 0 0 7px;
 }
 
-/* Field Notebook mobile shell layout — strictly <= 800px so desktop stays untouched */
+/* Glass Canvas mobile helpers — strictly <= 800px so desktop stays untouched */
 @media (max-width: 800px) {
-  .wb-shell--trip > .wb-header,
-  .wb-shell--trip .wb-trip-mast,
-  .wb-shell--trip .wb-mobile-map-ribbon,
-  .wb-shell--trip .wb-sheet-grip {
-    display: none !important;
-  }
-
   .wb-shell--trip {
     height: 100dvh;
     overflow: hidden;
   }
 
-  .wb-shell--trip .wb-workspace {
-    flex: 1 1 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .wb-shell--trip.is-m-tab-agent .wb-workspace {
-    display: none;
-  }
-
-  .wb-shell--trip.is-m-tab-plan .wb-doc-pane,
-  .wb-shell--trip.is-m-tab-today .wb-doc-pane {
-    position: relative;
-    inset: auto;
-    flex: 1 1 0;
-    min-height: 0;
-    height: auto;
-    display: flex;
-    flex-direction: column;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-    overflow: hidden;
-    z-index: auto;
-  }
-
-  .wb-shell--trip.is-m-tab-plan .wb-map-pane,
-  .wb-shell--trip.is-m-tab-today .wb-map-pane {
-    display: none;
-  }
-
-  .wb-shell--trip.is-m-tab-map .wb-doc-pane {
-    display: none;
-  }
-
-  .wb-shell--trip.is-m-tab-map .wb-map-pane {
-    position: relative;
-    inset: auto;
-    bottom: auto;
-    flex: 1 1 0;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    visibility: visible;
-    pointer-events: auto;
-    display: block;
-    z-index: 1;
-  }
-
-  /* Leave room for the bottom nav (already padded by .wb-workspace) without double-padding */
-  .wb-shell--trip.is-m-tab-today .td-impromptu {
-    padding-bottom: 10px;
-  }
-
-  /* Keep the + FAB cleanly above the pinned impromptu bar on Today */
-  .wb-shell--trip.is-m-tab-today .wb-m-fab {
-    bottom: calc(134px + env(safe-area-inset-bottom, 0px));
-  }
-
-  /* Breathing room so the last outline item scrolls cleanly above the + FAB */
-  .wb-shell--trip.is-m-tab-plan .wb-out {
-    padding-bottom: 0;
-  }
-
-  .wb-shell--trip.is-m-tab-plan .wb-out__scroll {
-    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  /* Keep the + FAB cleanly above the 5-tab bottom nav bar on Days view */
+  .wb-shell--trip .wb-m-fab {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    right: 16px;
+    z-index: 42;
   }
 
   /* Gently hide the + FAB while an inline outline input has focus */
@@ -1294,79 +1239,28 @@
     pointer-events: none;
   }
 
-  .wb-shell--trip.is-m-tab-plan .wb-out__jump,
-  .wb-shell--trip.is-m-tab-plan .wb-out__city-chip {
+  .wb-shell--trip .wb-out__capture-input {
     min-height: 44px;
+    font-size: 16px;
   }
 
-  .wb-shell--trip.is-m-tab-plan .wb-out__capture-input {
-    min-height: 44px;
-  }
-
-  /* Clean non-overlapping top search + single-row controls on the full-screen Map tab */
-  .wb-shell--trip.is-m-tab-map .wb-map-search {
-    top: 8px;
-    left: 10px;
-    right: 10px;
-    width: auto;
-    z-index: 40;
-  }
-
-  .wb-shell--trip.is-m-tab-map .wb-map-controls {
-    top: 66px;
-    left: 10px;
-    right: 10px;
-    bottom: auto;
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    z-index: 35;
-    padding-bottom: 2px;
-  }
-
-  .wb-shell--trip.is-m-tab-map .wb-map-controls::-webkit-scrollbar {
-    display: none;
-  }
-
-  .wb-shell--trip.is-m-tab-map .wb-map-controls button {
-    flex: 0 0 auto;
-    min-height: 32px;
-    padding: 0 10px;
-    white-space: nowrap;
-  }
-
-  .wb-shell--trip.is-m-tab-map .wb-map-toast {
-    top: 108px;
-    bottom: auto;
-    left: 10px;
-    right: 10px;
-    max-width: none;
-  }
-
-  /* Keep map actions & attribution cleanly clear of the bottom carousel */
-  .wb-shell--trip.is-m-tab-map section.wb-map-pane.has-m-carousel .street-map__attribution {
-    right: 10px;
-    bottom: 102px;
-  }
-
-  .wb-shell--trip.is-m-tab-map section.wb-map-pane.has-m-carousel .street-map__actions {
-    right: 10px;
-    bottom: 138px;
-  }
-
-  /* Keep mobile Agent tab full-height above the bottom nav */
+  /* Keep mobile Agent tab full-height overlay above the bottom sheet */
   .wb-shell--trip.is-m-tab-agent .wb-m-agent {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
     min-height: 0;
-    flex: 1 1 0;
   }
 
   /* Raise Agent/Settings error banner cleanly when desktop header is hidden */
   .wb-shell--trip > .wb-error {
+    position: fixed;
+    top: calc(62px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
+    z-index: 50;
     margin: 0;
-    border-radius: 0;
+    border-radius: 12px;
   }
 }
 

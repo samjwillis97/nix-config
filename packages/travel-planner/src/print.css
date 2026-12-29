@@ -42,6 +42,12 @@
 
   /* Hide interactive shell chrome, maps, mobile navigation, dialogs, and controls. */
   .wb-shell > :not(.wb-print-dossier),
+  .wb-glass-canvas,
+  .wb-top-left-island,
+  .wb-day-arc-island,
+  .wb-top-right-island,
+  .wb-workspace,
+  .wb-ws-rail,
   .wb-header,
   .wb-doc-pane,
   .wb-map-pane,

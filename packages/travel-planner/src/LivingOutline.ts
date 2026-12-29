@@ -6,17 +6,16 @@ import { resolveScope } from "./outline/actions.ts";
 import { createCaptureRenderers } from "./outline/capture.ts";
 import { createSectionRenderers } from "./outline/daySection.ts";
 import {
+  buildDayCardVisualMap,
   caretOffsetAtPoint,
   dayLabelFor,
-  descendantEntriesOf,
-  findDay,
-  findEntry,
   formatShortDate,
-  gapFilterInfoForDay,
   groupDaysByCity,
-  isBucketDay,
+  interDayTransitBridge,
   shouldUseCityDayRail,
-} from "./outline/helpers.ts";
+} from "./outline/display.ts";
+import { gapFilterInfoForDay } from "./outline/gaps.ts";
+import { descendantEntriesOf, findDay, findEntry, isBucketDay } from "./outline/helpers.ts";
 import { createRowRenderers } from "./outline/row.ts";
 import {
   renderAlertIcon,
@@ -25,6 +24,7 @@ import {
   renderChevronRightIcon,
   renderIdeaIcon,
   renderKindIcon,
+  renderModeIcon,
 } from "./outline/icons.ts";
 import {
   DROP_POSITION_AFTER,
@@ -110,6 +110,7 @@ export const LivingOutline = LivingOutlineComponent.make({
     const budgetMeta = formatBudgetStripMeta(trip);
     const tripWarningList = warnings(trip);
     const dayLabels = computeDayLabels(trip);
+    const dayCardVisuals = buildDayCardVisualMap(trip, dayLabels);
     const normalDays = trip.days.filter((day) => !isBucketDay(day));
     const dayChoiceOptions = () =>
       normalDays.map((day) =>
@@ -127,6 +128,7 @@ export const LivingOutline = LivingOutlineComponent.make({
       gapFilter,
       gapFilterActive,
       dayLabels,
+      dayCardVisuals,
       normalDays,
       gapInfoForDay,
       entryMatchesGapFilter,
@@ -373,14 +375,46 @@ export const LivingOutline = LivingOutlineComponent.make({
               : null,
           );
 
+    const filteredAllDays = scope.kind === "all" ? trip.days.filter(dayMatchesGapFilter) : [];
     const visibleDays =
       scope.kind === "all"
-        ? trip.days.filter(dayMatchesGapFilter).map((day) =>
-            renderDaySection(
+        ? filteredAllDays.flatMap((day, idx) => {
+            const sectionNode = renderDaySection(
               day,
               trip.days.findIndex((item) => item.id === day.id),
-            ),
-          )
+            );
+            if (idx === 0) {
+              return [sectionNode];
+            }
+            const bridge = interDayTransitBridge(trip, filteredAllDays[idx - 1], day, dayLabels);
+            if (bridge === null) {
+              return [sectionNode];
+            }
+            const bridgeNode = h.div
+              .key(`bridge:${filteredAllDays[idx - 1].id}:${day.id}`)
+              .class("wb-day-bridge")
+              .children(
+                h.button
+                  .attr("type", "button")
+                  .class("wb-bridge-pill")
+                  .attr("data-bridge-entry-id", bridge.entryId)
+                  .attr(
+                    "title",
+                    bridge.durationLabel !== ""
+                      ? `${bridge.label} · ${bridge.durationLabel} — click to inspect`
+                      : `${bridge.label} — click to inspect`,
+                  )
+                  .on("click", LivingOutlineMessage.ClickedSelectEntry({ id: bridge.entryId }))
+                  .children(
+                    renderModeIcon(h, bridge.mode ?? "train", "12", "wb-bridge-icon"),
+                    h.span.class("wb-bridge-label").children(bridge.label),
+                    bridge.durationLabel !== ""
+                      ? h.span.class("wb-bridge-dur").children(bridge.durationLabel)
+                      : null,
+                  ),
+              );
+            return [bridgeNode, sectionNode];
+          })
         : scope.kind === "day"
           ? dayMatchesGapFilter(scope.day)
             ? [

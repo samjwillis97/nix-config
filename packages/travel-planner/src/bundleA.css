@@ -296,8 +296,8 @@
   display: inline-flex;
   padding: 10px;
   border-radius: 8px;
-  background: #ffffff;
-  border: 1px solid rgb(0 0 0 / 0.12);
+  background: var(--wb-elevated);
+  border: 1px solid var(--wb-line);
 }
 
 .wb-qr-img {
@@ -378,7 +378,7 @@
   max-height: 280px;
   object-fit: contain;
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--wb-elevated);
 }
 
 .wb-ticket-att__meta {

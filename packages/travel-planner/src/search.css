@@ -238,7 +238,6 @@
 
 .wb-search__option.is-active .wb-search__option-btn {
   background: var(--wb-place-soft);
-  box-shadow: inset 2px 0 0 var(--wb-place);
 }
 
 @media (hover: hover) {
@@ -411,13 +410,12 @@
 .wb-search__preview {
   position: relative;
   margin-top: 8px;
-  padding: 10px 10px 10px 11px;
+  padding: 10px 11px;
   background: var(--wb-elevated);
-  border: 1px solid var(--wb-line);
-  border-left: 3px solid var(--wb-active);
+  border: 1px solid var(--wb-line-strong);
   border-radius: var(--wb-r-md);
   box-shadow: var(--wb-shadow-lg);
-  animation: wb-search-preview-in 160ms ease-out;
+  animation: wb-search-preview-in 160ms var(--wb-ease-out);
 }
 
 .wb-search__preview-head {
@@ -777,6 +775,38 @@
   .wb-search__preview-name {
     font-size: 16px;
   }
+}
+
+/* Glass Canvas floating frosted search pill */
+.wb-glass-canvas .wb-search__bar {
+  height: 42px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+.wb-glass-canvas .wb-search__bar:focus-within {
+  background: var(--glass-bg-strong);
+  border-color: var(--wb-action);
+  box-shadow: var(--wb-focus-ring), var(--glass-shadow);
+}
+
+.wb-glass-canvas .wb-search__submit,
+.wb-glass-canvas .wb-search__clear {
+  border-radius: 999px;
+}
+
+.wb-glass-canvas .wb-search__panel {
+  border-radius: 16px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
 }
 
 @media (prefers-reduced-motion: reduce) {

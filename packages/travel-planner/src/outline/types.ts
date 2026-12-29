@@ -7,6 +7,7 @@ import { Actions, EntryData, TripData } from "../ui.ts";
 import { FoundPlaceSchema, PHOTON_SEARCH_ERROR, RemoteSearchStateSchema } from "../uiShared.ts";
 import {
   POINTER_DRAG_THRESHOLD_PX,
+  collectArcPillDropCandidates,
   collectPointerDropCandidates,
   computeAutoScrollDelta,
   resolvePointerDropTarget,
@@ -378,6 +379,7 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
     groupId: Schema.optional(Schema.String),
   },
   AcceptProposal: { proposalId: Schema.String },
+  PreviewProposal: { proposalId: Schema.String },
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
   OptimizeRoute: { dayId: Schema.String },
@@ -385,6 +387,7 @@ export const LivingOutlineEvents = UiSchema.TaggedEnum({
   ActiveScrollDay: { dayId: Schema.String },
   HoverEntry: { entryId: Schema.String },
   OpenBudget: {},
+  OpenFormula: { dayId: Schema.String },
   VoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 
@@ -552,6 +555,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ClosedAtMenu: { source: Schema.String },
 
   ClickedAcceptProposal: { proposalId: Schema.String },
+  ClickedPreviewProposal: { proposalId: Schema.String },
   ClickedTryProposalOnBranch: { proposalId: Schema.String },
   ClickedDismissProposal: { proposalId: Schema.String },
   ClickedOptimizeRoute: { dayId: Schema.String },
@@ -563,6 +567,7 @@ export const LivingOutlineMessage = UiSchema.TaggedEnum({
   ActiveScrollDayChanged: { dayId: Schema.String },
   HoveredEntry: { entryId: Schema.String },
   ClickedOpenBudget: {},
+  ClickedOpenFormula: { dayId: Schema.String },
   ClickedVoteOption: { entryId: Schema.String, vote: Schema.Literals(["up", "veto"]) },
 });
 
@@ -837,14 +842,35 @@ export const PointerDragController = Mount.makeStream(
           pending.ghost.style.transform = `translate3d(${Math.round(x + 14)}px, ${Math.round(y + 10)}px, 0)`;
         };
 
-        const updateTarget = (y: number) => {
+        const clearArcHover = () => {
+          for (const el of doc.querySelectorAll<HTMLElement>("[data-arc-drop-day].is-drag-over")) {
+            el.classList.remove("is-drag-over");
+          }
+        };
+
+        const setArcHover = (target: PointerDropTarget | null) => {
+          clearArcHover();
+          if (target === null || target.isArcPill !== true) {
+            return;
+          }
+          for (const el of doc.querySelectorAll<HTMLElement>("[data-arc-drop-day]")) {
+            if (el.getAttribute("data-arc-drop-day") === target.targetId) {
+              el.classList.add("is-drag-over");
+              break;
+            }
+          }
+        };
+
+        const updateTarget = (x: number, y: number) => {
           if (pending === null || !pending.active) {
             return;
           }
-          const candidates = collectPointerDropCandidates(root, pending.draggedId);
-          const next = resolvePointerDropTarget(y, candidates);
+          const arcCandidates = collectArcPillDropCandidates(doc);
+          const outlineCandidates = collectPointerDropCandidates(root, pending.draggedId);
+          const next = resolvePointerDropTarget(y, [...arcCandidates, ...outlineCandidates], x);
           if (!sameDropTarget(pending.target, next)) {
             pending.target = next;
+            setArcHover(next);
             if (next !== null) {
               Queue.offerUnsafe(
                 queue,
@@ -880,7 +906,7 @@ export const PointerDragController = Mount.makeStream(
               const before = scroller.scrollTop;
               scroller.scrollTop += delta;
               if (scroller.scrollTop !== before) {
-                updateTarget(pending.lastY);
+                updateTarget(pending.lastX, pending.lastY);
               }
             }
           }
@@ -889,6 +915,7 @@ export const PointerDragController = Mount.makeStream(
 
         const cleanup = () => {
           stopAutoScroll();
+          clearArcHover();
           if (pending !== null) {
             pending.ghost?.remove();
             pending.sourceEl?.classList.remove("is-dragging");
@@ -917,7 +944,7 @@ export const PointerDragController = Mount.makeStream(
           doc.body.appendChild(ghost);
           pending.ghost = ghost;
           updateGhostPosition(pending.lastX, pending.lastY);
-          updateTarget(pending.lastY);
+          updateTarget(pending.lastX, pending.lastY);
           pending.rafId = requestAnimationFrame(tickAutoScroll);
         };
 
@@ -970,7 +997,7 @@ export const PointerDragController = Mount.makeStream(
           }
           event.preventDefault();
           updateGhostPosition(event.clientX, event.clientY);
-          updateTarget(event.clientY);
+          updateTarget(event.clientX, event.clientY);
         };
 
         const finishDrag = (commit: boolean) => {
@@ -1255,6 +1282,7 @@ export interface OutlineViewState {
   readonly gapFilter: GapFilterValue;
   readonly gapFilterActive: boolean;
   readonly dayLabels: Map<string, import("../dayLabels.ts").DayDisplayLabel>;
+  readonly dayCardVisuals: Map<Id, import("./display.ts").DayCardVisualMeta>;
   readonly normalDays: ReadonlyArray<import("../types.ts").Day>;
   readonly gapInfoForDay: (dayId: Id) => GapFilterInfo;
   readonly entryMatchesGapFilter: (entry: Entry) => boolean;

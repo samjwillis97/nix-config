@@ -4,7 +4,7 @@
 // is deterministic, which is what lets every device converge.
 
 import { validateTrip } from "./model.ts";
-import type { ChoiceVote, Entry, Trip, TripProposal } from "./types.ts";
+import type { ChoiceVote, Entry, MapPingComment, Trip, TripProposal } from "./types.ts";
 
 const COLLECTIONS = ["days", "entries", "places"] as const;
 const TRIP_FIELDS = ["title", "currency", "startDate", "source", "window", "fieldCard"] as const;
@@ -21,6 +21,8 @@ interface RecordChange {
   fields?: Fields;
   // Per-voter vote diffs for option entries; null removes that voter's vote.
   votes?: Record<string, ChoiceVote | null>;
+  // Per-comment diffs for map pings; null removes that comment.
+  comments?: Record<string, MapPingComment | null>;
   // The record that must precede this one, or null for the first position.
   // Absent when the record keeps its position.
   after?: string | null;
@@ -43,6 +45,8 @@ export interface TripPatch {
   attachments?: CollectionPatch;
   // Per-traveler patch supporting concurrent additions, renames and reorders.
   travelers?: CollectionPatch;
+  // Optional map ping patch supporting concurrent drops, edits, replies and elevation.
+  pings?: CollectionPatch;
   days: CollectionPatch;
   entries: CollectionPatch;
   places: CollectionPatch;
@@ -126,11 +130,34 @@ function diffVotes(
   return Object.keys(diff).length > 0 ? diff : undefined;
 }
 
+// Diffs per-comment ping threads so concurrent replies on the same ping merge cleanly.
+function diffPingComments(
+  before: MapPingComment[] | undefined,
+  after: MapPingComment[] | undefined,
+): Record<string, MapPingComment | null> | undefined {
+  const left = new Map((before ?? []).map((comment) => [comment.id, comment]));
+  const right = new Map((after ?? []).map((comment) => [comment.id, comment]));
+  const ids = new Set([...left.keys(), ...right.keys()]);
+  const diff: Record<string, MapPingComment | null> = {};
+  for (const id of ids) {
+    const prev = left.get(id);
+    const next = right.get(id);
+    if (isSameValue(prev, next)) {
+      continue;
+    }
+
+    diff[id] = next ?? null;
+  }
+
+  return Object.keys(diff).length > 0 ? diff : undefined;
+}
+
 // Diffs one ordered collection into removals and per-record changes.
 function diffCollection(
   before: TripRecord[],
   after: TripRecord[],
   perKeyVotes = false,
+  perKeyComments = false,
 ): CollectionPatch {
   const beforeById = new Map(before.map((record) => [record.id, record]));
   const afterIds = after.map((record) => record.id);
@@ -148,11 +175,20 @@ function diffCollection(
     if (perKeyVotes) {
       keys.delete("votes");
     }
+    if (perKeyComments) {
+      keys.delete("comments");
+    }
     const fields = diffFields(base, record, keys);
     const votes = perKeyVotes
       ? diffVotes(
           base.votes as Record<string, ChoiceVote> | undefined,
           record.votes as Record<string, ChoiceVote> | undefined,
+        )
+      : undefined;
+    const comments = perKeyComments
+      ? diffPingComments(
+          base.comments as MapPingComment[] | undefined,
+          record.comments as MapPingComment[] | undefined,
         )
       : undefined;
     const change: RecordChange = { id: record.id };
@@ -169,11 +205,20 @@ function diffCollection(
       change.votes = votes;
     }
 
+    if (comments !== undefined) {
+      change.comments = comments;
+    }
+
     if (!stable.has(record.id)) {
       change.after = index === 0 ? null : afterIds[index - 1];
     }
 
-    if (change.fields !== undefined || change.votes !== undefined || change.after !== undefined) {
+    if (
+      change.fields !== undefined ||
+      change.votes !== undefined ||
+      change.comments !== undefined ||
+      change.after !== undefined
+    ) {
       changed.push(change);
     }
   }
@@ -249,6 +294,13 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     (after.travelers ?? []) as unknown as TripRecord[],
   );
   const hasTravelerChanges = travelers.removed.length > 0 || travelers.changed.length > 0;
+  const pings = diffCollection(
+    (before.pings ?? []) as unknown as TripRecord[],
+    (after.pings ?? []) as unknown as TripRecord[],
+    false,
+    true,
+  );
+  const hasPingChanges = pings.removed.length > 0 || pings.changed.length > 0;
   const patch: TripPatch = {
     fields: diffFields(before as unknown as Fields, after as unknown as Fields, TRIP_FIELDS),
     ...(fxRates === undefined ? {} : { fxRates }),
@@ -256,6 +308,7 @@ export function diffTrips(before: Trip, after: Trip): TripPatch {
     ...(hasChecklistChanges ? { checklist } : {}),
     ...(hasAttachmentChanges ? { attachments } : {}),
     ...(hasTravelerChanges ? { travelers } : {}),
+    ...(hasPingChanges ? { pings } : {}),
     days: diffCollection(recordsOf(before, "days"), recordsOf(after, "days")),
     entries: diffCollection(recordsOf(before, "entries"), recordsOf(after, "entries"), true),
     places: diffCollection(recordsOf(before, "places"), recordsOf(after, "places")),
@@ -275,6 +328,8 @@ export function isEmptyPatch(patch: TripPatch): boolean {
       (patch.attachments.removed.length === 0 && patch.attachments.changed.length === 0)) &&
     (patch.travelers === undefined ||
       (patch.travelers.removed.length === 0 && patch.travelers.changed.length === 0)) &&
+    (patch.pings === undefined ||
+      (patch.pings.removed.length === 0 && patch.pings.changed.length === 0)) &&
     COLLECTIONS.every(
       (collection) =>
         patch[collection].removed.length === 0 && patch[collection].changed.length === 0,
@@ -316,6 +371,28 @@ function applyVotesPatch(target: Fields, patch: Record<string, ChoiceVote | null
   target.votes = nextVotes;
 }
 
+// Applies per-comment diffs on a map ping without clobbering concurrent replies.
+function applyPingCommentsPatch(
+  target: Fields,
+  patch: Record<string, MapPingComment | null>,
+): void {
+  const existing = Array.isArray(target.comments) ? (target.comments as MapPingComment[]) : [];
+  const byId = new Map<string, MapPingComment>(existing.map((comment) => [comment.id, comment]));
+  for (const [id, comment] of Object.entries(patch)) {
+    if (comment === null) {
+      byId.delete(id);
+      continue;
+    }
+
+    byId.set(id, comment);
+  }
+
+  target.comments = [...byId.values()].sort(
+    (left, right) =>
+      Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.id.localeCompare(right.id),
+  );
+}
+
 // Applies removals, edits, inserts and moves to one collection in place.
 function applyCollection(records: TripRecord[], patch: CollectionPatch): void {
   for (const id of patch.removed) {
@@ -341,6 +418,9 @@ function applyCollection(records: TripRecord[], patch: CollectionPatch): void {
     assignFields(record, change.fields ?? {});
     if (change.votes !== undefined) {
       applyVotesPatch(record, change.votes);
+    }
+    if (change.comments !== undefined) {
+      applyPingCommentsPatch(record, change.comments);
     }
     if (change.after === undefined) {
       continue;
@@ -439,6 +519,41 @@ function repairReferences(trip: Trip): void {
       trip.attachments = remaining;
     }
   }
+
+  if (trip.pings !== undefined) {
+    trip.pings = trip.pings.map((ping) => {
+      if (ping.elevatedEntryId !== undefined && !entryById.has(ping.elevatedEntryId)) {
+        const next = { ...ping };
+        delete next.elevatedEntryId;
+        return next;
+      }
+      return ping;
+    });
+  }
+}
+
+// Applies per-ping additions, edits, threaded comment merges, removals and reorders.
+function applyPingsPatch(target: Trip, patch: CollectionPatch | undefined): void {
+  if (patch === undefined) {
+    return;
+  }
+
+  const records: TripRecord[] = (target.pings ?? []).map((ping) => ({
+    ...ping,
+    comments: [...ping.comments],
+  })) as unknown as TripRecord[];
+  applyCollection(records, patch);
+  for (const record of records) {
+    if (!Array.isArray(record.comments)) {
+      record.comments = [];
+    }
+  }
+  if (records.length === 0) {
+    delete target.pings;
+    return;
+  }
+
+  target.pings = records as unknown as Trip["pings"];
 }
 
 // Applies per-item attachment manifest additions and removals.
@@ -559,6 +674,7 @@ export function applyPatch(trip: Trip, patch: TripPatch): Trip {
   applyChecklistPatch(next, cloned.checklist);
   applyAttachmentsPatch(next, cloned.attachments);
   applyTravelersPatch(next, cloned.travelers);
+  applyPingsPatch(next, cloned.pings);
   for (const collection of COLLECTIONS) {
     applyCollection(recordsOf(next, collection), cloned[collection]);
   }

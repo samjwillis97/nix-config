@@ -704,17 +704,10 @@ export const HistoryPanel = Html.component({
           h.div
             .class("wb-history__heading")
             .children(
-              h.p
-                .class("wb-history__kicker")
-                .children(
-                  h.span.class("wb-history__kicker-title").children(trip.title),
-                  h.span.class("wb-history__kicker-dot").attr("aria-hidden", "true"),
-                  h.span.children("History"),
-                ),
               h.h2.class("wb-history__title").children("History"),
               h.p
                 .class("wb-history__subtitle")
-                .children("Checkpoints, branches, and versions — safely kept."),
+                .children(`${trip.title} · Checkpoints, branches, and versions`),
             ),
           h.button
             .attr("type", "button")

@@ -37,6 +37,7 @@ import {
   worldToScreen,
   zoomViewAt,
 } from "./geo.ts";
+import { PEER_POINTER_SVG_PATH, PeerCursorSchema, computeEdgeIndicator } from "./presence.ts";
 import { bindPinMenu } from "./pinMenu.ts";
 import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
 import {
@@ -92,6 +93,11 @@ type PointerPosition = typeof PointerSchema.Type;
 const JourneyMapEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  DropPing: { lat: Schema.Number, lon: Schema.Number },
+  SelectPing: { id: Schema.String },
+  CursorMove: { lat: Schema.Number, lon: Schema.Number },
+  UserPan: {},
+  FocusPeer: { clientId: Schema.String },
 });
 
 const PointerFields = {
@@ -110,6 +116,9 @@ const JourneyMapMessage = UiSchema.TaggedEnum({
   MovedPointer: PointerFields,
   ReleasedPointer: PointerFields,
   DropPin: { x: Schema.Number, y: Schema.Number },
+  DropPingAtPoint: { x: Schema.Number, y: Schema.Number },
+  SelectPing: { id: Schema.String },
+  FocusPeer: { clientId: Schema.String },
   CancelledPointer: PointerFields,
   ScrolledWheel: {
     anchorX: Schema.Number,
@@ -812,10 +821,40 @@ function beginPinch(model: MapModel, current: View, sizeNow: Size): MapModel {
   };
 }
 
+// Offsets and gently zooms a fitted camera view so markers center inside the visible canvas beside the floating left glass sheet.
+function offsetViewForGlassSheet(view: View, size: Size): View {
+  if (typeof document === "undefined" || size.width <= 800) {
+    return view;
+  }
+  const sheet = document.querySelector(".wb-workspace .wb-doc-pane");
+  if (sheet === null) {
+    return view;
+  }
+  const rect = sheet.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 120) {
+    return view;
+  }
+  const coveredLeft = Math.min(size.width * 0.52, rect.right + 28);
+  const visibleRatio = Math.max(0.42, (size.width - coveredLeft) / size.width);
+  const adjustedZoom = clamp(view.zoom * visibleRatio * 0.94, minimumZoom(size), MAX_ZOOM);
+  const adjustedView = { ...view, zoom: adjustedZoom };
+  const scale = viewScale(adjustedView, size);
+  if (scale <= 0) {
+    return view;
+  }
+  return clampView(
+    {
+      ...adjustedView,
+      centerX: view.centerX - coveredLeft / (2 * scale),
+    },
+    size,
+  );
+}
+
 // Fits a focused day/scope tightly around city scale while keeping coastlines readable.
 function fitFocusView(bounds: Bounds | null, size: Size): View {
   if (size.width <= 0 || size.height <= 0 || bounds === null) {
-    return fitView(bounds, size);
+    return offsetViewForGlassSheet(fitView(bounds, size), size);
   }
   const padding = fitPadding(size);
   const availableWidth = Math.max(1, size.width - 2 * padding);
@@ -824,16 +863,19 @@ function fitFocusView(bounds: Bounds | null, size: Size): View {
   const spanY = Math.max(bounds.maxY - bounds.minY, FOCUS_MIN_SPAN_Y);
   const base = coverScale(size);
   if (base <= 0) {
-    return fitView(bounds, size);
+    return offsetViewForGlassSheet(fitView(bounds, size), size);
   }
   const fitScale = Math.min(availableWidth / spanX, availableHeight / spanY);
   const zoom = clamp(fitScale / base, minimumZoom(size), MAX_ZOOM);
-  return clampView(
-    {
-      centerX: (bounds.minX + bounds.maxX) / 2,
-      centerY: (bounds.minY + bounds.maxY) / 2,
-      zoom,
-    },
+  return offsetViewForGlassSheet(
+    clampView(
+      {
+        centerX: (bounds.minX + bounds.maxX) / 2,
+        centerY: (bounds.minY + bounds.maxY) / 2,
+        zoom,
+      },
+      size,
+    ),
     size,
   );
 }
@@ -875,7 +917,7 @@ function measuredModel(
     ...next,
     view: isFocusFit
       ? fitFocusView(fitBounds, { width, height })
-      : fitView(fitBounds, { width, height }),
+      : offsetViewForGlassSheet(fitView(fitBounds, { width, height }), { width, height }),
   };
 }
 
@@ -1108,7 +1150,12 @@ const ObserveJourneyMap = Mount.makeStream("ObserveJourneyMap", {}, (node: HTMLE
         () => offer(JourneyMapMessage.LoadedWorld({ paths: [], failed: true })),
       );
       const activePointers = new Set<number>();
-      bindPinMenu(node, signal, (point) => offer(JourneyMapMessage.DropPin(point)));
+      bindPinMenu(
+        node,
+        signal,
+        (point) => offer(JourneyMapMessage.DropPin(point)),
+        (point) => offer(JourneyMapMessage.DropPingAtPoint(point)),
+      );
       node.addEventListener(
         "pointerdown",
         (event) => {
@@ -1230,6 +1277,10 @@ export const JourneyMap = Html.component({
     scopeId: Schema.String,
     flights: Schema.Boolean,
     detour: Schema.optional(Schema.NullOr(DetourSchema)),
+    pingMode: Schema.optional(Schema.Boolean),
+    activePingId: Schema.optional(Schema.String),
+    peers: Schema.optional(Schema.Array(PeerCursorSchema)),
+    followingClientId: Schema.optional(Schema.String),
   }),
   model: JourneyMapModel,
   message: JourneyMapMessage,
@@ -1262,6 +1313,10 @@ export const JourneyMap = Html.component({
     props.selectedId !== previous.selectedId ||
     props.scopeId !== previous.scopeId ||
     props.flights !== previous.flights ||
+    props.pingMode !== previous.pingMode ||
+    props.activePingId !== previous.activePingId ||
+    props.followingClientId !== previous.followingClientId ||
+    props.peers !== previous.peers ||
     detourKeyOf(props.detour) !== detourKeyOf(previous.detour) ||
     (props.detour?.label ?? "") !== (previous.detour?.label ?? "") ||
     (props.detour?.delta ?? "") !== (previous.detour?.delta ?? "")
@@ -1320,15 +1375,49 @@ export const JourneyMap = Html.component({
         const nextSize = { width: next.width, height: next.height };
         next = {
           ...next,
-          view: isFocusFit ? fitFocusView(fitBounds, nextSize) : fitView(fitBounds, nextSize),
+          view: isFocusFit
+            ? fitFocusView(fitBounds, nextSize)
+            : offsetViewForGlassSheet(fitView(fitBounds, nextSize), nextSize),
         };
+      }
+      const followingId = $.props.followingClientId ?? "";
+      if (followingId !== "" && next.view !== null && next.width > 0 && next.height > 0) {
+        const target = ($.props.peers ?? []).find((p) => p.clientId === followingId);
+        if (target) {
+          const pt = project(target.lat, target.lon);
+          next = {
+            ...next,
+            view: clampView(
+              { centerX: pt.x, centerY: pt.y, zoom: next.view.zoom },
+              { width: next.width, height: next.height },
+            ),
+          };
+        }
       }
       return syncSelection(next, projection, $.props.selectedId);
     },
     PressedPointer: ($, message) => pressedPointer($.model, message),
-    MovedPointer: ($, message) => movedPointer($.model, message),
+    MovedPointer: ($, message) => {
+      const next = movedPointer($.model, message);
+      if (next.view !== null && next.width > 0 && next.height > 0) {
+        const world = screenToWorld(message, next.view, next);
+        const coords = unproject(world.x, world.y);
+        const wasDragging = $.model.dragging;
+        if (next.dragging && !wasDragging && ($.props.followingClientId ?? "") !== "") {
+          return $.set(next)
+            .emit(JourneyMapEvents.UserPan())
+            .emit(JourneyMapEvents.CursorMove(coords));
+        }
+        return $.set(next).emit(JourneyMapEvents.CursorMove(coords));
+      }
+      return next;
+    },
     ReleasedPointer: ($, message) => {
       const result = releasedPointer($.model, message, false);
+      if (result.dismiss && $.props.pingMode === true && $.model.view !== null) {
+        const world = screenToWorld(message, $.model.view, $.model);
+        return $.set(result.model).emit(JourneyMapEvents.DropPing(unproject(world.x, world.y)));
+      }
       return result.dismiss
         ? $.set(result.model).emit(JourneyMapEvents.Select({ id: "" }))
         : $.set(result.model);
@@ -1340,6 +1429,15 @@ export const JourneyMap = Html.component({
       const world = screenToWorld(point, $.model.view, $.model);
       return $.emit(JourneyMapEvents.Locate(unproject(world.x, world.y)));
     },
+    DropPingAtPoint: ($, point) => {
+      if (!$.model.view) {
+        return $.model;
+      }
+      const world = screenToWorld(point, $.model.view, $.model);
+      return $.emit(JourneyMapEvents.DropPing(unproject(world.x, world.y)));
+    },
+    SelectPing: ($, { id }) => $.emit(JourneyMapEvents.SelectPing({ id })),
+    FocusPeer: ($, { clientId }) => $.emit(JourneyMapEvents.FocusPeer({ clientId })),
     CancelledPointer: ($, message) => $.set(releasedPointer($.model, message, true).model),
     ScrolledWheel: ($, message) => {
       if (
@@ -1421,7 +1519,7 @@ export const JourneyMap = Html.component({
             scopeId: $.props.scopeId,
             showFlights: $.props.flights,
           });
-          next = fitView(projection.bounds, sizeNow);
+          next = offsetViewForGlassSheet(fitView(projection.bounds, sizeNow), sizeNow);
           break;
         }
         default: {
@@ -1443,7 +1541,7 @@ export const JourneyMap = Html.component({
       });
       return {
         ...$.model,
-        view: fitView(projection.bounds, sizeNow),
+        view: offsetViewForGlassSheet(fitView(projection.bounds, sizeNow), sizeNow),
       };
     },
     ClickedFitFocus: ($) => {
@@ -2249,13 +2347,130 @@ export const JourneyMap = Html.component({
       );
     const legend = h.div.class("journey-map__legend").children(legendCard, legendToggle);
 
+    const centerLatLon = view !== null ? unproject(view.centerX, view.centerY) : null;
+    const pingLayer =
+      view !== null && (h.props.trip.pings?.length ?? 0) > 0
+        ? h.div
+            .class("journey-ping-layer")
+            .attr("aria-label", "Map pings")
+            .children(
+              (h.props.trip.pings ?? []).map((ping) => {
+                const worldPt = project(ping.lat, ping.lon);
+                const screenPt = worldToScreen(worldPt, view, size);
+                const elevated = ping.elevatedEntryId !== undefined;
+                const open = ping.id === (h.props.activePingId ?? "");
+                const count = ping.comments.length;
+                return h.button
+                  .key(`ping-${ping.id}`)
+                  .attr("type", "button")
+                  .class("journey-ping-marker", elevated && "is-elevated", open && "is-open")
+                  .attr("data-ping-id", ping.id)
+                  .attr("aria-pressed", open ? "true" : "false")
+                  .attr(
+                    "aria-label",
+                    elevated
+                      ? `Map ping (elevated): ${ping.title}`
+                      : count > 0
+                        ? `Map ping: ${ping.title} (${count} ${count === 1 ? "comment" : "comments"})`
+                        : `Map ping: ${ping.title}`,
+                  )
+                  .style({
+                    left: `${screenPt.x}px`,
+                    top: `${screenPt.y}px`,
+                  })
+                  .on("click", JourneyMapMessage.SelectPing({ id: ping.id }))
+                  .children(
+                    h.span.class("journey-ping-marker__dot").attr("aria-hidden", "true"),
+                    elevated
+                      ? h.span.class("journey-ping-marker__check").children("✓")
+                      : count > 0
+                        ? h.span.class("journey-ping-marker__cnt").children(String(count))
+                        : null,
+                    h.span.class("journey-ping-marker__lbl").children(ping.title),
+                  );
+              }),
+            )
+        : null;
+
+    const peers = h.props.peers ?? [];
+    const peerLayer =
+      view !== null && peers.length > 0
+        ? h.div
+            .class("wb-peer-layer")
+            .attr("aria-label", "Live collaborators")
+            .children(
+              peers.map((peer) => {
+                const worldPt = project(peer.lat, peer.lon);
+                const screenPt = worldToScreen(worldPt, view, size);
+                const edge = computeEdgeIndicator(screenPt.x, screenPt.y, size.width, size.height);
+                const initial = (peer.name[0] ?? "?").toUpperCase();
+                if (edge !== null) {
+                  return h.button
+                    .key(`peer-edge-${peer.clientId}`)
+                    .attr("type", "button")
+                    .class("wb-peer-edge-indicator is-visible")
+                    .style({
+                      left: `${edge.x.toFixed(1)}px`,
+                      top: `${edge.y.toFixed(1)}px`,
+                      "--peer-color": peer.color,
+                    } as Record<string, string>)
+                    .on("click", JourneyMapMessage.FocusPeer({ clientId: peer.clientId }))
+                    .children(
+                      h.span.class("wb-peer-edge-avatar").children(initial),
+                      h.span.class("wb-peer-edge-text").children(`${edge.arrow} ${peer.name}`),
+                    );
+                }
+                return h.div
+                  .key(`peer-${peer.clientId}`)
+                  .class("wb-peer-cursor")
+                  .attr("data-peer-id", peer.clientId)
+                  .style({
+                    transform: `translate3d(${screenPt.x.toFixed(1)}px, ${screenPt.y.toFixed(1)}px, 0)`,
+                    "--peer-color": peer.color,
+                  } as Record<string, string>)
+                  .children(
+                    h.svg
+                      .class("wb-peer-pointer")
+                      .attrs({
+                        viewBox: "0 0 24 24",
+                        width: "22",
+                        height: "22",
+                        "aria-hidden": "true",
+                      })
+                      .children(
+                        h.path.attrs({
+                          d: PEER_POINTER_SVG_PATH,
+                          fill: peer.color,
+                          stroke: "#ffffff",
+                          "stroke-width": "1.8",
+                          "stroke-linejoin": "round",
+                        }),
+                      ),
+                    h.span.class("wb-peer-tag").children(peer.name),
+                    peer.whisperText !== undefined && peer.whisperText.trim() !== ""
+                      ? h.div.class("wb-peer-whisper is-visible").children(peer.whisperText)
+                      : null,
+                  );
+              }),
+            )
+        : null;
+
     return h.div
       .class(
         "journey-map",
         model.dragging && "journey-map--dragging",
+        h.props.pingMode === true && "is-ping-mode",
         view !== null && view.zoom < IDEA_LABEL_MIN_ZOOM && "journey-map--zoomed-out",
       )
+      .attrs(
+        centerLatLon !== null
+          ? {
+              "data-center-lat": centerLatLon.lat.toFixed(6),
+              "data-center-lon": centerLatLon.lon.toFixed(6),
+            }
+          : {},
+      )
       .onMount(ObserveJourneyMap())
-      .children(surface, controls, legend, empty, hint);
+      .children(surface, pingLayer, peerLayer, controls, legend, empty, hint);
   },
 });

@@ -7,6 +7,7 @@ import {
   CLIENT_ID_PATTERN,
   MAX_CIPHERTEXT_CHARS,
   RELAY_ERROR_COMPACT_REJECTED,
+  RELAY_ERROR_FORBIDDEN,
   RELAY_ERROR_MAILBOX_FULL,
   RELAY_ERROR_RATE_LIMITED,
   RELAY_ERROR_ROOM_FULL,
@@ -18,7 +19,7 @@ import {
   isValidRoomId,
   parseClientFrame,
 } from "../src/syncProtocol.ts";
-import type { ClientFrame, RelayMessageItem, ServerFrame } from "../src/syncProtocol.ts";
+import type { ClientFrame, RelayMessageItem, ServerFrame, SyncRole } from "../src/syncProtocol.ts";
 import { handleRemoteMcpRequest } from "./mcpWorker.ts";
 import { handleOAuthRequest, isOAuthPath } from "./oauth.ts";
 
@@ -37,6 +38,7 @@ export const MAX_CONNECTIONS_PER_ROOM = 64;
 export const INACTIVITY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const RATE_LIMIT_WINDOW_MS = 10_000;
 export const RATE_LIMIT_SOCKET_MAX_FRAMES = 60;
+export const RATE_LIMIT_EPHEMERAL_MAX_FRAMES = 240;
 export const RATE_LIMIT_ROOM_MAX_WRITES = 300;
 export const ATTACHMENT_CHUNK_BYTES = 1024 * 1024;
 export const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -98,6 +100,7 @@ const META_SNAPSHOT_SEQ = "snapshot_seq";
 const META_SNAPSHOT_CIPHERTEXT = "snapshot_ciphertext";
 const META_AUTH_HASH = "auth_hash";
 const META_OWNER_HASH = "owner_hash";
+const META_WRITE_TOKEN_HASH = "write_token_hash";
 const META_LAST_ACTIVE_AT = "last_active_at";
 const META_ALARM_SCHEDULED_AT = "alarm_scheduled_at";
 const META_KEYRING_CIPHERTEXT = "keyring_ciphertext";
@@ -171,6 +174,7 @@ interface SocketAttachment {
   synced: boolean;
   clientId?: string;
   authed?: boolean;
+  role?: SyncRole;
 }
 
 interface RateWindow {
@@ -464,6 +468,31 @@ export class BlindMailboxCore {
   // Verifies a candidate hash against the stored owner hash in constant time.
   verifyOwnerHash(candidateHash: string): boolean {
     const stored = this.getOwnerHash();
+    if (stored === undefined) {
+      return false;
+    }
+
+    return timingSafeEqualString(stored, candidateHash);
+  }
+
+  // Reads the stored SHA-256 write token digest, or undefined for legacy rooms without read-only enforcement.
+  getWriteTokenHash(): string | undefined {
+    return this.#readMeta(META_WRITE_TOKEN_HASH);
+  }
+
+  // Binds a write token hash immutably on brand-new room creation. Returns true if set.
+  setWriteTokenHashIfUnset(hash: string): boolean {
+    if (this.getWriteTokenHash() !== undefined) {
+      return false;
+    }
+
+    this.#sql.exec(UPSERT_META_SQL, META_WRITE_TOKEN_HASH, hash);
+    return true;
+  }
+
+  // Verifies a candidate hash against the stored write token hash in constant time.
+  verifyWriteTokenHash(candidateHash: string): boolean {
+    const stored = this.getWriteTokenHash();
     if (stored === undefined) {
       return false;
     }
@@ -927,6 +956,7 @@ export class TripMailbox {
   readonly #core: BlindMailboxCore;
   readonly #fallbackAttachments = new WeakMap<WebSocket, SocketAttachment>();
   readonly #socketRates = new WeakMap<WebSocket, RateWindow>();
+  readonly #ephemeralRates = new WeakMap<WebSocket, RateWindow>();
   readonly #roomWriteRate: RateWindow = { windowStart: 0, count: 0 };
 
   constructor(ctx: DurableObjectStateLike, env: RelayEnv) {
@@ -1014,19 +1044,41 @@ export class TripMailbox {
 
   // Handles one decoded client frame without inspecting ciphertext contents.
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (!this.#consumeSocketRate(socket)) {
-      this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Too many frames sent; please slow down");
-      return;
-    }
-
     if (typeof message !== "string") {
+      if (!this.#consumeSocketRate(socket)) {
+        this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Too many frames sent; please slow down");
+        return;
+      }
       this.#sendError(socket, ERROR_CODE_BAD_FRAME, "Binary frames are not supported");
       return;
     }
 
     const frame = parseClientFrame(message);
     if (frame === null) {
+      if (!this.#consumeSocketRate(socket)) {
+        this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Too many frames sent; please slow down");
+        return;
+      }
       this.#sendError(socket, ERROR_CODE_BAD_FRAME, "Malformed or unsupported frame");
+      return;
+    }
+
+    if (frame.type === "ephemeral") {
+      if (!this.#consumeEphemeralRate(socket)) {
+        return;
+      }
+      // Ephemeral presence fan-out: zero SQLite writes, zero seq, zero ack.
+      // Allowed for both editors and viewers once synced.
+      this.#broadcast(
+        { type: "ephemeral", clientId: frame.clientId, ciphertext: frame.ciphertext },
+        socket,
+        true,
+      );
+      return;
+    }
+
+    if (!this.#consumeSocketRate(socket)) {
+      this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Too many frames sent; please slow down");
       return;
     }
 
@@ -1335,7 +1387,9 @@ export class TripMailbox {
     frame: Extract<ClientFrame, { type: "hello" }>,
   ): Promise<void> {
     const isUnclaimedRoom =
-      this.#core.getAuthHash() === undefined && this.#core.getOwnerHash() === undefined;
+      this.#core.getAuthHash() === undefined &&
+      this.#core.getOwnerHash() === undefined &&
+      this.#core.getWriteTokenHash() === undefined;
     const authorized = await this.#authorizeFrame(frame.authToken, {
       allowClaim: true,
     });
@@ -1349,6 +1403,24 @@ export class TripMailbox {
       this.#core.setOwnerHashIfUnset(ownerDigest);
     }
 
+    if (isUnclaimedRoom && frame.writeTokenHash !== undefined) {
+      this.#core.setWriteTokenHashIfUnset(frame.writeTokenHash);
+    }
+
+    const storedWriteHash = this.#core.getWriteTokenHash();
+    let role: SyncRole;
+    if (storedWriteHash === undefined) {
+      // Legacy rooms without write_token_hash remain editable for backwards compatibility.
+      role = "editor";
+    } else if (
+      frame.writeToken !== undefined &&
+      this.#core.verifyWriteTokenHash(await hashAuthToken(frame.writeToken))
+    ) {
+      role = "editor";
+    } else {
+      role = "viewer";
+    }
+
     const result = this.#core.readSync(frame.lastSeq);
     const peerCount = this.#peerCount();
     const syncFrame: ServerFrame = {
@@ -1358,6 +1430,7 @@ export class TripMailbox {
       ...(result.snapshot === undefined ? {} : { snapshot: result.snapshot }),
       items: result.items,
       peerCount,
+      role,
     };
 
     this.#sendFrame(socket, syncFrame);
@@ -1365,6 +1438,7 @@ export class TripMailbox {
       synced: true,
       clientId: frame.clientId,
       authed: frame.authToken !== undefined,
+      role,
     });
     await this.#recordActivity();
     this.#broadcastPeerCount();
@@ -1375,6 +1449,13 @@ export class TripMailbox {
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "push" }>,
   ): Promise<void> {
+    const attachment = this.#readAttachment(socket);
+    const hasWriteToken = this.#core.getWriteTokenHash() !== undefined;
+    if (attachment.role === "viewer" || (hasWriteToken && attachment.role !== "editor")) {
+      this.#sendError(socket, RELAY_ERROR_FORBIDDEN, "Read-only session cannot push edits");
+      return;
+    }
+
     if (!consumeRateSlot(this.#roomWriteRate, RATE_LIMIT_ROOM_MAX_WRITES, Date.now())) {
       this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Room write rate limit exceeded");
       return;
@@ -1412,6 +1493,13 @@ export class TripMailbox {
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "compact" }>,
   ): Promise<void> {
+    const attachment = this.#readAttachment(socket);
+    const hasWriteToken = this.#core.getWriteTokenHash() !== undefined;
+    if (attachment.role === "viewer" || (hasWriteToken && attachment.role !== "editor")) {
+      this.#sendError(socket, RELAY_ERROR_FORBIDDEN, "Read-only session cannot compact room");
+      return;
+    }
+
     if (!consumeRateSlot(this.#roomWriteRate, RATE_LIMIT_ROOM_MAX_WRITES, Date.now())) {
       this.#sendError(socket, RELAY_ERROR_RATE_LIMITED, "Room write rate limit exceeded");
       return;
@@ -1446,6 +1534,13 @@ export class TripMailbox {
     socket: WebSocket,
     frame: Extract<ClientFrame, { type: "revoke" }>,
   ): Promise<void> {
+    const attachment = this.#readAttachment(socket);
+    const hasWriteToken = this.#core.getWriteTokenHash() !== undefined;
+    if (attachment.role === "viewer" || (hasWriteToken && attachment.role !== "editor")) {
+      this.#sendError(socket, RELAY_ERROR_FORBIDDEN, "Read-only session cannot revoke room");
+      return;
+    }
+
     const authorized = await this.#authorizeFrame(frame.authToken, {
       allowClaim: false,
       requireTokenEvenIfUnclaimed: true,
@@ -1514,6 +1609,17 @@ export class TripMailbox {
     }
 
     return consumeRateSlot(window, RATE_LIMIT_SOCKET_MAX_FRAMES, Date.now());
+  }
+
+  // Checks the generous per-socket ephemeral presence frame rate limit.
+  #consumeEphemeralRate(socket: WebSocket): boolean {
+    let window = this.#ephemeralRates.get(socket);
+    if (window === undefined) {
+      window = { windowStart: 0, count: 0 };
+      this.#ephemeralRates.set(socket, window);
+    }
+
+    return consumeRateSlot(window, RATE_LIMIT_EPHEMERAL_MAX_FRAMES, Date.now());
   }
 
   // Persists socket handshake attachment across DO hibernation with WeakMap fallback.

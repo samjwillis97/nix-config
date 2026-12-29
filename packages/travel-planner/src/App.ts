@@ -15,9 +15,16 @@ import { formatCost, isActiveEntry, tripBudget } from "./model.ts";
 import { describeStorageSafety } from "./storageStatus.ts";
 import { buildMapProjection, mapTrip } from "./geo.ts";
 import { findUnlocatedTripPlaces } from "./geocode.ts";
-import { COMMON_CURRENCIES } from "./fx.ts";
+import { COMMON_CURRENCIES, currencyDigits, formatMoney } from "./fx.ts";
 import { timelineGaps } from "./gaps.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
+import {
+  LENS_PRESETS,
+  availableFormulaCurrencies,
+  computeSpendFormula,
+  evaluateLens,
+  type LensPresetId,
+} from "./lenses.ts";
 import { formatDistance, formatDurationMin } from "./mapsLinks.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
@@ -27,8 +34,8 @@ import {
   renderMobileBottomNav,
   renderMobileCaptureFab,
   renderMobileOverflowSheet,
-  renderMobileTopBar,
   resolveMobileSyncTone,
+  type MobileNavTabId,
 } from "./mobile/MobileChrome.ts";
 import { renderMobileAgentTab } from "./mobile/MobileAgentTab.ts";
 import { renderMobileMapCarousel } from "./mobile/MobileMapCarousel.ts";
@@ -58,6 +65,7 @@ import {
   renderShareTabBar,
   renderSnapshotShareTab,
 } from "./bundleCViews.ts";
+import { PeerCursorSchema } from "./presence.ts";
 import { toReadOnlyShareUrl } from "./passport.ts";
 
 const LocationFields = {
@@ -118,11 +126,53 @@ const DetourCandidateSchema = Schema.Struct({
   nights: Schema.Number,
 });
 
+const LensPresetSchema = Schema.Literals([
+  "unbooked",
+  "gaps",
+  "under-budget",
+  "nearby-ideas",
+  "split",
+  "search",
+]);
+
+const LensConfigSchema = Schema.Struct({
+  preset: LensPresetSchema,
+  keyword: Schema.optional(Schema.String),
+  maxCostMinor: Schema.optional(Schema.Number),
+  maxDistanceKm: Schema.optional(Schema.Number),
+  splitRatio: Schema.optional(Schema.Number),
+  kept: Schema.optional(Schema.Boolean),
+});
+
+const FormulaTargetSchema = Schema.Struct({
+  scope: Schema.Literals(["trip", "day"]),
+  dayId: Schema.optional(Schema.String),
+});
+
+const RouteBranchDraftSchema = Schema.Struct({
+  mode: BranchModeSchema,
+  stops: Schema.Array(RouteBranchStopSchema),
+  fromDayId: Schema.String,
+  rejoinDayId: Schema.String,
+});
+
+const PreviewCheckItemSchema = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  detail: Schema.optional(Schema.String),
+  checked: Schema.Boolean,
+});
+
 const FX_SOURCE_LABELS: Record<string, string> = {
   live: "Live",
   manual: "Manual",
   none: "Set rate",
 };
+
+function formatMoneyShort(minor: number, currency: string): string {
+  const safe = Number.isSafeInteger(minor) && minor >= 0 ? minor : 0;
+  return formatMoney(safe, currency);
+}
 
 const MCP_SERVER_PATH = "packages/travel-planner/server/mcp.ts";
 const BRIDGE_COMMAND = "npm run bridge";
@@ -180,6 +230,14 @@ const ChangeItemSchema = Schema.Struct({
 });
 
 const ModeSchema = Schema.Literals(["plan", "travel"]);
+const RailTabSchema = Schema.Literals(["days", "ideas", "pings", "remixes", "today"]);
+const PingDraftSchema = Schema.Struct({
+  lat: Schema.Number,
+  lon: Schema.Number,
+  title: Schema.String,
+  desc: Schema.String,
+});
+const SheetDetentSchema = Schema.Literals(["default", "peek", "expand"]);
 const MobileTabSchema = Schema.Literals(["today", "plan", "map", "agent"]);
 const QuickCaptureModeSchema = Schema.Literals(["add", "paste"]);
 const MobileOverflowActionSchema = Schema.Literals([
@@ -309,6 +367,13 @@ const State = Schema.Struct({
   mapOpen: Schema.Boolean,
   mastMenuOpen: Schema.Boolean,
   mode: ModeSchema,
+  railTab: RailTabSchema,
+  sheetDetent: SheetDetentSchema,
+  ideaDraft: Schema.String,
+  pingMode: Schema.Boolean,
+  activePingId: Schema.String,
+  pingDraft: Schema.NullOr(PingDraftSchema),
+  pingCommentDraft: Schema.String,
   mobileTab: MobileTabSchema,
   mobileOverflowOpen: Schema.Boolean,
   mobileCaptureMode: Schema.NullOr(QuickCaptureModeSchema),
@@ -353,6 +418,16 @@ const State = Schema.Struct({
   activeDetourIndex: Schema.Number,
   detourCandidate: Schema.NullOr(DetourCandidateSchema),
   routeBranchPreview: Schema.NullOr(RouteBranchPreviewData),
+  routeBranchDraft: Schema.NullOr(RouteBranchDraftSchema),
+  previewProposalId: Schema.String,
+  previewChecklist: Schema.Array(PreviewCheckItemSchema),
+  lensPickerOpen: Schema.Boolean,
+  activeLens: Schema.NullOr(LensConfigSchema),
+  lensTweakOpen: Schema.Boolean,
+  formulaTarget: Schema.NullOr(FormulaTargetSchema),
+  formulaIncludeIdeas: Schema.Boolean,
+  formulaSplitPercent: Schema.Number,
+  formulaDisplayCurrency: Schema.String,
   syncEnabled: Schema.Boolean,
   syncState: SyncConnectionStateSchema,
   syncPeerCount: Schema.Number,
@@ -360,9 +435,16 @@ const State = Schema.Struct({
   syncError: Schema.String,
   syncRelayUrl: Schema.String,
   syncShareLink: Schema.String,
+  syncReadOnlyShareLink: Schema.String,
+  syncRole: Schema.Literals(["editor", "viewer"]),
   syncIsOwner: Schema.Boolean,
   syncCoOwnerLink: Schema.String,
   syncSeenDevices: Schema.Array(SyncDeviceSummarySchema),
+  livePeers: Schema.Array(PeerCursorSchema),
+  followingClientId: Schema.String,
+  whisperOpen: Schema.Boolean,
+  whisperDraft: Schema.String,
+  localWhisperText: Schema.String,
   offlineMapStatus: Schema.NullOr(OfflinePackStatusSchema),
   offlineMapProgress: Schema.NullOr(OfflineTileProgressSchema),
   attachmentCounts: Schema.Array(AttachmentCountSchema),
@@ -485,6 +567,32 @@ export const Message = UiSchema.TaggedEnum({
   MapMode: {},
   SwitchPane: {},
   SetMode: { mode: ModeSchema },
+  SetRailTab: { tab: RailTabSchema },
+  SetSheetDetent: { detent: SheetDetentSchema },
+  IdeaDraft: { value: Schema.String },
+  AddQuickIdea: {},
+  ScheduleIdeaToDay: { entryId: Schema.String, dayId: Schema.String },
+  TogglePingMode: {},
+  StartDropPing: { lat: Schema.Number, lon: Schema.Number },
+  StartDropPingAtCenter: {},
+  PingDraftTitle: { value: Schema.String },
+  PingDraftDesc: { value: Schema.String },
+  ConfirmDropPing: {},
+  CancelDropPing: {},
+  SelectPing: { id: Schema.String },
+  ClosePing: {},
+  PingCommentDraft: { value: Schema.String },
+  SubmitPingComment: { id: Schema.String },
+  DeletePing: { id: Schema.String },
+  ElevatePingToIdea: { id: Schema.String },
+  ViewElevatedIdea: { entryId: Schema.String },
+  CursorMove: { lat: Schema.Number, lon: Schema.Number },
+  UserPan: {},
+  ToggleFollowPeer: { clientId: Schema.String },
+  StopFollowing: {},
+  ToggleWhisper: { open: Schema.Boolean },
+  WhisperDraft: { value: Schema.String },
+  SubmitWhisper: {},
   MobileTab: { tab: MobileTabSchema },
   MobileToggleOverflow: { open: Schema.Boolean },
   MobileOverflowAction: { action: MobileOverflowActionSchema },
@@ -540,8 +648,29 @@ export const Message = UiSchema.TaggedEnum({
   Commit: { actions: Actions },
   Save: { actions: Actions },
   AcceptProposal: { proposalId: Schema.String },
+  PreviewProposal: { proposalId: Schema.String },
   TryProposalOnBranch: { proposalId: Schema.String },
   DismissProposal: { proposalId: Schema.String },
+  TogglePreviewItem: { id: Schema.String, checked: Schema.Boolean },
+  ApplyPreviewSelected: {},
+  KeepPreviewAsCopy: {},
+  ExitPreview: {},
+  ToggleLensPicker: { open: Schema.Boolean },
+  OpenLens: { preset: LensPresetSchema },
+  UpdateLens: {
+    keyword: Schema.optional(Schema.String),
+    maxCostMinor: Schema.optional(Schema.Number),
+    maxDistanceKm: Schema.optional(Schema.Number),
+    splitRatio: Schema.optional(Schema.Number),
+  },
+  ToggleLensTweak: {},
+  ToggleKeepLens: {},
+  DismissLens: {},
+  OpenFormula: { scope: Schema.Literals(["trip", "day"]), dayId: Schema.optional(Schema.String) },
+  CloseFormula: {},
+  SetFormulaIncludeIdeas: { checked: Schema.Boolean },
+  SetFormulaSplitPercent: { percent: Schema.Number },
+  SetFormulaDisplayCurrency: { currency: Schema.String },
   Maybe: {},
   History: {},
   Checkpoint: { label: Schema.String },
@@ -805,7 +934,11 @@ export const App = Html.component({
       s.error !== "" && h.p.class("wb-error").attr("role", "alert").children(s.error);
 
     const closeBtn = button("Cancel", Message.Close());
-    const modal = h.dialog.modal(true).on("cancel", Message.Close());
+    const modal = h.dialog
+      .modal(true)
+      .attr("tabindex", "-1")
+      .attr("autofocus", "")
+      .on("cancel", Message.Close());
     const modalHeader = (title: string) =>
       h.header
         .class("wb-dialog-head")
@@ -823,13 +956,17 @@ export const App = Html.component({
     const mapEvents = {
       Select: ({ id }: { id: string }) => Message.Select({ id }),
       Locate: ({ lat, lon }: { lat: number; lon: number }) => Message.Locate({ lat, lon }),
+      DropPing: ({ lat, lon }: { lat: number; lon: number }) => Message.StartDropPing({ lat, lon }),
+      SelectPing: ({ id }: { id: string }) => Message.SelectPing({ id }),
+      CursorMove: ({ lat, lon }: { lat: number; lon: number }) => Message.CursorMove({ lat, lon }),
+      UserPan: () => Message.UserPan(),
+      FocusPeer: ({ clientId }: { clientId: string }) => Message.ToggleFollowPeer({ clientId }),
     };
+    const followingPeer =
+      s.followingClientId !== ""
+        ? (s.livePeers.find((peer) => peer.clientId === s.followingClientId) ?? null)
+        : null;
 
-    const locatedPlaceCount = trip
-      ? trip.places.filter(
-          (place) => typeof place.lat === "number" && typeof place.lon === "number",
-        ).length
-      : 0;
     const storageSafety =
       s.storagePersisted === null
         ? null
@@ -868,148 +1005,1162 @@ export const App = Html.component({
       (code) => code !== baseCurrency && !s.fxRows.some((row) => row.code === code),
     );
 
+    const syncTone = resolveMobileSyncTone(
+      s.syncEnabled,
+      s.syncState,
+      s.syncPendingCount,
+      s.syncPeerCount,
+    );
+    const activeRailTab =
+      s.dialog === "maybe" ? "remixes" : s.mode === "travel" ? "today" : s.railTab;
+    const dayLabelsMap = trip ? computeDayLabels(trip) : null;
+    const tripDaysForArc = trip ? trip.days.filter((day) => day.kind !== "bucket") : [];
+    const ideaEntries = trip
+      ? trip.entries.filter((entry) => {
+          if (entry.dayId === undefined) {
+            return true;
+          }
+          const parentDay = trip.days.find((day) => day.id === entry.dayId);
+          return entry.isIdea === true || parentDay?.kind === "bucket";
+        })
+      : [];
+    const looseIdeas = ideaEntries.filter((entry) => entry.dayId === undefined);
+    const bucketDays = trip ? trip.days.filter((day) => day.kind === "bucket") : [];
+    const dayIdeas = ideaEntries.filter((entry) => {
+      if (entry.dayId === undefined) {
+        return false;
+      }
+      const parentDay = trip?.days.find((day) => day.id === entry.dayId);
+      return parentDay?.kind !== "bucket" && entry.isIdea === true;
+    });
+    const pings = trip?.pings ?? [];
+    const unelevatedPings = pings.filter((ping) => ping.elevatedEntryId === undefined);
+    const elevatedPings = pings.filter((ping) => ping.elevatedEntryId !== undefined);
+    const activePing =
+      s.activePingId !== "" ? (pings.find((ping) => ping.id === s.activePingId) ?? null) : null;
+    const formatPingTime = (iso: string): string => {
+      const parsed = Date.parse(iso);
+      if (!Number.isFinite(parsed)) {
+        return "";
+      }
+      return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    };
+    const headerFormula = trip
+      ? computeSpendFormula(trip, {
+          includeIdeas: s.formulaIncludeIdeas,
+          splitPercent: s.formulaSplitPercent,
+          displayCurrency: s.formulaDisplayCurrency,
+        })
+      : null;
+    const budgetTotalMinor = headerFormula?.totalMinor ?? 0;
+    const headerTotalLabel =
+      headerFormula !== null && headerFormula.totalMinor > 0
+        ? headerFormula.splitPercent < 100
+          ? `${formatMoneyShort(headerFormula.perPersonMinor, headerFormula.currency)} / ${headerFormula.splitPercent}%`
+          : formatMoneyShort(headerFormula.totalMinor, headerFormula.currency)
+        : "";
+    const activeProposalPreview =
+      trip && s.previewProposalId !== ""
+        ? (trip.proposals?.find((proposal) => proposal.id === s.previewProposalId) ?? null)
+        : null;
+    const isRemixPreview =
+      activeDetourSlot !== null || branchPreview !== null || activeProposalPreview !== null;
+    const activeLensResult =
+      trip && s.activeLens !== null
+        ? evaluateLens(trip, s.activeLens, {
+            activeDayId: s.scrollDayId !== "" ? s.scrollDayId : s.scopeId,
+            includeIdeas: s.formulaIncludeIdeas,
+          })
+        : null;
+    const showMobileMapCarousel =
+      s.mobileTab === "map" &&
+      (s.scopeId !== "" || s.selectedId !== "") &&
+      s.activePingId === "" &&
+      s.pingDraft === null &&
+      mobileMapCards.length > 0;
+    const activeMobileNavTab: MobileNavTabId =
+      s.mobileTab === "map"
+        ? "map"
+        : s.mobileTab === "today" || activeRailTab === "today"
+          ? "today"
+          : activeRailTab === "ideas"
+            ? "ideas"
+            : activeRailTab === "pings"
+              ? "pings"
+              : "days";
+    const sheetTitle =
+      activeRailTab === "ideas"
+        ? "Ideas"
+        : activeRailTab === "pings"
+          ? "Pings"
+          : activeRailTab === "remixes"
+            ? "Remixes"
+            : activeRailTab === "today"
+              ? "Today"
+              : "Itinerary";
+    const sheetDetentClass =
+      s.sheetDetent === "expand"
+        ? "is-expanded"
+        : s.sheetDetent === "peek"
+          ? "is-peek"
+          : "is-default";
+    const renderMastMenuDropdown = () =>
+      s.mastMenuOpen &&
+      h.div
+        .class("wb-mast-menu")
+        .attrs({
+          id: "wb-mast-menu",
+          role: "menu",
+          "aria-label": "Trip actions",
+        })
+        .children(
+          !isReadOnly &&
+            h.button
+              .attr("type", "button")
+              .class("wb-mast-menu__item wb-maybe-btn-menu")
+              .attr("role", "menuitem")
+              .on("click", Message.MastMenuAction({ action: "maybe" }))
+              .children("Try a city"),
+          !isReadOnly &&
+            h.button
+              .attr("type", "button")
+              .class("wb-mast-menu__item")
+              .attr("role", "menuitem")
+              .on("click", Message.MastMenuAction({ action: "import" }))
+              .children("Import / Paste"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item")
+            .attr("role", "menuitem")
+            .on("click", Message.MastMenuAction({ action: "budget" }))
+            .children("Budget & Group Split"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item")
+            .attr("role", "menuitem")
+            .on("click", Message.OpenReadiness({ tab: "radar" }))
+            .children(mastHealthCount > 0 ? `Prep & Health · ${mastHealthCount}` : "Prep & Health"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item")
+            .attr("role", "menuitem")
+            .on("click", Message.History())
+            .children("History & Branches"),
+          (warnGapCount > 0 || unbookedCount > 0) &&
+            h.div.class("wb-mast-menu__sep").attr("role", "separator"),
+          warnGapCount > 0 &&
+            h.button
+              .attr("type", "button")
+              .class("wb-mast-menu__item", gapsActive && "is-active")
+              .attrs({
+                role: "menuitemcheckbox",
+                "aria-checked": gapsActive ? "true" : "false",
+              })
+              .on("click", Message.MastMenuAction({ action: "gaps" }))
+              .children(
+                h.span(`Filter: Gaps (${warnGapCount})`),
+                gapsActive &&
+                  h.span.class("wb-mast-menu__check").attr("aria-hidden", "true").children("✓"),
+              ),
+          unbookedCount > 0 &&
+            h.button
+              .attr("type", "button")
+              .class("wb-mast-menu__item", unbookedActive && "is-active")
+              .attrs({
+                role: "menuitemcheckbox",
+                "aria-checked": unbookedActive ? "true" : "false",
+              })
+              .on("click", Message.MastMenuAction({ action: "unbooked" }))
+              .children(
+                h.span(`Filter: Unbooked (${unbookedCount})`),
+                unbookedActive &&
+                  h.span.class("wb-mast-menu__check").attr("aria-hidden", "true").children("✓"),
+              ),
+          !isReadOnly && h.div.class("wb-mast-menu__sep").attr("role", "separator"),
+          !isReadOnly &&
+            h.button
+              .attr("type", "button")
+              .class("wb-mast-menu__item")
+              .attr("role", "menuitem")
+              .on("click", Message.MastMenuAction({ action: "settings" }))
+              .children("Trip settings"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item wb-mobile-only")
+            .attr("role", "menuitem")
+            .on("click", Message.Commands())
+            .children("Commands (⌘K)"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item wb-mobile-only")
+            .attr("role", "menuitem")
+            .on("click", Message.Agent())
+            .children(s.bridgeConnected ? "AI Agent · Live" : "AI Agent"),
+          h.button
+            .attr("type", "button")
+            .class("wb-mast-menu__item wb-mobile-only")
+            .attr("role", "menuitem")
+            .on("click", Message.MobileToggleOverflow({ open: true }))
+            .children("All tools & export…"),
+        );
+
+    const renderLensCard = () => {
+      if (!trip) {
+        return null;
+      }
+      if (s.lensPickerOpen && activeLensResult === null) {
+        return h.div
+          .class("wb-lens-card is-visible")
+          .attrs({ role: "region", "aria-label": "Choose a lens" })
+          .children(
+            h.div.class("wb-lens-head").children(
+              h.span.class("wb-lens-title").children("Summon a disposable lens"),
+              h.button
+                .attr("type", "button")
+                .class("wb-lens-btn")
+                .on("click", Message.ToggleLensPicker({ open: false }))
+                .children("Close"),
+            ),
+            h.div.class("wb-lens-preset-grid").children(
+              LENS_PRESETS.map((preset) =>
+                h.button
+                  .key(preset.id)
+                  .attr("type", "button")
+                  .class("wb-lens-preset-chip")
+                  .on("click", Message.OpenLens({ preset: preset.id as LensPresetId }))
+                  .children(preset.title),
+              ),
+            ),
+          );
+      }
+      if (activeLensResult === null) {
+        return null;
+      }
+      const cfg = activeLensResult.config;
+      const isKept = cfg.kept === true;
+      const currentSplitPct = Math.round((cfg.splitRatio ?? 0.5) * 100);
+      const currentMaxMajor = Math.round(
+        (cfg.maxCostMinor ?? 2500) / 10 ** currencyDigits(trip.currency),
+      );
+      return h.div
+        .class("wb-lens-card is-visible", isKept && "is-kept")
+        .attrs({ role: "region", "aria-label": `${activeLensResult.title} lens` })
+        .children(
+          h.div
+            .class("wb-lens-head")
+            .children(
+              h.span
+                .class("wb-lens-title")
+                .children(
+                  h.span.class("wb-lens-tag").children(activeLensResult.tag),
+                  h.span(activeLensResult.title),
+                ),
+              h.span.class("wb-lens-summary").children(activeLensResult.summary),
+            ),
+          s.lensPickerOpen &&
+            h.div.class("wb-lens-preset-grid").children(
+              LENS_PRESETS.map((preset) =>
+                h.button
+                  .key(preset.id)
+                  .attr("type", "button")
+                  .class("wb-lens-preset-chip", cfg.preset === preset.id && "is-active")
+                  .on("click", Message.OpenLens({ preset: preset.id as LensPresetId }))
+                  .children(preset.title),
+              ),
+            ),
+          s.lensTweakOpen &&
+            h.div.class("wb-lens-tweak").children(
+              cfg.preset === "search" &&
+                h.input
+                  .attr("type", "text")
+                  .class("wb-lens-input")
+                  .attr("placeholder", "Filter by title, note, place, or day…")
+                  .attr("aria-label", "Lens keyword")
+                  .value(cfg.keyword ?? "")
+                  .on("input", ({ value }) => Message.UpdateLens({ keyword: value })),
+              cfg.preset === "under-budget" &&
+                h.div.class("wb-lens-tweak-row").children(
+                  [15, 25, 50, 100].map((units) => {
+                    const minor = units * 10 ** currencyDigits(trip.currency);
+                    return h.button
+                      .key(`ub:${units}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", currentMaxMajor === units && "is-active")
+                      .on("click", Message.UpdateLens({ maxCostMinor: minor }))
+                      .children(`≤ ${units} ${trip.currency}`);
+                  }),
+                  h.input
+                    .attr("type", "number")
+                    .class("wb-lens-num")
+                    .attr("min", "1")
+                    .attr("aria-label", "Max cost")
+                    .value(String(currentMaxMajor))
+                    .on("input", ({ value }) => {
+                      const n = Number(value);
+                      if (Number.isFinite(n) && n > 0) {
+                        return Message.UpdateLens({
+                          maxCostMinor: Math.round(n * 10 ** currencyDigits(trip.currency)),
+                        });
+                      }
+                      return undefined;
+                    }),
+                ),
+              cfg.preset === "nearby-ideas" &&
+                h.div.class("wb-lens-tweak-row").children(
+                  [1, 3, 5, 10].map((km) =>
+                    h.button
+                      .key(`km:${km}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", (cfg.maxDistanceKm ?? 3) === km && "is-active")
+                      .on("click", Message.UpdateLens({ maxDistanceKm: km }))
+                      .children(`${km} km`),
+                  ),
+                ),
+              cfg.preset === "split" &&
+                h.div.class("wb-lens-tweak-row").children(
+                  [50, 60, 70].map((pct) =>
+                    h.button
+                      .key(`sp:${pct}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", currentSplitPct === pct && "is-active")
+                      .on("click", Message.UpdateLens({ splitRatio: pct / 100 }))
+                      .children(`${pct}/${100 - pct}`),
+                  ),
+                  h.input
+                    .attr("type", "number")
+                    .class("wb-lens-num")
+                    .attr("min", "5")
+                    .attr("max", "95")
+                    .attr("aria-label", "First traveler split percent")
+                    .value(String(currentSplitPct))
+                    .on("input", ({ value }) => {
+                      const n = Number(value);
+                      if (Number.isFinite(n) && n >= 5 && n <= 95) {
+                        return Message.UpdateLens({ splitRatio: n / 100 });
+                      }
+                      return undefined;
+                    }),
+                ),
+              (cfg.preset === "unbooked" || cfg.preset === "gaps") &&
+                h.div.class("wb-lens-tweak-row").children(
+                  LENS_PRESETS.map((preset) =>
+                    h.button
+                      .key(`sw:${preset.id}`)
+                      .attr("type", "button")
+                      .class("wb-pop-chip", cfg.preset === preset.id && "is-active")
+                      .on("click", Message.OpenLens({ preset: preset.id as LensPresetId }))
+                      .children(preset.tag),
+                  ),
+                ),
+            ),
+          activeLensResult.splitRows !== undefined
+            ? h.div.class("wb-lens-rows").children(
+                activeLensResult.splitRows.map((row) =>
+                  h.div
+                    .key(row.label)
+                    .class("wb-lens-row")
+                    .children(
+                      h.span(`${row.label} (${row.sharePercent}%)`),
+                      h.span.class("wb-mono").children(row.formatted),
+                    ),
+                ),
+              )
+            : activeLensResult.items.length > 0 &&
+                h.div.class("wb-lens-rows").children(
+                  activeLensResult.items.map((item) =>
+                    h.button
+                      .key(item.id)
+                      .attr("type", "button")
+                      .class("wb-lens-row wb-lens-row--btn")
+                      .on(
+                        "click",
+                        item.entryId !== undefined
+                          ? Message.Select({ id: item.entryId })
+                          : item.dayId !== undefined
+                            ? Message.Scope({ id: item.dayId })
+                            : Message.ToggleLensTweak(),
+                      )
+                      .children(
+                        h.span
+                          .class("wb-lens-row-main")
+                          .children(
+                            h.span.class("wb-lens-row-title").children(item.title),
+                            h.span.class("wb-lens-row-sub").children(item.detail),
+                          ),
+                        item.badge !== undefined &&
+                          h.span
+                            .class(
+                              "wb-lens-badge",
+                              item.tone === "warn" && "is-warn",
+                              item.tone === "ok" && "is-ok",
+                            )
+                            .children(item.badge),
+                      ),
+                  ),
+                ),
+          h.div.class("wb-lens-foot").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-lens-btn", isKept && "is-primary")
+              .on("click", Message.ToggleKeepLens())
+              .children(isKept ? "Kept ✓" : "Keep"),
+            h.button
+              .attr("type", "button")
+              .class("wb-lens-btn", s.lensTweakOpen && "is-active")
+              .on("click", Message.ToggleLensTweak())
+              .children("Tweak"),
+            h.button
+              .attr("type", "button")
+              .class("wb-lens-btn")
+              .on("click", Message.DismissLens())
+              .children("Dismiss"),
+          ),
+        );
+    };
+
+    const renderRemixPreviewBanner = () => {
+      if (!trip || !isRemixPreview) {
+        return null;
+      }
+      let eyebrow = "Remix preview";
+      let title = "";
+      let note = "";
+      const deltaParts: string[] = [];
+      let warningLines: string[] = [];
+
+      if (activeProposalPreview !== null) {
+        eyebrow = "Agent preview";
+        title = activeProposalPreview.title;
+        note =
+          activeProposalPreview.rationale || `Proposed by ${activeProposalPreview.authorLabel}`;
+        deltaParts.push(`${activeProposalPreview.actions.length} actions`);
+      } else if (branchPreview !== null) {
+        eyebrow = "Remix preview";
+        title = `Alt route: ${branchPreview.fromLabel} → ${branchPreview.rejoinLabel}`;
+        note = `Replacing ${branchPreview.removedDays} day${branchPreview.removedDays === 1 ? "" : "s"} with ${branchPreview.addedDays} preview day${branchPreview.addedDays === 1 ? "" : "s"}`;
+        deltaParts.push(
+          `${branchPreview.netDays >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${Math.abs(branchPreview.netDays)}d`,
+        );
+        deltaParts.push(
+          `${branchPreview.netKm >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDistance(Math.abs(branchPreview.netKm))}`,
+        );
+        deltaParts.push(
+          `${branchPreview.netTrainMin >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDurationMin(Math.abs(branchPreview.netTrainMin))}`,
+        );
+        warningLines = [...branchPreview.bookedAnchorWarnings];
+      } else if (activeDetourSlot !== null) {
+        eyebrow = "Remix preview";
+        title = `Detour: ${activeDetourSlot.candidateName}`;
+        note = `${activeDetourSlot.fromLabel} → ${activeDetourSlot.candidateName} → ${activeDetourSlot.toLabel}`;
+        deltaParts.push(
+          `${activeDetourSlot.addedKm >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDistance(Math.abs(activeDetourSlot.addedKm))}`,
+        );
+        deltaParts.push(
+          `${SIGN_POSITIVE}${activeDetourSlot.suggestedNights} night${activeDetourSlot.suggestedNights === 1 ? "" : "s"}`,
+        );
+        deltaParts.push(
+          `${activeDetourSlot.addedTrainMin >= 0 ? SIGN_POSITIVE : SIGN_NEGATIVE}${formatDurationMin(Math.abs(activeDetourSlot.addedTrainMin))}`,
+        );
+        warningLines = [...activeDetourSlot.bookedAnchorWarnings];
+      }
+
+      const checkedCount = s.previewChecklist.filter((item) => item.checked).length;
+      const canApply = s.previewChecklist.length === 0 || checkedCount > 0;
+
+      return h.div
+        .class("wb-remix-preview-banner")
+        .attrs({ role: "region", "aria-label": title || "Remix preview" })
+        .children(
+          h.div
+            .class("wb-rpb-top")
+            .children(
+              h.span.class("wb-rpb-eyebrow").children(eyebrow),
+              h.span.class("wb-rpb-title").children(title),
+              note !== "" && h.span.class("wb-rpb-note").children(note),
+              deltaParts.length > 0 &&
+                h.span.class("wb-rpb-delta").children(deltaParts.join(DELTA_SEPARATOR)),
+              warningLines.length > 0 &&
+                h.span.class("wb-rpb-warn").children(warningLines.slice(0, 2).join(" · ")),
+            ),
+          s.previewChecklist.length > 1 &&
+            h.div.class("wb-rpb-checks").children(
+              s.previewChecklist.map((item) =>
+                h.label
+                  .key(item.id)
+                  .class("wb-rpb-check")
+                  .children(
+                    h.span.class("wb-rpb-check-left").children(
+                      h.input
+                        .attr("type", "checkbox")
+                        .checked(item.checked)
+                        .on("change", ({ checked }) =>
+                          Message.TogglePreviewItem({ id: item.id, checked }),
+                        ),
+                      h.span(item.label),
+                    ),
+                    item.detail !== undefined &&
+                      h.span.class("wb-rpb-check-delta").children(item.detail),
+                  ),
+              ),
+            ),
+          h.div.class("wb-rpb-actions").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-btn-remix-apply")
+              .disabled(s.busy || !canApply)
+              .on("click", Message.ApplyPreviewSelected())
+              .children(
+                s.previewChecklist.length > 1 ? `Apply selected (${checkedCount})` : "Apply",
+              ),
+            h.button
+              .attr("type", "button")
+              .class("wb-pill-btn-ghost")
+              .disabled(s.busy || !canApply)
+              .on("click", Message.KeepPreviewAsCopy())
+              .children("Keep as my copy"),
+            h.button
+              .attr("type", "button")
+              .class("wb-pill-btn-ghost")
+              .disabled(s.busy)
+              .on("click", Message.ExitPreview())
+              .children("Exit preview"),
+          ),
+        );
+    };
+
+    const renderFormulaPopover = () => {
+      if (!trip || s.formulaTarget === null) {
+        return null;
+      }
+      const formula = computeSpendFormula(trip, {
+        ...(s.formulaTarget.scope === "day" && s.formulaTarget.dayId !== undefined
+          ? { dayId: s.formulaTarget.dayId }
+          : {}),
+        includeIdeas: s.formulaIncludeIdeas,
+        splitPercent: s.formulaSplitPercent,
+        displayCurrency: s.formulaDisplayCurrency,
+      });
+      const currencyChoices = availableFormulaCurrencies(trip);
+      const isCustomSplit = ![100, 50, 60].includes(formula.splitPercent);
+      return h.div.class("wb-formula-layer").children(
+        h.div
+          .class("wb-formula-backdrop")
+          .attr("aria-hidden", "true")
+          .on("click", Message.CloseFormula()),
+        h.div
+          .class("wb-formula-popover is-open")
+          .attrs({ role: "dialog", "aria-label": `${formula.scopeLabel} formula` })
+          .children(
+            h.div
+              .class("wb-pop-label")
+              .children(
+                h.span(`${formula.scopeLabel} formula`),
+                h.button
+                  .attr("type", "button")
+                  .class("wb-lens-btn")
+                  .attr("aria-label", "Close formula inspector")
+                  .on("click", Message.CloseFormula())
+                  .children("×"),
+              ),
+            h.div
+              .class("wb-formula-headline")
+              .children(
+                h.span
+                  .class("wb-formula-total")
+                  .children(formatMoneyShort(formula.totalMinor, formula.currency)),
+                formula.splitPercent < 100 &&
+                  h.span
+                    .class("wb-formula-per-person")
+                    .children(
+                      `${formatMoneyShort(formula.perPersonMinor, formula.currency)} (${formula.splitPercent}%)`,
+                    ),
+              ),
+            h.div.class("wb-formula-expr").children(formula.expression),
+            formula.nativeLines.length > 0 &&
+              h.div
+                .class("wb-formula-native")
+                .children(
+                  `Native: ${formula.nativeLines.map((line) => line.formatted).join(" · ")}`,
+                ),
+            formula.missingCurrencies.length > 0 &&
+              h.div
+                .class("wb-formula-warn")
+                .children(`Missing FX rate for ${formula.missingCurrencies.join(", ")}`),
+            h.label.class("wb-formula-check").children(
+              h.input
+                .attr("type", "checkbox")
+                .checked(s.formulaIncludeIdeas)
+                .on("change", ({ checked }) => Message.SetFormulaIncludeIdeas({ checked })),
+              h.span("Include ideas in total"),
+            ),
+            h.div.class("wb-pop-label").children(h.span("Cost split")),
+            h.div.class("wb-pop-seg").children(
+              [
+                { label: "Solo", pct: 100 },
+                { label: "50/50", pct: 50 },
+                { label: "60/40", pct: 60 },
+              ].map((opt) =>
+                h.button
+                  .key(`split:${opt.pct}`)
+                  .attr("type", "button")
+                  .class("wb-pop-seg-btn", formula.splitPercent === opt.pct && "is-active")
+                  .on("click", Message.SetFormulaSplitPercent({ percent: opt.pct }))
+                  .children(opt.label),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-pop-seg-btn", isCustomSplit && "is-active")
+                .on(
+                  "click",
+                  Message.SetFormulaSplitPercent({
+                    percent: isCustomSplit ? formula.splitPercent : 70,
+                  }),
+                )
+                .children("Custom"),
+            ),
+            isCustomSplit &&
+              h.div.class("wb-pop-row").children(
+                h.span.class("wb-lens-row-sub").children("Your share %"),
+                h.input
+                  .attr("type", "number")
+                  .class("wb-pop-input")
+                  .attr("min", "1")
+                  .attr("max", "100")
+                  .value(String(formula.splitPercent))
+                  .on("input", ({ value }) => {
+                    const n = Number(value);
+                    if (Number.isFinite(n) && n >= 1 && n <= 100) {
+                      return Message.SetFormulaSplitPercent({ percent: Math.round(n) });
+                    }
+                    return undefined;
+                  }),
+              ),
+            h.div.class("wb-pop-row").children(
+              h.span.class("wb-lens-row-sub").children("Display"),
+              h.select
+                .class("wb-pop-select")
+                .attr("aria-label", "Display currency")
+                .value(formula.currency)
+                .on("change", ({ value }) => Message.SetFormulaDisplayCurrency({ currency: value }))
+                .children(
+                  currencyChoices.map((code) =>
+                    h.option
+                      .key(`cur:${code}`)
+                      .attr("value", code)
+                      .children(code === trip.currency ? `${code} (base)` : code),
+                  ),
+                ),
+            ),
+            h.div.class("wb-pop-foot").children(
+              h.button
+                .attr("type", "button")
+                .class("wb-formula-link")
+                .on("click", Message.Settings())
+                .children("Edit FX rates…"),
+              h.button
+                .attr("type", "button")
+                .class("wb-formula-link")
+                .on("click", Message.OpenBudget({ tab: "budget" }))
+                .children("Full budget…"),
+            ),
+          ),
+      );
+    };
+
+    const renderIdeasPanel = () => {
+      if (!trip) {
+        return null;
+      }
+      const schedulableDays = trip.days.filter((day) => day.kind !== "bucket");
+      const renderIdeaCard = (entry: (typeof trip.entries)[number], dayChip?: string) => {
+        const isSelected = s.selectedId === entry.id;
+        const costLabel =
+          entry.costMinor !== undefined ? formatCost(trip, entry.costMinor) : undefined;
+        const placeName =
+          entry.placeId !== undefined
+            ? trip.places.find((p) => p.id === entry.placeId)?.name
+            : undefined;
+        const metaText = [dayChip, placeName, costLabel, entry.note?.slice(0, 72)]
+          .filter(Boolean)
+          .join(" · ");
+        return h.div
+          .key(`idea:${entry.id}`)
+          .class("wb-idea-card", isSelected && "is-selected")
+          .children(
+            h.button
+              .attr("type", "button")
+              .class("wb-idea-card__main")
+              .on("click", Message.Select({ id: entry.id }))
+              .children(
+                h.span.class("wb-idea-card__title").children(entry.title || "Untitled idea"),
+                metaText !== "" && h.span.class("wb-idea-card__meta").children(metaText),
+              ),
+            h.div.class("wb-idea-card__actions").children(
+              !isReadOnly &&
+                schedulableDays.length > 0 &&
+                h.select
+                  .class("wb-idea-card__schedule")
+                  .attr("aria-label", `Schedule ${entry.title || "idea"} to a day`)
+                  .attr("title", "Schedule to a day")
+                  .value("")
+                  .on("change", ({ value }) =>
+                    value === ""
+                      ? undefined
+                      : Message.ScheduleIdeaToDay({ entryId: entry.id, dayId: value }),
+                  )
+                  .children(
+                    h.option.attr("value", "").children("Schedule…"),
+                    ...schedulableDays.map((day, idx) => {
+                      const info = dayLabelsMap?.get(day.id);
+                      const label =
+                        info?.chipLabel ||
+                        (day.title.trim() !== "" ? day.title.trim() : `Day ${idx + 1}`);
+                      return h.option.key(`sch:${day.id}`).attr("value", day.id).children(label);
+                    }),
+                  ),
+              h.button
+                .attr("type", "button")
+                .class("wb-idea-card__btn")
+                .attr("title", "Open full details")
+                .on("click", Message.Edit({ entry }))
+                .children("Details"),
+            ),
+          );
+      };
+
+      return h.div.class("wb-ideas-panel").children(
+        !isReadOnly &&
+          h.form
+            .class("wb-ideas-add-form")
+            .on("submit", Message.AddQuickIdea(), { preventDefault: true })
+            .children(
+              h.span.class("wb-ideas-add-plus").attr("aria-hidden", "true").children("+"),
+              h.input
+                .attr("type", "text")
+                .class("wb-ideas-add-input")
+                .attr("aria-label", "Add an idea")
+                .attr("placeholder", "Add an idea, e.g. Saint-Martin wine bar €35…")
+                .attr("autocomplete", "off")
+                .value(s.ideaDraft)
+                .on("input", ({ value }) => Message.IdeaDraft({ value })),
+              h.button
+                .attr("type", "submit")
+                .class("wb-ideas-add-btn")
+                .disabled(s.ideaDraft.trim() === "" || s.busy)
+                .children("Add"),
+            ),
+        h.div.class("wb-ideas-panel__intro").children(
+          h.p.children(
+            "Loose thoughts, idea buckets, and saved possibilities. Click to focus the map, or schedule straight into a day.",
+          ),
+          !isReadOnly &&
+            h.div.class("wb-ideas-panel__cta").children(
+              h.button
+                .attr("type", "button")
+                .class("wb-btn wb-btn--small")
+                .on("click", Message.OpenPasteImport())
+                .children("Import / Paste"),
+              h.button
+                .attr("type", "button")
+                .class("wb-btn wb-btn--small")
+                .on("click", Message.SetRailTab({ tab: "days" }))
+                .children("View in Days"),
+            ),
+        ),
+        ideaEntries.length === 0
+          ? h.div
+              .class("wb-ideas-empty")
+              .children(
+                h.p.children("No ideas saved yet."),
+                h.p
+                  .class("wb-ideas-empty__hint")
+                  .children("Type above to capture a loose thought, or paste notes with Import."),
+              )
+          : [
+              looseIdeas.length > 0 &&
+                h.section.class("wb-ideas-group").children(
+                  h.h3
+                    .class("wb-ideas-group__title")
+                    .children(`Loose thoughts · ${looseIdeas.length}`),
+                  looseIdeas.map((entry) => renderIdeaCard(entry)),
+                ),
+              ...bucketDays.map((bucket) => {
+                const items = trip.entries.filter((entry) => entry.dayId === bucket.id);
+                if (items.length === 0) {
+                  return null;
+                }
+                return h.section
+                  .key(`bucket:${bucket.id}`)
+                  .class("wb-ideas-group")
+                  .children(
+                    h.h3
+                      .class("wb-ideas-group__title")
+                      .children(`${bucket.title || "Ideas"} · ${items.length}`),
+                    items.map((entry) => renderIdeaCard(entry, bucket.title || "Ideas")),
+                  );
+              }),
+              dayIdeas.length > 0 &&
+                h.section.class("wb-ideas-group").children(
+                  h.h3.class("wb-ideas-group__title").children(`Day ideas · ${dayIdeas.length}`),
+                  dayIdeas.map((entry) => {
+                    const dayLabel = entry.dayId ? dayLabelsMap?.get(entry.dayId) : undefined;
+                    return renderIdeaCard(entry, dayLabel?.shortLabel ?? "");
+                  }),
+                ),
+            ],
+      );
+    };
+
+    const renderPingsPanel = () => {
+      if (!trip) {
+        return null;
+      }
+      const renderPingCard = (ping: (typeof pings)[number]) => {
+        const isElevated = ping.elevatedEntryId !== undefined;
+        const isSelected = ping.id === s.activePingId;
+        const commentCount = ping.comments.length;
+        return h.article
+          .key(`ping-card:${ping.id}`)
+          .class("wb-ping-list-card", isElevated && "is-elevated", isSelected && "is-selected")
+          .attrs({ "data-ping-card": ping.id })
+          .children(
+            h.button
+              .attr("type", "button")
+              .class("wb-ping-list-card__body")
+              .on("click", Message.SelectPing({ id: ping.id }))
+              .children(
+                h.span
+                  .class("wb-ping-list-card__top")
+                  .children(
+                    h.span.class("wb-ping-list-card__dot").attr("aria-hidden", "true"),
+                    h.span.class("wb-ping-list-card__title").children(ping.title),
+                    isElevated
+                      ? h.span.class("wb-ping-list-card__badge is-elevated").children("Elevated")
+                      : commentCount > 0
+                        ? h.span.class("wb-ping-list-card__badge").children(`${commentCount}`)
+                        : null,
+                  ),
+                ping.desc && h.span.class("wb-ping-list-card__desc").children(ping.desc),
+                h.span
+                  .class("wb-ping-list-card__meta")
+                  .children(
+                    [
+                      ping.author ?? "",
+                      formatPingTime(ping.createdAt),
+                      commentCount > 0
+                        ? `${commentCount} ${commentCount === 1 ? "reply" : "replies"}`
+                        : "No replies yet",
+                    ]
+                      .filter(Boolean)
+                      .join(" · "),
+                  ),
+              ),
+            !isReadOnly &&
+              h.div.class("wb-ping-list-card__actions").children(
+                isElevated
+                  ? h.button
+                      .attr("type", "button")
+                      .class("wb-ping-mini-btn is-elevated")
+                      .on("click", Message.ViewElevatedIdea({ entryId: ping.elevatedEntryId! }))
+                      .children("View in Ideas →")
+                  : h.button
+                      .attr("type", "button")
+                      .class("wb-ping-mini-btn is-promote")
+                      .disabled(s.busy)
+                      .on("click", Message.ElevatePingToIdea({ id: ping.id }))
+                      .children("↑ Elevate to Idea"),
+                h.button
+                  .attr("type", "button")
+                  .class("wb-ping-mini-btn")
+                  .on("click", Message.SelectPing({ id: ping.id }))
+                  .children("Reply"),
+              ),
+          );
+      };
+
+      return h.div.class("wb-pings-panel").children(
+        h.div.class("wb-pings-panel__intro").children(
+          h.p.children(
+            "Quick spots dropped on the map with threaded comments. Keep chatter off the itinerary until you elevate a ping into an Idea.",
+          ),
+          !isReadOnly &&
+            h.div.class("wb-pings-panel__cta").children(
+              h.button
+                .attr("type", "button")
+                .class("wb-btn wb-btn--small wb-btn--ping")
+                .disabled(s.busy)
+                .on("click", Message.StartDropPingAtCenter())
+                .children("+ Ping"),
+              h.button
+                .attr("type", "button")
+                .class("wb-btn wb-btn--small")
+                .attr("aria-pressed", s.pingMode ? "true" : "false")
+                .on("click", Message.TogglePingMode())
+                .children(s.pingMode ? "Cancel map pick" : "Pick on map"),
+            ),
+        ),
+        pings.length === 0
+          ? h.div
+              .class("wb-pings-empty")
+              .children(
+                h.p.children("No map pings yet."),
+                h.p
+                  .class("wb-pings-empty__hint")
+                  .children(
+                    "Click + Ping above, tap Ping on the map dock, or right-click any spot on the map.",
+                  ),
+              )
+          : [
+              unelevatedPings.length > 0 &&
+                h.section.class("wb-pings-group").children(
+                  h.h3
+                    .class("wb-pings-group__title")
+                    .children(`Open pings · ${unelevatedPings.length}`),
+                  unelevatedPings.map((ping) => renderPingCard(ping)),
+                ),
+              elevatedPings.length > 0 &&
+                h.section.class("wb-pings-group").children(
+                  h.h3
+                    .class("wb-pings-group__title")
+                    .children(`Elevated to Ideas · ${elevatedPings.length}`),
+                  elevatedPings.map((ping) => renderPingCard(ping)),
+                ),
+            ],
+      );
+    };
+
+    const renderPingComposer = () => {
+      if (!s.pingDraft || isReadOnly) {
+        return null;
+      }
+      const draft = s.pingDraft;
+      return h.form
+        .class("wb-ping-popover wb-glass-panel")
+        .attrs({
+          role: "dialog",
+          "aria-label": "Drop a map ping",
+          "data-wb-ping-composer": "",
+        })
+        .on("submit", Message.ConfirmDropPing(), { preventDefault: true })
+        .children(
+          h.div
+            .class("wb-ping-popover__head")
+            .children(
+              h.div.children(
+                h.span.class("wb-ping-popover__eyebrow").children("NEW MAP PING"),
+                h.p
+                  .class("wb-ping-popover__coords")
+                  .children(`${draft.lat.toFixed(4)}, ${draft.lon.toFixed(4)}`),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-ping-popover__close")
+                .attr("aria-label", "Cancel ping")
+                .on("click", Message.CancelDropPing())
+                .children("×"),
+            ),
+          h.input
+            .attr("type", "text")
+            .class("wb-ping-popover__input")
+            .attr("aria-label", "Ping title")
+            .attr("placeholder", "Title (e.g. Canal bakery)")
+            .attr("autocomplete", "off")
+            .attr("autofocus", "")
+            .value(draft.title)
+            .on("input", ({ value }) => Message.PingDraftTitle({ value })),
+          h.textarea
+            .class("wb-ping-popover__textarea")
+            .attr("rows", "2")
+            .attr("aria-label", "Ping description")
+            .attr("placeholder", "Short note or question (optional)")
+            .value(draft.desc)
+            .on("input", ({ value }) => Message.PingDraftDesc({ value })),
+          h.div.class("wb-ping-popover__foot").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-btn wb-btn--small")
+              .on("click", Message.CancelDropPing())
+              .children("Cancel"),
+            h.button
+              .attr("type", "submit")
+              .class("wb-btn wb-btn--small wb-btn--ping-solid")
+              .disabled(draft.title.trim() === "" || s.busy)
+              .children("Drop ping"),
+          ),
+        );
+    };
+
+    const renderActivePingCard = () => {
+      if (!activePing) {
+        return null;
+      }
+      const isElevated = activePing.elevatedEntryId !== undefined;
+      return h.div
+        .class("wb-ping-popover wb-ping-detail wb-glass-panel", isElevated && "is-elevated")
+        .attrs({
+          role: "dialog",
+          "aria-label": `Map ping: ${activePing.title}`,
+          "data-wb-ping-detail": activePing.id,
+        })
+        .children(
+          h.div
+            .class("wb-ping-popover__head")
+            .children(
+              h.div.children(
+                h.span
+                  .class("wb-ping-popover__eyebrow", isElevated && "is-elevated")
+                  .children(isElevated ? "ELEVATED TO IDEA" : "MAP PING"),
+                h.h3.class("wb-ping-detail__title").children(activePing.title),
+              ),
+              h.button
+                .attr("type", "button")
+                .class("wb-ping-popover__close")
+                .attr("aria-label", "Close ping")
+                .on("click", Message.ClosePing())
+                .children("×"),
+            ),
+          activePing.desc && h.p.class("wb-ping-detail__desc").children(activePing.desc),
+          h.p
+            .class("wb-ping-detail__meta")
+            .children(
+              [
+                activePing.author ?? "You",
+                formatPingTime(activePing.createdAt),
+                `${activePing.lat.toFixed(4)}, ${activePing.lon.toFixed(4)}`,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            ),
+          h.div.class("wb-ping-thread").children(
+            activePing.comments.length === 0
+              ? h.p.class("wb-ping-thread__empty").children("No comments yet — start a thread.")
+              : activePing.comments.map((comment) =>
+                  h.div
+                    .key(`cmt:${comment.id}`)
+                    .class("wb-ping-cmt")
+                    .children(
+                      h.div
+                        .class("wb-ping-cmt__meta")
+                        .children(
+                          h.span
+                            .class("wb-ping-cmt__author")
+                            .children(comment.author ?? "Traveler"),
+                          h.span
+                            .class("wb-ping-cmt__time")
+                            .children(formatPingTime(comment.createdAt)),
+                        ),
+                      h.p.class("wb-ping-cmt__text").children(comment.text),
+                    ),
+                ),
+          ),
+          !isReadOnly &&
+            h.form
+              .class("wb-ping-reply")
+              .on("submit", Message.SubmitPingComment({ id: activePing.id }), {
+                preventDefault: true,
+              })
+              .children(
+                h.input
+                  .attr("type", "text")
+                  .class("wb-ping-reply__input")
+                  .attr("aria-label", "Reply to ping")
+                  .attr("placeholder", "Add a comment…")
+                  .attr("autocomplete", "off")
+                  .value(s.pingCommentDraft)
+                  .on("input", ({ value }) => Message.PingCommentDraft({ value })),
+                h.button
+                  .attr("type", "submit")
+                  .class("wb-ping-reply__btn")
+                  .disabled(s.pingCommentDraft.trim() === "" || s.busy)
+                  .children("Post"),
+              ),
+          h.div.class("wb-ping-popover__foot").children(
+            isElevated
+              ? h.button
+                  .attr("type", "button")
+                  .class("wb-elevate-btn is-done")
+                  .on("click", Message.ViewElevatedIdea({ entryId: activePing.elevatedEntryId! }))
+                  .children("✓ Elevated · View in Ideas")
+              : !isReadOnly
+                ? h.button
+                    .attr("type", "button")
+                    .class("wb-elevate-btn")
+                    .disabled(s.busy)
+                    .on("click", Message.ElevatePingToIdea({ id: activePing.id }))
+                    .children("↑ Elevate to Idea")
+                : h.span(""),
+            !isReadOnly &&
+              h.button
+                .attr("type", "button")
+                .class("wb-ping-delete-btn")
+                .disabled(s.busy)
+                .on("click", Message.DeletePing({ id: activePing.id }))
+                .children("Delete"),
+          ),
+        );
+    };
+
     return h.div
       .class(
         "wb-shell",
         trip && "wb-shell--trip",
         trip && `is-m-tab-${s.mobileTab}`,
+        trip && `is-sheet-${s.sheetDetent}`,
         isReadOnly && "is-readonly",
       )
       .children(
-        h.header.class("wb-header", trip && "has-trip").children(
-          h.div
-            .class("wb-header-left")
-            .children(
-              h.button
-                .attr("type", "button")
-                .class("wb-wordmark")
-                .on("click", Message.Library())
-                .children(h.span.class("wb-mark").attr("aria-hidden", "true"), h.span("Waybook")),
-              trip &&
+        !trip &&
+          h.header.class("wb-header").children(
+            h.div
+              .class("wb-header-left")
+              .children(
                 h.button
                   .attr("type", "button")
-                  .class("wb-crumb")
-                  .attr("aria-label", "Back to trips")
-                  .attr("title", "Back to trips")
+                  .class("wb-wordmark")
                   .on("click", Message.Library())
-                  .children(
-                    icon("M15 6l-6 6 6 6", 14),
-                    h.span.class("wb-crumb-label").children("Trips"),
-                  ),
-            ),
-          trip &&
-            h.nav
-              .class("wb-mode-switch")
-              .attr("aria-label", "Workspace mode")
-              .children(
-                h.button
-                  .attr("type", "button")
-                  .class("wb-mode-btn", s.mode === "plan" && "is-active")
-                  .attr("aria-pressed", s.mode === "plan" ? "true" : "false")
-                  .on("click", Message.SetMode({ mode: "plan" }))
-                  .children("Plan"),
-                h.button
-                  .attr("type", "button")
-                  .class("wb-mode-btn", s.mode === "travel" && "is-active")
-                  .attr("aria-pressed", s.mode === "travel" ? "true" : "false")
-                  .on("click", Message.SetMode({ mode: "travel" }))
-                  .children("Travel day"),
+                  .children(h.span.class("wb-mark").attr("aria-hidden", "true"), h.span("Waybook")),
               ),
-          h.div.class("wb-header-right").children(
-            h.span
-              .class("wb-status", s.bridgeConnected && "is-bridge-live")
-              .attr("role", "status")
-              .attr(
-                "title",
-                s.bridgeConnected
-                  ? `Connected to local agent bridge at ${BRIDGE_ORIGIN_LABEL}`
-                  : storageTitle,
-              )
-              .children(
-                s.bridgeConnected
-                  ? "Bridge live"
-                  : s.busy
-                    ? "Saving…"
-                    : s.lastSavedAt !== ""
-                      ? s.lastSavedAt
-                      : storageLabel,
-              ),
-            trip &&
-              s.syncEnabled &&
-              h.button
-                .attr("type", "button")
-                .class("wb-sync-pill", `is-${s.syncState}`)
-                .attr("aria-label", `Live sync: ${syncStatusLabel}. Open ${SYNC_SECTION_TITLE}`)
+            h.div.class("wb-header-right").children(
+              h.span
+                .class("wb-status", s.bridgeConnected && "is-bridge-live")
+                .attr("role", "status")
                 .attr(
                   "title",
-                  s.syncError !== ""
-                    ? `Live sync error: ${s.syncError}`
-                    : `Live sync: ${syncStatusLabel}`,
+                  s.bridgeConnected
+                    ? `Connected to local agent bridge at ${BRIDGE_ORIGIN_LABEL}`
+                    : storageTitle,
                 )
-                .on("click", Message.SyncSettings())
                 .children(
-                  h.span.class("wb-sync-dot").attr("aria-hidden", "true"),
-                  h.span.class("wb-sync-label").children(syncStatusLabel),
+                  s.bridgeConnected
+                    ? "Bridge live"
+                    : s.busy
+                      ? "Saving…"
+                      : s.lastSavedAt !== ""
+                        ? s.lastSavedAt
+                        : storageLabel,
                 ),
-            trip &&
               h.button
                 .attr("type", "button")
-                .class("wb-history-btn")
-                .attr("aria-label", "History")
-                .attr("title", "History, branches and checkpoints")
-                .on("click", Message.History())
-                .children(icon("M3 12a9 9 0 1 0 2.6-6.4M3 4v5h5m4 0v4l3 2", 15), h.span("History")),
-            h.button
-              .attr("type", "button")
-              .class("wb-commands-btn")
-              .attr("aria-label", "Commands")
-              .attr("aria-keyshortcuts", "Control+K Meta+K")
-              .attr("title", "Commands (Ctrl+K / Cmd+K)")
-              .on("click", Message.Commands())
-              .children(
-                h.span
-                  .class("wb-commands-icon")
-                  .children(icon("M21 21l-4.35-4.35M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", 15)),
-                h.span.class("wb-commands-kbd").children("⌘K"),
+                .class("wb-commands-btn")
+                .attr("aria-label", "Commands")
+                .attr("aria-keyshortcuts", "Control+K Meta+K")
+                .attr("title", "Commands (Ctrl+K / Cmd+K)")
+                .on("click", Message.Commands())
+                .children(
+                  h.span
+                    .class("wb-commands-icon")
+                    .children(icon("M21 21l-4.35-4.35M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", 15)),
+                  h.span.class("wb-commands-kbd").children("⌘K"),
+                ),
+              tool(
+                s.dark ? "Switch to light theme" : "Switch to dark theme",
+                s.dark
+                  ? "M12 3v2m0 14v2m9-9h-2M5 12H3m15.36-6.36-1.41 1.41M7.05 16.95l-1.41 1.41m12.72 0-1.41-1.41M7.05 7.05 5.64 5.64M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"
+                  : "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z",
+                Message.Theme(),
               ),
-            trip &&
-              tool("Undo", "M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2", Message.Undo(), !s.canUndo),
-            tool(
-              s.dark ? "Switch to light theme" : "Switch to dark theme",
-              s.dark
-                ? "M12 3v2m0 14v2m9-9h-2M5 12H3m15.36-6.36-1.41 1.41M7.05 16.95l-1.41 1.41m12.72 0-1.41-1.41M7.05 7.05 5.64 5.64M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"
-                : "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z",
-              Message.Theme(),
             ),
-            trip &&
-              h.button
-                .attr("type", "button")
-                .class("wb-agent-btn")
-                .on("click", Message.Agent())
-                .children(
-                  icon(
-                    "m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3ZM19 2v6m-3-3h6",
-                    15,
-                  ),
-                  h.span("Agent"),
-                ),
           ),
-        ),
-        trip &&
-          renderMobileTopBar(h, {
-            title: trip.title,
-            syncTone: resolveMobileSyncTone(
-              s.syncEnabled,
-              s.syncState,
-              s.syncPendingCount,
-              s.syncPeerCount,
-            ),
-            ...(s.syncEnabled ? { syncLabel: syncStatusLabel } : {}),
-            onBack: Message.Library(),
-            onOpenOverview: Message.MobileToggleOverflow({ open: true }),
-            onOpenOverflow: Message.MobileToggleOverflow({ open: true }),
-            onOpenSync: Message.SyncSettings(),
-          }),
         (!s.dialog || (s.dialog === "history" && s.historyGraph === null)) && errorBanner,
         !trip
           ? h.main.class("wb-library").children(
@@ -1019,7 +2170,6 @@ export const App = Html.component({
                   h.div
                     .class("wb-lib-intro")
                     .children(
-                      h.span.class("wb-eyebrow").children("FIELD NOTES · LOCAL"),
                       h.h1.class("wb-lib-title").children("Your trips"),
                       h.p
                         .class("wb-lib-lede")
@@ -1139,616 +2289,923 @@ export const App = Html.component({
                 .class("wb-lib-foot")
                 .children(h.span("Waybook · Living travel notebooks"), h.span(storageSummary)),
             )
-          : h.main
-              .class(
-                "wb-workspace",
-                s.mapOpen && "is-map-open",
-                s.mode === "travel" && "is-travel-mode",
-                drawerOpen && "is-drawer-open",
-              )
-              .children(
-                h.section
-                  .class("wb-doc-pane")
-                  .attr("aria-label", "Trip document")
-                  .children(
-                    s.mapOpen &&
+          : h.main.class("wb-glass-canvas", drawerOpen && "is-drawer-open").children(
+              h.section
+                .class("wb-map-pane", showMobileMapCarousel && "has-m-carousel")
+                .attr("aria-label", "Trip map")
+                .children(
+                  s.street
+                    ? StreetMap(h, {
+                        key: trip.id,
+                        props: {
+                          trip: mapped!,
+                          flights: s.flights,
+                          selectedId: s.selectedId,
+                          scopeId: s.scopeId,
+                          scrollDayId: s.scrollDayId,
+                          hoveredEntryId: s.hoveredEntryId,
+                          lat: s.focus?.lat ?? null,
+                          lon: s.focus?.lon ?? null,
+                          label: s.focus?.name ?? "",
+                          detour: detourPreview,
+                          pingMode: s.pingMode,
+                          activePingId: s.activePingId,
+                          peers: s.livePeers,
+                          followingClientId: s.followingClientId,
+                        },
+                        onEmit: {
+                          ...mapEvents,
+                          Offline: () => Message.Offline(),
+                        },
+                      })
+                    : JourneyMap(h, {
+                        key: trip.id,
+                        props: {
+                          trip: mapped!,
+                          flights: s.flights,
+                          selectedId: s.selectedId,
+                          scopeId: s.scopeId,
+                          detour: detourPreview,
+                          pingMode: s.pingMode,
+                          activePingId: s.activePingId,
+                          peers: s.livePeers,
+                          followingClientId: s.followingClientId,
+                        },
+                        onEmit: mapEvents,
+                      }),
+                  h.div.class("wb-map-search").children(
+                    PlaceSearch(h, {
+                      key: trip.id,
+                      props: {
+                        trip,
+                        dismiss: s.dismiss,
+                        online: s.online,
+                        busy: s.busy,
+                        scopeId: s.scopeId,
+                      },
+                      onEmit: {
+                        QuickSave: ({ lat, lon, name, address, dayId }) =>
+                          Message.QuickSave({ lat, lon, name, address, dayId }),
+                        Focus: ({ lat, lon, name, address }) =>
+                          Message.Focus({ lat, lon, name, address }),
+                        Add: ({ lat, lon, name, address }) =>
+                          Message.Add({ lat, lon, name, address }),
+                        Clear: () => Message.Clear(),
+                      },
+                    }),
+                  ),
+                  s.saved !== "" &&
+                    h.div
+                      .class("wb-map-toast wb-glass-pill", s.savedAgentEdit && "is-agent-edit")
+                      .attr("role", "status")
+                      .children(
+                        h.span(s.saved),
+                        s.savedAgentEdit
+                          ? button("Undo", Message.UndoLastAgent())
+                          : s.canUndo && button("Undo", Message.Undo()),
+                      ),
+                  s.mobileTab === "map" &&
+                    s.scopeId !== "" &&
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-m-all-cities-pill wb-glass-pill wb-mobile-only")
+                      .attr("title", "Show all cities")
+                      .on("click", Message.Scope({ id: "" }))
+                      .children("← All cities"),
+                  h.div.class("wb-map-controls wb-glass-pill", !s.street && "is-atlas").children(
+                    h.button
+                      .attr("type", "button")
+                      .attr(
+                        "title",
+                        "Switch between live street tiles and offline Natural Earth atlas",
+                      )
+                      .on("click", Message.MapMode())
+                      .children(
+                        icon("M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17", 14),
+                        s.street ? "Atlas" : "Street",
+                      ),
+                    h.button
+                      .attr("type", "button")
+                      .class(
+                        s.offlineMapStatus !== null &&
+                          s.offlineMapStatus.cachedTiles > 0 &&
+                          "is-saved",
+                      )
+                      .attr("title", "Download city street tiles for offline travel")
+                      .on("click", Message.OpenOfflineMapSettings())
+                      .children(
+                        s.offlineMapStatus !== null && s.offlineMapStatus.cachedTiles > 0
+                          ? "Offline ✓"
+                          : "Offline",
+                      ),
+                    hasFlights &&
                       h.button
                         .attr("type", "button")
-                        .class("wb-sheet-grip")
-                        .attr("aria-label", "Expand document")
-                        .attr("title", "Expand document")
-                        .on("click", Message.SwitchPane())
-                        .children(h.span.class("wb-sheet-grip-bar")),
-                    h.header.class("wb-trip-mast").children(
-                      h.div.class("wb-trip-mast-main").children(
-                        isReadOnly
-                          ? h.h1.class("wb-trip-title").children(trip.title)
-                          : s.editingTitle
-                            ? h.input
-                                .class("wb-trip-title-input")
-                                .attr("type", "text")
-                                .attr("aria-label", "Trip name")
-                                .attr("autocomplete", "off")
-                                .value(s.titleDraft)
-                                .on("input", ({ value }) => Message.TitleDraft({ value }))
-                                .on("blur", Message.CommitTitleEdit())
-                                .on("keydown", (payload) => {
-                                  if (payload.composing) {
-                                    return undefined;
-                                  }
-                                  if (payload.key === "Enter") {
-                                    return Message.CommitTitleEdit();
-                                  }
-                                  if (payload.key === "Escape") {
-                                    return Message.CancelTitleEdit();
-                                  }
-                                  return undefined;
-                                })
-                            : h.h1
-                                .class("wb-trip-title is-editable")
-                                .attr("title", "Click to rename trip")
-                                .on("click", Message.StartTitleEdit())
-                                .children(trip.title),
-                        tripDurationLabel !== "" &&
-                          h.p.class("wb-trip-mast-meta").children(tripDurationLabel),
+                        .attr("aria-pressed", s.flights ? "true" : "false")
+                        .attr(
+                          "title",
+                          "Toggle arriving & departing long-haul flights (in-trip flights stay visible)",
+                        )
+                        .on("click", Message.Flights())
+                        .children(s.flights ? "Flights ✓" : "Flights"),
+                    !isReadOnly &&
+                      h.button
+                        .attr("type", "button")
+                        .class("wb-dock-ping-btn", s.pingMode && "is-active")
+                        .attr("aria-pressed", s.pingMode ? "true" : "false")
+                        .attr("title", "Drop a map ping (click anywhere on the map)")
+                        .on("click", Message.TogglePingMode())
+                        .children(
+                          h.span.class("wb-dock-ping-dot").attr("aria-hidden", "true"),
+                          "Ping",
+                        ),
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-dock-chat-btn", s.whisperOpen && "is-active")
+                      .attr("aria-pressed", s.whisperOpen ? "true" : "false")
+                      .attr("title", "Ephemeral cursor chat (press / on the map)")
+                      .on("click", Message.ToggleWhisper({ open: !s.whisperOpen }))
+                      .children("Chat ", h.kbd.class("wb-dock-kbd").children("/")),
+                  ),
+                  s.whisperOpen &&
+                    h.form
+                      .class("wb-whisper-input-wrap is-open")
+                      .attrs({ role: "dialog", "aria-label": "Cursor chat whisper" })
+                      .on("submit", Message.SubmitWhisper(), { preventDefault: true })
+                      .children(
+                        h.input
+                          .attr("type", "text")
+                          .class("wb-whisper-input")
+                          .attr("placeholder", "Say something on the map…")
+                          .attr("aria-label", "Whisper message")
+                          .attr("maxlength", "180")
+                          .attr("autofocus", "")
+                          .value(s.whisperDraft)
+                          .on("input", ({ value }) => Message.WhisperDraft({ value })),
+                        h.button
+                          .attr("type", "submit")
+                          .class("wb-whisper-send")
+                          .disabled(s.whisperDraft.trim() === "")
+                          .children("Send"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-whisper-close")
+                          .attr("aria-label", "Close cursor chat")
+                          .on("click", Message.ToggleWhisper({ open: false }))
+                          .children("×"),
                       ),
-                      h.div.class("wb-trip-mast-tools").children(
-                        isEmptyTrip
-                          ? [
-                              !isReadOnly &&
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-share-btn wb-import-btn")
-                                  .attr(
-                                    "title",
-                                    "Paste a rough itinerary, booking confirmation, or Google Maps links",
-                                  )
-                                  .disabled(s.busy)
-                                  .on("click", Message.OpenPasteImport())
-                                  .children("Import"),
-                              !isReadOnly &&
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-icon-btn wb-settings-btn")
-                                  .attr("aria-label", "Trip settings")
-                                  .attr("title", "Trip settings")
-                                  .disabled(s.busy)
-                                  .on("click", Message.Settings())
-                                  .children(
-                                    icon(
-                                      "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
-                                    ),
-                                  ),
-                            ]
-                          : [
-                              h.button
-                                .attr("type", "button")
-                                .class("wb-share-btn wb-prep-btn")
-                                .attr("title", mastHealthTitle)
-                                .disabled(s.busy)
-                                .on("click", Message.OpenReadiness({ tab: "radar" }))
-                                .children(
-                                  mastHealthHasAlert &&
-                                    h.span
-                                      .class(
-                                        "wb-prep-dot",
-                                        readinessOverdueCount > 0 && "is-danger",
-                                      )
-                                      .attr("aria-hidden", "true"),
-                                  mastHealthCount > 0 ? `Prep · ${mastHealthCount}` : "Prep",
-                                ),
-                              h.button
-                                .attr("type", "button")
-                                .class("wb-share-btn")
-                                .attr(
-                                  "title",
-                                  `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`,
-                                )
-                                .disabled(s.busy)
-                                .on("click", Message.SyncSettings())
-                                .children("Share"),
-                              hasMastMenuItems &&
-                                h.div.class("wb-mast-menu-wrap").children(
-                                  h.button
-                                    .attr("type", "button")
-                                    .class(
-                                      "wb-icon-btn wb-mast-menu-btn",
-                                      s.mastMenuOpen && "is-open",
-                                    )
-                                    .attrs({
-                                      "aria-label": "Trip actions",
-                                      title: "Trip actions",
-                                      "aria-haspopup": "menu",
-                                      "aria-expanded": s.mastMenuOpen ? "true" : "false",
-                                      "aria-controls": "wb-mast-menu",
-                                    })
-                                    .disabled(s.busy)
-                                    .on("click", Message.ToggleMastMenu({ open: !s.mastMenuOpen }))
-                                    .children(
-                                      h.svg
-                                        .attrs({
-                                          width: "16",
-                                          height: "16",
-                                          viewBox: "0 0 24 24",
-                                          fill: "currentColor",
-                                          "aria-hidden": "true",
-                                        })
-                                        .children(
-                                          h.circle.attrs({ cx: "5", cy: "12", r: "1.75" }),
-                                          h.circle.attrs({ cx: "12", cy: "12", r: "1.75" }),
-                                          h.circle.attrs({ cx: "19", cy: "12", r: "1.75" }),
-                                        ),
-                                    ),
-                                  s.mastMenuOpen &&
-                                    h.div
-                                      .class("wb-mast-menu")
-                                      .attrs({
-                                        id: "wb-mast-menu",
-                                        role: "menu",
-                                        "aria-label": "Trip actions",
-                                      })
-                                      .children(
-                                        !isReadOnly &&
-                                          h.button
-                                            .attr("type", "button")
-                                            .class("wb-mast-menu__item wb-maybe-btn-menu")
-                                            .attr("role", "menuitem")
-                                            .on(
-                                              "click",
-                                              Message.MastMenuAction({ action: "maybe" }),
-                                            )
-                                            .children("Try a city"),
-                                        !isReadOnly &&
-                                          h.button
-                                            .attr("type", "button")
-                                            .class("wb-mast-menu__item")
-                                            .attr("role", "menuitem")
-                                            .on(
-                                              "click",
-                                              Message.MastMenuAction({ action: "import" }),
-                                            )
-                                            .children("Import / Paste"),
-                                        h.button
-                                          .attr("type", "button")
-                                          .class("wb-mast-menu__item")
-                                          .attr("role", "menuitem")
-                                          .on("click", Message.MastMenuAction({ action: "budget" }))
-                                          .children("Budget & Group Split"),
-                                        (warnGapCount > 0 || unbookedCount > 0) &&
-                                          h.div
-                                            .class("wb-mast-menu__sep")
-                                            .attr("role", "separator"),
-                                        warnGapCount > 0 &&
-                                          h.button
-                                            .attr("type", "button")
-                                            .class("wb-mast-menu__item", gapsActive && "is-active")
-                                            .attrs({
-                                              role: "menuitemcheckbox",
-                                              "aria-checked": gapsActive ? "true" : "false",
-                                            })
-                                            .on("click", Message.MastMenuAction({ action: "gaps" }))
-                                            .children(
-                                              h.span(`Filter: Gaps (${warnGapCount})`),
-                                              gapsActive &&
-                                                h.span
-                                                  .class("wb-mast-menu__check")
-                                                  .attr("aria-hidden", "true")
-                                                  .children("✓"),
-                                            ),
-                                        unbookedCount > 0 &&
-                                          h.button
-                                            .attr("type", "button")
-                                            .class(
-                                              "wb-mast-menu__item",
-                                              unbookedActive && "is-active",
-                                            )
-                                            .attrs({
-                                              role: "menuitemcheckbox",
-                                              "aria-checked": unbookedActive ? "true" : "false",
-                                            })
-                                            .on(
-                                              "click",
-                                              Message.MastMenuAction({ action: "unbooked" }),
-                                            )
-                                            .children(
-                                              h.span(`Filter: Unbooked (${unbookedCount})`),
-                                              unbookedActive &&
-                                                h.span
-                                                  .class("wb-mast-menu__check")
-                                                  .attr("aria-hidden", "true")
-                                                  .children("✓"),
-                                            ),
-                                        !isReadOnly &&
-                                          h.div
-                                            .class("wb-mast-menu__sep")
-                                            .attr("role", "separator"),
-                                        !isReadOnly &&
-                                          h.button
-                                            .attr("type", "button")
-                                            .class("wb-mast-menu__item")
-                                            .attr("role", "menuitem")
-                                            .on(
-                                              "click",
-                                              Message.MastMenuAction({ action: "settings" }),
-                                            )
-                                            .children("Trip settings"),
-                                      ),
-                                ),
-                            ],
+                  s.localWhisperText !== "" &&
+                    h.div
+                      .class("wb-whisper-bubble")
+                      .attr("role", "status")
+                      .children(s.localWhisperText),
+                  followingPeer !== null &&
+                    h.div
+                      .class("wb-follow-frame")
+                      .attr("aria-hidden", "true")
+                      .style({ "--follow-color": followingPeer.color } as Record<string, string>),
+                  followingPeer !== null &&
+                    h.div
+                      .class("wb-follow-banner is-visible")
+                      .attrs({ role: "status", "aria-live": "polite" })
+                      .style({ "--follow-color": followingPeer.color } as Record<string, string>)
+                      .children(
+                        h.span.children(`Following ${followingPeer.name}`),
+                        h.span.class("wb-follow-banner-sub").children("· Pan or Esc to stop"),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-follow-stop-btn")
+                          .on("click", Message.StopFollowing())
+                          .children("Stop"),
+                      ),
+                  s.pingMode &&
+                    s.pingDraft === null &&
+                    h.div
+                      .class("wb-ping-mode-hint wb-glass-pill")
+                      .attr("role", "status")
+                      .children(
+                        h.span("Click anywhere on the map to drop a ping"),
+                        h.button
+                          .attr("type", "button")
+                          .on("click", Message.TogglePingMode())
+                          .children("Cancel"),
+                      ),
+                  renderPingComposer(),
+                  renderActivePingCard(),
+                  showMobileMapCarousel &&
+                    renderMobileMapCarousel(h, {
+                      cards: mobileMapCards,
+                      activeCardId: activeMobileMapCardId,
+                      onSelectCard: (card) =>
+                        Message.MobileSelectMapCard({
+                          cardId: card.id,
+                          kind: card.kind,
+                          entryId: card.entryId ?? "",
+                          clusterId: card.clusterId ?? "",
+                          dayId: card.dayId ?? "",
+                        }),
+                      onOpenCard: (card) =>
+                        Message.MobileOpenMapCard({
+                          cardId: card.id,
+                          kind: card.kind,
+                          entryId: card.entryId ?? "",
+                          clusterId: card.clusterId ?? "",
+                          dayId: card.dayId ?? "",
+                        }),
+                    }),
+                ),
+              h.header
+                .class("wb-top-left-island wb-glass-pill")
+                .attr("aria-label", "Current trip")
+                .children(
+                  h.button
+                    .attr("type", "button")
+                    .class("wb-glass-icon-btn")
+                    .attr("aria-label", "Back to trips")
+                    .attr("title", "Back to trips")
+                    .on("click", Message.Library())
+                    .children(icon("M15 18l-6-6 6-6", 16)),
+                  isReadOnly
+                    ? h.h1.class("wb-trip-title").children(trip.title)
+                    : s.editingTitle
+                      ? h.input
+                          .class("wb-trip-title-input")
+                          .attr("type", "text")
+                          .attr("aria-label", "Trip name")
+                          .attr("autocomplete", "off")
+                          .value(s.titleDraft)
+                          .on("input", ({ value }) => Message.TitleDraft({ value }))
+                          .on("blur", Message.CommitTitleEdit())
+                          .on("keydown", (payload) => {
+                            if (payload.composing) {
+                              return undefined;
+                            }
+                            if (payload.key === "Enter") {
+                              return Message.CommitTitleEdit();
+                            }
+                            if (payload.key === "Escape") {
+                              return Message.CancelTitleEdit();
+                            }
+                            return undefined;
+                          })
+                      : h.h1
+                          .class("wb-trip-title is-editable")
+                          .attr("title", "Click to rename trip")
+                          .on("click", Message.StartTitleEdit())
+                          .children(trip.title),
+                  (mastHealthCount > 0 || unbookedCount > 0) &&
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-prep-pill", mastHealthHasAlert && "is-alert")
+                      .attr("title", mastHealthTitle)
+                      .disabled(s.busy)
+                      .on("click", Message.OpenReadiness({ tab: "radar" }))
+                      .children(
+                        mastHealthHasAlert &&
+                          h.span
+                            .class("wb-prep-dot", readinessOverdueCount > 0 && "is-danger")
+                            .attr("aria-hidden", "true"),
+                        mastHealthCount > 0
+                          ? `Prep · ${mastHealthCount}`
+                          : `${unbookedCount} unbooked`,
+                      ),
+                ),
+              tripDaysForArc.length > 0 &&
+                h.nav
+                  .class("wb-day-arc-island wb-glass-pill")
+                  .attr("aria-label", "Trip days")
+                  .children(
+                    h.button
+                      .key("arc:all")
+                      .attr("type", "button")
+                      .class("wb-arc-pill", s.scopeId === "" && "is-active")
+                      .attr("aria-pressed", s.scopeId === "" ? "true" : "false")
+                      .on("click", Message.Scope({ id: "" }))
+                      .children("All"),
+                    tripDaysForArc.map((day, idx) => {
+                      const labelInfo = dayLabelsMap?.get(day.id);
+                      const numText =
+                        labelInfo?.dayNumber !== null && labelInfo?.dayNumber !== undefined
+                          ? `D${labelInfo.dayNumber}`
+                          : labelInfo?.shortLabel || `D${idx + 1}`;
+                      const hasBooked = trip.entries.some(
+                        (entry) =>
+                          entry.dayId === day.id &&
+                          entry.booked === true &&
+                          isActiveEntry(trip, entry),
+                      );
+                      const rawTitle = (day.title || "").trim();
+                      const compactTitle = rawTitle
+                        .replace(/^Day\s+\d+\s*[·:—-]*\s*/i, "")
+                        .replace(/^Before\s*[·:—-]*\s*/i, "")
+                        .trim();
+                      const shortName =
+                        compactTitle.length > 14 ? `${compactTitle.slice(0, 13)}…` : compactTitle;
+                      const active = s.scopeId === day.id;
+                      return h.button
+                        .key(`arc:${day.id}`)
+                        .attr("type", "button")
+                        .attr("data-arc-drop-day", day.id)
+                        .class("wb-arc-pill", active && "is-active")
+                        .attr("aria-pressed", active ? "true" : "false")
+                        .attr("title", rawTitle || numText)
+                        .on("click", Message.Scope({ id: active ? "" : day.id }))
+                        .children(
+                          h.span.class("wb-arc-num").children(numText),
+                          shortName !== "" && h.span.class("wb-arc-label").children(shortName),
+                          hasBooked && h.span.class("wb-arc-dot").attr("aria-hidden", "true"),
+                        );
+                    }),
+                  ),
+              h.div
+                .class("wb-top-right-island wb-glass-pill")
+                .attr("aria-label", "Trip controls")
+                .children(
+                  isReadOnly &&
+                    h.span.class("wb-viewonly-pill").attr("role", "status").children("View only"),
+                  isReadOnly &&
+                    h.button
+                      .attr("type", "button")
+                      .class("wb-chrome-chip wb-make-copy-chip")
+                      .disabled(s.busy)
+                      .on("click", Message.SaveReadOnlyCopy())
+                      .children("Make my own copy"),
+                  s.livePeers.length > 0 &&
+                    s.livePeers.map((peer) => {
+                      const isFollowing = s.followingClientId === peer.clientId;
+                      return h.button
+                        .key(`collab:${peer.clientId}`)
+                        .attr("type", "button")
+                        .class("wb-collab-chip", isFollowing && "is-following")
+                        .attr("aria-pressed", isFollowing ? "true" : "false")
+                        .attr(
+                          "title",
+                          isFollowing
+                            ? `Stop following ${peer.name}`
+                            : `Follow ${peer.name} on the map`,
+                        )
+                        .style({ "--peer-color": peer.color } as Record<string, string>)
+                        .on("click", Message.ToggleFollowPeer({ clientId: peer.clientId }))
+                        .children(
+                          h.span
+                            .class("wb-collab-avatar")
+                            .attr("aria-hidden", "true")
+                            .children((peer.name[0] ?? "?").toUpperCase()),
+                          h.span.class("wb-collab-name").children(peer.name),
+                        );
+                    }),
+                  h.button
+                    .attr("type", "button")
+                    .class("wb-chrome-chip wb-share-chip", s.syncEnabled && `is-${s.syncState}`)
+                    .attr(
+                      "aria-label",
+                      s.syncEnabled ? `Live sync: ${syncStatusLabel}` : "Share trip",
+                    )
+                    .attr(
+                      "title",
+                      s.syncEnabled
+                        ? `Live sync: ${syncStatusDetail}`
+                        : `${SYNC_SECTION_TITLE} — end-to-end encrypted invite link`,
+                    )
+                    .disabled(s.busy)
+                    .on("click", Message.SyncSettings())
+                    .children(
+                      s.syncEnabled || syncTone !== "hidden"
+                        ? h.span
+                            .class("wb-sync-dot", syncTone !== "hidden" && `is-${syncTone}`)
+                            .attr("aria-hidden", "true")
+                        : h.span
+                            .class("wb-share-chip-icon wb-mobile-only")
+                            .children(
+                              icon(
+                                "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13",
+                                14,
+                              ),
+                            ),
+                      h.span
+                        .class("wb-share-chip-label")
+                        .children(s.syncEnabled ? syncStatusLabel : "Share"),
+                    ),
+                  !isReadOnly &&
+                    h.button
+                      .attr("type", "button")
+                      .class(
+                        "wb-chrome-chip wb-remix-chip",
+                        activeRailTab === "remixes" && "is-active",
+                      )
+                      .attr("title", "Try a city or preview route remixes")
+                      .on("click", Message.SetRailTab({ tab: "remixes" }))
+                      .children("Remix"),
+                  h.span.class("wb-pill-sep").attr("aria-hidden", "true"),
+                  h.button
+                    .attr("type", "button")
+                    .class("wb-glass-icon-btn wb-commands-chip")
+                    .attr("aria-label", "Commands")
+                    .attr("aria-keyshortcuts", "Control+K Meta+K")
+                    .attr("title", "Commands (Ctrl+K / Cmd+K)")
+                    .on("click", Message.Commands())
+                    .children(h.span.class("wb-commands-kbd").children("⌘K")),
+                  h.button
+                    .attr("type", "button")
+                    .class("wb-glass-icon-btn")
+                    .attr("aria-label", s.dark ? "Switch to light theme" : "Switch to dark theme")
+                    .attr("title", s.dark ? "Switch to light theme" : "Switch to dark theme")
+                    .on("click", Message.Theme())
+                    .children(
+                      icon(
+                        s.dark
+                          ? "M12 3v2m0 14v2m9-9h-2M5 12H3m15.36-6.36-1.41 1.41M7.05 16.95l-1.41 1.41m12.72 0-1.41-1.41M7.05 7.05 5.64 5.64M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"
+                          : "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z",
+                        15,
                       ),
                     ),
-                    !s.mapOpen &&
+                  hasMastMenuItems &&
+                    h.div.class("wb-mast-menu-wrap").children(
                       h.button
                         .attr("type", "button")
-                        .class("wb-mobile-map-ribbon")
-                        .on("click", Message.SwitchPane())
+                        .class("wb-glass-icon-btn wb-mast-menu-btn", s.mastMenuOpen && "is-open")
+                        .attrs({
+                          "aria-label": "Trip actions",
+                          title: "Trip actions",
+                          "aria-haspopup": "menu",
+                          "aria-expanded": s.mastMenuOpen ? "true" : "false",
+                          "aria-controls": "wb-mast-menu",
+                        })
+                        .disabled(s.busy)
+                        .on("click", Message.ToggleMastMenu({ open: !s.mastMenuOpen }))
                         .children(
-                          h.span.class("wb-mobile-map-dot").attr("aria-hidden", "true"),
-                          h.span
-                            .class("wb-mobile-map-label")
+                          h.svg
+                            .attrs({
+                              width: "16",
+                              height: "16",
+                              viewBox: "0 0 24 24",
+                              fill: "currentColor",
+                              "aria-hidden": "true",
+                            })
                             .children(
-                              locatedPlaceCount > 0
-                                ? `Open map · ${plural(locatedPlaceCount, "mapped place")}`
-                                : "Open map & place search",
+                              h.circle.attrs({ cx: "5", cy: "12", r: "1.75" }),
+                              h.circle.attrs({ cx: "12", cy: "12", r: "1.75" }),
+                              h.circle.attrs({ cx: "19", cy: "12", r: "1.75" }),
                             ),
-                          icon("M5 12h14m-6-6 6 6-6 6", 15),
                         ),
-                    isReadOnly &&
-                      s.readOnlySource !== null &&
-                      renderReadOnlyBanner(h, {
-                        source: s.readOnlySource,
-                        busy: s.busy,
-                        onSaveCopy: Message.SaveReadOnlyCopy(),
-                        onExit: Message.ExitReadOnly(),
-                      }),
-                    !isReadOnly &&
-                      s.showJoinIdentityPrompt &&
-                      renderJoinIdentityBanner(h, {
-                        trip,
-                        personName: s.joinIdentityNameDraft,
-                        deviceName: s.joinIdentityDeviceDraft,
-                        addToSplit: s.joinIdentityAddToSplit,
-                        busy: s.busy,
-                        onPersonNameChange: (value) => Message.JoinIdentityName({ value }),
-                        onDeviceNameChange: (value) => Message.JoinIdentityDevice({ value }),
-                        onToggleAddToSplit: (checked) =>
-                          Message.JoinIdentityAddToSplit({ checked }),
-                        onSave: Message.SaveJoinIdentity(),
-                        onDismiss: Message.DismissJoinIdentity(),
-                      }),
-                    showBranchBanner &&
-                      s.historyGraph !== null &&
-                      mainBranchNodeId !== undefined &&
-                      h.div
-                        .class("wb-branch-banner")
-                        .attr("role", "status")
-                        .children(
-                          h.span
-                            .class("wb-branch-banner__text")
-                            .children(
-                              `Exploring ${activeBranchName} · Original ${s.historyGraph.mainBranch} plan is safe`,
+                      renderMastMenuDropdown(),
+                    ),
+                ),
+              h.aside
+                .class(
+                  "wb-workspace",
+                  sheetDetentClass,
+                  s.mode === "travel" && "is-travel-mode",
+                  isRemixPreview && "is-remix-preview",
+                )
+                .attr("aria-label", "Trip workspace")
+                .children(
+                  h.div.class("wb-ws-core").children(
+                    h.nav
+                      .class("wb-ws-rail")
+                      .attr("aria-label", "Workspace sections")
+                      .children(
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-rail-btn", activeRailTab === "days" && "is-active")
+                          .attr("data-tab", "days")
+                          .attr("aria-pressed", activeRailTab === "days" ? "true" : "false")
+                          .on("click", Message.SetRailTab({ tab: "days" }))
+                          .children(
+                            icon(
+                              "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM16 2v4M8 2v4M3 10h18",
+                              17,
                             ),
+                            h.span("Days"),
+                          ),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-rail-btn", activeRailTab === "ideas" && "is-active")
+                          .attr("data-tab", "ideas")
+                          .attr("aria-pressed", activeRailTab === "ideas" ? "true" : "false")
+                          .on("click", Message.SetRailTab({ tab: "ideas" }))
+                          .children(
+                            ideaEntries.length > 0 &&
+                              h.span.class("wb-rail-cnt").children(String(ideaEntries.length)),
+                            icon(
+                              "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.7.6 1 1.4 1 2.3h6c0-.9.3-1.7 1-2.3A7 7 0 0 0 12 2z",
+                              17,
+                            ),
+                            h.span("Ideas"),
+                          ),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-rail-btn", activeRailTab === "pings" && "is-active")
+                          .attr("data-tab", "pings")
+                          .attr("aria-pressed", activeRailTab === "pings" ? "true" : "false")
+                          .on("click", Message.SetRailTab({ tab: "pings" }))
+                          .children(
+                            unelevatedPings.length > 0 &&
+                              h.span
+                                .class("wb-rail-cnt wb-rail-cnt--ping")
+                                .children(String(unelevatedPings.length)),
+                            icon(
+                              "M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10Zm0-8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
+                              17,
+                            ),
+                            h.span("Pings"),
+                          ),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-rail-btn", activeRailTab === "remixes" && "is-active")
+                          .attr("data-tab", "remixes")
+                          .attr("aria-pressed", activeRailTab === "remixes" ? "true" : "false")
+                          .on("click", Message.SetRailTab({ tab: "remixes" }))
+                          .children(
+                            icon(
+                              "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9",
+                              17,
+                            ),
+                            h.span("Remixes"),
+                          ),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-rail-btn", activeRailTab === "today" && "is-active")
+                          .attr("data-tab", "today")
+                          .attr("aria-pressed", activeRailTab === "today" ? "true" : "false")
+                          .on("click", Message.SetRailTab({ tab: "today" }))
+                          .children(
+                            icon("M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z", 17),
+                            h.span("Today"),
+                          ),
+                        h.span.class("wb-rail-spacer").attr("aria-hidden", "true"),
+                        !isReadOnly &&
                           h.button
                             .attr("type", "button")
-                            .class("wb-branch-banner__back")
-                            .disabled(s.busy)
-                            .on("click", Message.SwitchBranch({ nodeId: mainBranchNodeId }))
-                            .children(`Back to ${s.historyGraph.mainBranch}`),
-                          h.button
-                            .attr("type", "button")
-                            .class("wb-branch-banner__history")
-                            .disabled(s.busy)
-                            .on("click", Message.History())
-                            .children("History"),
-                        ),
-                    s.gapFilter !== "all" &&
-                      h.div
-                        .class("wb-gap-filter")
-                        .attr("role", "status")
-                        .children(
-                          h.span.class("wb-gap-filter__chip").children(
-                            h.span
-                              .class("wb-gap-filter__label")
+                            .class("wb-rail-btn wb-rail-btn--settings wb-desktop-only")
+                            .attr("title", "Trip settings")
+                            .on("click", Message.Settings())
+                            .children(
+                              icon(
+                                "M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+                                16,
+                              ),
+                              h.span("Settings"),
+                            ),
+                        h.button
+                          .attr("type", "button")
+                          .class("wb-rail-btn wb-rail-btn--agent wb-desktop-only")
+                          .attr(
+                            "title",
+                            s.bridgeConnected
+                              ? `Agent bridge live at ${BRIDGE_ORIGIN_LABEL}`
+                              : "Connect AI agent (MCP / CLI / Bridge)",
+                          )
+                          .on("click", Message.Agent())
+                          .children(
+                            s.bridgeConnected &&
+                              h.span.class("wb-rail-live-dot").attr("aria-hidden", "true"),
+                            proposalCount > 0 &&
+                              h.span.class("wb-rail-cnt").children(String(proposalCount)),
+                            icon(
+                              "m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3ZM19 2v6m-3-3h6",
+                              16,
+                            ),
+                            h.span("Agent"),
+                          ),
+                      ),
+                    h.section
+                      .class("wb-doc-pane")
+                      .attr("aria-label", "Trip document")
+                      .children(
+                        h.header.class("wb-ws-head").children(
+                          h.div.class("wb-ws-head-left").children(
+                            activeRailTab === "remixes" &&
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-m-back-days wb-mobile-only")
+                                .on("click", Message.SetRailTab({ tab: "days" }))
+                                .children("← Days"),
+                            h.span.class("wb-ws-head-title").children(sheetTitle),
+                            budgetTotalMinor > 0
+                              ? h.button
+                                  .attr("type", "button")
+                                  .class("wb-total-pill")
+                                  .attr("title", "Inspect spend formula")
+                                  .on("click", Message.OpenFormula({ scope: "trip" }))
+                                  .children(headerTotalLabel)
+                              : tripDurationLabel !== "" &&
+                                  h.span.class("wb-total-pill").children(tripDurationLabel),
+                          ),
+                          h.div.class("wb-ws-head-actions").children(
+                            h.button
+                              .attr("type", "button")
+                              .class(
+                                "wb-lens-trigger",
+                                (s.lensPickerOpen || activeLensResult !== null) && "is-active",
+                              )
+                              .attr("title", "Disposable lens (⌘K)")
+                              .attr("aria-expanded", s.lensPickerOpen ? "true" : "false")
+                              .on("click", Message.ToggleLensPicker({ open: !s.lensPickerOpen }))
+                              .children("+ Lens"),
+                            s.canUndo &&
+                              h.button
+                                .attr("type", "button")
+                                .class("wb-detent-btn")
+                                .attr("aria-label", "Undo")
+                                .attr("title", "Undo")
+                                .on("click", Message.Undo())
+                                .children(icon("M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6v2", 14)),
+                            h.button
+                              .attr("type", "button")
+                              .class("wb-detent-btn wb-desktop-only")
+                              .attr(
+                                "aria-label",
+                                s.sheetDetent === "peek" ? "Restore panel" : "Collapse panel",
+                              )
+                              .attr(
+                                "title",
+                                s.sheetDetent === "peek" ? "Restore panel" : "Collapse to peek",
+                              )
+                              .on(
+                                "click",
+                                Message.SetSheetDetent({
+                                  detent: s.sheetDetent === "peek" ? "default" : "peek",
+                                }),
+                              )
                               .children(
-                                s.gapFilter === "gaps"
-                                  ? `Showing ${plural(warnGapCount, "gap")}`
-                                  : `Showing ${unbookedCount} unbooked`,
+                                icon(
+                                  s.sheetDetent === "peek" ? "M18 15l-6-6-6 6" : "M6 9l6 6 6-6",
+                                  14,
+                                ),
                               ),
                             h.button
                               .attr("type", "button")
-                              .class("wb-gap-filter__clear")
+                              .class("wb-detent-btn wb-desktop-only")
                               .attr(
                                 "aria-label",
-                                s.gapFilter === "gaps"
-                                  ? "Clear gaps filter"
-                                  : "Clear unbooked filter",
+                                s.sheetDetent === "expand" ? "Standard width" : "Expand panel",
                               )
-                              .on("click", Message.SetGapFilter({ filter: "all" }))
-                              .children("×"),
+                              .attr(
+                                "title",
+                                s.sheetDetent === "expand" ? "Standard width" : "Expand panel",
+                              )
+                              .on(
+                                "click",
+                                Message.SetSheetDetent({
+                                  detent: s.sheetDetent === "expand" ? "default" : "expand",
+                                }),
+                              )
+                              .children(
+                                icon(
+                                  s.sheetDetent === "expand"
+                                    ? "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"
+                                    : "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
+                                  13,
+                                ),
+                              ),
                           ),
                         ),
-                    s.mode === "plan" &&
-                      proposalCount > 0 &&
-                      h.button
-                        .attr("type", "button")
-                        .class("wb-m-proposal-banner wb-mobile-only")
-                        .on("click", Message.MobileTab({ tab: "agent" }))
-                        .children(
-                          h.span.class("wb-m-proposal-banner__dot").attr("aria-hidden", "true"),
-                          h.span.children(
-                            `${proposalCount} agent ${proposalCount === 1 ? "suggestion" : "suggestions"} · Review →`,
-                          ),
+                        h.div.class("wb-ws-body").children(
+                          renderRemixPreviewBanner(),
+                          renderLensCard(),
+                          isReadOnly &&
+                            s.readOnlySource !== null &&
+                            renderReadOnlyBanner(h, {
+                              source: s.readOnlySource,
+                              busy: s.busy,
+                              onSaveCopy: Message.SaveReadOnlyCopy(),
+                              onExit: Message.ExitReadOnly(),
+                            }),
+                          !isReadOnly &&
+                            s.showJoinIdentityPrompt &&
+                            renderJoinIdentityBanner(h, {
+                              trip,
+                              personName: s.joinIdentityNameDraft,
+                              deviceName: s.joinIdentityDeviceDraft,
+                              addToSplit: s.joinIdentityAddToSplit,
+                              busy: s.busy,
+                              onPersonNameChange: (value) => Message.JoinIdentityName({ value }),
+                              onDeviceNameChange: (value) => Message.JoinIdentityDevice({ value }),
+                              onToggleAddToSplit: (checked) =>
+                                Message.JoinIdentityAddToSplit({ checked }),
+                              onSave: Message.SaveJoinIdentity(),
+                              onDismiss: Message.DismissJoinIdentity(),
+                            }),
+                          showBranchBanner &&
+                            s.historyGraph !== null &&
+                            mainBranchNodeId !== undefined &&
+                            h.div
+                              .class("wb-branch-banner")
+                              .attr("role", "status")
+                              .children(
+                                h.span
+                                  .class("wb-branch-banner__text")
+                                  .children(
+                                    `Exploring ${activeBranchName} · Original ${s.historyGraph.mainBranch} plan is safe`,
+                                  ),
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-branch-banner__back")
+                                  .disabled(s.busy)
+                                  .on("click", Message.SwitchBranch({ nodeId: mainBranchNodeId }))
+                                  .children(`Back to ${s.historyGraph.mainBranch}`),
+                                h.button
+                                  .attr("type", "button")
+                                  .class("wb-branch-banner__history")
+                                  .disabled(s.busy)
+                                  .on("click", Message.History())
+                                  .children("History"),
+                              ),
+                          s.gapFilter !== "all" &&
+                            h.div
+                              .class("wb-gap-filter")
+                              .attr("role", "status")
+                              .children(
+                                h.span.class("wb-gap-filter__chip").children(
+                                  h.span
+                                    .class("wb-gap-filter__label")
+                                    .children(
+                                      s.gapFilter === "gaps"
+                                        ? `Showing ${plural(warnGapCount, "gap")}`
+                                        : `Showing ${unbookedCount} unbooked`,
+                                    ),
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-gap-filter__clear")
+                                    .attr(
+                                      "aria-label",
+                                      s.gapFilter === "gaps"
+                                        ? "Clear gaps filter"
+                                        : "Clear unbooked filter",
+                                    )
+                                    .on("click", Message.SetGapFilter({ filter: "all" }))
+                                    .children("×"),
+                                ),
+                              ),
+                          activeRailTab === "remixes"
+                            ? h.div.class("wb-remixes-pane").children(
+                                h.div
+                                  .class("wb-remixes-bar")
+                                  .children(
+                                    h.span
+                                      .class("wb-remixes-bar__hint")
+                                      .children("Preview detours & route branches safely"),
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small")
+                                      .on("click", Message.History())
+                                      .children("Full history (Ctrl+H)"),
+                                  ),
+                                MaybePanel(h, {
+                                  key: `${trip.id}:maybe`,
+                                  props: {
+                                    trip,
+                                    graph: s.historyGraph,
+                                    activeDetourSlots: [...s.detourSlots],
+                                    activeDetourIndex: s.activeDetourIndex,
+                                    candidate: s.detourCandidate,
+                                    routeBranchPreview: s.routeBranchPreview,
+                                    busy: s.busy,
+                                    error: s.error,
+                                  },
+                                  onEmit: {
+                                    Close: () => Message.SetRailTab({ tab: "days" }),
+                                    PreviewDetour: ({ name, lat, lon, nights }) =>
+                                      Message.DetourCandidate({ name, lat, lon, nights }),
+                                    SelectDetourSlot: ({ index }) => Message.DetourSlot({ index }),
+                                    ClearDetour: () => Message.ClearDetour(),
+                                    ApplyDetourAsBranch: ({ name, lat, lon, nights, afterDayId }) =>
+                                      Message.ApplyDetourAsBranch({
+                                        name,
+                                        lat,
+                                        lon,
+                                        nights,
+                                        afterDayId,
+                                      }),
+                                    PreviewRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
+                                      Message.PreviewRouteBranch({
+                                        mode,
+                                        stops,
+                                        fromDayId,
+                                        rejoinDayId,
+                                      }),
+                                    ApplyRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
+                                      Message.ApplyRouteBranch({
+                                        mode,
+                                        stops,
+                                        fromDayId,
+                                        rejoinDayId,
+                                      }),
+                                    SwitchBranch: ({ nodeId }) => Message.SwitchBranch({ nodeId }),
+                                    OpenHistory: () => Message.History(),
+                                  },
+                                }),
+                              )
+                            : activeRailTab === "ideas"
+                              ? renderIdeasPanel()
+                              : activeRailTab === "pings"
+                                ? renderPingsPanel()
+                                : activeRailTab === "today"
+                                  ? TravelDay(h, {
+                                      key: `${trip.id}:travel`,
+                                      props: {
+                                        trip,
+                                        selectedId: s.selectedId,
+                                        offlineReady,
+                                        attachmentCounts: s.attachmentCounts,
+                                      },
+                                      onEmit: {
+                                        Select: ({ id }) => Message.Select({ id }),
+                                        Inspect: ({ entry }) => Message.Edit({ entry }),
+                                        Commit: ({ actions }) => Message.Commit({ actions }),
+                                        OpenTicket: ({ entryId }) =>
+                                          Message.OpenTicket({ entryId }),
+                                        OpenFieldGuide: () =>
+                                          Message.OpenFieldGuide({ tab: "countries" }),
+                                      },
+                                    })
+                                  : LivingOutline(h, {
+                                      key: trip.id,
+                                      props: {
+                                        trip,
+                                        selectedId: s.selectedId,
+                                        scopeId: s.scopeId,
+                                        gapFilter: s.gapFilter,
+                                      },
+                                      onEmit: {
+                                        Select: ({ id }) => Message.Select({ id }),
+                                        Scope: ({ id }) => Message.Scope({ id }),
+                                        Inspect: ({ entry }) => Message.Edit({ entry }),
+                                        Commit: ({ actions }) => Message.Commit({ actions }),
+                                        RunCommand: ({ id }) => Message.RunCommand({ id }),
+                                        OpenQuickImport: (payload) =>
+                                          Message.OpenQuickImport(payload),
+                                        AcceptProposal: ({ proposalId }) =>
+                                          Message.AcceptProposal({ proposalId }),
+                                        PreviewProposal: ({ proposalId }) =>
+                                          Message.PreviewProposal({ proposalId }),
+                                        TryProposalOnBranch: ({ proposalId }) =>
+                                          Message.TryProposalOnBranch({ proposalId }),
+                                        DismissProposal: ({ proposalId }) =>
+                                          Message.DismissProposal({ proposalId }),
+                                        OptimizeRoute: ({ dayId }) =>
+                                          Message.OptimizeRoute({ dayId }),
+                                        LocateDayPlaces: ({ dayId }) =>
+                                          Message.LocateUnlocatedPlaces({ dayId }),
+                                        ActiveScrollDay: ({ dayId }) =>
+                                          Message.ActiveScrollDay({ dayId }),
+                                        HoverEntry: ({ entryId }) =>
+                                          Message.HoverEntry({ entryId }),
+                                        OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
+                                        OpenFormula: ({ dayId }) =>
+                                          Message.OpenFormula({ scope: "day", dayId }),
+                                        VoteOption: ({ entryId, vote }) =>
+                                          Message.VoteOption({ entryId, vote }),
+                                      },
+                                    }),
                         ),
-                    s.mode === "plan"
-                      ? LivingOutline(h, {
-                          key: trip.id,
-                          props: {
-                            trip,
-                            selectedId: s.selectedId,
-                            scopeId: s.scopeId,
-                            gapFilter: s.gapFilter,
-                          },
-                          onEmit: {
-                            Select: ({ id }) => Message.Select({ id }),
-                            Scope: ({ id }) => Message.Scope({ id }),
-                            Inspect: ({ entry }) => Message.Edit({ entry }),
-                            Commit: ({ actions }) => Message.Commit({ actions }),
-                            RunCommand: ({ id }) => Message.RunCommand({ id }),
-                            OpenQuickImport: (payload) => Message.OpenQuickImport(payload),
-                            AcceptProposal: ({ proposalId }) =>
-                              Message.AcceptProposal({ proposalId }),
-                            TryProposalOnBranch: ({ proposalId }) =>
-                              Message.TryProposalOnBranch({ proposalId }),
-                            DismissProposal: ({ proposalId }) =>
-                              Message.DismissProposal({ proposalId }),
-                            OptimizeRoute: ({ dayId }) => Message.OptimizeRoute({ dayId }),
-                            LocateDayPlaces: ({ dayId }) =>
-                              Message.LocateUnlocatedPlaces({ dayId }),
-                            ActiveScrollDay: ({ dayId }) => Message.ActiveScrollDay({ dayId }),
-                            HoverEntry: ({ entryId }) => Message.HoverEntry({ entryId }),
-                            OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
-                            VoteOption: ({ entryId, vote }) =>
-                              Message.VoteOption({ entryId, vote }),
-                          },
-                        })
-                      : TravelDay(h, {
-                          key: `${trip.id}:travel`,
-                          props: {
-                            trip,
-                            selectedId: s.selectedId,
-                            offlineReady,
-                            attachmentCounts: s.attachmentCounts,
-                          },
-                          onEmit: {
-                            Select: ({ id }) => Message.Select({ id }),
-                            Inspect: ({ entry }) => Message.Edit({ entry }),
-                            Commit: ({ actions }) => Message.Commit({ actions }),
-                            OpenTicket: ({ entryId }) => Message.OpenTicket({ entryId }),
-                            OpenFieldGuide: () => Message.OpenFieldGuide({ tab: "countries" }),
-                          },
-                        }),
+                      ),
                   ),
-                h.section
-                  .class("wb-map-pane", mobileMapCards.length > 0 && "has-m-carousel")
-                  .attr("aria-label", "Trip map")
-                  .children(
-                    s.street
-                      ? StreetMap(h, {
-                          key: trip.id,
-                          props: {
-                            trip: mapped!,
-                            flights: s.flights,
-                            selectedId: s.selectedId,
-                            scopeId: s.scopeId,
-                            scrollDayId: s.scrollDayId,
-                            hoveredEntryId: s.hoveredEntryId,
-                            lat: s.focus?.lat ?? null,
-                            lon: s.focus?.lon ?? null,
-                            label: s.focus?.name ?? "",
-                            detour: detourPreview,
-                          },
-                          onEmit: {
-                            ...mapEvents,
-                            Offline: () => Message.Offline(),
-                          },
-                        })
-                      : JourneyMap(h, {
-                          key: trip.id,
-                          props: {
-                            trip: mapped!,
-                            flights: s.flights,
-                            selectedId: s.selectedId,
-                            scopeId: s.scopeId,
-                            detour: detourPreview,
-                          },
-                          onEmit: mapEvents,
-                        }),
-                    h.div.class("wb-map-search").children(
-                      PlaceSearch(h, {
-                        key: trip.id,
-                        props: {
-                          trip,
-                          dismiss: s.dismiss,
-                          online: s.online,
-                          busy: s.busy,
-                          scopeId: s.scopeId,
-                        },
-                        onEmit: {
-                          QuickSave: ({ lat, lon, name, address, dayId }) =>
-                            Message.QuickSave({ lat, lon, name, address, dayId }),
-                          Focus: ({ lat, lon, name, address }) =>
-                            Message.Focus({ lat, lon, name, address }),
-                          Add: ({ lat, lon, name, address }) =>
-                            Message.Add({ lat, lon, name, address }),
-                          Clear: () => Message.Clear(),
-                        },
-                      }),
-                    ),
-                    s.saved !== "" &&
-                      h.div
-                        .class("wb-map-toast", s.savedAgentEdit && "is-agent-edit")
-                        .attr("role", "status")
-                        .children(
-                          h.span(s.saved),
-                          s.savedAgentEdit
-                            ? button("Undo", Message.UndoLastAgent())
-                            : s.canUndo && button("Undo", Message.Undo()),
-                        ),
-                    h.div.class("wb-map-controls", !s.street && "is-atlas").children(
-                      s.mobileTab === "map" &&
-                        s.scopeId !== "" &&
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-mobile-only")
-                          .attr("title", "Show all cities")
-                          .on("click", Message.Scope({ id: "" }))
-                          .children("← All cities"),
-                      h.button
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          "Switch between live street tiles and offline Natural Earth atlas",
-                        )
-                        .on("click", Message.MapMode())
-                        .children(
-                          icon("M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17", 15),
-                          s.street ? "Offline atlas" : "Street map",
-                        ),
-                      h.button
-                        .attr("type", "button")
-                        .class(
-                          s.offlineMapStatus !== null &&
-                            s.offlineMapStatus.cachedTiles > 0 &&
-                            "is-saved",
-                        )
-                        .attr("title", "Download city street tiles for offline travel")
-                        .on("click", Message.OpenOfflineMapSettings())
-                        .children(
-                          s.offlineMapStatus !== null && s.offlineMapStatus.cachedTiles > 0
-                            ? "Offline ✓"
-                            : "Offline map",
-                        ),
-                      hasFlights &&
-                        h.button
-                          .attr("type", "button")
-                          .attr("aria-pressed", s.flights ? "true" : "false")
-                          .attr(
-                            "title",
-                            "Toggle arriving & departing long-haul flights (in-trip flights stay visible)",
-                          )
-                          .on("click", Message.Flights())
-                          .children(s.flights ? "Hide arrival flights" : "Show arrival flights"),
-                    ),
-                    s.mobileTab === "map" &&
-                      renderMobileMapCarousel(h, {
-                        cards: mobileMapCards,
-                        activeCardId: activeMobileMapCardId,
-                        onSelectCard: (card) =>
-                          Message.MobileSelectMapCard({
-                            cardId: card.id,
-                            kind: card.kind,
-                            entryId: card.entryId ?? "",
-                            clusterId: card.clusterId ?? "",
-                            dayId: card.dayId ?? "",
-                          }),
-                        onOpenCard: (card) =>
-                          Message.MobileOpenMapCard({
-                            cardId: card.id,
-                            kind: card.kind,
-                            entryId: card.entryId ?? "",
-                            clusterId: card.clusterId ?? "",
-                            dayId: card.dayId ?? "",
-                          }),
-                      }),
-                  ),
-                drawerOpen &&
-                  s.entry &&
-                  s.draftTrip &&
-                  DetailsDrawer(h, {
-                    key: s.entry.id,
-                    props: {
-                      trip: s.draftTrip,
-                      entry: s.entry,
-                      busy: s.busy,
-                      error: s.error,
-                      attachments: s.drawerAttachments,
-                      vaultBusy: s.vaultBusy,
-                      vaultError: s.vaultError,
-                    },
-                    onEmit: {
-                      Save: ({ actions }) => Message.Save({ actions }),
-                      Close: () => Message.Close(),
-                      OpenTicket: ({ refText, sourceUrl }) =>
-                        Message.OpenTicketFromDrawer({ refText, sourceUrl }),
-                      AttachVaultFile: () => Message.AttachVaultFile(),
-                      OpenVaultAttachment: ({ id }) => Message.OpenVaultAttachment({ id }),
-                      RemoveVaultAttachment: ({ id }) => Message.RemoveVaultAttachment({ id }),
-                    },
-                  }),
-                s.dialog === "maybe" &&
-                  MaybePanel(h, {
-                    key: `${trip.id}:maybe`,
-                    props: {
-                      trip,
-                      graph: s.historyGraph,
-                      activeDetourSlots: [...s.detourSlots],
-                      activeDetourIndex: s.activeDetourIndex,
-                      candidate: s.detourCandidate,
-                      routeBranchPreview: s.routeBranchPreview,
-                      busy: s.busy,
-                      error: s.error,
-                    },
-                    onEmit: {
-                      Close: () => Message.Close(),
-                      PreviewDetour: ({ name, lat, lon, nights }) =>
-                        Message.DetourCandidate({ name, lat, lon, nights }),
-                      SelectDetourSlot: ({ index }) => Message.DetourSlot({ index }),
-                      ClearDetour: () => Message.ClearDetour(),
-                      ApplyDetourAsBranch: ({ name, lat, lon, nights, afterDayId }) =>
-                        Message.ApplyDetourAsBranch({
-                          name,
-                          lat,
-                          lon,
-                          nights,
-                          afterDayId,
-                        }),
-                      PreviewRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
-                        Message.PreviewRouteBranch({
-                          mode,
-                          stops,
-                          fromDayId,
-                          rejoinDayId,
-                        }),
-                      ApplyRouteBranch: ({ mode, stops, fromDayId, rejoinDayId }) =>
-                        Message.ApplyRouteBranch({
-                          mode,
-                          stops,
-                          fromDayId,
-                          rejoinDayId,
-                        }),
-                      SwitchBranch: ({ nodeId }) => Message.SwitchBranch({ nodeId }),
-                      OpenHistory: () => Message.History(),
-                    },
-                  }),
-                s.dialog === "history" &&
-                  s.historyGraph !== null &&
-                  HistoryPanel(h, {
-                    key: trip.id,
-                    props: {
-                      trip,
-                      graph: s.historyGraph,
-                      busy: s.busy,
-                      error: s.error,
-                    },
-                    onEmit: {
-                      Close: () => Message.Close(),
-                      Checkpoint: ({ label }) => Message.Checkpoint({ label }),
-                      Fork: ({ name, fromNodeId }) => Message.Fork({ name, fromNodeId }),
-                      Checkout: ({ nodeId }) => Message.Checkout({ nodeId }),
-                      UndoLastAgent: () => Message.UndoLastAgent(),
-                    },
-                  }),
-              ),
+                ),
+              drawerOpen &&
+                s.entry &&
+                s.draftTrip &&
+                DetailsDrawer(h, {
+                  key: s.entry.id,
+                  props: {
+                    trip: s.draftTrip,
+                    entry: s.entry,
+                    busy: s.busy,
+                    error: s.error,
+                    attachments: s.drawerAttachments,
+                    vaultBusy: s.vaultBusy,
+                    vaultError: s.vaultError,
+                  },
+                  onEmit: {
+                    Save: ({ actions }) => Message.Save({ actions }),
+                    Close: () => Message.Close(),
+                    OpenTicket: ({ refText, sourceUrl }) =>
+                      Message.OpenTicketFromDrawer({ refText, sourceUrl }),
+                    AttachVaultFile: () => Message.AttachVaultFile(),
+                    OpenVaultAttachment: ({ id }) => Message.OpenVaultAttachment({ id }),
+                    RemoveVaultAttachment: ({ id }) => Message.RemoveVaultAttachment({ id }),
+                  },
+                }),
+              s.dialog === "history" &&
+                s.historyGraph !== null &&
+                HistoryPanel(h, {
+                  key: trip.id,
+                  props: {
+                    trip,
+                    graph: s.historyGraph,
+                    busy: s.busy,
+                    error: s.error,
+                  },
+                  onEmit: {
+                    Close: () => Message.Close(),
+                    Checkpoint: ({ label }) => Message.Checkpoint({ label }),
+                    Fork: ({ name, fromNodeId }) => Message.Fork({ name, fromNodeId }),
+                    Checkout: ({ nodeId }) => Message.Checkout({ nodeId }),
+                    UndoLastAgent: () => Message.UndoLastAgent(),
+                  },
+                }),
+            ),
         trip &&
           s.mobileTab === "agent" &&
           renderMobileAgentTab(h, {
@@ -1775,19 +3232,25 @@ export const App = Html.component({
             onCopyCliCommand: (command) => Message.Copy({ text: command }),
           }),
         trip &&
+          !drawerOpen &&
+          s.mobileCaptureMode === null &&
+          !s.mobileOverflowOpen &&
+          renderMobileBottomNav(h, {
+            activeTab: activeMobileNavTab,
+            ideasCount: ideaEntries.length,
+            pingsCount: unelevatedPings.length,
+            onSelect: (tab) =>
+              tab === "map" ? Message.MobileTab({ tab: "map" }) : Message.SetRailTab({ tab }),
+          }),
+        trip &&
           s.mobileTab === "plan" &&
+          activeRailTab === "days" &&
           !drawerOpen &&
           s.mobileCaptureMode === null &&
           !s.mobileOverflowOpen &&
           renderMobileCaptureFab(h, {
             onPress: Message.MobileOpenCapture({ mode: "add" }),
             label: "Quick capture",
-          }),
-        trip &&
-          renderMobileBottomNav(h, {
-            activeTab: s.mobileTab,
-            proposalCount,
-            onSelectTab: (tab) => Message.MobileTab({ tab }),
           }),
         trip &&
           s.mobileOverflowOpen &&
@@ -1875,55 +3338,85 @@ export const App = Html.component({
                                 .class("wb-sync-status-line")
                                 .attr("role", "status")
                                 .children(syncStatusDetail),
-                              h.div.class("wb-sync-link").children(
-                                h.input
-                                  .attr("type", "text")
-                                  .attr("readonly", "")
-                                  .attr("aria-label", SYNC_INVITE_LINK_LABEL)
-                                  .attr("spellcheck", "false")
-                                  .value(s.syncShareLink),
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--primary wb-btn--small")
-                                  .disabled(s.busy || s.syncShareLink === "")
-                                  .on("click", Message.Copy({ text: s.syncShareLink }))
-                                  .children(SYNC_COPY_LINK_LABEL),
+                              h.div.class("wb-sync-link-group").children(
+                                h.label
+                                  .class("wb-sync-link-label")
+                                  .children("Co-planner link (can edit)"),
+                                h.div.class("wb-sync-link").children(
+                                  h.input
+                                    .attr("type", "text")
+                                    .attr("readonly", "")
+                                    .attr("aria-label", `${SYNC_INVITE_LINK_LABEL} (can edit)`)
+                                    .attr("spellcheck", "false")
+                                    .value(s.syncShareLink),
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--primary wb-btn--small")
+                                    .disabled(s.busy || s.syncShareLink === "")
+                                    .on("click", Message.Copy({ text: s.syncShareLink }))
+                                    .children(SYNC_COPY_LINK_LABEL),
+                                ),
+                              ),
+                              h.div.class("wb-sync-link-group").children(
+                                h.label
+                                  .class("wb-sync-link-label")
+                                  .children("Read-only link (view only)"),
+                                h.div.class("wb-sync-link").children(
+                                  h.input
+                                    .attr("type", "text")
+                                    .attr("readonly", "")
+                                    .attr("aria-label", "Read-only link (view only)")
+                                    .attr("spellcheck", "false")
+                                    .value(
+                                      s.syncReadOnlyShareLink !== ""
+                                        ? s.syncReadOnlyShareLink
+                                        : toReadOnlyShareUrl(s.syncShareLink),
+                                    ),
+                                  h.button
+                                    .attr("type", "button")
+                                    .class("wb-btn wb-btn--small")
+                                    .disabled(
+                                      s.busy ||
+                                        (s.syncReadOnlyShareLink === "" && s.syncShareLink === ""),
+                                    )
+                                    .on(
+                                      "click",
+                                      Message.Copy({
+                                        text:
+                                          s.syncReadOnlyShareLink !== ""
+                                            ? s.syncReadOnlyShareLink
+                                            : toReadOnlyShareUrl(s.syncShareLink),
+                                      }),
+                                    )
+                                    .children("Copy view-only"),
+                                ),
                               ),
                               renderSeenDevicesSection(h, s.syncSeenDevices),
-                              h.div.class("wb-sync-actions").children(
-                                h.button
-                                  .attr("type", "button")
-                                  .class("wb-btn wb-btn--small")
-                                  .disabled(s.busy || s.syncShareLink === "")
-                                  .on(
-                                    "click",
-                                    Message.Copy({
-                                      text: toReadOnlyShareUrl(s.syncShareLink),
-                                    }),
-                                  )
-                                  .children("Copy view-only link"),
-                                s.syncIsOwner &&
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small")
-                                    .disabled(s.busy)
-                                    .on("click", Message.RotateSyncLink())
-                                    .children(SYNC_ROTATE_LINK_LABEL),
-                                !s.syncIsOwner &&
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small")
-                                    .disabled(s.busy)
-                                    .on("click", Message.DisableSync())
-                                    .children(SYNC_LEAVE_LABEL),
-                                s.syncIsOwner &&
-                                  h.button
-                                    .attr("type", "button")
-                                    .class("wb-btn wb-btn--small wb-sync-disable")
-                                    .disabled(s.busy)
-                                    .on("click", Message.StopSharingForEveryone())
-                                    .children(SYNC_STOP_SHARING_LABEL),
-                              ),
+                              h.div
+                                .class("wb-sync-actions")
+                                .children(
+                                  s.syncIsOwner &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small")
+                                      .disabled(s.busy)
+                                      .on("click", Message.RotateSyncLink())
+                                      .children(SYNC_ROTATE_LINK_LABEL),
+                                  !s.syncIsOwner &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small")
+                                      .disabled(s.busy)
+                                      .on("click", Message.DisableSync())
+                                      .children(SYNC_LEAVE_LABEL),
+                                  s.syncIsOwner &&
+                                    h.button
+                                      .attr("type", "button")
+                                      .class("wb-btn wb-btn--small wb-sync-disable")
+                                      .disabled(s.busy)
+                                      .on("click", Message.StopSharingForEveryone())
+                                      .children(SYNC_STOP_SHARING_LABEL),
+                                ),
                               s.syncIsOwner
                                 ? [
                                     h.p.class("wb-dialog-hint").children(SYNC_STOP_SHARING_HINT),
@@ -2782,6 +4275,7 @@ export const App = Html.component({
               onCopy: (text) => Message.Copy({ text }),
             });
           })(),
+        renderFormulaPopover(),
         s.dialog === "commands" &&
           CommandPalette(h, {
             key: "commands",

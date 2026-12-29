@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import {
   GZIP_ENVELOPE_PREFIX,
   SHARE_HASH_PREFIX,
+  VIEW_HASH_PREFIX,
   buildOwnerShareLink,
+  buildReadOnlyShareLink,
   buildShareLink,
   compressPlaintext,
   decompressPlaintext,
@@ -15,7 +17,9 @@ import {
   encryptEnvelope,
   generateOwnerToken,
   generateShareKey,
+  generateWriteToken,
   hashOwnerToken,
+  hashWriteToken,
   parseShareLink,
   sha256Base64Url,
 } from "../src/syncCrypto.ts";
@@ -23,7 +27,9 @@ import {
   AUTH_TOKEN_PATTERN,
   CLIENT_ID_PATTERN,
   MAX_CIPHERTEXT_CHARS,
+  MAX_EPHEMERAL_CHARS,
   OWNER_TOKEN_PATTERN,
+  RELAY_ERROR_FORBIDDEN,
   ROOM_ID_PATTERN,
   SYNC_PROTOCOL_VERSION,
   WS_CLOSE_CODE_REVOKED,
@@ -714,4 +720,107 @@ test("generateOwnerToken, hashOwnerToken, buildOwnerShareLink, and ownerToken fr
     ),
     null,
   );
+});
+
+test("writeToken, #share/<id>/<key>/<writeToken>, #view/<id>/<key>, and ephemeral protocol frames", async () => {
+  const origin = "https://waybook.example";
+  const shareKey = generateShareKey();
+  const writeToken = generateWriteToken();
+  const writeTokenHash = await hashWriteToken(writeToken);
+  assert.equal(writeTokenHash, await hashWriteToken(writeToken));
+  assert.notEqual(writeTokenHash, writeToken);
+
+  const editLink = buildShareLink(origin, "trip-1", shareKey, writeToken);
+  const editHash = editLink.slice(editLink.indexOf("#"));
+  assert.deepEqual(parseShareLink(editHash), {
+    tripId: "trip-1",
+    key: shareKey,
+    writeToken,
+  });
+
+  const viewLink = buildReadOnlyShareLink(origin, "trip-1", shareKey);
+  const viewHash = viewLink.slice(viewLink.indexOf("#"));
+  assert.ok(viewHash.startsWith(VIEW_HASH_PREFIX));
+  assert.equal(viewHash.includes(writeToken), false);
+  assert.deepEqual(parseShareLink(viewHash), {
+    tripId: "trip-1",
+    key: shareKey,
+    readOnly: true,
+  });
+
+  assert.equal(parseShareLink(`#view/trip-1/${shareKey}/${writeToken}`), null);
+  assert.equal(parseShareLink(`#share/trip-1/${shareKey}/short`), null);
+
+  const authToken = "auth_1234567890abcdef1234567890abcdef";
+  assert.deepEqual(
+    parseClientFrame(
+      JSON.stringify({
+        type: "hello",
+        protocol: 1,
+        clientId: SAMPLE_CLIENT_ID,
+        lastSeq: 0,
+        authToken,
+        writeToken,
+        writeTokenHash,
+      }),
+    ),
+    {
+      type: "hello",
+      protocol: 1,
+      clientId: SAMPLE_CLIENT_ID,
+      lastSeq: 0,
+      authToken,
+      writeToken,
+      writeTokenHash,
+    },
+  );
+
+  assert.deepEqual(
+    parseServerFrame(
+      JSON.stringify({
+        type: "sync",
+        protocol: 1,
+        latestSeq: 2,
+        items: [],
+        peerCount: 2,
+        role: "viewer",
+      }),
+    ),
+    {
+      type: "sync",
+      protocol: 1,
+      latestSeq: 2,
+      items: [],
+      peerCount: 2,
+      role: "viewer",
+    },
+  );
+
+  assert.equal(
+    parseClientFrame(
+      JSON.stringify({ type: "ephemeral", clientId: SAMPLE_CLIENT_ID, ciphertext: "abc" }),
+    )?.type,
+    "ephemeral",
+  );
+  assert.equal(
+    parseClientFrame(
+      JSON.stringify({
+        type: "ephemeral",
+        clientId: SAMPLE_CLIENT_ID,
+        ciphertext: "x".repeat(MAX_EPHEMERAL_CHARS + 1),
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseServerFrame(
+      JSON.stringify({
+        type: "ephemeral",
+        clientId: SAMPLE_CLIENT_ID,
+        ciphertext: "x".repeat(MAX_EPHEMERAL_CHARS + 1),
+      }),
+    ),
+    null,
+  );
+  assert.equal(RELAY_ERROR_FORBIDDEN, "forbidden");
 });

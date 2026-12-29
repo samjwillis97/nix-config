@@ -63,6 +63,7 @@ import {
   tileFailed,
   tileLoaded,
 } from "./street/style.ts";
+import { PEER_POINTER_SVG_PATH, computeEdgeIndicator, type PeerCursor } from "./presence.ts";
 import {
   ALL_FIT_MAX_ZOOM,
   CLUSTER_MARKER_Z,
@@ -250,6 +251,35 @@ const StreetMapMount = Mount.makeStream(
         let detourBounds: ViewBounds | null = null;
         let detourMarkers: DetourMarkerRecord[] = [];
         let proposalMarkers: ProposalMarkerRecord[] = [];
+        let pingMarkers: Array<{
+          key: string;
+          marker: Maplibre.Marker;
+          element: HTMLButtonElement;
+          lat: number;
+          lon: number;
+          signature: string;
+        }> = [];
+        let currentPeers: readonly PeerCursor[] = initialArgs.peers ?? [];
+        let currentFollowingId = initialArgs.followingClientId ?? "";
+        let lastFollowedKey = "";
+        let lastCursorEmitAt = 0;
+        const peerLayer = doc.createElement("div");
+        peerLayer.className = "wb-peer-layer";
+        peerLayer.setAttribute("aria-hidden", "false");
+        node.append(peerLayer);
+        const peerElements = new Map<
+          string,
+          {
+            cursor: HTMLDivElement;
+            tag: HTMLSpanElement;
+            whisper: HTMLDivElement;
+            edge: HTMLButtonElement;
+            edgeAvatar: HTMLSpanElement;
+            edgeText: HTMLSpanElement;
+            signature: string;
+          }
+        >();
+        let currentPingMode = initialArgs.pingMode === true;
         const markerRecords = new Map<string, MarkerRecord>();
         interface ClusterMarkerRecord {
           readonly marker: Maplibre.Marker;
@@ -350,6 +380,7 @@ const StreetMapMount = Mount.makeStream(
             renderWorldCopies: true,
             fadeDuration: 160,
           });
+          map.addControl(new Api.ScaleControl({ maxWidth: 96, unit: "metric" }), "bottom-right");
         } catch {
           emitOffline();
           return;
@@ -774,21 +805,56 @@ const StreetMapMount = Mount.makeStream(
           }
         };
 
+        const resolveGlassPadding = (
+          base: ReturnType<typeof fitPaddingForWidth>,
+        ): { top: number; left: number; bottom: number; right: number } => {
+          let top = base.topLeft[1];
+          let left = base.topLeft[0];
+          let bottom = base.bottomRight[1];
+          const right = base.bottomRight[0];
+          const mapRect = node.getBoundingClientRect();
+          if (mapRect.width <= 0 || mapRect.height <= 0) {
+            return { top, left, bottom, right };
+          }
+          const sheet = doc.querySelector(".wb-workspace .wb-doc-pane");
+          if (sheet !== null) {
+            const sheetRect = sheet.getBoundingClientRect();
+            const isMobileSheet = node.clientWidth <= 800;
+            if (isMobileSheet && sheetRect.height > 0 && sheetRect.top < mapRect.bottom) {
+              const overlapBottom = Math.round(mapRect.bottom - sheetRect.top);
+              bottom = Math.max(
+                bottom,
+                Math.min(Math.round(mapRect.height * 0.56), overlapBottom + 20),
+              );
+            } else if (
+              !isMobileSheet &&
+              sheetRect.width > 0 &&
+              sheetRect.height > 120 &&
+              sheetRect.right > mapRect.left &&
+              sheetRect.left < mapRect.right
+            ) {
+              const overlapLeft = Math.round(sheetRect.right - mapRect.left);
+              left = Math.max(left, Math.min(Math.round(mapRect.width * 0.52), overlapLeft + 28));
+            }
+          }
+          if (node.clientWidth > 800) {
+            top = Math.max(top, 84);
+          }
+          return { top, left, bottom, right };
+        };
+
         const fitToClusterBounds = (cluster: CityCluster): void => {
           if (disposed || !hasUsableSize()) {
             return;
           }
           pauseScrollFollow();
           cameraDirty = true;
-          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          const padding = resolveGlassPadding(
+            fitPaddingForWidth(node.clientWidth, node.clientHeight),
+          );
           pendingPopupClamp = true;
           map.fitBounds(cluster.bounds, {
-            padding: {
-              top: padding.topLeft[1],
-              left: padding.topLeft[0],
-              bottom: padding.bottomRight[1],
-              right: padding.bottomRight[0],
-            },
+            padding,
             maxZoom: CLUSTER_EXPAND_MAX_ZOOM,
             duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
           });
@@ -980,15 +1046,12 @@ const StreetMapMount = Mount.makeStream(
           if (bounds === null) {
             return false;
           }
-          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          const padding = resolveGlassPadding(
+            fitPaddingForWidth(node.clientWidth, node.clientHeight),
+          );
           pendingPopupClamp = true;
           map.fitBounds(boundsToLngLatBounds(bounds), {
-            padding: {
-              top: padding.topLeft[1],
-              left: padding.topLeft[0],
-              bottom: padding.bottomRight[1],
-              right: padding.bottomRight[0],
-            },
+            padding,
             maxZoom: SCROLL_FOLLOW_MAX_ZOOM,
             duration: animate && !reducedMotion() ? FOCUS_DURATION_MS : 0,
           });
@@ -1135,9 +1198,16 @@ const StreetMapMount = Mount.makeStream(
           if (
             target instanceof Element &&
             target.closest(
-              ".street-marker, .street-cluster-marker, .maplibregl-marker, .maplibregl-popup, .maplibregl-ctrl, button, a",
+              ".street-marker, .street-cluster-marker, .street-ping-marker, .maplibregl-marker, .maplibregl-popup, .maplibregl-ctrl, button, a",
             ) !== null
           ) {
+            return;
+          }
+          if (currentPingMode) {
+            const coords = validCoordinates(event.lngLat.lat, event.lngLat.lng);
+            if (coords) {
+              offer(StreetMapMessage.DropPing(coords));
+            }
             return;
           }
           const hitLayers = [LEGS_HIT_LAYER, LEGS_LABELS_LAYER].filter(
@@ -1155,21 +1225,49 @@ const StreetMapMount = Mount.makeStream(
           dismiss();
         };
 
+        const syncCenterDataset = (): void => {
+          const center = map.getCenter();
+          node.dataset.centerLat = center.lat.toFixed(6);
+          node.dataset.centerLon = center.lng.toFixed(6);
+        };
+
         const handleMapMoveEnd = (): void => {
+          syncCenterDataset();
           updateZoomClass();
           updateClusterMode();
           updateIdeaLabelDirections();
           repositionDetourMarkers();
           repositionProposalMarkers();
+          repositionPingMarkers();
+          renderPeers();
           if (pendingPopupClamp) {
             pendingPopupClamp = false;
             schedulePopupPan();
+          }
+        };
+        const handleMapMove = (): void => {
+          if (currentPeers.length > 0) {
+            renderPeers();
+          }
+        };
+        const handleMapMouseMove = (event: Maplibre.MapMouseEvent): void => {
+          const now = Date.now();
+          if (now - lastCursorEmitAt < 80) {
+            return;
+          }
+          lastCursorEmitAt = now;
+          const coords = validCoordinates(event.lngLat.lat, event.lngLat.lng);
+          if (coords) {
+            offer(StreetMapMessage.CursorMove(coords));
           }
         };
         const handleUserCameraInput = (event: { originalEvent?: Event }): void => {
           if (event.originalEvent !== undefined) {
             cameraDirty = true;
             pauseScrollFollow();
+            if (currentFollowingId !== "") {
+              offer(StreetMapMessage.UserPan());
+            }
           }
         };
         const handleMapZoomEnd = (): void => {
@@ -1194,7 +1292,9 @@ const StreetMapMount = Mount.makeStream(
         map.on("click", handleMapClick);
         map.on("zoom", handleZoom);
         map.on("zoomend", handleMapZoomEnd);
+        map.on("move", handleMapMove);
         map.on("moveend", handleMapMoveEnd);
+        map.on("mousemove", handleMapMouseMove);
         map.on("dragstart", handleUserCameraInput);
         map.on("zoomstart", handleUserCameraInput);
         map.on("click", LEG_INTERACTIVE_LAYERS, handleLegLayerClick);
@@ -1270,13 +1370,24 @@ const StreetMapMount = Mount.makeStream(
           schedulePopupPan();
         };
         const abort = new AbortController();
-        bindPinMenu(node, abort.signal, ({ x, y }) => {
-          const location = map.unproject([x, y]);
-          const coords = validCoordinates(location.lat, location.lng);
-          if (coords) {
-            offer(StreetMapMessage.Locate(coords));
-          }
-        });
+        bindPinMenu(
+          node,
+          abort.signal,
+          ({ x, y }) => {
+            const location = map.unproject([x, y]);
+            const coords = validCoordinates(location.lat, location.lng);
+            if (coords) {
+              offer(StreetMapMessage.Locate(coords));
+            }
+          },
+          ({ x, y }) => {
+            const location = map.unproject([x, y]);
+            const coords = validCoordinates(location.lat, location.lng);
+            if (coords) {
+              offer(StreetMapMessage.DropPing(coords));
+            }
+          },
+        );
         // Escape closes the selected visit along with the native popup.
         doc.addEventListener(
           "keydown",
@@ -1317,7 +1428,10 @@ const StreetMapMount = Mount.makeStream(
             map.off("click", handleMapClick);
             map.off("zoom", handleZoom);
             map.off("zoomend", handleMapZoomEnd);
+            map.off("move", handleMapMove);
             map.off("moveend", handleMapMoveEnd);
+            map.off("mousemove", handleMapMouseMove);
+            peerLayer.remove();
             map.off("dragstart", handleUserCameraInput);
             map.off("zoomstart", handleUserCameraInput);
             if (resizeFitTimer !== null) {
@@ -1341,6 +1455,7 @@ const StreetMapMount = Mount.makeStream(
             clearClusterMarkers();
             removeDetourMarkers();
             removeProposalMarkers();
+            removePingMarkers();
             if (searchMarker !== null) {
               searchMarker.remove();
               searchMarker = null;
@@ -1385,17 +1500,19 @@ const StreetMapMount = Mount.makeStream(
             map.jumpTo({ center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM });
             return;
           }
-          const padding = fitPaddingForWidth(node.clientWidth, node.clientHeight);
+          const padding = resolveGlassPadding(
+            fitPaddingForWidth(node.clientWidth, node.clientHeight),
+          );
           const maxZoom =
             target === "focus" || target === "detour" ? SCOPE_FIT_MAX_ZOOM : ALL_FIT_MAX_ZOOM;
           const duration = target === "detour" ? FLY_DURATION_MS : FOCUS_DURATION_MS;
           // Extra top headroom clears the search dock and Maybe-city readout pill.
           const topPad =
             target === "detour"
-              ? Math.max(padding.topLeft[1], Math.min(148, Math.round(node.clientHeight * 0.28)))
-              : padding.topLeft[1];
+              ? Math.max(padding.top, Math.min(148, Math.round(node.clientHeight * 0.28)))
+              : padding.top;
           // Account for any overlapping left drawer (e.g. MaybePanel) during detour previews.
-          let leftPad = padding.topLeft[0];
+          let leftPad = padding.left;
           if (target === "detour") {
             const drawer = doc.querySelector(".wb-maybe");
             if (drawer !== null) {
@@ -1409,7 +1526,7 @@ const StreetMapMount = Mount.makeStream(
                 const overlap = Math.round(drawerRect.right - mapRect.left);
                 leftPad = Math.max(
                   leftPad,
-                  Math.min(Math.round(mapRect.width * 0.45), overlap + 24),
+                  Math.min(Math.round(mapRect.width * 0.52), overlap + 24),
                 );
               }
             }
@@ -1418,8 +1535,8 @@ const StreetMapMount = Mount.makeStream(
             padding: {
               top: topPad,
               left: leftPad,
-              bottom: padding.bottomRight[1],
-              right: padding.bottomRight[0],
+              bottom: padding.bottom,
+              right: padding.right,
             },
             maxZoom,
             duration: animate && !reducedMotion() ? duration : 0,
@@ -1782,6 +1899,7 @@ const StreetMapMount = Mount.makeStream(
           const specs: StreetProposalGhostPin[] = extractProposalGhostPins(trip, scopeId);
           if (specs.length === 0) {
             removeProposalMarkers();
+            removePingMarkers();
             return;
           }
           const existing = new Map<string, ProposalMarkerRecord>();
@@ -1827,6 +1945,220 @@ const StreetMapMount = Mount.makeStream(
             stale.marker.remove();
           }
           proposalMarkers = nextRecords;
+        }
+
+        function removePingMarkers(): void {
+          for (const record of pingMarkers) {
+            record.marker.remove();
+          }
+          pingMarkers = [];
+        }
+
+        function syncPingMarkers(trip: Trip, activePingId: string): void {
+          const pings = trip.pings ?? [];
+          if (pings.length === 0) {
+            removePingMarkers();
+            return;
+          }
+          const existing = new Map(pingMarkers.map((record) => [record.key, record]));
+          const nextRecords: typeof pingMarkers = [];
+          const referenceLon = map.getCenter().lng;
+          for (const ping of pings) {
+            const coords = validCoordinates(ping.lat, ping.lon);
+            if (coords === null) {
+              continue;
+            }
+            const alignedLon = alignLonToReference(coords.lon, referenceLon);
+            const elevated = ping.elevatedEntryId !== undefined;
+            const open = ping.id === activePingId;
+            const count = ping.comments.length;
+            const signature = `${ping.title}|${count}|${elevated ? 1 : 0}|${open ? 1 : 0}`;
+            let record = existing.get(ping.id);
+            if (record === undefined) {
+              const element = doc.createElement("button");
+              element.type = "button";
+              element.className = "street-ping-marker";
+              element.setAttribute("data-ping-id", ping.id);
+              element.addEventListener("click", (event) => {
+                event.stopPropagation();
+                offer(StreetMapMessage.SelectPing({ id: ping.id }));
+              });
+              const marker = new Api.Marker({
+                element,
+                anchor: "center",
+                subpixelPositioning: true,
+                opacity: 1,
+              })
+                .setLngLat([alignedLon, coords.lat])
+                .addTo(map);
+              record = {
+                key: ping.id,
+                marker,
+                element,
+                lat: coords.lat,
+                lon: coords.lon,
+                signature: "",
+              };
+            } else {
+              existing.delete(ping.id);
+              record.marker.setLngLat([alignedLon, coords.lat]);
+              record.lat = coords.lat;
+              record.lon = coords.lon;
+            }
+            if (record.signature !== signature) {
+              record.signature = signature;
+              record.element.classList.toggle("is-elevated", elevated);
+              record.element.classList.toggle("is-open", open);
+              record.element.setAttribute("aria-pressed", open ? "true" : "false");
+              record.element.setAttribute(
+                "aria-label",
+                elevated
+                  ? `Map ping (elevated): ${ping.title}`
+                  : count > 0
+                    ? `Map ping: ${ping.title} (${count} ${count === 1 ? "comment" : "comments"})`
+                    : `Map ping: ${ping.title}`,
+              );
+              record.element.setAttribute("title", ping.title);
+              record.element.replaceChildren();
+              const dot = doc.createElement("span");
+              dot.className = "street-ping-marker__dot";
+              dot.setAttribute("aria-hidden", "true");
+              record.element.append(dot);
+              if (elevated) {
+                const check = doc.createElement("span");
+                check.className = "street-ping-marker__check";
+                check.textContent = "✓";
+                record.element.append(check);
+              } else if (count > 0) {
+                const badge = doc.createElement("span");
+                badge.className = "street-ping-marker__cnt";
+                badge.textContent = String(count);
+                record.element.append(badge);
+              }
+              const lbl = doc.createElement("span");
+              lbl.className = "street-ping-marker__lbl";
+              lbl.textContent = ping.title;
+              record.element.append(lbl);
+            }
+            nextRecords.push(record);
+          }
+          for (const stale of existing.values()) {
+            stale.marker.remove();
+          }
+          pingMarkers = nextRecords;
+        }
+
+        function renderPeers(): void {
+          if (disposed) {
+            return;
+          }
+          const activeIds = new Set<string>();
+          const referenceLon = map.getCenter().lng;
+          const width = node.clientWidth;
+          const height = node.clientHeight;
+          for (const peer of currentPeers) {
+            activeIds.add(peer.clientId);
+            const coords = validCoordinates(peer.lat, peer.lon);
+            if (!coords) {
+              continue;
+            }
+            const alignedLon = alignLonToReference(coords.lon, referenceLon);
+            const projected = map.project([alignedLon, coords.lat]);
+            const sig = `${peer.name}|${peer.color}|${peer.whisperText ?? ""}`;
+            let rec = peerElements.get(peer.clientId);
+            if (!rec) {
+              const cursor = doc.createElement("div");
+              cursor.className = "wb-peer-cursor";
+              cursor.dataset.peerId = peer.clientId;
+              const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+              svg.setAttribute("class", "wb-peer-pointer");
+              svg.setAttribute("viewBox", "0 0 24 24");
+              svg.setAttribute("width", "22");
+              svg.setAttribute("height", "22");
+              svg.setAttribute("aria-hidden", "true");
+              const path = doc.createElementNS("http://www.w3.org/2000/svg", "path");
+              path.setAttribute("d", PEER_POINTER_SVG_PATH);
+              path.setAttribute("stroke", "#ffffff");
+              path.setAttribute("stroke-width", "1.8");
+              path.setAttribute("stroke-linejoin", "round");
+              svg.append(path);
+              const tag = doc.createElement("span");
+              tag.className = "wb-peer-tag";
+              const whisper = doc.createElement("div");
+              whisper.className = "wb-peer-whisper";
+              cursor.append(svg, tag, whisper);
+
+              const edge = doc.createElement("button");
+              edge.type = "button";
+              edge.className = "wb-peer-edge-indicator";
+              edge.dataset.peerId = peer.clientId;
+              const edgeAvatar = doc.createElement("span");
+              edgeAvatar.className = "wb-peer-edge-avatar";
+              const edgeText = doc.createElement("span");
+              edgeText.className = "wb-peer-edge-text";
+              edge.append(edgeAvatar, edgeText);
+              edge.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                offer(StreetMapMessage.FocusPeer({ clientId: peer.clientId }));
+              });
+
+              peerLayer.append(cursor, edge);
+              rec = { cursor, tag, whisper, edge, edgeAvatar, edgeText, signature: "" };
+              peerElements.set(peer.clientId, rec);
+            }
+            if (rec.signature !== sig) {
+              rec.signature = sig;
+              rec.cursor.style.setProperty("--peer-color", peer.color);
+              rec.edge.style.setProperty("--peer-color", peer.color);
+              const pointerPath = rec.cursor.querySelector("path");
+              pointerPath?.setAttribute("fill", peer.color);
+              rec.tag.textContent = peer.name;
+              rec.edgeAvatar.textContent = (peer.name[0] ?? "?").toUpperCase();
+              if (peer.whisperText && peer.whisperText.trim() !== "") {
+                rec.whisper.textContent = peer.whisperText;
+                rec.whisper.classList.add("is-visible");
+              } else {
+                rec.whisper.textContent = "";
+                rec.whisper.classList.remove("is-visible");
+              }
+            }
+            const edgePlacement = computeEdgeIndicator(projected.x, projected.y, width, height);
+            if (edgePlacement === null) {
+              rec.cursor.classList.remove("is-offscreen");
+              rec.cursor.style.transform = `translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`;
+              rec.edge.classList.remove("is-visible");
+            } else {
+              rec.cursor.classList.add("is-offscreen");
+              rec.edgeText.textContent = `${edgePlacement.arrow} ${peer.name}`;
+              rec.edge.style.left = `${edgePlacement.x.toFixed(1)}px`;
+              rec.edge.style.top = `${edgePlacement.y.toFixed(1)}px`;
+              rec.edge.classList.add("is-visible");
+            }
+          }
+          for (const [id, rec] of peerElements.entries()) {
+            if (!activeIds.has(id)) {
+              rec.cursor.remove();
+              rec.edge.remove();
+              peerElements.delete(id);
+            }
+          }
+        }
+
+        function repositionPingMarkers(): void {
+          if (pingMarkers.length === 0) {
+            return;
+          }
+          const referenceLon = map.getCenter().lng;
+          for (const record of pingMarkers) {
+            const aligned = alignLonToReference(record.lon, referenceLon);
+            const current = record.marker.getLngLat();
+            if (
+              Math.abs(current.lng - aligned) > COORD_EPSILON ||
+              Math.abs(current.lat - record.lat) > COORD_EPSILON
+            ) {
+              record.marker.setLngLat([aligned, record.lat]);
+            }
+          }
         }
 
         function repositionProposalMarkers(): void {
@@ -2373,6 +2705,26 @@ const StreetMapMount = Mount.makeStream(
           const detourFitRequested = syncDetour(args.detour ?? null);
           syncMarkers(projection.pins, args.selectedId, args.scopeId);
           syncProposalMarkers(args.trip, args.scopeId);
+          currentPingMode = args.pingMode === true;
+          node.classList.toggle("is-ping-mode", currentPingMode);
+          syncPingMarkers(args.trip, args.activePingId ?? "");
+          currentPeers = args.peers ?? [];
+          currentFollowingId = args.followingClientId ?? "";
+          renderPeers();
+          if (currentFollowingId !== "") {
+            const targetPeer = currentPeers.find((peer) => peer.clientId === currentFollowingId);
+            if (targetPeer) {
+              const followKey = `${targetPeer.clientId}:${targetPeer.lat.toFixed(5)}:${targetPeer.lon.toFixed(5)}`;
+              if (followKey !== lastFollowedKey) {
+                lastFollowedKey = followKey;
+                const alignedLon = alignLonToReference(targetPeer.lon, map.getCenter().lng);
+                map.easeTo({ center: [alignedLon, targetPeer.lat], duration: 320 });
+              }
+            }
+          } else {
+            lastFollowedKey = "";
+          }
+          syncCenterDataset();
 
           // Always close open popups when changing focus day/scope so stale cards never linger.
           if (scopeChanged) {
@@ -2471,6 +2823,11 @@ export const StreetMap = Html.component({
   update: {
     Select: ($, { id }) => $.emit(StreetMapEvents.Select({ id })),
     Locate: ($, { lat, lon }) => $.emit(StreetMapEvents.Locate({ lat, lon })),
+    DropPing: ($, { lat, lon }) => $.emit(StreetMapEvents.DropPing({ lat, lon })),
+    SelectPing: ($, { id }) => $.emit(StreetMapEvents.SelectPing({ id })),
+    CursorMove: ($, { lat, lon }) => $.emit(StreetMapEvents.CursorMove({ lat, lon })),
+    UserPan: ($) => $.emit(StreetMapEvents.UserPan()),
+    FocusPeer: ($, { clientId }) => $.emit(StreetMapEvents.FocusPeer({ clientId })),
     Offline: ($) => $.emit(StreetMapEvents.Offline()),
     ClickedZoomIn: ($) => $.evolve({ zoomIn: (value) => value + 1 }),
     ClickedZoomOut: ($) => $.evolve({ zoomOut: (value) => value + 1 }),
@@ -2679,6 +3036,10 @@ export const StreetMap = Html.component({
             fit: model.fit,
             fitFocus: model.fitFocus,
             legendOpen: model.legendOpen,
+            pingMode: h.props.pingMode === true,
+            activePingId: h.props.activePingId ?? "",
+            peers: h.props.peers ?? [],
+            followingClientId: h.props.followingClientId ?? "",
           }),
         ),
       h.div

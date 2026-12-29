@@ -10,14 +10,13 @@ import { reconcilePlaceIdFromText } from "../mentions.ts";
 import { inferCaptureKind, type ParsedMapUrl, type Suggestion } from "../recognize.ts";
 import { parseInlineCost, stripInlineCost } from "../smartTime.ts";
 import type { Action, Day, Entry, Id, Kind, Place, Trip } from "../types.ts";
+import { formatCoords, formatDuration } from "./display.ts";
 import {
   allocateId,
   descendantEntriesOf,
   findDay,
   findEntry,
   findPlace,
-  formatCoords,
-  formatDuration,
   isBucketDay,
   parseZoneTarget,
   siblingsOf,

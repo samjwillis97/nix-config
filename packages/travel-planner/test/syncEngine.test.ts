@@ -336,6 +336,7 @@ async function sharePair(relay: MemoryRelay): Promise<{
     device.manager.joinSharedTrip({
       tripId: parsed.tripId,
       shareKey: parsed.key,
+      writeToken: parsed.writeToken,
       relayUrl: RELAY_URL,
     });
   await join(b);
@@ -626,6 +627,7 @@ test("stopSharingForEveryone revokes room for all peers while keeping local trip
   await cManager.joinSharedTrip({
     tripId: parsed.tripId,
     shareKey: parsed.key,
+    writeToken: parsed.writeToken,
     relayUrl: RELAY_URL,
   });
 
@@ -662,6 +664,7 @@ test("rotateShareLink moves to a new room and revokes the old mailbox", async ()
   await d.manager.joinSharedTrip({
     tripId: parsed.tripId,
     shareKey: parsed.key,
+    writeToken: parsed.writeToken,
     relayUrl: RELAY_URL,
   });
   await assertConverged([a, d], tripId, ["base"]);
@@ -741,6 +744,7 @@ test("human authorLabel syncs across encrypted ops, rotation, and compaction", a
     await managerB.joinSharedTrip({
       tripId: parsed.tripId,
       shareKey: parsed.key,
+      writeToken: parsed.writeToken,
       relayUrl: RELAY_URL,
     });
     let graphB = await agentB.getHistoryGraph(tripId);
@@ -769,6 +773,7 @@ test("human authorLabel syncs across encrypted ops, rotation, and compaction", a
     await managerC.joinSharedTrip({
       tripId,
       shareKey: rotated.shareKey,
+      writeToken: rotated.writeToken,
       relayUrl: RELAY_URL,
     });
     const graphC = await agentC.getHistoryGraph(tripId);
@@ -794,6 +799,7 @@ test("human authorLabel syncs across encrypted ops, rotation, and compaction", a
     await managerD.joinSharedTrip({
       tripId,
       shareKey: rotated.shareKey,
+      writeToken: rotated.writeToken,
       relayUrl: RELAY_URL,
     });
     const graphD = await agentD.getHistoryGraph(tripId);
@@ -848,6 +854,7 @@ test("ownerToken enforces owner-only revoke, co-owner capability, rotation, and 
     await guest.manager.joinSharedTrip({
       tripId,
       shareKey: parsedGuest.key,
+      writeToken: parsedGuest.writeToken,
       relayUrl: RELAY_URL,
     });
     assert.equal(guest.manager.isTripOwner(tripId), false);
@@ -892,6 +899,7 @@ test("ownerToken enforces owner-only revoke, co-owner capability, rotation, and 
     await coOwner.manager.joinSharedTrip({
       tripId,
       shareKey: parsedRotatedCoOwner.key,
+      writeToken: parsedRotatedCoOwner.writeToken,
       ownerToken: parsedRotatedCoOwner.ownerToken,
       relayUrl: RELAY_URL,
     });
@@ -925,6 +933,7 @@ test("reopening a co-owner link upgrades a guest device to owner", async () => {
     await second.manager.joinSharedTrip({
       tripId,
       shareKey: parsedGuest.key,
+      writeToken: parsedGuest.writeToken,
       relayUrl: RELAY_URL,
     });
     assert.equal(second.manager.isTripOwner(tripId), false);
@@ -933,6 +942,7 @@ test("reopening a co-owner link upgrades a guest device to owner", async () => {
     await second.manager.joinSharedTrip({
       tripId,
       shareKey: parsedGuest.key,
+      writeToken: parsedGuest.writeToken,
       ownerToken: enabled.ownerToken,
       relayUrl: RELAY_URL,
     });
@@ -944,5 +954,67 @@ test("reopening a co-owner link upgrades a guest device to owner", async () => {
     );
   } finally {
     suspendAll(owner, second);
+  }
+});
+
+test("dual edit/read-only share links enforce viewer role and encrypted ephemeral presence", async () => {
+  const relay = new MemoryRelay();
+  const owner = createDevice(relay);
+  const viewer = createDevice(relay);
+
+  try {
+    const trip = await owner.agent.create("Presence Trip");
+    const tripId = trip.id;
+    const enabled = await owner.manager.enableTripSync(trip, RELAY_URL);
+    assert.ok(enabled.writeToken);
+    await waitFor(() => owner.manager.getConfig(tripId)?.pending.length === 0, "owner upload");
+
+    const editLink = owner.manager.getShareLink(tripId, "https://waybook.example") ?? "";
+    const viewLink = owner.manager.getReadOnlyShareLink(tripId, "https://waybook.example") ?? "";
+    assert.ok(editLink.includes(enabled.writeToken));
+    assert.ok(viewLink.includes("#view/"));
+    assert.equal(viewLink.includes(enabled.writeToken), false);
+
+    const parsedView = parseShareLink(viewLink.slice(viewLink.indexOf("#")));
+    assert.ok(parsedView);
+    assert.equal(parsedView.readOnly, true);
+    assert.equal(parsedView.writeToken, undefined);
+
+    await viewer.manager.joinSharedTrip({
+      tripId,
+      shareKey: parsedView.key,
+      relayUrl: RELAY_URL,
+      readOnly: true,
+    });
+    assert.equal(viewer.manager.getRole(tripId), "viewer");
+
+    // Viewer sends presence whisper -> owner receives decrypted peer cursor + whisper.
+    await waitFor(() => (viewer.manager.getStatus(tripId)?.peerCount ?? 0) >= 2, "2 peers");
+    viewer.manager.sendPresence(tripId, {
+      kind: "whisper",
+      lat: 48.8566,
+      lon: 2.3522,
+      text: "Café de Flore?",
+      name: "Maya",
+    });
+    await waitFor(() => owner.manager.getPeers(tripId).length === 1, "owner sees Maya");
+    const peer = owner.manager.getPeers(tripId)[0];
+    assert.equal(peer.name, "Maya");
+    assert.equal(peer.whisperText, "Café de Flore?");
+    assert.equal(peer.lat, 48.8566);
+
+    // Local edit by viewer is NOT pushed to owner.
+    const viewerTrip = await viewer.store.get(tripId);
+    await viewer.agent.apply({
+      tripId,
+      revision: viewerTrip.revision,
+      actions: [{ op: "trip.edit", fields: { title: "Unauthorized Title" } }],
+    });
+    await viewer.manager.flush(tripId);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const ownerTrip = await owner.store.get(tripId);
+    assert.equal(ownerTrip.title, "Presence Trip");
+  } finally {
+    suspendAll(owner, viewer);
   }
 });

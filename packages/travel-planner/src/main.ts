@@ -26,6 +26,8 @@ import { fetchLiveFxRates, parseDecimalInput } from "./fx.ts";
 import { previewDetour, previewRouteBranch } from "./detour.ts";
 import type { RouteBranchInput, RouteBranchStop } from "./detour.ts";
 import { activeOptionOf } from "./model.ts";
+import { parseInlineCost, stripInlineCost } from "./smartTime.ts";
+import { defaultLensConfig, loadKeptLens, parseLensCommandId, saveKeptLens } from "./lenses.ts";
 import {
   clearOfflineCityPack,
   downloadOfflineCityPack,
@@ -404,6 +406,7 @@ const closed = {
   readinessStatus: "",
   budgetStatus: "",
   snapshotError: "",
+  formulaTarget: null as State["formulaTarget"],
 };
 
 const initial: State = {
@@ -417,6 +420,13 @@ const initial: State = {
   mapOpen: false,
   mastMenuOpen: false,
   mode: initialLocation.mode,
+  railTab: initialLocation.mode === "travel" ? "today" : "days",
+  sheetDetent: "default",
+  ideaDraft: "",
+  pingMode: false,
+  activePingId: "",
+  pingDraft: null,
+  pingCommentDraft: "",
   mobileTab: initialLocation.mode === "travel" ? "today" : "plan",
   mobileOverflowOpen: false,
   mobileCaptureMode: null,
@@ -454,6 +464,16 @@ const initial: State = {
   activeDetourIndex: 0,
   detourCandidate: null,
   routeBranchPreview: null,
+  routeBranchDraft: null,
+  previewProposalId: "",
+  previewChecklist: [],
+  lensPickerOpen: false,
+  activeLens: null,
+  lensTweakOpen: false,
+  formulaTarget: null,
+  formulaIncludeIdeas: false,
+  formulaSplitPercent: 100,
+  formulaDisplayCurrency: "",
   syncEnabled: false,
   syncState: "local",
   syncPeerCount: 0,
@@ -461,9 +481,16 @@ const initial: State = {
   syncError: "",
   syncRelayUrl: "",
   syncShareLink: "",
+  syncReadOnlyShareLink: "",
+  syncRole: "editor",
   syncIsOwner: false,
   syncCoOwnerLink: "",
   syncSeenDevices: [],
+  livePeers: [],
+  followingClientId: "",
+  whisperOpen: false,
+  whisperDraft: "",
+  localWhisperText: "",
   offlineMapStatus: null,
   offlineMapProgress: null,
   offlineMapBusy: false,
@@ -536,6 +563,7 @@ function run(store: Store) {
   let dialogReturnFocus: HTMLElement | null = null;
   let lastFocusedElement: HTMLElement | null = null;
   const acknowledgedAgentHeads = new Map<string, string>();
+  let lastLoadedLensTripId = "";
   let pendingAgentCheckTripId: string | null = null;
   let pendingShareJoinTripId: string | null = null;
   let preserveShareHash = false;
@@ -1231,6 +1259,10 @@ function run(store: Store) {
       writeTripHash(tripHash(state.id, state.mode, state.scopeId));
     }
     document.documentElement.dataset.finish = state.dark ? "dark" : "light";
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta !== null) {
+      themeMeta.setAttribute("content", state.dark ? "#141820" : "#eeeae1");
+    }
     document.title = `${trip?.title || "Trips"} · Waybook`;
     render(state);
   }
@@ -1380,16 +1412,283 @@ function run(store: Store) {
       .finally(() => set({ busy: false }));
   }
 
+  function describeActionSummary(action: Action): { label: string; detail?: string } {
+    switch (action.op) {
+      case "entry.add":
+        return { label: `Add “${action.entry.title}”`, detail: action.entry.kind };
+      case "entry.edit":
+        return { label: `Update entry`, detail: Object.keys(action.fields).join(", ") };
+      case "entry.delete":
+        return { label: "Remove entry", detail: "delete" };
+      case "entry.move":
+        return { label: "Move entry", detail: "reorder" };
+      case "day.add":
+        return { label: `Add day “${action.day.title}”`, detail: "day" };
+      case "day.edit":
+        return { label: `Update day`, detail: Object.keys(action.fields).join(", ") };
+      case "day.delete":
+        return { label: "Remove day", detail: "delete" };
+      case "place.add":
+        return { label: `Add place “${action.place.name}”`, detail: "place" };
+      default:
+        return { label: action.op };
+    }
+  }
+
+  function buildDetourChecklist(slot: State["detourSlots"][number]): State["previewChecklist"] {
+    const cityName = slot.candidateName.trim();
+    return [
+      {
+        id: "detour:place-day",
+        label: `Add ${cityName} detour day`,
+        detail: `+${slot.suggestedNights}n`,
+        checked: true,
+      },
+      {
+        id: "detour:stay",
+        label: `Add Stay in ${cityName}`,
+        detail: "stay",
+        checked: true,
+      },
+    ];
+  }
+
+  function buildDetourActionsForPreview(
+    trip: Trip,
+    slot: State["detourSlots"][number],
+    includeStay: boolean,
+  ): Action[] {
+    const cityName = slot.candidateName.trim();
+    const existingPlace = trip.places.find(
+      (place) =>
+        (typeof place.lat === "number" &&
+          typeof place.lon === "number" &&
+          Math.abs(place.lat - slot.candidateLat) < 0.01 &&
+          Math.abs(place.lon - slot.candidateLon) < 0.01) ||
+        place.name.trim().toLowerCase() === cityName.toLowerCase(),
+    );
+    const place = existingPlace ?? {
+      id: crypto.randomUUID(),
+      name: cityName,
+      lat: slot.candidateLat,
+      lon: slot.candidateLon,
+    };
+    const newDayId = crypto.randomUUID();
+    const afterIndex = trip.days.findIndex((day) => day.id === slot.insertAfterDayId);
+    const nextDay = afterIndex >= 0 ? trip.days[afterIndex + 1] : undefined;
+    const actions: Action[] = [];
+    if (existingPlace === undefined) {
+      actions.push({ op: "place.add", place });
+    }
+    actions.push({
+      op: "day.add",
+      day: { id: newDayId, title: `${cityName} detour` },
+      ...(nextDay ? { beforeId: nextDay.id } : {}),
+    });
+    if (includeStay) {
+      actions.push({
+        op: "entry.add",
+        entry: {
+          id: crypto.randomUUID(),
+          kind: "stay",
+          title: `Stay in ${cityName}`,
+          dayId: newDayId,
+          placeId: place.id,
+        },
+      });
+    }
+    return actions;
+  }
+
+  function clearPreviewState() {
+    set({
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+      routeBranchDraft: null,
+      previewProposalId: "",
+      previewChecklist: [],
+    });
+  }
+
+  function resolveSelectedPreviewActions(trip: Trip): {
+    actions: Action[];
+    label: string;
+    fullProposalId?: string;
+  } | null {
+    const checkedIds = new Set(
+      state.previewChecklist.filter((item) => item.checked).map((item) => item.id),
+    );
+    if (state.previewProposalId !== "") {
+      const proposal = trip.proposals?.find(
+        (candidate) => candidate.id === state.previewProposalId,
+      );
+      if (!proposal) {
+        return null;
+      }
+      const selected = proposal.actions.filter((_, index) => checkedIds.has(`act:${index}`));
+      if (selected.length === 0) {
+        return null;
+      }
+      const isAll = selected.length === proposal.actions.length;
+      return {
+        actions: selected,
+        label: proposal.title,
+        ...(isAll ? { fullProposalId: proposal.id } : {}),
+      };
+    }
+    if (state.routeBranchPreview !== null && state.routeBranchDraft !== null) {
+      const allActions = buildRouteBranchActions(trip, state.routeBranchPreview, {
+        mode: state.routeBranchDraft.mode,
+        stops: state.routeBranchDraft.stops,
+        fromDayId:
+          state.routeBranchDraft.fromDayId === EMPTY_DAY_ID
+            ? undefined
+            : state.routeBranchDraft.fromDayId,
+        rejoinDayId:
+          state.routeBranchDraft.rejoinDayId === EMPTY_DAY_ID
+            ? undefined
+            : state.routeBranchDraft.rejoinDayId,
+      });
+      const selected = allActions.filter((_, index) => checkedIds.has(`rb:${index}`));
+      if (selected.length === 0) {
+        return null;
+      }
+      return {
+        actions: selected,
+        label: routeBranchNameForStops(state.routeBranchDraft.stops),
+      };
+    }
+    const slot = state.detourSlots[state.activeDetourIndex] ?? null;
+    if (slot !== null) {
+      if (!checkedIds.has("detour:place-day") && state.previewChecklist.length > 0) {
+        return null;
+      }
+      const includeStay = state.previewChecklist.length === 0 || checkedIds.has("detour:stay");
+      return {
+        actions: buildDetourActionsForPreview(trip, slot, includeStay),
+        label: `${slot.candidateName.trim()} detour`,
+      };
+    }
+    return null;
+  }
+
+  async function applyPreviewSelected() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const resolved = resolveSelectedPreviewActions(trip);
+    if (resolved === null) {
+      return;
+    }
+    if (resolved.fullProposalId !== undefined) {
+      await api.acceptProposal(trip.id, trip.revision, resolved.fullProposalId);
+    } else {
+      const extraDismiss: Action[] =
+        state.previewProposalId !== ""
+          ? [{ op: "proposal.dismiss", id: state.previewProposalId }]
+          : [];
+      await api.apply({
+        tripId: trip.id,
+        revision: trip.revision,
+        actions: [...resolved.actions, ...extraDismiss],
+      });
+    }
+    clearPreviewState();
+    await refresh();
+    await syncHistoryGraph();
+    markSaved();
+    notify(`Applied “${resolved.label}” — Undo restores previous plan`);
+  }
+
+  async function keepPreviewAsMyCopy() {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const resolved = resolveSelectedPreviewActions(trip);
+    if (resolved === null) {
+      return;
+    }
+    const copy = await api.duplicate(trip.id);
+    const remappedActions =
+      state.previewProposalId !== ""
+        ? resolved.actions
+        : state.routeBranchPreview !== null && state.routeBranchDraft !== null
+          ? buildRouteBranchActions(copy, state.routeBranchPreview, {
+              mode: state.routeBranchDraft.mode,
+              stops: state.routeBranchDraft.stops,
+              fromDayId:
+                state.routeBranchDraft.fromDayId === EMPTY_DAY_ID
+                  ? undefined
+                  : state.routeBranchDraft.fromDayId,
+              rejoinDayId:
+                state.routeBranchDraft.rejoinDayId === EMPTY_DAY_ID
+                  ? undefined
+                  : state.routeBranchDraft.rejoinDayId,
+            })
+          : buildDetourActionsForPreview(
+              copy,
+              state.detourSlots[state.activeDetourIndex]!,
+              state.previewChecklist.some((item) => item.id === "detour:stay" && item.checked),
+            );
+    if (remappedActions.length > 0) {
+      try {
+        await api.apply({
+          tripId: copy.id,
+          revision: copy.revision,
+          actions: remappedActions,
+        });
+      } catch {
+        // Fallback when duplicateTrip re-minted IDs for proposal/branch targets.
+      }
+    }
+    clearPreviewState();
+    set({ id: copy.id, railTab: "days", scopeId: "", dialog: "" });
+    await refresh();
+    await syncHistoryGraph();
+    markSaved();
+    notify(`Saved “${resolved.label}” as your own copy — original trip untouched`);
+  }
+
+  function startProposalPreview(proposalId: string) {
+    const trip = current();
+    if (!trip) {
+      return;
+    }
+    const proposal = trip.proposals?.find((candidate) => candidate.id === proposalId);
+    if (!proposal) {
+      return;
+    }
+    const checklist: State["previewChecklist"] = proposal.actions.map((action, index) => {
+      const desc = describeActionSummary(action);
+      return {
+        id: `act:${index}`,
+        label: desc.label,
+        ...(desc.detail !== undefined ? { detail: desc.detail } : {}),
+        checked: true,
+      };
+    });
+    set({
+      detourCandidate: null,
+      detourSlots: [],
+      activeDetourIndex: 0,
+      routeBranchPreview: null,
+      routeBranchDraft: null,
+      previewProposalId: proposal.id,
+      previewChecklist: checklist,
+      railTab: "days",
+      mode: "plan",
+    });
+  }
+
   // Recomputes ghost detour slots from the stored trip without mutating it.
   function chooseDetourCandidate(candidate: State["detourCandidate"]) {
     const trip = current();
     if (!trip || candidate === null) {
-      set({
-        detourCandidate: null,
-        detourSlots: [],
-        activeDetourIndex: 0,
-        routeBranchPreview: null,
-      });
+      clearPreviewState();
       return;
     }
     const slots = previewDetour(trip, candidate);
@@ -1398,6 +1697,9 @@ function run(store: Store) {
       detourSlots: slots,
       activeDetourIndex: 0,
       routeBranchPreview: null,
+      routeBranchDraft: null,
+      previewProposalId: "",
+      previewChecklist: slots[0] ? buildDetourChecklist(slots[0]) : [],
     });
   }
 
@@ -1413,11 +1715,40 @@ function run(store: Store) {
       fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
       rejoinDayId: event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
     });
+    const plannedActions =
+      preview !== null
+        ? buildRouteBranchActions(trip, preview, {
+            mode: event.mode,
+            stops: event.stops,
+            fromDayId: event.fromDayId === EMPTY_DAY_ID ? undefined : event.fromDayId,
+            rejoinDayId: event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
+          })
+        : [];
+    const checklist: State["previewChecklist"] = plannedActions.map((action, index) => {
+      const desc = describeActionSummary(action);
+      return {
+        id: `rb:${index}`,
+        label: desc.label,
+        ...(desc.detail !== undefined ? { detail: desc.detail } : {}),
+        checked: true,
+      };
+    });
     set({
       routeBranchPreview: preview,
+      routeBranchDraft:
+        preview !== null
+          ? {
+              mode: event.mode,
+              stops: [...event.stops],
+              fromDayId: event.fromDayId ?? EMPTY_DAY_ID,
+              rejoinDayId: event.rejoinDayId ?? EMPTY_DAY_ID,
+            }
+          : null,
       detourCandidate: null,
       detourSlots: [],
       activeDetourIndex: 0,
+      previewProposalId: "",
+      previewChecklist: checklist,
     });
   }
 
@@ -1495,6 +1826,16 @@ function run(store: Store) {
         }
       }
       void syncHistoryGraph(nextTrip);
+      if (lastLoadedLensTripId !== nextTrip.id) {
+        lastLoadedLensTripId = nextTrip.id;
+        set({
+          activeLens: loadKeptLens(nextTrip.id),
+          lensPickerOpen: false,
+          lensTweakOpen: false,
+          formulaTarget: null,
+          formulaDisplayCurrency: nextTrip.currency,
+        });
+      }
       if (lastLoadedOfflineTripId !== nextTrip.id) {
         lastLoadedOfflineTripId = nextTrip.id;
         void refreshOfflineMapStatus(nextTrip.id);
@@ -1599,6 +1940,8 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncReadOnlyShareLink: "",
+        syncRole: "editor",
         syncIsOwner: false,
         syncCoOwnerLink: "",
         syncSeenDevices: [],
@@ -1614,12 +1957,17 @@ function run(store: Store) {
         syncPendingCount: 0,
         syncError: "",
         syncShareLink: "",
+        syncReadOnlyShareLink: "",
+        syncRole: "editor",
         syncIsOwner: false,
         syncCoOwnerLink: "",
         syncSeenDevices: [],
       };
     }
     const shareLink = syncManager.getShareLink(tripId, window.location.origin) ?? "";
+    const readOnlyShareLink =
+      syncManager.getReadOnlyShareLink(tripId, window.location.origin) ?? "";
+    const syncRole = syncManager.getRole(tripId);
     const syncIsOwner = syncManager.isTripOwner(tripId);
     const syncCoOwnerLink = syncIsOwner
       ? (syncManager.getCoOwnerLink(tripId, window.location.origin) ?? "")
@@ -1637,6 +1985,8 @@ function run(store: Store) {
         syncPendingCount: live?.pendingCount ?? config.pending.length,
         syncError: live?.error ?? "",
         syncShareLink: shareLink,
+        syncReadOnlyShareLink: readOnlyShareLink,
+        syncRole,
         syncIsOwner,
         syncCoOwnerLink,
         syncSeenDevices,
@@ -1652,6 +2002,8 @@ function run(store: Store) {
         syncPendingCount: config.pending.length,
         syncError: "",
         syncShareLink: shareLink,
+        syncReadOnlyShareLink: readOnlyShareLink,
+        syncRole,
         syncIsOwner,
         syncCoOwnerLink,
         syncSeenDevices,
@@ -1664,6 +2016,8 @@ function run(store: Store) {
       syncPendingCount: shared.pendingCount,
       syncError: shared.error,
       syncShareLink: shared.shareLink || shareLink,
+      syncReadOnlyShareLink: readOnlyShareLink,
+      syncRole,
       syncIsOwner,
       syncCoOwnerLink,
       syncSeenDevices,
@@ -1719,11 +2073,42 @@ function run(store: Store) {
     notify(formatRemoteHumanSyncNotice(event.authorLabel, REMOTE_SYNC_NOTICE));
   }
 
-  // Reacts to status, error, and remote-edit events from the sync engine.
+  // Tracks the latest pointer/map coordinates for `/` cursor chat whispers.
+  let lastPointerLatLon: { lat: number; lon: number } | null = null;
+  let localWhisperTimer: number | null = null;
+
+  // Reacts to status, error, presence, and remote-edit events from the sync engine.
   function handleSyncEngineEvent(event: SyncEngineEvent): void {
     if (event.type === "status") {
       broadcastSyncStatus(event.tripId);
       updateSyncStateFromManager();
+      if (
+        event.tripId === state.id &&
+        event.status.role === "viewer" &&
+        state.readOnlySource === ""
+      ) {
+        set({ readOnlySource: "share", syncRole: "viewer" });
+      }
+      return;
+    }
+    if (event.type === "presence") {
+      if (event.tripId === state.id) {
+        const stillPresent =
+          state.followingClientId !== "" &&
+          event.peers.some((peer) => peer.clientId === state.followingClientId);
+        set({
+          livePeers: event.peers.map((peer) => ({
+            clientId: peer.clientId,
+            name: peer.name,
+            color: peer.color,
+            lat: peer.lat,
+            lon: peer.lon,
+            ...(peer.whisperText !== undefined ? { whisperText: peer.whisperText } : {}),
+            updatedAt: peer.updatedAt,
+          })),
+          ...(state.followingClientId !== "" && !stillPresent ? { followingClientId: "" } : {}),
+        });
+      }
       return;
     }
     if (event.type === "error") {
@@ -2055,6 +2440,7 @@ function run(store: Store) {
     tripId: string;
     key: string;
     readOnly?: boolean;
+    writeToken?: string;
     ownerToken?: string;
   }): Promise<void> {
     const readOnly = link.readOnly === true;
@@ -2091,18 +2477,22 @@ function run(store: Store) {
         tripId: link.tripId,
         shareKey: link.key,
         relayUrl,
+        ...(readOnly ? { readOnly: true } : {}),
+        ...(!readOnly && link.writeToken !== undefined ? { writeToken: link.writeToken } : {}),
         ...(!readOnly && link.ownerToken !== undefined ? { ownerToken: link.ownerToken } : {}),
       });
+      const resolvedReadOnly = readOnly || syncManager.getRole(link.tripId) === "viewer";
       pendingShareJoinTripId = null;
       await refresh();
       if (!state.trips.some((trip) => trip.id === link.tripId)) {
         throw new Error(SYNC_JOIN_MISSING_TRIP_ERROR);
       }
-      if (readOnly) {
-        // Keep read-only view mode & URL fragment; edits are blocked locally.
+      if (resolvedReadOnly) {
+        // Keep read-only view mode & URL fragment; edits are blocked locally & by the relay.
         set({
           readOnlySource: "share",
           readOnlyTrip: null,
+          syncRole: "viewer",
           id: link.tripId,
           mode: "plan",
         });
@@ -2760,7 +3150,13 @@ function run(store: Store) {
       scrollDayId: "",
       hoveredEntryId: "",
       gapFilter: "all",
+      pingMode: false,
+      activePingId: "",
+      pingDraft: null,
+      pingCommentDraft: "",
       mode: nextMode,
+      railTab: nextMode === "travel" ? "today" : "days",
+      sheetDetent: "default",
       mobileTab: nextMobileTab,
       mastMenuOpen: false,
       mobileOverflowOpen: false,
@@ -3207,6 +3603,9 @@ function run(store: Store) {
       detourSlots: [],
       activeDetourIndex: 0,
       routeBranchPreview: null,
+      routeBranchDraft: null,
+      previewProposalId: "",
+      previewChecklist: [],
     });
     await refresh();
     await syncHistoryGraph();
@@ -3260,6 +3659,9 @@ function run(store: Store) {
       detourSlots: [],
       activeDetourIndex: 0,
       routeBranchPreview: null,
+      routeBranchDraft: null,
+      previewProposalId: "",
+      previewChecklist: [],
     });
     await refresh();
     await syncHistoryGraph();
@@ -3462,6 +3864,12 @@ function run(store: Store) {
     void syncHistoryGraph(trip);
   }
 
+  function scheduleMapResize() {
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+  }
+
   // Opens the lightweight maybe panel and hydrates the history graph when missing.
   function openMaybePanel() {
     const trip = current();
@@ -3469,7 +3877,14 @@ function run(store: Store) {
       return;
     }
     captureDialogFocus();
-    set({ ...closed, dialog: DIALOG_MAYBE });
+    set({
+      ...closed,
+      dialog: DIALOG_MAYBE,
+      railTab: "remixes",
+      mode: "plan",
+      ...(window.innerWidth <= 800 ? { mobileTab: "plan" as const, mapOpen: false } : {}),
+      sheetDetent: state.sheetDetent === "peek" ? "default" : state.sheetDetent,
+    });
     if (state.historyGraph === null) {
       void syncHistoryGraph(trip);
     }
@@ -3514,6 +3929,21 @@ function run(store: Store) {
   }
 
   function executeCommand(id: string) {
+    const lensPreset = parseLensCommandId(id);
+    if (lensPreset !== null) {
+      const trip = current();
+      if (!trip) {
+        return;
+      }
+      set({
+        activeLens: defaultLensConfig(lensPreset, trip.currency),
+        lensPickerOpen: false,
+        lensTweakOpen: lensPreset === "search" || lensPreset === "split",
+        railTab: "days",
+        mode: "plan",
+      });
+      return;
+    }
     switch (id) {
       case "add-day":
         appendCommandDay("day");
@@ -3651,6 +4081,31 @@ function run(store: Store) {
       return;
     }
     if (event.key === "Escape") {
+      if (state.whisperOpen) {
+        event.preventDefault();
+        set({ whisperOpen: false, whisperDraft: "" });
+        return;
+      }
+      if (state.followingClientId !== "") {
+        event.preventDefault();
+        set({ followingClientId: "" });
+        return;
+      }
+      if (state.pingDraft !== null) {
+        event.preventDefault();
+        set({ pingDraft: null });
+        return;
+      }
+      if (state.pingMode) {
+        event.preventDefault();
+        set({ pingMode: false });
+        return;
+      }
+      if (state.activePingId !== "") {
+        event.preventDefault();
+        set({ activePingId: "", pingCommentDraft: "" });
+        return;
+      }
       if (state.mastMenuOpen) {
         event.preventDefault();
         set({ mastMenuOpen: false });
@@ -3666,6 +4121,25 @@ function run(store: Store) {
         closeTicketModal();
         return;
       }
+      if (state.formulaTarget !== null) {
+        event.preventDefault();
+        set({ formulaTarget: null });
+        return;
+      }
+      if (state.lensPickerOpen) {
+        event.preventDefault();
+        set({ lensPickerOpen: false });
+        return;
+      }
+      if (
+        state.detourSlots.length > 0 ||
+        state.routeBranchPreview !== null ||
+        state.previewProposalId !== ""
+      ) {
+        event.preventDefault();
+        clearPreviewState();
+        return;
+      }
       if (
         state.dialog === "field-guide" ||
         state.dialog === "readiness" ||
@@ -3674,6 +4148,20 @@ function run(store: Store) {
         event.preventDefault();
         set(closed);
         restoreDialogFocus();
+        return;
+      }
+    }
+    if (event.key === "/" && !event.metaKey && !event.ctrlKey) {
+      const target = event.target;
+      const inEditable =
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT");
+      if (!inEditable && state.dialog === "" && state.id !== EMPTY_TRIP_ID) {
+        event.preventDefault();
+        set({ whisperOpen: true });
         return;
       }
     }
@@ -3766,6 +4254,10 @@ function run(store: Store) {
       switch (event._tag) {
         case "Commit":
         case "Save":
+        case "ConfirmDropPing":
+        case "SubmitPingComment":
+        case "DeletePing":
+        case "ElevatePingToIdea":
         case "SaveSettings":
         case "Remove":
         case "ConfirmRemove":
@@ -3815,11 +4307,17 @@ function run(store: Store) {
           mapOpen: window.innerWidth <= 800 ? true : state.mapOpen,
           mobileTab: window.innerWidth <= 800 ? "map" : state.mobileTab,
         });
+        if (window.innerWidth <= 800) {
+          scheduleMapResize();
+        }
         return;
       case "SetMode":
         closeMapPopups();
         set({
           mode: event.mode,
+          railTab: event.mode === "travel" ? "today" : "days",
+          sheetDetent: state.sheetDetent === "peek" ? "default" : state.sheetDetent,
+          ...(state.dialog === DIALOG_MAYBE ? { dialog: "" } : {}),
           mobileTab:
             window.innerWidth <= 800
               ? event.mode === "travel"
@@ -3838,6 +4336,460 @@ function run(store: Store) {
           dismiss: state.dismiss + 1,
         });
         return;
+      case "SetRailTab": {
+        closeMapPopups();
+        const nextDetent = state.sheetDetent === "peek" ? "default" : state.sheetDetent;
+        if (event.tab === "remixes") {
+          openMaybePanel();
+          return;
+        }
+        const nextMode: Mode = event.tab === "today" ? "travel" : "plan";
+        set({
+          railTab: event.tab,
+          mode: nextMode,
+          sheetDetent: nextDetent,
+          mastMenuOpen: false,
+          ...(state.dialog === DIALOG_MAYBE
+            ? {
+                dialog: "",
+                detourCandidate: null,
+                detourSlots: [],
+                activeDetourIndex: 0,
+                routeBranchPreview: null,
+              }
+            : {}),
+          mobileTab: event.tab === "today" ? "today" : "plan",
+          scrollDayId:
+            event.tab === "today" &&
+            window.innerWidth > 800 &&
+            state.scopeId === "" &&
+            trip !== undefined
+              ? defaultDayId(trip)
+              : state.scrollDayId,
+          hoveredEntryId: "",
+          dismiss: state.dismiss + 1,
+        });
+        return;
+      }
+      case "SetSheetDetent":
+        set({ sheetDetent: event.detent });
+        return;
+      case "IdeaDraft":
+        set({ ideaDraft: event.value });
+        return;
+      case "AddQuickIdea": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const raw = state.ideaDraft.trim();
+        if (raw === "") {
+          return;
+        }
+        const inlineCost = parseInlineCost(raw);
+        let title = raw;
+        let costMinor: number | undefined;
+        let costCurrency: string | undefined;
+        if (inlineCost !== null) {
+          costMinor = inlineCost.costMinor;
+          costCurrency = inlineCost.costCurrency;
+          const stripped = stripInlineCost(raw, inlineCost);
+          if (stripped !== "") {
+            title = stripped;
+          }
+        }
+        const entry: Entry = {
+          id: `idea-${crypto.randomUUID().slice(0, 8)}`,
+          kind: "visit",
+          title,
+          isIdea: true,
+          ...(costMinor !== undefined ? { costMinor, costCurrency } : {}),
+        };
+        set({ ideaDraft: "", busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "entry.add", entry }],
+            });
+            await refresh();
+            markSaved();
+            notify("Added idea");
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "ScheduleIdeaToDay": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const entry = trip.entries.find((item) => item.id === event.entryId);
+        const day = trip.days.find((item) => item.id === event.dayId);
+        if (!entry || !day) {
+          return;
+        }
+        set({ busy: true, error: "" });
+        void (async () => {
+          try {
+            const actions: Action[] = [
+              { op: "entry.move", id: entry.id, dayId: day.id, parentId: undefined },
+            ];
+            if (day.kind !== "bucket" && entry.isIdea === true) {
+              actions.push({ op: "entry.edit", id: entry.id, fields: { isIdea: undefined } });
+            }
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions,
+            });
+            await refresh();
+            markSaved();
+            notify(`Scheduled to ${day.title || "day"}`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "TogglePingMode": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const enabling = !state.pingMode;
+        const onMobile = window.innerWidth <= 800;
+        set({
+          pingMode: enabling,
+          pingDraft: null,
+          ...(state.pingMode ? {} : { activePingId: "", pingCommentDraft: "" }),
+          ...(enabling && onMobile ? { mobileTab: "map" as const, mapOpen: true } : {}),
+        });
+        if (enabling && onMobile) {
+          scheduleMapResize();
+        }
+        return;
+      }
+      case "StartDropPing": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        set({
+          pingMode: false,
+          activePingId: "",
+          pingCommentDraft: "",
+          pingDraft: { lat: event.lat, lon: event.lon, title: "", desc: "" },
+        });
+        return;
+      }
+      case "StartDropPingAtCenter": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const mapEl = document.querySelector<HTMLElement>(".street-map, .journey-map");
+        const dsLat = mapEl ? Number.parseFloat(mapEl.dataset.centerLat ?? "") : Number.NaN;
+        const dsLon = mapEl ? Number.parseFloat(mapEl.dataset.centerLon ?? "") : Number.NaN;
+        let lat = dsLat;
+        let lon = dsLon;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          const located = trip.places.filter(
+            (place) => typeof place.lat === "number" && typeof place.lon === "number",
+          );
+          if (located.length > 0) {
+            lat = located.reduce((sum, place) => sum + (place.lat ?? 0), 0) / located.length;
+            lon = located.reduce((sum, place) => sum + (place.lon ?? 0), 0) / located.length;
+          } else {
+            lat = 48.8566;
+            lon = 2.3522;
+          }
+        }
+        const onMobile = window.innerWidth <= 800;
+        set({
+          pingMode: false,
+          activePingId: "",
+          pingCommentDraft: "",
+          pingDraft: { lat, lon, title: "", desc: "" },
+          ...(onMobile ? { mobileTab: "map" as const, mapOpen: true } : {}),
+        });
+        if (onMobile) {
+          scheduleMapResize();
+        }
+        return;
+      }
+      case "PingDraftTitle": {
+        if (state.pingDraft === null) {
+          return;
+        }
+        set({ pingDraft: { ...state.pingDraft, title: event.value } });
+        return;
+      }
+      case "PingDraftDesc": {
+        if (state.pingDraft === null) {
+          return;
+        }
+        set({ pingDraft: { ...state.pingDraft, desc: event.value } });
+        return;
+      }
+      case "CancelDropPing": {
+        set({ pingDraft: null });
+        return;
+      }
+      case "ConfirmDropPing": {
+        if (!trip || state.readOnlyTrip !== null || state.pingDraft === null) {
+          return;
+        }
+        const title = state.pingDraft.title.trim();
+        if (title === "") {
+          return;
+        }
+        const desc = state.pingDraft.desc.trim();
+        const author = state.identityPersonName.trim() || undefined;
+        const pingId = `ping-${crypto.randomUUID().slice(0, 8)}`;
+        const ping = {
+          id: pingId,
+          title,
+          ...(desc === "" ? {} : { desc }),
+          lat: state.pingDraft.lat,
+          lon: state.pingDraft.lon,
+          ...(author === undefined ? {} : { author }),
+          createdAt: new Date().toISOString(),
+          comments: [],
+        };
+        set({ pingDraft: null, pingMode: false, busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "ping.add", ping }],
+            });
+            await refresh();
+            set({ activePingId: pingId, pingCommentDraft: "", railTab: "pings" });
+            markSaved();
+            notify(`Dropped ping “${title}”`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "SelectPing": {
+        const onMobile = window.innerWidth <= 800;
+        set({
+          activePingId: event.id,
+          pingCommentDraft: "",
+          pingDraft: null,
+          pingMode: false,
+          ...(onMobile ? { mobileTab: "map" as const, mapOpen: true } : {}),
+        });
+        if (onMobile) {
+          scheduleMapResize();
+        }
+        return;
+      }
+      case "ClosePing": {
+        set({ activePingId: "", pingCommentDraft: "" });
+        return;
+      }
+      case "PingCommentDraft": {
+        set({ pingCommentDraft: event.value });
+        return;
+      }
+      case "SubmitPingComment": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const text = state.pingCommentDraft.trim();
+        if (text === "") {
+          return;
+        }
+        const author = state.identityPersonName.trim() || "You";
+        const comment = {
+          id: `cmt-${crypto.randomUUID().slice(0, 8)}`,
+          author,
+          text,
+          createdAt: new Date().toISOString(),
+        };
+        set({ pingCommentDraft: "", busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "ping.comment", id: event.id, comment }],
+            });
+            await refresh();
+            markSaved();
+            notify("Posted comment");
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "DeletePing": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const existing = trip.pings?.find((item) => item.id === event.id);
+        if (!existing) {
+          return;
+        }
+        set({ busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [{ op: "ping.delete", id: existing.id }],
+            });
+            await refresh();
+            set({ activePingId: "", pingCommentDraft: "" });
+            markSaved();
+            notify(`Deleted ping “${existing.title}”`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "ElevatePingToIdea": {
+        if (!trip || state.readOnlyTrip !== null) {
+          return;
+        }
+        const ping = trip.pings?.find((item) => item.id === event.id);
+        if (!ping || ping.elevatedEntryId !== undefined) {
+          return;
+        }
+        const placeId = `plc-${crypto.randomUUID().slice(0, 8)}`;
+        const entryId = `idea-${crypto.randomUUID().slice(0, 8)}`;
+        const place = {
+          id: placeId,
+          name: ping.title,
+          lat: ping.lat,
+          lon: ping.lon,
+        };
+        const entry: Entry = {
+          id: entryId,
+          kind: "visit",
+          title: ping.title,
+          ...(ping.desc === undefined ? {} : { note: ping.desc }),
+          placeId,
+          isIdea: true,
+        };
+        set({ busy: true, error: "" });
+        void (async () => {
+          try {
+            await api.apply({
+              tripId: trip.id,
+              revision: trip.revision,
+              actions: [
+                { op: "place.add", place },
+                { op: "entry.add", entry },
+                { op: "ping.edit", id: ping.id, patch: { elevatedEntryId: entryId } },
+              ],
+            });
+            await refresh();
+            markSaved();
+            notify(`Elevated “${ping.title}” to Idea`);
+          } catch (err) {
+            fail(err);
+          } finally {
+            set({ busy: false });
+          }
+        })();
+        return;
+      }
+      case "ViewElevatedIdea": {
+        set({
+          railTab: "ideas",
+          mode: "plan",
+          ...(window.innerWidth <= 800 ? { mobileTab: "plan" as const, mapOpen: false } : {}),
+          activePingId: "",
+          pingCommentDraft: "",
+          selectedId: event.entryId,
+        });
+        return;
+      }
+      case "CursorMove": {
+        lastPointerLatLon = { lat: event.lat, lon: event.lon };
+        if (trip) {
+          syncManager.sendPresence(trip.id, {
+            kind: "cursor",
+            lat: event.lat,
+            lon: event.lon,
+          });
+        }
+        return;
+      }
+      case "UserPan": {
+        if (state.followingClientId !== "") {
+          set({ followingClientId: "" });
+        }
+        return;
+      }
+      case "ToggleFollowPeer": {
+        set({
+          followingClientId: state.followingClientId === event.clientId ? "" : event.clientId,
+        });
+        return;
+      }
+      case "StopFollowing": {
+        set({ followingClientId: "" });
+        return;
+      }
+      case "ToggleWhisper": {
+        set({ whisperOpen: event.open, ...(event.open ? {} : { whisperDraft: "" }) });
+        return;
+      }
+      case "WhisperDraft": {
+        set({ whisperDraft: event.value });
+        return;
+      }
+      case "SubmitWhisper": {
+        const text = state.whisperDraft.trim().slice(0, 180);
+        if (text === "") {
+          set({ whisperOpen: false, whisperDraft: "" });
+          return;
+        }
+        const fallbackPlace = trip?.places.find(
+          (place) => place.lat !== undefined && place.lon !== undefined,
+        );
+        const coords =
+          lastPointerLatLon ??
+          (fallbackPlace !== undefined &&
+          fallbackPlace.lat !== undefined &&
+          fallbackPlace.lon !== undefined
+            ? { lat: fallbackPlace.lat, lon: fallbackPlace.lon }
+            : { lat: 0, lon: 0 });
+        if (trip) {
+          syncManager.sendPresence(trip.id, {
+            kind: "whisper",
+            lat: coords.lat,
+            lon: coords.lon,
+            text,
+          });
+        }
+        if (localWhisperTimer !== null) {
+          window.clearTimeout(localWhisperTimer);
+        }
+        set({ whisperOpen: false, whisperDraft: "", localWhisperText: text });
+        localWhisperTimer = window.setTimeout(() => {
+          localWhisperTimer = null;
+          set({ localWhisperText: "" });
+        }, 5_000);
+        return;
+      }
       case "MobileTab": {
         closeMapPopups();
         initializedMobileTabTripId = state.id;
@@ -3846,6 +4798,11 @@ function run(store: Store) {
         set({
           mobileTab: event.tab,
           mode: nextMode,
+          ...(event.tab === "today"
+            ? { railTab: "today" as const }
+            : event.tab === "plan" && state.railTab === "today"
+              ? { railTab: "days" as const }
+              : {}),
           mastMenuOpen: false,
           mobileOverflowOpen: false,
           mobileCaptureMode: null,
@@ -3854,6 +4811,9 @@ function run(store: Store) {
           hoveredEntryId: "",
           dismiss: state.dismiss + 1,
         });
+        if (event.tab === "map") {
+          scheduleMapResize();
+        }
         return;
       }
       case "ToggleMastMenu":
@@ -4044,6 +5004,7 @@ function run(store: Store) {
           selectedId: "",
           focus: null,
         });
+        scheduleMapResize();
         return;
       }
       case "MobileOpenSyncFromAgent": {
@@ -4069,7 +5030,20 @@ function run(store: Store) {
         set({ gapFilter: event.filter });
         return;
       case "Scope":
-        set({ scopeId: event.id, scrollDayId: "" });
+        set({
+          scopeId: event.id,
+          scrollDayId: "",
+          ...(state.railTab === "remixes" && event.id !== ""
+            ? {
+                railTab: "days" as const,
+                dialog: "",
+                detourCandidate: null,
+                detourSlots: [],
+                activeDetourIndex: 0,
+                routeBranchPreview: null,
+              }
+            : {}),
+        });
         return;
       case "ActiveScrollDay":
         if (state.scopeId !== "" || state.mode !== "plan" || window.innerWidth <= 800) {
@@ -4114,6 +5088,9 @@ function run(store: Store) {
       case "SwitchPane": {
         if (!state.mapOpen) {
           set({ mapOpen: true, mobileTab: window.innerWidth <= 800 ? "map" : state.mobileTab });
+          if (window.innerWidth <= 800) {
+            scheduleMapResize();
+          }
           return;
         }
         closeMapPopups();
@@ -4236,7 +5213,11 @@ function run(store: Store) {
           event.index >= 0 &&
           event.index < state.detourSlots.length
         ) {
-          set({ activeDetourIndex: event.index });
+          const nextSlot = state.detourSlots[event.index];
+          set({
+            activeDetourIndex: event.index,
+            previewChecklist: nextSlot ? buildDetourChecklist(nextSlot) : [],
+          });
         }
         return;
       case "ClearDetour":
@@ -4257,11 +5238,100 @@ function run(store: Store) {
       case "AcceptProposal":
         runAction(() => acceptProposalById(event.proposalId));
         return;
+      case "PreviewProposal":
+        startProposalPreview(event.proposalId);
+        return;
       case "TryProposalOnBranch":
         runAction(() => tryProposalOnBranchById(event.proposalId));
         return;
       case "DismissProposal":
         runAction(() => dismissProposalById(event.proposalId));
+        return;
+      case "TogglePreviewItem":
+        set({
+          previewChecklist: state.previewChecklist.map((item) =>
+            item.id === event.id ? { ...item, checked: event.checked } : item,
+          ),
+        });
+        return;
+      case "ApplyPreviewSelected":
+        runAction(() => applyPreviewSelected());
+        return;
+      case "KeepPreviewAsCopy":
+        runAction(() => keepPreviewAsMyCopy());
+        return;
+      case "ExitPreview":
+        clearPreviewState();
+        return;
+      case "ToggleLensPicker":
+        set({ lensPickerOpen: event.open, ...(event.open ? { formulaTarget: null } : {}) });
+        return;
+      case "OpenLens":
+        if (trip) {
+          set({
+            activeLens: defaultLensConfig(event.preset, trip.currency),
+            lensPickerOpen: false,
+            lensTweakOpen: event.preset === "search" || event.preset === "split",
+          });
+        }
+        return;
+      case "UpdateLens":
+        if (state.activeLens !== null) {
+          const nextLens = {
+            ...state.activeLens,
+            ...(event.keyword !== undefined ? { keyword: event.keyword } : {}),
+            ...(event.maxCostMinor !== undefined ? { maxCostMinor: event.maxCostMinor } : {}),
+            ...(event.maxDistanceKm !== undefined ? { maxDistanceKm: event.maxDistanceKm } : {}),
+            ...(event.splitRatio !== undefined ? { splitRatio: event.splitRatio } : {}),
+          };
+          set({ activeLens: nextLens });
+          if (trip && nextLens.kept) {
+            saveKeptLens(trip.id, nextLens);
+          }
+        }
+        return;
+      case "ToggleLensTweak":
+        set({ lensTweakOpen: !state.lensTweakOpen });
+        return;
+      case "ToggleKeepLens":
+        if (trip && state.activeLens !== null) {
+          const nextKept = !state.activeLens.kept;
+          const nextLens = { ...state.activeLens, kept: nextKept };
+          set({ activeLens: nextLens });
+          saveKeptLens(trip.id, nextKept ? nextLens : null);
+          notify(nextKept ? "Lens pinned for this trip" : "Lens unpinned");
+        }
+        return;
+      case "DismissLens":
+        if (trip && state.activeLens?.kept) {
+          saveKeptLens(trip.id, null);
+        }
+        set({ activeLens: null, lensTweakOpen: false, lensPickerOpen: false });
+        return;
+      case "OpenFormula":
+        set({
+          lensPickerOpen: false,
+          formulaTarget: {
+            scope: event.scope,
+            ...(event.dayId !== undefined ? { dayId: event.dayId } : {}),
+          },
+          formulaDisplayCurrency:
+            state.formulaDisplayCurrency !== ""
+              ? state.formulaDisplayCurrency
+              : (trip?.currency ?? ""),
+        });
+        return;
+      case "CloseFormula":
+        set({ formulaTarget: null });
+        return;
+      case "SetFormulaIncludeIdeas":
+        set({ formulaIncludeIdeas: event.checked });
+        return;
+      case "SetFormulaSplitPercent":
+        set({ formulaSplitPercent: event.percent });
+        return;
+      case "SetFormulaDisplayCurrency":
+        set({ formulaDisplayCurrency: event.currency });
         return;
       case "OptimizeRoute":
         void handleOptimizeDayRoute(event.dayId);
@@ -4704,6 +5774,7 @@ function run(store: Store) {
         if (state.dialog === DIALOG_MAYBE) {
           set({
             ...closed,
+            railTab: state.mode === "travel" ? "today" : "days",
             detourCandidate: null,
             detourSlots: [],
             activeDetourIndex: 0,
@@ -4792,6 +5863,7 @@ function run(store: Store) {
         return;
       case "Settings":
         if (trip) {
+          set({ formulaTarget: null });
           openSettingsDialog();
         }
         return;
@@ -5190,6 +6262,7 @@ function run(store: Store) {
           if (window.innerWidth <= 800) {
             if (target.closest(".wb-out__mention") !== null) {
               set({ mapOpen: true, mobileTab: "map" });
+              scheduleMapResize();
             }
             return;
           }

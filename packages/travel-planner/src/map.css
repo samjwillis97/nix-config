@@ -1,6 +1,6 @@
 /* Waybook 2.0 — Calm Notion Canvas local journey map styling (light + dark). */
 .journey-map {
-  --journey-ocean: var(--wb-bg);
+  --journey-ocean: var(--map-bg, var(--wb-bg));
   --journey-land: var(--wb-paper);
   --journey-coast: var(--wb-line-strong);
   position: relative;
@@ -740,11 +740,28 @@
 
   .journey-map__legend {
     left: 10px;
-    top: 70px;
-    bottom: 70px;
+    top: 62px;
+    bottom: 58px;
     justify-content: flex-end;
     max-width: calc(100% - 20px);
     pointer-events: none;
+  }
+
+  .wb-glass-canvas .journey-map__controls {
+    right: 10px;
+    bottom: 58px;
+  }
+
+  .wb-map-pane.has-m-carousel .journey-map__controls {
+    bottom: 148px;
+  }
+
+  .wb-map-pane.has-m-carousel .journey-map__legend {
+    bottom: 148px;
+  }
+
+  .journey-map__hint {
+    display: none;
   }
 
   .journey-map__legend > * {
@@ -793,6 +810,25 @@
   }
 }
 
+/* Glass Canvas bottom-right cluster alignment for offline Natural Earth atlas */
+.wb-glass-canvas .journey-map__controls {
+  right: var(--wb-map-inset, 14px);
+  bottom: 90px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+.wb-glass-canvas .journey-map__control {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .journey-map__pin,
   .journey-map__pin-disc,
@@ -811,4 +847,86 @@
   .journey-map__pin:active .journey-map__pin-disc {
     transform: none;
   }
+}
+
+.journey-map.is-ping-mode {
+  cursor: crosshair;
+}
+
+.journey-ping-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+  overflow: hidden;
+}
+
+.journey-ping-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--glass-bg-strong, rgba(255, 255, 255, 0.92));
+  border: 1.5px solid var(--ping, #a44406);
+  box-shadow: 0 4px 12px -3px rgba(194, 85, 10, 0.3);
+  color: var(--ping, #a44406);
+  font: 650 11px/1 var(--wb-font-sans, system-ui, sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.journey-ping-marker__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.journey-ping-marker__cnt,
+.journey-ping-marker__check {
+  font-family: var(--wb-font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.journey-ping-marker__lbl {
+  display: none;
+  font-weight: 620;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.journey-ping-marker:hover,
+.journey-ping-marker.is-open {
+  background: var(--ping, #a44406);
+  color: #fff;
+  padding: 0 10px 0 8px;
+  z-index: 30;
+}
+
+.journey-ping-marker:hover .journey-ping-marker__lbl,
+.journey-ping-marker.is-open .journey-ping-marker__lbl {
+  display: inline;
+}
+
+.journey-ping-marker.is-elevated {
+  border-color: var(--blue, #1f55a6);
+  color: var(--blue, #1f55a6);
+  opacity: 0.78;
+}
+
+.journey-ping-marker.is-elevated:hover,
+.journey-ping-marker.is-elevated.is-open {
+  opacity: 1;
+  background: var(--blue, #1f55a6);
+  color: #fff;
 }

@@ -12,23 +12,25 @@ import {
   deriveStaySearchContext,
 } from "../travelLinks.ts";
 import {
-  atResultsFor,
-  detectInlineSlashQuery,
-  draftClashesFor,
   draftCostLabel,
-  draftOf,
   entryKindLabel,
+  formatDuration,
+  formatNightsLabel,
+  stayNightsCount,
+  suggestionChipLabel,
+  suggestionChipValue,
+} from "./display.ts";
+import { draftClashesFor } from "./gaps.ts";
+import {
+  detectInlineSlashQuery,
+  draftOf,
   filteredSuggestionsForDraft,
   filterSlashCommands,
   findEntry,
   findPlace,
-  formatDuration,
-  formatNightsLabel,
   smartForDraft,
-  stayNightsCount,
-  suggestionChipLabel,
-  suggestionChipValue,
 } from "./helpers.ts";
+import { atResultsFor } from "./places.ts";
 import {
   renderCalendarIcon,
   renderExternalLinkIcon,

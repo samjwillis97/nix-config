@@ -2819,16 +2819,10 @@ export const DetailsDrawer = Html.component({
                 h.div
                   .class("wb-drawer__heading")
                   .children(
-                    h.p
-                      .class("wb-drawer__kicker")
-                      .children(
-                        h.span.children(trip.title),
-                        h.span.class("wb-drawer__kicker-dot").attr("aria-hidden", "true"),
-                        h.span.children(model.kind),
-                      ),
                     h.h2
                       .class("wb-drawer__title")
                       .children(isExisting ? "Edit entry" : "New entry"),
+                    h.p.class("wb-drawer__subtitle").children(`${trip.title} · ${model.kind}`),
                   ),
                 h.button
                   .attr("type", "button")

@@ -58,8 +58,11 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   "£": "GBP",
 };
 const CURRENCY_CODES = COMMON_CURRENCIES.join("|");
-const INLINE_COST_PATTERN_SOURCE = String.raw`(?<![\p{L}\p{N}])(?:([€$¥£])\s*|(${CURRENCY_CODES})\s+)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\p{L}\p{N}])`;
+const COST_NUMBER_SOURCE = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const COST_EXPR_SOURCE = String.raw`${COST_NUMBER_SOURCE}(?:[ \t]*[+\-*/×÷][ \t]*${COST_NUMBER_SOURCE}(?![\p{L}\p{N}:]))*`;
+const INLINE_COST_PATTERN_SOURCE = String.raw`(?<![\p{L}\p{N}])(?:([€$¥£])\s*|(${CURRENCY_CODES})\s+)(${COST_EXPR_SOURCE})(?![\p{L}\p{N}])`;
 const INLINE_COST_PATTERN_FLAGS = "giu";
+const COST_TOKEN_PATTERN = /(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[+\-*/×÷]/g;
 
 const TODAY_WORDS_PATTERN = /\b(?:today|tomorrow|tonight|yesterday)\b/i;
 const VAGUE_WORD_PATTERN = /\b(?:next|sometime|soon|later|around|roughly|maybe|someday)\b/i;
@@ -185,7 +188,64 @@ function minorUnitsFromDecimalText(amountText: string, currency: string): number
   return minor;
 }
 
-// Parses the first inline foreign-currency cost such as "¥2,000" or "AUD 120".
+// Evaluates simple positive arithmetic expressions (+, -, *, /, ×, ÷) with standard precedence and no eval.
+function evaluateArithmeticMinorUnits(exprText: string, currency: string): number | null {
+  const tokens = exprText.match(COST_TOKEN_PATTERN);
+  if (tokens === null || tokens.length === 0) {
+    return null;
+  }
+  if (tokens.length === 1) {
+    return minorUnitsFromDecimalText(tokens[0], currency);
+  }
+  // Expect alternating number, operator, number...
+  if (tokens.length % 2 === 0) {
+    return null;
+  }
+  const values: number[] = [];
+  const addOps: ("+" | "-")[] = [];
+  for (let i = 0; i < tokens.length; i += 2) {
+    const rawNum = tokens[i].replace(/,/g, "");
+    const value = Number(rawNum);
+    if (!Number.isFinite(value) || value < 0) {
+      return null;
+    }
+    if (i === 0) {
+      values.push(value);
+      continue;
+    }
+    const op = tokens[i - 1];
+    if (op === "*" || op === "×") {
+      const prev = values.pop()!;
+      values.push(prev * value);
+    } else if (op === "/" || op === "÷") {
+      if (value === 0) {
+        return null;
+      }
+      const prev = values.pop()!;
+      values.push(prev / value);
+    } else if (op === "+" || op === "-") {
+      addOps.push(op);
+      values.push(value);
+    } else {
+      return null;
+    }
+  }
+  let total = values[0];
+  for (let i = 0; i < addOps.length; i += 1) {
+    total = addOps[i] === "+" ? total + values[i + 1] : total - values[i + 1];
+  }
+  if (!Number.isFinite(total) || total < 0) {
+    return null;
+  }
+  const digits = currencyDigits(currency);
+  const minor = Math.round(total * 10 ** digits);
+  if (!Number.isSafeInteger(minor) || minor < 0) {
+    return null;
+  }
+  return minor;
+}
+
+// Parses the first inline currency cost or arithmetic expression such as "¥2,000", "AUD 120", or "€45*2".
 export function parseInlineCost(text: string): InlineCost | null {
   const pattern = new RegExp(INLINE_COST_PATTERN_SOURCE, INLINE_COST_PATTERN_FLAGS);
   for (const match of text.matchAll(pattern)) {
@@ -198,7 +258,7 @@ export function parseInlineCost(text: string): InlineCost | null {
     if (currency === "" || amountText === undefined) {
       continue;
     }
-    const costMinor = minorUnitsFromDecimalText(amountText, currency);
+    const costMinor = evaluateArithmeticMinorUnits(amountText, currency);
     if (costMinor === null) {
       continue;
     }

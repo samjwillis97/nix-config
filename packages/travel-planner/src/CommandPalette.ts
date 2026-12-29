@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
 import { filterCommands, type CommandGroup, type WaybookCommand } from "./commands.ts";
+import { LENS_COMMAND_PREFIX, LENS_PRESETS, type LensPresetId } from "./lenses.ts";
 import "./command-palette.css";
 
 const INPUT_REF_NAME = "CommandPalette.input";
@@ -25,8 +26,27 @@ const TAB_TARGET_LIST = "list";
 const TAB_TARGET_SCHEMA = Schema.Literals([TAB_TARGET_INPUT, TAB_TARGET_LIST]);
 type TabTarget = typeof TAB_TARGET_SCHEMA.Type;
 const NAVIGATION_KEYS = new Set([KEY_ARROW_DOWN, KEY_ARROW_UP, KEY_ENTER]);
+type PaletteGroupName = CommandGroup | "Lenses";
+
+interface PaletteItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly group: PaletteGroupName;
+  readonly shortcut?: string;
+  readonly lensId?: LensPresetId;
+  readonly commandId?: WaybookCommand["id"];
+}
+
 // Canonical group order keeps the palette predictable when results rank across groups.
-const COMMAND_GROUP_ORDER: readonly CommandGroup[] = ["Add", "Navigate", "Explore", "Trip", "View"];
+const COMMAND_GROUP_ORDER: readonly PaletteGroupName[] = [
+  "Lenses",
+  "Add",
+  "Navigate",
+  "Explore",
+  "Trip",
+  "View",
+];
 const EMPTY_QUERY = "";
 const INITIAL_INDEX = 0;
 const EMPTY_INDEX = -1;
@@ -59,6 +79,62 @@ type PaletteBuilder = View.WithTags<
   typeof CommandPaletteProps.Type,
   Html.Elements
 >;
+
+function renderLensIcon(h: PaletteBuilder, presetId: LensPresetId) {
+  const icon = (...children: ReadonlyArray<unknown>) =>
+    h.svg
+      .attrs({
+        width: "15",
+        height: "15",
+        viewBox: "0 0 16 16",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+      })
+      .class("wb-palette__icon-svg")
+      .children(...(children as Parameters<ReturnType<typeof h.svg.class>["children"]>));
+
+  switch (presetId) {
+    case "unbooked":
+      return icon(
+        h.path.attrs({
+          d: "M2.5 5.2a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v1.4a1.4 1.4 0 0 0 0 2.8v1.4a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V9.4a1.4 1.4 0 0 0 0-2.8z",
+        }),
+        h.path.attrs({ d: "M6.5 4.4v7.2", "stroke-dasharray": "1.8 1.8" }),
+      );
+    case "gaps":
+      return icon(
+        h.path.attrs({ d: "M8 2.4 14 13H2z" }),
+        h.path.attrs({ d: "M8 6.4v3.1M8 11.4h.01" }),
+      );
+    case "under-budget":
+      return icon(
+        h.path.attrs({
+          d: "M2.5 8.2V3.5a1 1 0 0 1 1-1h4.7l5.3 5.3a1 1 0 0 1 0 1.4l-4.3 4.3a1 1 0 0 1-1.4 0z",
+        }),
+        h.circle.attrs({ cx: "5.7", cy: "5.7", r: "0.9", fill: "currentColor", stroke: "none" }),
+      );
+    case "nearby-ideas":
+      return icon(
+        h.circle.attrs({ cx: "8", cy: "8", r: "5.5" }),
+        h.path.attrs({ d: "M10.4 5.6 9.1 9.1 5.6 10.4 6.9 6.9z" }),
+      );
+    case "split":
+      return icon(
+        h.rect.attrs({ x: "2.3", y: "3", width: "11.4", height: "10", rx: "2" }),
+        h.path.attrs({ d: "M8 3v10" }),
+        h.path.attrs({ d: "M4.5 8h1.8M9.7 8h1.8" }),
+      );
+    case "search":
+      return icon(
+        h.circle.attrs({ cx: "7", cy: "7", r: "4.4" }),
+        h.path.attrs({ d: "M10.4 10.4 13.5 13.5" }),
+      );
+  }
+}
 
 function renderCommandIcon(h: PaletteBuilder, id: WaybookCommand["id"]) {
   const icon = (...children: ReadonlyArray<unknown>) =>
@@ -224,15 +300,15 @@ const CommandPaletteEvents = UiSchema.TaggedEnum({
 });
 
 interface CommandPaletteGroup {
-  readonly group: CommandGroup;
-  readonly commands: readonly WaybookCommand[];
+  readonly group: PaletteGroupName;
+  readonly commands: readonly PaletteItem[];
 }
 
 function optionId(index: number): string {
   return `${OPTION_ID_PREFIX}${index}`;
 }
 
-function groupHeadingId(group: CommandGroup): string {
+function groupHeadingId(group: PaletteGroupName): string {
   return `${GROUP_ID_PREFIX}${group.toLowerCase()}`;
 }
 
@@ -240,7 +316,44 @@ function initialModel(): CommandPaletteModel {
   return { query: EMPTY_QUERY, active: INITIAL_INDEX };
 }
 
-function buildCommandGroups(commands: readonly WaybookCommand[]): CommandPaletteGroup[] {
+function filterLensItems(query: string, hasTrip: boolean): PaletteItem[] {
+  if (!hasTrip) {
+    return [];
+  }
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/[\s_-]+/)
+    .filter((token) => token.length > 0);
+  return LENS_PRESETS.filter((preset) => {
+    if (tokens.length === 0) {
+      return true;
+    }
+    const haystack = [preset.title, preset.subtitle, preset.tag, ...preset.keywords]
+      .join(" ")
+      .toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  }).map((preset) => ({
+    id: `${LENS_COMMAND_PREFIX}${preset.id}`,
+    title: preset.title,
+    subtitle: preset.subtitle,
+    group: "Lenses" as const,
+    lensId: preset.id,
+  }));
+}
+
+function toPaletteItem(command: WaybookCommand): PaletteItem {
+  return {
+    id: command.id,
+    title: command.title,
+    subtitle: command.subtitle,
+    group: command.group,
+    ...(command.shortcut !== undefined ? { shortcut: command.shortcut } : {}),
+    commandId: command.id,
+  };
+}
+
+function buildCommandGroups(commands: readonly PaletteItem[]): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
   for (const group of COMMAND_GROUP_ORDER) {
     const groupCommands = commands.filter((command) => command.group === group);
@@ -257,17 +370,12 @@ function visibleGroups(
   hasTrip: boolean,
   hasFlights: boolean,
 ): CommandPaletteGroup[] {
-  const matches = filterCommands(query, { hasTrip, hasFlights });
-  if (query.trim() !== "") {
-    if (matches.length === 0) {
-      return [];
-    }
-    return [{ group: matches[0].group, commands: matches }];
-  }
-  return buildCommandGroups(matches);
+  const matches = filterCommands(query, { hasTrip, hasFlights }).map(toPaletteItem);
+  const lensMatches = filterLensItems(query, hasTrip);
+  return buildCommandGroups([...lensMatches, ...matches]);
 }
 
-function visibleCommands(query: string, hasTrip: boolean, hasFlights: boolean): WaybookCommand[] {
+function visibleCommands(query: string, hasTrip: boolean, hasFlights: boolean): PaletteItem[] {
   return visibleGroups(query, hasTrip, hasFlights).flatMap((bucket) => bucket.commands);
 }
 
@@ -431,7 +539,11 @@ export const CommandPalette = Html.component({
                 h.span
                   .class("wb-palette__icon")
                   .attr("aria-hidden", "true")
-                  .children(renderCommandIcon(h, command.id)),
+                  .children(
+                    command.commandId !== undefined
+                      ? renderCommandIcon(h, command.commandId)
+                      : renderLensIcon(h, command.lensId ?? "search"),
+                  ),
                 h.span
                   .class("wb-palette__text")
                   .children(
@@ -440,7 +552,9 @@ export const CommandPalette = Html.component({
                   ),
                 command.shortcut !== undefined
                   ? h.kbd.class("wb-palette__kbd").children(formatShortcut(command.shortcut))
-                  : null,
+                  : isActive
+                    ? h.kbd.class("wb-palette__kbd wb-palette__kbd--enter").children("↵")
+                    : null,
               );
           }),
         );
@@ -513,20 +627,7 @@ export const CommandPalette = Html.component({
               .attr("aria-label", CLOSE_LABEL)
               .attr("title", CLOSE_LABEL)
               .on("click", CommandPaletteMessage.Dismissed())
-              .children(
-                h.svg
-                  .attrs({
-                    width: "16",
-                    height: "16",
-                    viewBox: "0 0 16 16",
-                    fill: "none",
-                    stroke: "currentColor",
-                    "stroke-width": "1.6",
-                    "stroke-linecap": "round",
-                    "aria-hidden": "true",
-                  })
-                  .children(h.path.attrs({ d: "M4 4l8 8M12 4l-8 8" })),
-              ),
+              .children(h.kbd.class("wb-palette__esc-kbd").children("Esc")),
           ),
           h.div.class("wb-palette__results").children(
             h.div
@@ -544,6 +645,20 @@ export const CommandPalette = Html.component({
               .children(groupViews),
             emptyState,
           ),
+          h.footer
+            .class("wb-palette__footer")
+            .attr("aria-hidden", "true")
+            .children(
+              h.span
+                .class("wb-palette__hint")
+                .children(h.kbd.class("wb-palette__kbd").children("↑↓"), "Navigate"),
+              h.span
+                .class("wb-palette__hint")
+                .children(h.kbd.class("wb-palette__kbd").children("↵"), "Run"),
+              h.span
+                .class("wb-palette__hint")
+                .children(h.kbd.class("wb-palette__kbd").children("Esc"), "Close"),
+            ),
         ),
     );
   },

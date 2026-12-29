@@ -4,19 +4,25 @@ export const SYNC_PROTOCOL_VERSION = 1;
 // Clients open <relay>/ws/<roomId>; the relay routes on the same prefix.
 export const RELAY_WS_PATH_PREFIX = "/ws/";
 export const MAX_CIPHERTEXT_CHARS = 240_000;
+export const MAX_EPHEMERAL_CHARS = 4_096;
 export const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 export const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const AUTH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 export const OWNER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const WRITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const WRITE_TOKEN_HASH_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 
 export const WS_CLOSE_CODE_REVOKED = 4001;
 export const WS_CLOSE_REASON_REVOKED = "Room revoked";
 
 export const RELAY_ERROR_UNAUTHORIZED = "UNAUTHORIZED";
+export const RELAY_ERROR_FORBIDDEN = "forbidden";
 export const RELAY_ERROR_RATE_LIMITED = "RATE_LIMITED";
 export const RELAY_ERROR_ROOM_FULL = "ROOM_FULL";
 export const RELAY_ERROR_COMPACT_REJECTED = "COMPACT_REJECTED";
 export const RELAY_ERROR_MAILBOX_FULL = "MAILBOX_FULL";
+
+export type SyncRole = "editor" | "viewer";
 
 const MAX_LOCAL_ID_CHARS = 128;
 
@@ -28,6 +34,8 @@ export type ClientFrame =
       lastSeq: number;
       authToken?: string;
       ownerToken?: string;
+      writeToken?: string;
+      writeTokenHash?: string;
     }
   | {
       type: "push";
@@ -43,6 +51,7 @@ export type ClientFrame =
       ciphertext: string;
       authToken?: string;
     }
+  | { type: "ephemeral"; clientId: string; ciphertext: string }
   | { type: "revoke"; clientId: string; authToken: string; ownerToken?: string }
   | { type: "ping" };
 
@@ -61,8 +70,10 @@ export type ServerFrame =
       snapshot?: { seq: number; ciphertext: string };
       items: RelayMessageItem[];
       peerCount: number;
+      role?: SyncRole;
     }
   | { type: "event"; item: RelayMessageItem }
+  | { type: "ephemeral"; clientId: string; ciphertext: string }
   | { type: "ack"; localId: string; seq: number; createdAt: number }
   | { type: "compacted"; snapshotSeq: number }
   | { type: "revoked" }
@@ -98,6 +109,38 @@ function isLocalId(value: unknown): value is string {
 // Checks a non-empty ciphertext within the relay's maximum frame budget.
 function isCiphertext(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_CIPHERTEXT_CHARS;
+}
+
+// Checks a non-empty ephemeral ciphertext within the ephemeral frame budget.
+function isEphemeralCiphertext(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_EPHEMERAL_CHARS;
+}
+
+// Checks an optional sync role field.
+function parseOptionalRole(value: unknown): SyncRole | undefined | null {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return value === "editor" || value === "viewer" ? value : null;
+}
+
+// Reads an optional write token, returning undefined when absent and null when malformed.
+function parseOptionalWriteToken(value: unknown): string | undefined | null {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return typeof value === "string" && WRITE_TOKEN_PATTERN.test(value) ? value : null;
+}
+
+// Reads an optional write token hash, returning undefined when absent and null when malformed.
+function parseOptionalWriteTokenHash(value: unknown): string | undefined | null {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return typeof value === "string" && WRITE_TOKEN_HASH_PATTERN.test(value) ? value : null;
 }
 
 // Validates a relay message item, returning a normalized copy or null.
@@ -207,6 +250,16 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return null;
     }
 
+    const writeToken = parseOptionalWriteToken(parsed.writeToken);
+    if (writeToken === null) {
+      return null;
+    }
+
+    const writeTokenHash = parseOptionalWriteTokenHash(parsed.writeTokenHash);
+    if (writeTokenHash === null) {
+      return null;
+    }
+
     return {
       type: "hello",
       protocol: SYNC_PROTOCOL_VERSION,
@@ -214,6 +267,8 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       lastSeq: parsed.lastSeq,
       ...(authToken === undefined ? {} : { authToken }),
       ...(ownerToken === undefined ? {} : { ownerToken }),
+      ...(writeToken === undefined ? {} : { writeToken }),
+      ...(writeTokenHash === undefined ? {} : { writeTokenHash }),
     };
   }
 
@@ -268,6 +323,22 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       snapshotSeq: parsed.snapshotSeq,
       ciphertext: parsed.ciphertext,
       ...(authToken === undefined ? {} : { authToken }),
+    };
+  }
+
+  if (parsed.type === "ephemeral") {
+    if (!isClientId(parsed.clientId)) {
+      return null;
+    }
+
+    if (!isEphemeralCiphertext(parsed.ciphertext)) {
+      return null;
+    }
+
+    return {
+      type: "ephemeral",
+      clientId: parsed.clientId,
+      ciphertext: parsed.ciphertext,
     };
   }
 
@@ -368,6 +439,11 @@ export function parseServerFrame(raw: string): ServerFrame | null {
       };
     }
 
+    const role = parseOptionalRole(parsed.role);
+    if (role === null) {
+      return null;
+    }
+
     if (snapshot === undefined) {
       return {
         type: "sync",
@@ -375,6 +451,7 @@ export function parseServerFrame(raw: string): ServerFrame | null {
         latestSeq: parsed.latestSeq,
         items,
         peerCount: parsed.peerCount,
+        ...(role === undefined ? {} : { role }),
       };
     }
 
@@ -385,6 +462,23 @@ export function parseServerFrame(raw: string): ServerFrame | null {
       snapshot,
       items,
       peerCount: parsed.peerCount,
+      ...(role === undefined ? {} : { role }),
+    };
+  }
+
+  if (parsed.type === "ephemeral") {
+    if (!isClientId(parsed.clientId)) {
+      return null;
+    }
+
+    if (!isEphemeralCiphertext(parsed.ciphertext)) {
+      return null;
+    }
+
+    return {
+      type: "ephemeral",
+      clientId: parsed.clientId,
+      ciphertext: parsed.ciphertext,
     };
   }
 

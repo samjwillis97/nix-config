@@ -17,24 +17,26 @@ import {
 } from "../travelLinks.ts";
 import type { Entry, Id } from "../types.ts";
 import {
-  childrenOf,
   dayLabelFor,
-  descendantEntriesOf,
-  entryClashesFor,
   entryCostPillLabel,
   entryCostPillStatus,
   entryKindLabel,
-  filteredSuggestionsForEntry,
-  findDay,
   formatDuration,
   inlineSmartLoadedLabel,
-  isBucketDay,
   legTimingLabel,
   matchingInlineCostForEntry,
   stayDatesPillLabel,
   suggestionChipLabel,
   suggestionChipValue,
   transitModeLabel,
+} from "./display.ts";
+import { entryClashesFor } from "./gaps.ts";
+import {
+  childrenOf,
+  descendantEntriesOf,
+  filteredSuggestionsForEntry,
+  findDay,
+  isBucketDay,
 } from "./helpers.ts";
 import { costDeltaForOption, mapUrlChipLabel, reorderableSiblingsOf } from "./actions.ts";
 import type { CaptureRenderers } from "./capture.ts";
@@ -645,12 +647,69 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
             ),
           );
 
+    const inGroup = options?.inGroup;
+    const isActiveOption = options?.isActiveOption === true;
+    const hasOpenPopoverOnEntry =
+      (model.popover._tag === "Time" ||
+        model.popover._tag === "Cost" ||
+        model.popover._tag === "Stay" ||
+        model.popover._tag === "Transit") &&
+      model.popover.data.entryId === entry.id;
+    const optionCardWide =
+      inGroup !== undefined &&
+      (isEditing || children.length > 0 || actionsOpen || hasOpenPopoverOnEntry);
+
+    const optionCardTop: OutlineNode | null =
+      inGroup !== undefined
+        ? h.div.class("wb-out__opt-top").children(
+            h.button
+              .attr("type", "button")
+              .class("wb-out__opt-status", isActiveOption && "is-active")
+              .attr("role", "radio")
+              .attr("aria-checked", isActiveOption ? "true" : "false")
+              .attr(
+                "aria-label",
+                isActiveOption ? `Active option: ${entry.title}` : `Switch to ${entry.title}`,
+              )
+              .on(
+                "click",
+                LivingOutlineMessage.ClickedSelectOption({
+                  groupId: inGroup.id,
+                  optionId: entry.id,
+                }),
+              )
+              .children(
+                h.span.class("wb-out__opt-dot").attr("aria-hidden", "true"),
+                isActiveOption ? "Active" : "Backup",
+              ),
+            entry.costMinor !== undefined
+              ? h.button
+                  .attr("type", "button")
+                  .class("wb-out__opt-price")
+                  .attr("data-popover-toggle", `cost:${entry.id}`)
+                  .on("mousedown", () => undefined, { preventDefault: "always" })
+                  .on("click", LivingOutlineMessage.OpenedCostPopover({ entryId: entry.id }))
+                  .children(entryCostPillLabel(trip, entry))
+              : options?.delta !== undefined && options.delta !== null
+                ? h.span
+                    .class(
+                      "wb-out__opt-price",
+                      options.delta.isCheaper && "is-cheaper",
+                      options.delta.isPricier && "is-pricier",
+                    )
+                    .children(options.delta.label)
+                : null,
+          )
+        : null;
+
     const row: OutlineNode = h.div
       .key(`row:${entry.id}`)
       .attr("data-drop-row", entry.id)
       .class(
         "wb-out__row",
-        options?.inGroup !== undefined && "wb-out__option-row",
+        inGroup !== undefined && "wb-out__option-row",
+        inGroup !== undefined && isActiveOption && "is-active-option",
+        optionCardWide && "is-wide",
         isSelected && "is-selected",
         isEditing && "is-editing",
         isInactive && "is-inactive",
@@ -718,8 +777,9 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         });
       })
       .children(
+        optionCardTop,
         dragHandle,
-        bulletControl,
+        inGroup === undefined ? bulletControl : null,
         h.div.class("wb-out__main").children(
           isEditing
             ? h.div
@@ -863,7 +923,7 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
                       .on("click", LivingOutlineMessage.OpenedTransitPopover({ entryId: entry.id }))
                       .children(legTimingText)
                   : null,
-                entry.costMinor !== undefined && inlineCost === null
+                entry.costMinor !== undefined && inlineCost === null && inGroup === undefined
                   ? h.button
                       .attr("type", "button")
                       .class("wb-out__fact", "wb-out__fact--cost")
@@ -1013,6 +1073,23 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
             "wb-out__sibling-capture",
           )
         : null;
+
+    if (inGroup !== undefined) {
+      return h.div
+        .key(`tree:${entry.id}`)
+        .attr("data-entry-tree-id", entry.id)
+        .class("wb-out__tree", "wb-out__option-tree", optionCardWide && "is-wide")
+        .ref(EntryRowRef.at(entry.id))
+        .children(
+          row,
+          children.length > 0
+            ? h.div
+                .class("wb-out__children")
+                .children(children.map((child) => renderEntryNode(child)))
+            : null,
+          siblingCapture,
+        );
+    }
 
     if (children.length === 0) {
       return h.div
@@ -1347,18 +1424,24 @@ export function createRowRenderers(state: OutlineViewState, capture: CaptureRend
         ),
         isCollapsed
           ? collapsedSummary
-          : h.div.class("wb-out__options").children(
-              options.map((opt) =>
-                renderEntryRow(opt, {
-                  inGroup: group,
-                  isActiveOption: opt.id === activeId,
-                  delta: costDeltaForOption(trip, opt, activeEntry),
-                }),
+          : h.div
+              .class("wb-out__options", options.length >= 2 && "wb-out__options--cards")
+              .children(
+                options.map((opt) =>
+                  renderEntryRow(opt, {
+                    inGroup: group,
+                    isActiveOption: opt.id === activeId,
+                    delta: costDeltaForOption(trip, opt, activeEntry),
+                  }),
+                ),
+                showOptionCapture
+                  ? h.div
+                      .class("wb-out__options-capture")
+                      .children(
+                        renderCaptureRow(optionZone, `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`),
+                      )
+                  : null,
               ),
-              showOptionCapture
-                ? renderCaptureRow(optionZone, `Add ${DEFAULT_OPTION_TITLE.toLowerCase()}…`)
-                : null,
-            ),
         !isCollapsed && groupSearchMode !== null
           ? h.div.class("wb-out__group-search", "wb-out__search-row").children(
               groupSearchLinks.map((link) =>

@@ -12,7 +12,9 @@ import {
 } from "./syncCrypto.ts";
 import {
   MAX_CIPHERTEXT_CHARS,
+  MAX_EPHEMERAL_CHARS,
   RELAY_ERROR_COMPACT_REJECTED,
+  RELAY_ERROR_FORBIDDEN,
   RELAY_WS_PATH_PREFIX,
   SYNC_PROTOCOL_VERSION,
   WS_CLOSE_CODE_REVOKED,
@@ -20,6 +22,7 @@ import {
   type ClientFrame,
   type RelayMessageItem,
   type ServerFrame,
+  type SyncRole,
 } from "./syncProtocol.ts";
 
 const TOO_LARGE_ERROR = "This change is too large to sync";
@@ -48,6 +51,7 @@ export interface SyncStatus {
   lastSyncedAt: string;
   error: string;
   revoked?: boolean;
+  role?: SyncRole;
 }
 
 export interface OutboxItem {
@@ -76,6 +80,8 @@ export interface BlindSyncClientOptions {
   relayUrl: string;
   shareKey: string;
   ownerToken?: string;
+  writeToken?: string;
+  writeTokenHash?: string;
   clientId: string;
   lastSeq?: number;
   outbox?: OutboxItem[];
@@ -87,6 +93,8 @@ export interface BlindSyncClientOptions {
     meta: { seq: number; clientId: string; createdAt: number },
   ) => void;
   onSnapshot?: (plaintext: string, seq: number) => void;
+  // Reports decrypted ephemeral presence/whisper frames (never persisted on the relay).
+  onEphemeral?: (plaintext: string, meta: { clientId: string }) => void;
   // Reports the relay position given to one of this client's own pushes.
   onAck?: (localId: string, seq: number) => void;
   // Reports when the relay confirms a compaction initiated by this client.
@@ -104,6 +112,8 @@ export interface BlindSyncClient {
   disconnect(): void;
   reconnectNow(): void;
   push(plaintext: string): Promise<string>;
+  // Sends an encrypted ephemeral frame (cursor/whisper/hover) when peerCount >= 2.
+  sendEphemeral(plaintext: string): Promise<boolean>;
   compact(snapshotSeq: number, plaintext: string): Promise<boolean>;
   revoke(): Promise<boolean>;
   getStatus(): SyncStatus;
@@ -337,7 +347,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
     return true;
   }
 
-  // Sends a hello handshake frame with the derived room auth token (and optional owner token on creation).
+  // Sends a hello handshake frame with auth token, optional owner token, and optional write capability.
   function sendHello(target: WebSocketLike, authToken: string): boolean {
     hasSynced = false;
     bufferedEvents = [];
@@ -348,6 +358,8 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
       lastSeq: status.lastSeq,
       authToken,
       ...(options.ownerToken === undefined ? {} : { ownerToken: options.ownerToken }),
+      ...(options.writeToken === undefined ? {} : { writeToken: options.writeToken }),
+      ...(options.writeTokenHash === undefined ? {} : { writeTokenHash: options.writeTokenHash }),
     });
   }
 
@@ -450,6 +462,7 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
 
     const nextSeq = Math.max(status.lastSeq, frame.latestSeq);
     hasSynced = true;
+    const role = frame.role;
     status = {
       ...status,
       state: "synced",
@@ -457,9 +470,12 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
       lastSeq: nextSeq,
       lastSyncedAt: new Date().toISOString(),
       error: EMPTY_ERROR,
+      ...(role === undefined ? {} : { role }),
     };
     updateStatus();
-    flushOutbox(target);
+    if (role !== "viewer") {
+      flushOutbox(target);
+    }
   }
 
   // Removes an acknowledged item from the durable outbox and advances the cursor.
@@ -531,6 +547,17 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
 
         await handleRelayItem(roomId, frame.item);
         return;
+      case "ephemeral":
+        if (frame.clientId === options.clientId || options.onEphemeral === undefined) {
+          return;
+        }
+        try {
+          const plaintext = await decryptEnvelope(options.shareKey, frame.ciphertext, roomId);
+          options.onEphemeral(plaintext, { clientId: frame.clientId });
+        } catch {
+          // Silently ignore undecryptable ephemeral frames.
+        }
+        return;
       case "ack":
         handleAckFrame(frame.localId, frame.seq);
         return;
@@ -547,6 +574,15 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
         // Another device compacted first, so the room already has a snapshot.
         if (frame.code === RELAY_ERROR_COMPACT_REJECTED) {
           pendingCompactSeq = null;
+          return;
+        }
+
+        if (frame.code === RELAY_ERROR_FORBIDDEN) {
+          updateStatus({
+            state: "error",
+            role: "viewer",
+            error: `${frame.code}: ${frame.message}`,
+          });
           return;
         }
 
@@ -771,6 +807,41 @@ export function createBlindSyncClient(options: BlindSyncClientOptions): BlindSyn
       }
 
       return item.localId;
+    },
+
+    async sendEphemeral(plaintext: string): Promise<boolean> {
+      // Suppress outbound presence packets when alone so hibernated DOs are never woken.
+      if (
+        status.peerCount < 2 ||
+        socket === null ||
+        !hasSynced ||
+        status.state !== "synced" ||
+        socket.readyState !== SOCKET_OPEN_STATE
+      ) {
+        return false;
+      }
+
+      const roomId = await roomIdPromise;
+      const ciphertext = await encryptEnvelope(options.shareKey, plaintext, roomId);
+      if (ciphertext.length > MAX_EPHEMERAL_CHARS) {
+        return false;
+      }
+
+      const activeSocket = socket;
+      if (
+        activeSocket === null ||
+        !hasSynced ||
+        status.state !== "synced" ||
+        activeSocket.readyState !== SOCKET_OPEN_STATE
+      ) {
+        return false;
+      }
+
+      return sendFrame(activeSocket, {
+        type: "ephemeral",
+        clientId: options.clientId,
+        ciphertext,
+      });
     },
 
     async compact(snapshotSeq: number, plaintext: string): Promise<boolean> {

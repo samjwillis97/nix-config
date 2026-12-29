@@ -12,6 +12,7 @@ export function bindPinMenu(
   node: HTMLElement,
   signal: AbortSignal,
   drop: (point: ScreenPoint) => void,
+  dropPing?: (point: ScreenPoint) => void,
 ) {
   const doc = node.ownerDocument;
   const menu = doc.createElement("div");
@@ -27,6 +28,15 @@ export function bindPinMenu(
   item.className = "pin-menu__item";
   item.textContent = "Drop a pin here";
   menu.append(item);
+  let pingItem: HTMLButtonElement | null = null;
+  if (dropPing !== undefined) {
+    pingItem = doc.createElement("button");
+    pingItem.type = "button";
+    pingItem.setAttribute("role", "menuitem");
+    pingItem.className = "pin-menu__item pin-menu__item--ping";
+    pingItem.textContent = "Drop a map ping";
+    menu.append(pingItem);
+  }
   doc.body.append(menu);
 
   const surface =
@@ -101,6 +111,16 @@ export function bindPinMenu(
     },
     { signal },
   );
+  if (pingItem !== null && dropPing !== undefined) {
+    pingItem.addEventListener(
+      "click",
+      () => {
+        close();
+        dropPing(point);
+      },
+      { signal },
+    );
+  }
   node.addEventListener(
     "contextmenu",
     (event) => {
