@@ -1806,8 +1806,45 @@
   color: #fff;
 }
 
+.street-ping-marker.is-draft {
+  min-width: 18px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  background: var(--ping, #a44406);
+  border: 2.5px solid #ffffff;
+  color: #ffffff;
+  box-shadow: 0 4px 16px -2px rgba(164, 68, 6, 0.52);
+  pointer-events: none;
+  z-index: 1090;
+}
+
+.street-ping-marker__pulse {
+  position: absolute;
+  inset: -6px;
+  border-radius: 999px;
+  border: 2px solid var(--ping, #a44406);
+  opacity: 0.7;
+  animation: wbPingDraftPulse 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes wbPingDraftPulse {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .street-ping-marker {
     transition: none;
+  }
+
+  .street-ping-marker__pulse {
+    animation: none;
   }
 }

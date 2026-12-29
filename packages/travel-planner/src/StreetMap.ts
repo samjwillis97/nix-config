@@ -63,7 +63,12 @@ import {
   tileFailed,
   tileLoaded,
 } from "./street/style.ts";
-import { PEER_POINTER_SVG_PATH, computeEdgeIndicator, type PeerCursor } from "./presence.ts";
+import {
+  PEER_POINTER_SVG_PATH,
+  computeEdgeIndicator,
+  type DraftPingCoords,
+  type PeerCursor,
+} from "./presence.ts";
 import {
   ALL_FIT_MAX_ZOOM,
   CLUSTER_MARKER_Z,
@@ -259,6 +264,16 @@ const StreetMapMount = Mount.makeStream(
           lon: number;
           signature: string;
         }> = [];
+        let currentTrip: Trip = initialArgs.trip;
+        let currentActivePingId = initialArgs.activePingId ?? "";
+        let currentDraftPing: DraftPingCoords | null = initialArgs.draftPing ?? null;
+        let lastAnchorKey = "";
+        let draftPingMarker: {
+          marker: Maplibre.Marker;
+          element: HTMLDivElement;
+          lat: number;
+          lon: number;
+        } | null = null;
         let currentPeers: readonly PeerCursor[] = initialArgs.peers ?? [];
         let currentFollowingId = initialArgs.followingClientId ?? "";
         let lastFollowedKey = "";
@@ -1240,6 +1255,7 @@ const StreetMapMount = Mount.makeStream(
           repositionProposalMarkers();
           repositionPingMarkers();
           renderPeers();
+          updateAnchor(false);
           if (pendingPopupClamp) {
             pendingPopupClamp = false;
             schedulePopupPan();
@@ -1249,10 +1265,13 @@ const StreetMapMount = Mount.makeStream(
           if (currentPeers.length > 0) {
             renderPeers();
           }
+          if (currentDraftPing !== null || currentActivePingId !== "") {
+            updateAnchor(false);
+          }
         };
         const handleMapMouseMove = (event: Maplibre.MapMouseEvent): void => {
           const now = Date.now();
-          if (now - lastCursorEmitAt < 80) {
+          if (now - lastCursorEmitAt < 50) {
             return;
           }
           lastCursorEmitAt = now;
@@ -1367,6 +1386,7 @@ const StreetMapMount = Mount.makeStream(
           updateZoomClass();
           relayoutClusterOffsets();
           repositionSearchMarker();
+          updateAnchor(false);
           schedulePopupPan();
         };
         const abort = new AbortController();
@@ -1456,6 +1476,7 @@ const StreetMapMount = Mount.makeStream(
             removeDetourMarkers();
             removeProposalMarkers();
             removePingMarkers();
+            removeDraftPingMarker();
             if (searchMarker !== null) {
               searchMarker.remove();
               searchMarker = null;
@@ -1899,7 +1920,6 @@ const StreetMapMount = Mount.makeStream(
           const specs: StreetProposalGhostPin[] = extractProposalGhostPins(trip, scopeId);
           if (specs.length === 0) {
             removeProposalMarkers();
-            removePingMarkers();
             return;
           }
           const existing = new Map<string, ProposalMarkerRecord>();
@@ -1952,6 +1972,152 @@ const StreetMapMount = Mount.makeStream(
             record.marker.remove();
           }
           pingMarkers = [];
+        }
+
+        function removeDraftPingMarker(): void {
+          if (draftPingMarker !== null) {
+            draftPingMarker.marker.remove();
+            draftPingMarker = null;
+          }
+        }
+
+        function syncDraftPingMarker(draft: DraftPingCoords | null): void {
+          if (draft === null) {
+            removeDraftPingMarker();
+            return;
+          }
+          const coords = validCoordinates(draft.lat, draft.lon);
+          if (coords === null) {
+            removeDraftPingMarker();
+            return;
+          }
+          const alignedLon = alignLonToReference(coords.lon, map.getCenter().lng);
+          if (draftPingMarker === null) {
+            const el = doc.createElement("div");
+            el.className = "street-ping-marker is-draft";
+            el.setAttribute("aria-hidden", "true");
+            const pulse = doc.createElement("span");
+            pulse.className = "street-ping-marker__pulse";
+            const dot = doc.createElement("span");
+            dot.className = "street-ping-marker__dot";
+            el.append(pulse, dot);
+            const marker = new Api.Marker({
+              element: el,
+              anchor: "center",
+              opacity: 1,
+            })
+              .setLngLat([alignedLon, coords.lat])
+              .addTo(map);
+            draftPingMarker = { marker, element: el, lat: coords.lat, lon: coords.lon };
+          } else {
+            draftPingMarker.lat = coords.lat;
+            draftPingMarker.lon = coords.lon;
+            draftPingMarker.marker.setLngLat([alignedLon, coords.lat]);
+          }
+        }
+
+        function resolveAnchorTarget(): {
+          lat: number;
+          lon: number;
+          kind: "draft" | "ping";
+          key: string;
+        } | null {
+          if (currentDraftPing !== null) {
+            const coords = validCoordinates(currentDraftPing.lat, currentDraftPing.lon);
+            if (coords !== null) {
+              return {
+                lat: coords.lat,
+                lon: coords.lon,
+                kind: "draft",
+                key: `draft:${coords.lat.toFixed(5)}:${coords.lon.toFixed(5)}`,
+              };
+            }
+          }
+          if (currentActivePingId !== "") {
+            const ping = (currentTrip.pings ?? []).find((item) => item.id === currentActivePingId);
+            if (ping !== undefined) {
+              const coords = validCoordinates(ping.lat, ping.lon);
+              if (coords !== null) {
+                return {
+                  lat: coords.lat,
+                  lon: coords.lon,
+                  kind: "ping",
+                  key: `ping:${ping.id}`,
+                };
+              }
+            }
+          }
+          return null;
+        }
+
+        function updateAnchor(allowAutoPan: boolean): void {
+          if (disposed) {
+            return;
+          }
+          const target = resolveAnchorTarget();
+          if (target === null) {
+            lastAnchorKey = "";
+            if (node.dataset.anchorKind !== undefined) {
+              delete node.dataset.anchorX;
+              delete node.dataset.anchorY;
+              delete node.dataset.anchorKind;
+              node.dispatchEvent(
+                new CustomEvent("wb-anchor-change", { bubbles: true, detail: null }),
+              );
+            }
+            return;
+          }
+
+          const referenceLon = map.getCenter().lng;
+          const alignedLon = alignLonToReference(target.lon, referenceLon);
+          const projected = map.project([alignedLon, target.lat]);
+
+          const isNewTarget = target.key !== lastAnchorKey;
+          lastAnchorKey = target.key;
+
+          if (allowAutoPan && isNewTarget && target.kind === "ping") {
+            const width = node.clientWidth;
+            const height = node.clientHeight;
+            const workspaceEl = node.closest(".wb-glass-canvas")?.querySelector(".wb-workspace");
+            const isMobile = width <= 800;
+            const leftSafe =
+              !isMobile && workspaceEl instanceof HTMLElement
+                ? Math.max(
+                    24,
+                    workspaceEl.getBoundingClientRect().right -
+                      node.getBoundingClientRect().left +
+                      20,
+                  )
+                : 24;
+            const topSafe = isMobile ? 76 : 96;
+            const rightSafe = 28;
+            const bottomSafe = isMobile ? 120 : 96;
+            const offscreen =
+              projected.x < leftSafe ||
+              projected.x > width - rightSafe ||
+              projected.y < topSafe ||
+              projected.y > height - bottomSafe;
+            if (offscreen && width > 0 && height > 0) {
+              const offsetX = !isMobile && leftSafe > 60 ? Math.round(leftSafe / 2) : 0;
+              map.easeTo({
+                center: [alignedLon, target.lat],
+                offset: [offsetX, 0],
+                duration: 420,
+              });
+            }
+          }
+
+          const x = Math.round(projected.x * 10) / 10;
+          const y = Math.round(projected.y * 10) / 10;
+          node.dataset.anchorX = String(x);
+          node.dataset.anchorY = String(y);
+          node.dataset.anchorKind = target.kind;
+          node.dispatchEvent(
+            new CustomEvent("wb-anchor-change", {
+              bubbles: true,
+              detail: { x, y, kind: target.kind },
+            }),
+          );
         }
 
         function syncPingMarkers(trip: Trip, activePingId: string): void {
@@ -2145,10 +2311,20 @@ const StreetMapMount = Mount.makeStream(
         }
 
         function repositionPingMarkers(): void {
+          const referenceLon = map.getCenter().lng;
+          if (draftPingMarker !== null) {
+            const aligned = alignLonToReference(draftPingMarker.lon, referenceLon);
+            const current = draftPingMarker.marker.getLngLat();
+            if (
+              Math.abs(current.lng - aligned) > COORD_EPSILON ||
+              Math.abs(current.lat - draftPingMarker.lat) > COORD_EPSILON
+            ) {
+              draftPingMarker.marker.setLngLat([aligned, draftPingMarker.lat]);
+            }
+          }
           if (pingMarkers.length === 0) {
             return;
           }
-          const referenceLon = map.getCenter().lng;
           for (const record of pingMarkers) {
             const aligned = alignLonToReference(record.lon, referenceLon);
             const current = record.marker.getLngLat();
@@ -2705,9 +2881,14 @@ const StreetMapMount = Mount.makeStream(
           const detourFitRequested = syncDetour(args.detour ?? null);
           syncMarkers(projection.pins, args.selectedId, args.scopeId);
           syncProposalMarkers(args.trip, args.scopeId);
+          currentTrip = args.trip;
           currentPingMode = args.pingMode === true;
+          currentActivePingId = args.activePingId ?? "";
+          currentDraftPing = args.draftPing ?? null;
           node.classList.toggle("is-ping-mode", currentPingMode);
-          syncPingMarkers(args.trip, args.activePingId ?? "");
+          syncPingMarkers(args.trip, currentActivePingId);
+          syncDraftPingMarker(currentDraftPing);
+          updateAnchor(true);
           currentPeers = args.peers ?? [];
           currentFollowingId = args.followingClientId ?? "";
           renderPeers();
@@ -3038,6 +3219,7 @@ export const StreetMap = Html.component({
             legendOpen: model.legendOpen,
             pingMode: h.props.pingMode === true,
             activePingId: h.props.activePingId ?? "",
+            draftPing: h.props.draftPing ?? null,
             peers: h.props.peers ?? [],
             followingClientId: h.props.followingClientId ?? "",
           }),

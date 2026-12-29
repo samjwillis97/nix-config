@@ -1003,6 +1003,19 @@ test("dual edit/read-only share links enforce viewer role and encrypted ephemera
     assert.equal(peer.whisperText, "Café de Flore?");
     assert.equal(peer.lat, 48.8566);
 
+    // Sending an empty whisper clears peer's whisper immediately (Esc clear).
+    viewer.manager.sendPresence(tripId, {
+      kind: "whisper",
+      lat: 48.8566,
+      lon: 2.3522,
+      text: "",
+      name: "Maya",
+    });
+    await waitFor(
+      () => owner.manager.getPeers(tripId)[0]?.whisperText === undefined,
+      "owner sees cleared whisper",
+    );
+
     // Local edit by viewer is NOT pushed to owner.
     const viewerTrip = await viewer.store.get(tripId);
     await viewer.agent.apply({

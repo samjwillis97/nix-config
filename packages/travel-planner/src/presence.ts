@@ -83,3 +83,192 @@ export function computeEdgeIndicator(
 }
 
 export const PEER_POINTER_SVG_PATH = "M3 2l7.2 17.6 2.5-7.1 7.1-2.5L3 2z";
+
+export const DraftPingSchema = Schema.Struct({
+  lat: Schema.Number,
+  lon: Schema.Number,
+});
+
+export type DraftPingCoords = typeof DraftPingSchema.Type;
+
+export interface AnchoredCardInsets {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+export interface AnchoredCardPlacement {
+  readonly left: number;
+  readonly top: number;
+  readonly placement: "above" | "below";
+  readonly arrowOffsetX: number;
+  readonly offscreen: boolean;
+}
+
+const ANCHOR_PIN_GAP_PX = 18;
+const ANCHOR_ARROW_MARGIN_PX = 20;
+
+// Computes a viewport-safe position anchored directly above or below a projected
+// map point, clearing top islands, bottom dock, right edge, and optional left sheet.
+export function computeAnchoredCardPlacement(
+  anchorX: number,
+  anchorY: number,
+  cardWidth: number,
+  cardHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  insets: AnchoredCardInsets,
+): AnchoredCardPlacement {
+  const safeLeft = Math.max(8, insets.left);
+  const safeTop = Math.max(8, insets.top);
+  const safeRight = Math.max(8, insets.right);
+  const safeBottom = Math.max(8, insets.bottom);
+
+  const availW = Math.max(0, viewportWidth - safeLeft - safeRight);
+  const availH = Math.max(0, viewportHeight - safeTop - safeBottom);
+  const effectiveW = Math.min(cardWidth, availW > 0 ? availW : cardWidth);
+  const effectiveH = Math.min(cardHeight, availH > 0 ? availH : cardHeight);
+
+  const maxLeft = Math.max(safeLeft, viewportWidth - safeRight - effectiveW);
+  const maxTop = Math.max(safeTop, viewportHeight - safeBottom - effectiveH);
+
+  const offscreen =
+    anchorX < safeLeft ||
+    anchorX > viewportWidth - safeRight ||
+    anchorY < safeTop ||
+    anchorY > viewportHeight - safeBottom;
+
+  const idealLeft = anchorX - effectiveW / 2;
+  const left = Math.max(safeLeft, Math.min(maxLeft, idealLeft));
+
+  const spaceAbove = anchorY - ANCHOR_PIN_GAP_PX - safeTop;
+  const spaceBelow = viewportHeight - safeBottom - (anchorY + ANCHOR_PIN_GAP_PX);
+
+  let placement: "above" | "below" = "above";
+  let idealTop = anchorY - ANCHOR_PIN_GAP_PX - effectiveH;
+  if (spaceAbove < effectiveH && spaceBelow >= spaceAbove) {
+    placement = "below";
+    idealTop = anchorY + ANCHOR_PIN_GAP_PX;
+  }
+
+  const top = Math.max(safeTop, Math.min(maxTop, idealTop));
+
+  const rawArrowX = anchorX - left;
+  const maxArrowX = Math.max(ANCHOR_ARROW_MARGIN_PX, effectiveW - ANCHOR_ARROW_MARGIN_PX);
+  const arrowOffsetX = Math.max(ANCHOR_ARROW_MARGIN_PX, Math.min(maxArrowX, rawArrowX));
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    placement,
+    arrowOffsetX: Math.round(arrowOffsetX),
+    offscreen,
+  };
+}
+
+export interface CursorChatPlacement {
+  readonly left: number;
+  readonly top: number;
+}
+
+const CURSOR_CHAT_OFFSET_X = 14;
+const CURSOR_CHAT_OFFSET_Y = 14;
+const CURSOR_CHAT_MARGIN_PX = 10;
+
+// Positions the Figma-style live chat pill attached to the pointer tip and
+// clamps it inside the map viewport so it never clips off the edge.
+export function computeCursorChatPlacement(
+  pointerX: number,
+  pointerY: number,
+  bubbleWidth: number,
+  bubbleHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  insets?: Partial<AnchoredCardInsets>,
+): CursorChatPlacement {
+  const minLeft = Math.max(CURSOR_CHAT_MARGIN_PX, insets?.left ?? CURSOR_CHAT_MARGIN_PX);
+  const minTop = Math.max(CURSOR_CHAT_MARGIN_PX, insets?.top ?? CURSOR_CHAT_MARGIN_PX);
+  const rightPad = Math.max(CURSOR_CHAT_MARGIN_PX, insets?.right ?? CURSOR_CHAT_MARGIN_PX);
+  const bottomPad = Math.max(CURSOR_CHAT_MARGIN_PX, insets?.bottom ?? CURSOR_CHAT_MARGIN_PX);
+
+  const maxLeft = Math.max(minLeft, viewportWidth - rightPad - bubbleWidth);
+  const maxTop = Math.max(minTop, viewportHeight - bottomPad - bubbleHeight);
+
+  const left = Math.max(minLeft, Math.min(maxLeft, pointerX + CURSOR_CHAT_OFFSET_X));
+  const top = Math.max(minTop, Math.min(maxTop, pointerY + CURSOR_CHAT_OFFSET_Y));
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+  };
+}
+
+export interface WhisperThrottlePayload {
+  readonly lat: number;
+  readonly lon: number;
+  readonly text: string;
+}
+
+export interface WhisperThrottle {
+  push(payload: WhisperThrottlePayload): void;
+  flushImmediate(payload: WhisperThrottlePayload): void;
+  cancel(): void;
+}
+
+// Leading + trailing edge throttle for live cursor-chat streaming so the first
+// keystroke broadcasts right away and the final characters/position always land.
+export function createWhisperThrottle(
+  send: (payload: WhisperThrottlePayload) => void,
+  intervalMs = 80,
+): WhisperThrottle {
+  let lastSentAt = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending: WhisperThrottlePayload | null = null;
+
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  return {
+    push(payload) {
+      const now = Date.now();
+      const elapsed = now - lastSentAt;
+      if (elapsed >= intervalMs) {
+        clearTimer();
+        pending = null;
+        lastSentAt = now;
+        send(payload);
+        return;
+      }
+      pending = payload;
+      if (timer === null) {
+        timer = setTimeout(
+          () => {
+            timer = null;
+            if (pending !== null) {
+              const next = pending;
+              pending = null;
+              lastSentAt = Date.now();
+              send(next);
+            }
+          },
+          Math.max(0, intervalMs - elapsed),
+        );
+      }
+    },
+    flushImmediate(payload) {
+      clearTimer();
+      pending = null;
+      lastSentAt = Date.now();
+      send(payload);
+    },
+    cancel() {
+      clearTimer();
+      pending = null;
+    },
+  };
+}

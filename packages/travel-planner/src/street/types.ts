@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import type * as Maplibre from "maplibre-gl";
 import type { MapStop, ProjectedPin, ProjectedPinRole } from "../geo.ts";
-import { PeerCursorSchema } from "../presence.ts";
+import { DraftPingSchema, PeerCursorSchema } from "../presence.ts";
 import type { Mode } from "../types.ts";
 import { TripData } from "../ui.ts";
 
@@ -386,6 +386,7 @@ export const StreetMapProps = Schema.Struct({
   hoveredEntryId: Schema.optional(Schema.String),
   pingMode: Schema.optional(Schema.Boolean),
   activePingId: Schema.optional(Schema.String),
+  draftPing: Schema.optional(Schema.NullOr(DraftPingSchema)),
   peers: Schema.optional(Schema.Array(PeerCursorSchema)),
   followingClientId: Schema.optional(Schema.String),
 });
@@ -450,6 +451,7 @@ export const StreetMapMountArgs = Schema.Struct({
   legendOpen: Schema.optional(Schema.Boolean),
   pingMode: Schema.optional(Schema.Boolean),
   activePingId: Schema.optional(Schema.String),
+  draftPing: Schema.optional(Schema.NullOr(DraftPingSchema)),
   peers: Schema.optional(Schema.Array(PeerCursorSchema)),
   followingClientId: Schema.optional(Schema.String),
 });

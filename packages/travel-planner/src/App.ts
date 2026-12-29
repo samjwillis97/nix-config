@@ -444,7 +444,7 @@ const State = Schema.Struct({
   followingClientId: Schema.String,
   whisperOpen: Schema.Boolean,
   whisperDraft: Schema.String,
-  localWhisperText: Schema.String,
+  whisperLocked: Schema.Boolean,
   offlineMapStatus: Schema.NullOr(OfflinePackStatusSchema),
   offlineMapProgress: Schema.NullOr(OfflineTileProgressSchema),
   attachmentCounts: Schema.Array(AttachmentCountSchema),
@@ -2306,6 +2306,9 @@ export const App = Html.component({
                           detour: detourPreview,
                           pingMode: s.pingMode,
                           activePingId: s.activePingId,
+                          draftPing: s.pingDraft
+                            ? { lat: s.pingDraft.lat, lon: s.pingDraft.lon }
+                            : null,
                           peers: s.livePeers,
                           followingClientId: s.followingClientId,
                         },
@@ -2324,6 +2327,9 @@ export const App = Html.component({
                           detour: detourPreview,
                           pingMode: s.pingMode,
                           activePingId: s.activePingId,
+                          draftPing: s.pingDraft
+                            ? { lat: s.pingDraft.lat, lon: s.pingDraft.lon }
+                            : null,
                           peers: s.livePeers,
                           followingClientId: s.followingClientId,
                         },
@@ -2424,37 +2430,41 @@ export const App = Html.component({
                       .children("Chat ", h.kbd.class("wb-dock-kbd").children("/")),
                   ),
                   s.whisperOpen &&
-                    h.form
-                      .class("wb-whisper-input-wrap is-open")
-                      .attrs({ role: "dialog", "aria-label": "Cursor chat whisper" })
-                      .on("submit", Message.SubmitWhisper(), { preventDefault: true })
-                      .children(
-                        h.input
-                          .attr("type", "text")
-                          .class("wb-whisper-input")
-                          .attr("placeholder", "Say something on the map…")
-                          .attr("aria-label", "Whisper message")
-                          .attr("maxlength", "180")
-                          .attr("autofocus", "")
-                          .value(s.whisperDraft)
-                          .on("input", ({ value }) => Message.WhisperDraft({ value })),
-                        h.button
-                          .attr("type", "submit")
-                          .class("wb-whisper-send")
-                          .disabled(s.whisperDraft.trim() === "")
-                          .children("Send"),
-                        h.button
-                          .attr("type", "button")
-                          .class("wb-whisper-close")
-                          .attr("aria-label", "Close cursor chat")
-                          .on("click", Message.ToggleWhisper({ open: false }))
-                          .children("×"),
-                      ),
-                  s.localWhisperText !== "" &&
                     h.div
-                      .class("wb-whisper-bubble")
-                      .attr("role", "status")
-                      .children(s.localWhisperText),
+                      .class("wb-cursor-chat", s.whisperLocked && "is-locked")
+                      .attrs({
+                        role: "dialog",
+                        "aria-label": "Live cursor chat",
+                        "data-wb-cursor-chat": "",
+                      })
+                      .children(
+                        h.span
+                          .class("wb-cursor-chat__mirror")
+                          .attr("data-value", s.whisperDraft || "Say something…")
+                          .children(
+                            h.input
+                              .attr("type", "text")
+                              .class("wb-cursor-chat__input")
+                              .attr("placeholder", "Say something…")
+                              .attr("aria-label", "Live cursor chat message")
+                              .attr("maxlength", "180")
+                              .attr("autocomplete", "off")
+                              .value(s.whisperDraft)
+                              .on("input", ({ value }) => Message.WhisperDraft({ value }))
+                              .on("keydown", (payload) => {
+                                if (payload.composing) {
+                                  return undefined;
+                                }
+                                if (payload.key === "Enter") {
+                                  return Message.SubmitWhisper();
+                                }
+                                if (payload.key === "Escape") {
+                                  return Message.ToggleWhisper({ open: false });
+                                }
+                                return undefined;
+                              }),
+                          ),
+                      ),
                   followingPeer !== null &&
                     h.div
                       .class("wb-follow-frame")
