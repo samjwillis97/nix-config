@@ -3545,14 +3545,25 @@ button.wb-total-pill:hover {
   }
 
   .wb-idea-card__actions {
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
   }
 
   .wb-idea-card__schedule {
-    max-width: none;
-    flex: 1 1 auto;
+    flex: 1 1 0%;
+    width: 0;
+    min-width: 0;
+    max-width: 100%;
+    text-overflow: ellipsis;
+  }
+
+  .wb-idea-card__btn {
+    flex: 0 0 auto;
+    height: 34px;
+    padding: 0 12px;
   }
 }
 
