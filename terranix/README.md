@@ -154,8 +154,8 @@ state.
 
 ## Remote state and CI
 
-Two workflows drive this configuration; both work against the same S3 state
-object:
+Four workflows drive these configurations against the shared S3 state bucket
+(two for Cloudflare and two for AWS):
 
 | Workflow                                               | Trigger                                                               | Command and role                                                                                                                                                                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -422,7 +422,7 @@ AWS account and the GitHub repository.
 - The state object contains the tunnel-token data source results, so read
   access to the bucket is equivalent to read access to every connector token.
   The bucket is a secret: versioned, encrypted, public access blocked, and
-  reachable only through the two CI roles and the operator's own credentials.
+  reachable only through the CI roles and the operator's own credentials.
 - OpenTofu redacts values it knows to be sensitive when a plan is rendered, so
   the plan comment does not print the tunnel tokens. It does print resource
   addresses and attribute names, which is intentional.
@@ -761,12 +761,16 @@ stack](#aws-state-stack).
   ingress, DNS, migration addresses, data sources, outputs, and the run
   planner's and the Neovim web demo's static-assets scripts and custom
   domains.
-- [`aws-state.nix`](aws-state.nix): the state bucket and the two GitHub OIDC
+- [`aws-state.nix`](aws-state.nix): the state bucket and the four GitHub OIDC
   roles with their trust and permission policies.
 - [`.github/workflows/tofu-plan.yml`](../.github/workflows/tofu-plan.yml):
-  pull request plan, artifact upload and sticky plan comment.
+  pull request plan, artifact upload and sticky plan comment for Cloudflare.
 - [`.github/workflows/tofu-apply.yml`](../.github/workflows/tofu-apply.yml):
-  reviewed apply on merge to `main`.
+  reviewed apply on merge to `main` for Cloudflare.
+- [`.github/workflows/tofu-aws-plan.yml`](../.github/workflows/tofu-aws-plan.yml):
+  pull request plan, artifact upload and sticky plan comment for AWS.
+- [`.github/workflows/tofu-aws-apply.yml`](../.github/workflows/tofu-aws-apply.yml):
+  reviewed apply on merge to `main` (or manual dispatch) for AWS.
 - [`nixos-modules/ingress.nix`](../nixos-modules/ingress.nix): route schema,
   nginx loopback listener, and upstream/root assertion.
 - [`nixos-modules/cloudflared.nix`](../nixos-modules/cloudflared.nix):
