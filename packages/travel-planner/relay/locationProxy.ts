@@ -35,6 +35,7 @@ const MIN_LON = -180;
 const MAX_LON = 180;
 
 const HTTP_OK = 200;
+const HTTP_NOT_MODIFIED = 304;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
@@ -503,6 +504,31 @@ function budgetDeniedResponse(decision: BudgetCheckDecision | null): Response {
   );
 }
 
+// Computes a browser-only Cache-Control header respecting upstream AWS max-age
+// while never allowing shared/CDN edge caching of AWS map data.
+function browserMapCacheControl(
+  upstreamCacheControl: string | null,
+  operation: LocationOperation,
+  isStyleDescriptor: boolean,
+): string {
+  const isStaticAsset = operation === "map_asset" && !isStyleDescriptor;
+  const fallbackMaxAge = isStaticAsset ? 86_400 : 3_600;
+  const capMaxAge = isStaticAsset ? 604_800 : 86_400;
+  let maxAge = fallbackMaxAge;
+  if (upstreamCacheControl !== null) {
+    const match = /max-age=(\d+)/i.exec(upstreamCacheControl);
+    if (match !== null) {
+      const parsed = Number.parseInt(match[1] ?? "", 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        maxAge = Math.min(capMaxAge, parsed);
+      }
+    }
+  }
+  return isStaticAsset
+    ? `private, max-age=${maxAge}, immutable, no-transform`
+    : `private, max-age=${maxAge}, no-transform`;
+}
+
 // Handles /api/location/status, /api/maps/*, /api/places/search, and /api/places/save.
 export async function handleLocationRequest(
   request: Request,
@@ -592,13 +618,21 @@ export async function handleLocationRequest(
     }
 
     const accept = request.headers.get("accept");
+    const ifNoneMatch = request.headers.get("if-none-match");
+    const extraUpstreamHeaders: Record<string, string> = {};
+    if (accept !== null && accept !== "") {
+      extraUpstreamHeaders.accept = accept;
+    }
+    if (ifNoneMatch !== null && ifNoneMatch !== "") {
+      extraUpstreamHeaders["if-none-match"] = ifNoneMatch;
+    }
     const signed = await signAwsV4Request({
       method: "GET",
       url: upstreamUrl.toString(),
       region,
       service: GEO_MAPS_SERVICE,
       credentials,
-      headers: accept !== null && accept !== "" ? { accept } : undefined,
+      headers: Object.keys(extraUpstreamHeaders).length > 0 ? extraUpstreamHeaders : undefined,
     });
 
     let upstream: Response;
@@ -617,6 +651,26 @@ export async function handleLocationRequest(
         { code: "UPSTREAM_ERROR", message: "Could not reach Amazon Location" },
         HTTP_BAD_GATEWAY,
       );
+    }
+
+    const cacheControl = browserMapCacheControl(
+      upstream.headers.get("cache-control"),
+      classified.operation,
+      classified.isStyleDescriptor,
+    );
+    const etag = upstream.headers.get("etag");
+
+    if (upstream.status === HTTP_NOT_MODIFIED) {
+      const headers: Record<string, string> = {
+        "cache-control": cacheControl,
+      };
+      if (etag !== null && etag !== "") {
+        headers.etag = etag;
+      }
+      return new Response(null, {
+        status: HTTP_NOT_MODIFIED,
+        headers,
+      });
     }
 
     if (!upstream.ok) {
@@ -638,23 +692,31 @@ export async function handleLocationRequest(
     if (classified.isStyleDescriptor) {
       const text = await upstream.text();
       const rewritten = rewriteStyleDescriptorUrls(text, region, url.origin);
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        // Browser-only cache; never cache AWS map descriptors at the CDN edge.
+        "cache-control": cacheControl,
+      };
+      if (etag !== null && etag !== "") {
+        headers.etag = etag;
+      }
       return new Response(rewritten, {
         status: HTTP_OK,
-        headers: {
-          "content-type": "application/json",
-          // Browser-only cache; never cache AWS map descriptors at the CDN edge.
-          "cache-control": "private, max-age=3600, no-transform",
-        },
+        headers,
       });
     }
 
+    const headers: Record<string, string> = {
+      "content-type": contentType,
+      // Browser-only cache; never cache AWS map tiles at the CDN edge.
+      "cache-control": cacheControl,
+    };
+    if (etag !== null && etag !== "") {
+      headers.etag = etag;
+    }
     return new Response(upstream.body, {
       status: HTTP_OK,
-      headers: {
-        "content-type": contentType,
-        // Browser-only cache; never cache AWS map tiles at the CDN edge.
-        "cache-control": "private, max-age=3600, no-transform",
-      },
+      headers,
     });
   }
 

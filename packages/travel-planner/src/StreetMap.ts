@@ -380,6 +380,7 @@ const StreetMapMount = Mount.makeStream(
         let cameraDirty = false;
         let reFitOnStyleLoad = false;
         let resizeFitTimer: ReturnType<typeof setTimeout> | null = null;
+        let amazonRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
         let pendingSearchFly: LatLon | null = null;
         let popupPanFrame = 0;
         let pendingPopupClamp = false;
@@ -438,6 +439,7 @@ const StreetMapMount = Mount.makeStream(
             doubleClickZoom: true,
             keyboard: true,
             renderWorldCopies: true,
+            maxTileCacheZoomLevels: 8,
             fadeDuration: 160,
           });
           map.addControl(new Api.ScaleControl({ maxWidth: 96, unit: "metric" }), "bottom-right");
@@ -475,9 +477,62 @@ const StreetMapMount = Mount.makeStream(
           });
         }
 
+        const AMAZON_TILE_ERROR_THRESHOLD = 8;
+        const AMAZON_RECOVERY_DELAY_MS = 60_000;
+
+        const clearAmazonRecoveryTimer = (): void => {
+          if (amazonRecoveryTimer !== null) {
+            clearTimeout(amazonRecoveryTimer);
+            amazonRecoveryTimer = null;
+          }
+        };
+
+        const scheduleAmazonRecovery = (): void => {
+          if (disposed || amazonRecoveryTimer !== null) {
+            return;
+          }
+          amazonRecoveryTimer = setTimeout(() => {
+            amazonRecoveryTimer = null;
+            if (disposed || offlineEmitted || activeProvider !== "openfreemap") {
+              return;
+            }
+            void fetch("/api/location/status", {
+              headers: { accept: "application/json" },
+            })
+              .then(async (response) => {
+                if (!response.ok) {
+                  return;
+                }
+                const payload = (await response.json()) as { enabled?: unknown };
+                if (
+                  disposed ||
+                  offlineEmitted ||
+                  payload.enabled !== true ||
+                  activeProvider === "amazon-location"
+                ) {
+                  return;
+                }
+                activeProvider = "amazon-location";
+                activeStyleUrl = styleUrlForFinish(currentFinish(doc), "amazon-location");
+                tileHealth = INITIAL_TILE_HEALTH;
+                styleLoaded = false;
+                routeLayersInstalled = false;
+                offer(StreetMapMessage.MapProviderChanged({ provider: "amazon-location" }));
+                try {
+                  map.setStyle(activeStyleUrl, { diff: false });
+                } catch {
+                  fallbackToOpenFreeMap(false);
+                }
+              })
+              .catch(() => {
+                // Stay on OpenFreeMap if status probe fails.
+              });
+          }, AMAZON_RECOVERY_DELAY_MS);
+        };
+
         // Degrade gracefully from Amazon Location (e.g. daily budget reached) to
         // OpenFreeMap before falling back all the way to the offline SVG atlas.
-        const fallbackToOpenFreeMap = (): boolean => {
+        const fallbackToOpenFreeMap = (allowRecovery = true): boolean => {
           if (disposed || activeProvider !== "amazon-location") {
             return false;
           }
@@ -487,6 +542,11 @@ const StreetMapMount = Mount.makeStream(
           styleLoaded = false;
           routeLayersInstalled = false;
           offer(StreetMapMessage.MapProviderChanged({ provider: "openfreemap" }));
+          if (allowRecovery) {
+            scheduleAmazonRecovery();
+          } else {
+            clearAmazonRecoveryTimer();
+          }
           try {
             map.setStyle(activeStyleUrl, { diff: false });
             return true;
@@ -502,7 +562,21 @@ const StreetMapMount = Mount.makeStream(
           const error = event.error as (Error & { url?: string; status?: number }) | undefined;
           const message = error?.message ?? "";
           const url = error?.url ?? "";
-          if (/glyph/i.test(message) || url.includes("/fonts/") || url.includes("/glyphs/")) {
+          const status = typeof error?.status === "number" ? error.status : 0;
+          // Ignore optional glyph errors, cancelled zoom/pan requests, and single missing tiles.
+          if (
+            /glyph/i.test(message) ||
+            url.includes("/fonts/") ||
+            url.includes("/glyphs/") ||
+            error?.name === "AbortError" ||
+            /\babort/i.test(message) ||
+            status === 404
+          ) {
+            return;
+          }
+          // Daily budget cap or proxy unavailable -> fall back cleanly without tight retry loops.
+          if (activeProvider === "amazon-location" && status === 503) {
+            fallbackToOpenFreeMap(false);
             return;
           }
           if (
@@ -511,15 +585,17 @@ const StreetMapMount = Mount.makeStream(
               /style/i.test(message) ||
               /Failed to fetch|NetworkError|AJAXError/i.test(message))
           ) {
-            if (!fallbackToOpenFreeMap()) {
+            if (!fallbackToOpenFreeMap(status !== 503)) {
               emitOffline();
             }
             return;
           }
-          const outcome = tileFailed(tileHealth);
+          const threshold =
+            activeProvider === "amazon-location" ? AMAZON_TILE_ERROR_THRESHOLD : undefined;
+          const outcome = tileFailed(tileHealth, threshold);
           tileHealth = outcome.state;
           if (outcome.offline) {
-            if (!fallbackToOpenFreeMap()) {
+            if (!fallbackToOpenFreeMap(true)) {
               emitOffline();
             }
           }
@@ -1736,6 +1812,7 @@ const StreetMapMount = Mount.makeStream(
               clearTimeout(resizeFitTimer);
               resizeFitTimer = null;
             }
+            clearAmazonRecoveryTimer();
             map.off("click", LEG_INTERACTIVE_LAYERS, handleLegLayerClick);
             map.off("mousemove", LEG_INTERACTIVE_LAYERS, handleLegLayerMove);
             map.off("mouseleave", LEG_INTERACTIVE_LAYERS, handleLegLayerLeave);
@@ -3287,19 +3364,7 @@ const StreetMapMount = Mount.makeStream(
     ),
 );
 
-function parsePoiDensity(raw: string): PoiDensity {
-  const numeric = Number(raw);
-  if (numeric <= 0) {
-    return 0;
-  }
-  if (numeric === 1) {
-    return 1;
-  }
-  if (numeric === 2) {
-    return 2;
-  }
-  return 3;
-}
+const POI_DETAIL_LEVELS: readonly PoiDensity[] = [0, 1, 2, 3];
 
 export const StreetMap = Html.component({
   name: "StreetMap",
@@ -3571,34 +3636,26 @@ export const StreetMap = Html.component({
               .class("street-poi__hint")
               .children(
                 model.poiDensity === 0
-                  ? "Basemap places hidden"
+                  ? "Map places hidden"
                   : model.poiMode === "smart"
-                    ? (smartPoiContext.reasons[0] ?? "Auto: itinerary-aware places")
-                    : "Custom categories active",
+                    ? (smartPoiContext.reasons[0] ?? "Auto: matching your trip")
+                    : "Custom filter",
               ),
-            h.div.class("street-poi__slider-row").children(
+            h.div.class("street-poi__detail-row").children(
+              h.span.class("street-poi__slider-title").children("Detail"),
               h.div
-                .class("street-poi__slider-labels")
+                .class("street-poi__segments")
+                .attrs({ role: "group", "aria-label": "Map place detail" })
                 .children(
-                  h.span.class("street-poi__slider-title").children("Density"),
-                  h.span
-                    .class("street-poi__slider-val")
-                    .children(POI_DENSITY_LABELS[model.poiDensity]),
-                ),
-              h.input
-                .key("poi-density-slider")
-                .class("street-poi__slider")
-                .attrs({
-                  type: "range",
-                  min: "0",
-                  max: "3",
-                  step: "1",
-                  "aria-label": "Map places density",
-                  "aria-valuetext": POI_DENSITY_LABELS[model.poiDensity],
-                })
-                .value(String(model.poiDensity))
-                .on("input", ({ value }) =>
-                  StreetMapMessage.SetPoiDensity({ density: parsePoiDensity(value) }),
+                  POI_DETAIL_LEVELS.map((level) =>
+                    h.button
+                      .key(`poi-detail-${level}`)
+                      .attr("type", "button")
+                      .class("street-poi__seg", model.poiDensity === level && "is-active")
+                      .attr("aria-pressed", model.poiDensity === level ? "true" : "false")
+                      .on("click", StreetMapMessage.SetPoiDensity({ density: level }))
+                      .children(POI_DENSITY_LABELS[level]),
+                  ),
                 ),
             ),
             h.div

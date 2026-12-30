@@ -128,9 +128,9 @@ export const POI_CATEGORIES: readonly PoiCategoryMeta[] = [
 
 export const POI_DENSITY_LABELS: Readonly<Record<PoiDensity, string>> = {
   0: "Off",
-  1: "Highlights",
-  2: "Balanced",
-  3: "Explore",
+  1: "Top",
+  2: "Normal",
+  3: "All",
 };
 
 const AWS_LAYER_TO_CATEGORY = new Map<string, PoiCategoryMeta>();
