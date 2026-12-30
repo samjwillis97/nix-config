@@ -1,0 +1,134 @@
+name: OpenTofu apply (AWS)
+
+# Applies the AWS Terranix configurations (aws-openbao-kms and
+# aws-waybook-location) after a push to main or a manual dispatch. The plan in
+# .github/workflows/tofu-aws-plan.yml is advisory: this job re-plans from the
+# merged revision and applies that plan. A plan captured on a pull request is
+# stale once main moves, and it can contain sensitive values, so no plan
+# artifact crosses from one workflow to the other.
+#
+# Both stacks run in a single job inside `aws-apply` so the required reviewer
+# only needs to approve once per deployment.
+#
+# The workflow assumes:
+#   - Both terranix/aws-openbao-kms.nix and terranix/aws-waybook-location.nix
+#     render the shared S3 backend block, so `tofu init` in each generated
+#     workdir reads and locks the remote state.
+#   - Neither stack needs Cloudflare tokens or SOPS secrets; only AWS OIDC
+#     credentials are required.
+#   - The GitHub environment `aws-apply` exists with a required reviewer and a
+#     deployment branch policy limited to main, and a variable
+#     `AWS_TOFU_ROLE_ARN` naming the NixConfigAwsTofuApply role.
+#   - The AWS account behind that role holds the state bucket and OIDC role
+#     created by `nix run .#aws-state.apply`, and already has the GitHub OIDC
+#     provider that aws-tf created.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - terranix/aws-openbao-kms.nix
+      - terranix/aws-waybook-location.nix
+      - terranix/waybook-circuit-breaker.py
+      - flake.nix
+      - flake.lock
+      - flake-module.nix
+      - .github/workflows/tofu-aws-apply.yml
+  # A manual dispatch bypasses the path filter and lets the operator target a
+  # single stack or re-apply both stacks on main.
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: AWS stack to apply
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - aws-openbao-kms
+          - aws-waybook-location
+
+permissions:
+  contents: read
+
+# Serialise every AWS apply and never cancel one mid-flight: an interrupted
+# apply can leave AWS half-changed and the state lock stale. The group is
+# deliberately distinct from tofu-aws-plan.yml so a cancelled plan cannot cancel
+# an apply; serialisation between the two comes from the backend lock.
+concurrency:
+  group: ${{ github.workflow }}-aws
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: Apply AWS
+    # Deployment history and the reviewer gate live here. The plan environment
+    # is separate and holds no reviewer.
+    environment: aws-apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # required to assume the AWS apply role
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          skipPush: true
+      - name: Check AWS OIDC role variable
+        env:
+          AWS_TOFU_ROLE_ARN: ${{ vars.AWS_TOFU_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AWS_TOFU_ROLE_ARN" ]; then
+            echo "::error::AWS_TOFU_ROLE_ARN is not set in the 'aws-apply' GitHub environment. Run 'nix run .#aws-state.apply' to provision NixConfigAwsTofuApply, then set AWS_TOFU_ROLE_ARN in Settings -> Environments -> aws-apply. See terranix/README.md for setup steps."
+            exit 1
+          fi
+      # The apply role may read, write, and delete the target state objects and
+      # lock siblings, list the bucket, and manage the scoped AWS resources.
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_TOFU_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: tofu-apply-aws
+      - name: Initialise and apply selected stack(s)
+        env:
+          STACK_INPUT: ${{ inputs.stack || 'all' }}
+          # The implicit init inside the generated apply script must never
+          # prompt.
+          TF_INPUT: "0"
+        # Do not pass -lock=false here: every apply must hold the state lock.
+        run: |
+          set -euo pipefail
+          case "$STACK_INPUT" in
+            all)
+              stacks=(aws-openbao-kms aws-waybook-location)
+              ;;
+            aws-openbao-kms)
+              stacks=(aws-openbao-kms)
+              ;;
+            aws-waybook-location)
+              stacks=(aws-waybook-location)
+              ;;
+            *)
+              echo "::error::Unknown stack selection: $STACK_INPUT"
+              exit 1
+              ;;
+          esac
+
+          for stack in "${stacks[@]}"; do
+            echo "::group::Initialise ${stack}"
+            nix run ".#${stack}.init" -- -input=false -no-color
+            echo "::endgroup::"
+            echo "::group::Apply ${stack}"
+            nix run ".#${stack}.apply" -- -input=false -auto-approve -no-color
+            echo "::endgroup::"
+          done
