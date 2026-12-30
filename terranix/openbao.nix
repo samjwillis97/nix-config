@@ -10,12 +10,20 @@ let
   # teeny, and GitHub Actions environment names in flake.nix / deploy.yml.
   # Override any field via extraArgs.openbaoSettings in flake.nix.
   settings = {
-    # Loopback OIDC discovery endpoint exposed by ts-whois-jwt on teeny.
-    whoisJwtDiscoveryUrl = "http://127.0.0.1:8205";
-    # Optional direct JWKS URL. Leave null to use oidc_discovery_url; the
-    # Vault provider forbids setting both simultaneously.
-    whoisJwtJwksUrl = null;
-    # Expected `iss` claim in JWTs minted by ts-whois-jwt.
+    # Loopback JWKS endpoint exposed by ts-whois-jwt on teeny (no /token route
+    # is served on loopback; only /.well-known/jwks.json,
+    # /.well-known/openid-configuration, and /healthz).
+    whoisJwtJwksUrl = "http://127.0.0.1:8205/.well-known/jwks.json";
+    # Optional OIDC discovery URL. Only used when whoisJwtJwksUrl is set to
+    # null; the Vault provider forbids setting both simultaneously.
+    whoisJwtDiscoveryUrl = null;
+    # Signing algorithms accepted from ts-whois-jwt. ts-whois-jwt signs ES256
+    # (ECDSA P-256); OpenBao defaults to RS256 if unspecified.
+    whoisJwtSupportedAlgs = [ "ES256" ];
+    # Expected `iss` claim in JWTs minted by ts-whois-jwt. Set this to
+    # "https://ts-whois-jwt.<tailnet>.ts.net" to match ts-whois-jwt's default
+    # auto-derived tsnet issuer, or pass -issuer=http://127.0.0.1:8205 to
+    # ts-whois-jwt.
     whoisJwtIssuer = "http://127.0.0.1:8205";
     # Optional default role for auth/jwt. Null fails closed unless a client
     # explicitly requests its role.
@@ -312,6 +320,7 @@ in
         type = "jwt";
         description = "Tailscale WhoIs JWT authentication for nix-config hosts and agents";
         bound_issuer = settings.whoisJwtIssuer;
+        jwt_supported_algs = settings.whoisJwtSupportedAlgs;
       }
       // (
         if settings.whoisJwtJwksUrl != null then
