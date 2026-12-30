@@ -2860,10 +2860,10 @@ select:focus-visible {
 }
 
 .wb-chrome-chip {
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 2px 10px;
   border-radius: 999px;
-  font: 560 12px/1 var(--wb-font-sans);
+  font: 560 12px/1.4 var(--wb-font-sans);
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;
@@ -2871,9 +2871,9 @@ select:focus-visible {
   white-space: nowrap;
   flex-shrink: 0;
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform 120ms ease;
+    background-color 140ms var(--wb-ease-out),
+    color 140ms var(--wb-ease-out),
+    transform 120ms var(--wb-ease-out);
 }
 
 .wb-chrome-chip:hover {
@@ -2909,7 +2909,7 @@ select:focus-visible {
 }
 
 .wb-commands-chip .wb-commands-kbd {
-  font: 600 11px/1 var(--wb-font-mono);
+  font: 600 11px/1.4 var(--wb-font-mono);
   color: var(--ink-2);
 }
 
@@ -2930,7 +2930,8 @@ select:focus-visible {
 
 .wb-top-left-island .wb-trip-title {
   margin: 0;
-  font: 670 14px/1.1 var(--wb-font-display);
+  padding-block: 2px;
+  font: 670 14px/1.4 var(--wb-font-display);
   letter-spacing: -0.02em;
   color: var(--ink);
   white-space: nowrap;
@@ -2940,32 +2941,34 @@ select:focus-visible {
 
 .wb-top-left-island .wb-trip-title.is-editable {
   margin-left: 0;
-  padding: 4px 7px;
+  padding: 3px 7px;
   border-radius: 999px;
 }
 
 .wb-top-left-island .wb-trip-title-input {
   width: min(220px, 32vw);
-  height: 30px;
+  height: 32px;
   margin-left: 0;
-  padding: 0 9px;
+  padding: 2px 9px;
   border-radius: 999px;
-  font: 650 13.5px/1 var(--wb-font-display);
+  font: 650 13.5px/1.4 var(--wb-font-display);
 }
 
 .wb-prep-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 9px;
+  min-height: 26px;
+  padding: 3px 10px;
   border-radius: 999px;
   background: var(--amber-soft);
   color: var(--amber);
-  font: 600 11px/1 var(--wb-font-mono);
+  font: 600 11px/1.4 var(--wb-font-mono);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 140ms ease;
+  transition:
+    background-color 140ms var(--wb-ease-out),
+    filter 140ms var(--wb-ease-out);
 }
 
 .wb-prep-pill.is-alert {
@@ -2973,11 +2976,13 @@ select:focus-visible {
   color: var(--coral);
 }
 
-.wb-prep-pill:hover {
-  filter: brightness(0.96);
+@media (hover: hover) and (pointer: fine) {
+  .wb-prep-pill:hover {
+    filter: brightness(0.96);
+  }
 }
 
-/* Floating Top-Center Day-Arc Bar */
+/* Floating Top-Center Scalable Day-Arc Bar */
 .wb-day-arc-island {
   position: fixed;
   top: 14px;
@@ -2986,40 +2991,141 @@ select:focus-visible {
   z-index: 33;
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   height: 44px;
-  padding: 4px;
+  padding: 4px 5px;
   border-radius: 999px;
-  max-width: calc(100vw - 660px);
-  overflow-x: auto;
-  scrollbar-width: none;
+  max-width: calc(100vw - 640px);
+  overflow: visible;
 }
 
-.wb-day-arc-island::-webkit-scrollbar {
+.wb-arc-track {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding-inline: 1px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.wb-arc-track::-webkit-scrollbar {
   display: none;
+}
+
+.wb-day-arc-island[data-fade-right="true"] .wb-arc-track {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+.wb-day-arc-island[data-fade-left="true"] .wb-arc-track {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+}
+
+.wb-day-arc-island[data-fade-left="true"][data-fade-right="true"] .wb-arc-track {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 28px,
+    #000 calc(100% - 28px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 28px,
+    #000 calc(100% - 28px),
+    transparent 100%
+  );
+}
+
+.wb-arc-sep {
+  display: none;
+  width: 1px;
+  height: 18px;
+  margin-inline: 2px;
+  background: var(--line-strong);
+  flex-shrink: 0;
+}
+
+.wb-day-arc-island[data-overflow="true"] .wb-arc-sep--start,
+.wb-day-arc-island[data-overflow="true"] .wb-arc-sep--end,
+.wb-day-arc-island.is-many-days .wb-arc-sep--end {
+  display: block;
+}
+
+.wb-arc-stepper {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--wb-ease-out),
+    color 140ms var(--wb-ease-out),
+    transform 120ms var(--wb-ease-out);
+}
+
+.wb-day-arc-island[data-fade-left="true"] .wb-arc-stepper--prev,
+.wb-day-arc-island[data-fade-right="true"] .wb-arc-stepper--next {
+  display: inline-flex;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-arc-stepper:hover:not(:disabled) {
+    background: rgba(128, 128, 128, 0.12);
+    color: var(--ink);
+  }
+}
+
+.wb-arc-stepper:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.wb-arc-stepper:disabled {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .wb-arc-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 34px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 2px 10px;
   border-radius: 999px;
-  font: 560 12px/1 var(--wb-font-sans);
+  font: 560 12px/1.4 var(--wb-font-sans);
   color: var(--ink-2);
   white-space: nowrap;
   flex-shrink: 0;
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease,
-    transform 120ms ease;
+    background-color 140ms var(--wb-ease-out),
+    color 140ms var(--wb-ease-out),
+    box-shadow 140ms var(--wb-ease-out),
+    transform 120ms var(--wb-ease-out);
 }
 
-.wb-arc-pill:hover {
-  background: rgba(128, 128, 128, 0.1);
-  color: var(--ink);
+.wb-arc-pill--all {
+  padding-inline: 11px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-arc-pill:hover {
+    background: rgba(128, 128, 128, 0.1);
+    color: var(--ink);
+  }
 }
 
 .wb-arc-pill:active {
@@ -3038,7 +3144,8 @@ select:focus-visible {
 }
 
 .wb-arc-num {
-  font: 600 11px/1 var(--wb-font-mono);
+  font: 600 11px/1.4 var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 
@@ -3055,7 +3162,9 @@ select:focus-visible {
 }
 
 .wb-arc-label {
-  max-width: 96px;
+  max-width: 108px;
+  line-height: 1.4;
+  padding-block: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -3066,6 +3175,380 @@ select:focus-visible {
   border-radius: 999px;
   background: var(--green);
   flex-shrink: 0;
+}
+
+.wb-arc-jump-btn {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  height: 32px;
+  padding: 2px 9px 2px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 600 11.5px/1.4 var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--wb-ease-out),
+    color 140ms var(--wb-ease-out),
+    transform 120ms var(--wb-ease-out);
+}
+
+.wb-day-arc-island[data-overflow="true"] .wb-arc-jump-btn,
+.wb-day-arc-island.is-many-days .wb-arc-jump-btn {
+  display: inline-flex;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-arc-jump-btn:hover {
+    background: rgba(128, 128, 128, 0.11);
+    color: var(--ink);
+  }
+}
+
+.wb-arc-jump-btn:active {
+  transform: scale(0.96);
+}
+
+.wb-arc-jump-btn.is-open {
+  background: var(--paper-active);
+  color: var(--ink);
+}
+
+/* Frosted Glass Canvas Day Jump Popover (desktop dropdown & mobile sheet) */
+.wb-arc-jump-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.wb-arc-jump-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.wb-arc-jump-popover {
+  position: fixed;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%) scale(1);
+  transform-origin: top center;
+  width: min(360px, calc(100vw - 28px));
+  max-height: min(60vh, 460px);
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  border-radius: 18px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  pointer-events: auto;
+  opacity: 1;
+  transition:
+    opacity 170ms var(--wb-ease-out),
+    transform 170ms var(--wb-ease-out);
+}
+
+@starting-style {
+  .wb-arc-jump-popover {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-4px) scale(0.97);
+  }
+}
+
+.wb-arc-jump-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 8px;
+}
+
+.wb-arc-jump-title {
+  font: 640 13px/1.4 var(--wb-font-display);
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.wb-arc-jump-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--wb-ease-out),
+    color 140ms var(--wb-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-arc-jump-close:hover {
+    background: var(--wb-hover);
+    color: var(--ink);
+  }
+}
+
+.wb-arc-jump-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: var(--paper-soft);
+  color: var(--muted);
+}
+
+.wb-arc-jump-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 450 13.5px/1.4 var(--wb-font-sans);
+  outline: none;
+}
+
+.wb-arc-jump-input::placeholder {
+  color: var(--faint);
+}
+
+.wb-arc-jump-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  padding-right: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-arc-jump-list[data-fade-bottom="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 22px), transparent 100%);
+}
+
+.wb-arc-jump-list[data-fade-top="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
+}
+
+.wb-arc-jump-list[data-fade-top="true"][data-fade-bottom="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 18px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 18px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+.wb-arc-jump-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wb-arc-jump-group + .wb-arc-jump-group {
+  margin-top: 8px;
+}
+
+.wb-arc-jump-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 3px;
+}
+
+.wb-arc-jump-group-city {
+  font: 620 11.5px/1.4 var(--wb-font-sans);
+  color: var(--muted);
+}
+
+.wb-arc-jump-group-range {
+  font: 550 11px/1.4 var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+.wb-arc-jump-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 13px/1.4 var(--wb-font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms var(--wb-ease-out),
+    color 120ms var(--wb-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-arc-jump-row:hover {
+    background: var(--wb-hover);
+    color: var(--ink);
+  }
+}
+
+.wb-arc-jump-row.is-highlighted {
+  background: var(--wb-hover);
+  color: var(--ink);
+}
+
+.wb-arc-jump-row.is-active {
+  background: var(--paper-active);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.wb-arc-jump-row--all {
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 9px 9px 0 0;
+  padding-bottom: 8px;
+}
+
+.wb-arc-jump-num {
+  flex: 0 0 38px;
+  font: 600 11.5px/1.4 var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.wb-arc-jump-row.is-active .wb-arc-jump-num {
+  color: var(--coral);
+}
+
+.wb-arc-jump-num.is-transit {
+  font-size: 10.5px;
+}
+
+.wb-arc-jump-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-block: 1px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-arc-jump-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-arc-jump-date {
+  font: 500 11px/1.4 var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.wb-arc-jump-empty {
+  margin: 0;
+  padding: 20px 12px;
+  text-align: center;
+  font: 450 13px/1.4 var(--wb-font-sans);
+  color: var(--muted);
+}
+
+@media (max-width: 980px) {
+  .wb-arc-jump-scrim {
+    background: rgb(20 20 19 / 0.36);
+  }
+
+  [data-finish="dark"] .wb-arc-jump-scrim {
+    background: rgb(0 0 0 / 0.56);
+  }
+
+  .wb-arc-jump-popover {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    transform: translateY(0);
+    transform-origin: bottom center;
+    width: 100%;
+    max-height: min(74dvh, 520px);
+    padding: 12px 14px calc(16px + env(safe-area-inset-bottom, 0px));
+    border-radius: 20px 20px 0 0;
+  }
+
+  @starting-style {
+    .wb-arc-jump-popover {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+  }
+
+  .wb-arc-jump-input {
+    height: 44px;
+    font-size: 16px;
+  }
+
+  .wb-arc-jump-row {
+    min-height: 44px;
+    font-size: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-arc-jump-popover {
+    transition: opacity 120ms linear;
+  }
+
+  @starting-style {
+    .wb-arc-jump-popover {
+      opacity: 0;
+      transform: translateX(-50%);
+    }
+  }
+
+  @media (max-width: 980px) {
+    @starting-style {
+      .wb-arc-jump-popover {
+        opacity: 0;
+        transform: translateY(0);
+      }
+    }
+  }
 }
 
 /* Floating Top-Right Controls Island */

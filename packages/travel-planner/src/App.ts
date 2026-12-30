@@ -19,6 +19,14 @@ import { COMMON_CURRENCIES, currencyDigits, formatMoney } from "./fx.ts";
 import { timelineGaps } from "./gaps.ts";
 import { computeDayLabels, tripDurationSummary } from "./dayLabels.ts";
 import {
+  DAY_JUMP_POPOVER_THRESHOLD,
+  buildDayArcItems,
+  clampDayJumpIndex,
+  filterDayArcItems,
+  groupDayJumpItems,
+  shouldShowDayJumpFilter,
+} from "./dayArc.ts";
+import {
   LENS_PRESETS,
   availableFormulaCurrencies,
   computeSpendFormula,
@@ -366,6 +374,9 @@ const State = Schema.Struct({
   street: Schema.Boolean,
   mapOpen: Schema.Boolean,
   mastMenuOpen: Schema.Boolean,
+  dayJumpOpen: Schema.Boolean,
+  dayJumpQuery: Schema.String,
+  dayJumpActiveIndex: Schema.Number,
   mode: ModeSchema,
   railTab: RailTabSchema,
   sheetDetent: SheetDetentSchema,
@@ -511,6 +522,10 @@ export const Message = UiSchema.TaggedEnum({
   CloseFieldCardFullscreen: {},
   OpenReadiness: { tab: Schema.optional(ReadinessTabSchema) },
   ToggleMastMenu: { open: Schema.Boolean },
+  ToggleDayJump: { open: Schema.Boolean },
+  DayJumpQuery: { value: Schema.String },
+  DayJumpKey: { key: Schema.String },
+  SelectDayJump: { dayId: Schema.String },
   MastMenuAction: {
     action: Schema.Literals(["maybe", "import", "budget", "gaps", "unbooked", "settings"]),
   },
@@ -1017,6 +1032,158 @@ export const App = Html.component({
       s.dialog === "maybe" ? "remixes" : s.mode === "travel" ? "today" : s.railTab;
     const dayLabelsMap = trip ? computeDayLabels(trip) : null;
     const tripDaysForArc = trip ? trip.days.filter((day) => day.kind !== "bucket") : [];
+    const dayArcItems = trip && dayLabelsMap ? buildDayArcItems(trip, dayLabelsMap) : [];
+    const dayJumpMany = tripDaysForArc.length >= DAY_JUMP_POPOVER_THRESHOLD;
+    const showDayJumpFilter = shouldShowDayJumpFilter(tripDaysForArc.length);
+    const activeArcDayId = s.scopeId !== "" ? s.scopeId : s.scrollDayId;
+    const filteredDayArcItems =
+      s.dayJumpOpen && trip ? filterDayArcItems(dayArcItems, s.dayJumpQuery) : [];
+    const clampedDayJumpIndex = clampDayJumpIndex(s.dayJumpActiveIndex, filteredDayArcItems.length);
+    const renderDayJumpPopover = () => {
+      if (!s.dayJumpOpen || !trip || !dayLabelsMap) {
+        return null;
+      }
+      const groups = groupDayJumpItems(
+        tripDaysForArc,
+        filteredDayArcItems,
+        dayLabelsMap,
+        s.dayJumpQuery,
+      );
+      const flatIndexByDayId = new Map<string, number>();
+      filteredDayArcItems.forEach((item, idx) => {
+        flatIndexByDayId.set(item.dayId, idx);
+      });
+      const showAllOption = s.scopeId !== "" && s.dayJumpQuery.trim() === "";
+      return h.div.class("wb-arc-jump-layer").children(
+        h.div
+          .class("wb-arc-jump-scrim")
+          .attr("aria-hidden", "true")
+          .on("click", Message.ToggleDayJump({ open: false })),
+        h.div
+          .class("wb-arc-jump-popover")
+          .attrs({
+            role: "dialog",
+            "aria-label": "Jump to any day",
+          })
+          .children(
+            h.div.class("wb-arc-jump-head").children(
+              h.span.class("wb-arc-jump-title").children(`All days (${tripDaysForArc.length})`),
+              h.button
+                .attr("type", "button")
+                .class("wb-arc-jump-close")
+                .attr("aria-label", "Close day jump menu")
+                .on("click", Message.ToggleDayJump({ open: false }))
+                .children(icon("M18 6L6 18M6 6l12 12", 14)),
+            ),
+            showDayJumpFilter &&
+              h.div.class("wb-arc-jump-search").children(
+                icon("M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.35-4.35", 14),
+                h.input
+                  .attr("type", "text")
+                  .class("wb-arc-jump-input")
+                  .attr("placeholder", "Jump to day or city…")
+                  .attr("aria-label", "Filter days")
+                  .attr("autocomplete", "off")
+                  .attr("spellcheck", "false")
+                  .value(s.dayJumpQuery)
+                  .on("input", ({ value }) => Message.DayJumpQuery({ value }))
+                  .on(
+                    "keydown",
+                    (payload) => {
+                      if (payload.composing) {
+                        return undefined;
+                      }
+                      if (
+                        payload.key === "ArrowDown" ||
+                        payload.key === "ArrowUp" ||
+                        payload.key === "Home" ||
+                        payload.key === "End" ||
+                        payload.key === "Enter" ||
+                        payload.key === "Escape"
+                      ) {
+                        return Message.DayJumpKey({ key: payload.key });
+                      }
+                      return undefined;
+                    },
+                    { preventDefault: true },
+                  ),
+              ),
+            h.div
+              .class("wb-arc-jump-list")
+              .attrs({ role: "listbox", "aria-label": "Trip days" })
+              .children(
+                showAllOption &&
+                  h.button
+                    .key("jump:all-days")
+                    .attr("type", "button")
+                    .class("wb-arc-jump-row wb-arc-jump-row--all")
+                    .attr("role", "option")
+                    .attr("aria-selected", "false")
+                    .on("click", Message.SelectDayJump({ dayId: "" }))
+                    .children(
+                      h.span.class("wb-arc-jump-num").children("All"),
+                      h.span.class("wb-arc-jump-name").children("Full trip overview"),
+                    ),
+                filteredDayArcItems.length === 0
+                  ? h.p
+                      .class("wb-arc-jump-empty")
+                      .attr("role", "status")
+                      .children(`No days match “${s.dayJumpQuery.trim()}”`)
+                  : groups.map((group) =>
+                      h.div
+                        .key(`jump-group:${group.key}`)
+                        .class("wb-arc-jump-group")
+                        .children(
+                          group.city !== "" &&
+                            h.div
+                              .class("wb-arc-jump-group-head")
+                              .children(
+                                h.span.class("wb-arc-jump-group-city").children(group.city),
+                                group.rangeLabel !== "" &&
+                                  h.span
+                                    .class("wb-arc-jump-group-range")
+                                    .children(group.rangeLabel),
+                              ),
+                          group.items.map((item) => {
+                            const flatIndex = flatIndexByDayId.get(item.dayId) ?? 0;
+                            const isActive = activeArcDayId === item.dayId;
+                            const isHighlighted =
+                              showDayJumpFilter && flatIndex === clampedDayJumpIndex;
+                            return h.button
+                              .key(`jump-item:${item.dayId}`)
+                              .attr("type", "button")
+                              .attr("role", "option")
+                              .attr("aria-selected", isActive ? "true" : "false")
+                              .class(
+                                "wb-arc-jump-row",
+                                isActive && "is-active",
+                                isHighlighted && "is-highlighted",
+                              )
+                              .on("click", Message.SelectDayJump({ dayId: item.dayId }))
+                              .children(
+                                h.span
+                                  .class("wb-arc-jump-num", item.kind === "transit" && "is-transit")
+                                  .children(item.numText),
+                                h.span.class("wb-arc-jump-name").children(item.title),
+                                h.span
+                                  .class("wb-arc-jump-meta")
+                                  .children(
+                                    item.dateLabel !== "" &&
+                                      h.span.class("wb-arc-jump-date").children(item.dateLabel),
+                                    item.hasBooked &&
+                                      h.span
+                                        .class("wb-arc-dot")
+                                        .attr("title", "Has booked item")
+                                        .attr("aria-hidden", "true"),
+                                  ),
+                              );
+                          }),
+                        ),
+                    ),
+              ),
+          ),
+      );
+    };
     const ideaEntries = trip
       ? trip.entries.filter((entry) => {
           if (entry.dayId === undefined) {
@@ -2586,50 +2753,81 @@ export const App = Html.component({
                 ),
               tripDaysForArc.length > 0 &&
                 h.nav
-                  .class("wb-day-arc-island wb-glass-pill")
-                  .attr("aria-label", "Trip days")
+                  .class(
+                    "wb-day-arc-island wb-glass-pill",
+                    dayJumpMany && "is-many-days",
+                    s.dayJumpOpen && "is-jump-open",
+                  )
+                  .attrs({
+                    "aria-label": "Trip days",
+                    "data-fade-left": "false",
+                    "data-fade-right": "false",
+                    "data-overflow": "false",
+                  })
                   .children(
                     h.button
                       .key("arc:all")
                       .attr("type", "button")
-                      .class("wb-arc-pill", s.scopeId === "" && "is-active")
+                      .class("wb-arc-pill wb-arc-pill--all", s.scopeId === "" && "is-active")
                       .attr("aria-pressed", s.scopeId === "" ? "true" : "false")
                       .on("click", Message.Scope({ id: "" }))
                       .children("All"),
-                    tripDaysForArc.map((day, idx) => {
-                      const labelInfo = dayLabelsMap?.get(day.id);
-                      const numText =
-                        labelInfo?.dayNumber !== null && labelInfo?.dayNumber !== undefined
-                          ? `D${labelInfo.dayNumber}`
-                          : labelInfo?.shortLabel || `D${idx + 1}`;
-                      const hasBooked = trip.entries.some(
-                        (entry) =>
-                          entry.dayId === day.id &&
-                          entry.booked === true &&
-                          isActiveEntry(trip, entry),
-                      );
-                      const rawTitle = (day.title || "").trim();
-                      const compactTitle = rawTitle
-                        .replace(/^Day\s+\d+\s*[·:—-]*\s*/i, "")
-                        .replace(/^Before\s*[·:—-]*\s*/i, "")
-                        .trim();
-                      const shortName =
-                        compactTitle.length > 14 ? `${compactTitle.slice(0, 13)}…` : compactTitle;
-                      const active = s.scopeId === day.id;
-                      return h.button
-                        .key(`arc:${day.id}`)
-                        .attr("type", "button")
-                        .attr("data-arc-drop-day", day.id)
-                        .class("wb-arc-pill", active && "is-active")
-                        .attr("aria-pressed", active ? "true" : "false")
-                        .attr("title", rawTitle || numText)
-                        .on("click", Message.Scope({ id: active ? "" : day.id }))
-                        .children(
-                          h.span.class("wb-arc-num").children(numText),
-                          shortName !== "" && h.span.class("wb-arc-label").children(shortName),
-                          hasBooked && h.span.class("wb-arc-dot").attr("aria-hidden", "true"),
-                        );
-                    }),
+                    h.span.class("wb-arc-sep wb-arc-sep--start").attr("aria-hidden", "true"),
+                    h.button
+                      .key("arc:prev")
+                      .attr("type", "button")
+                      .attr("data-arc-step", "prev")
+                      .attr("aria-label", "Scroll days left")
+                      .class("wb-arc-stepper wb-arc-stepper--prev")
+                      .disabled(true)
+                      .children(icon("M15 18l-6-6 6-6", 13)),
+                    h.div.class("wb-arc-track").children(
+                      dayArcItems.map((item) => {
+                        const active = activeArcDayId === item.dayId;
+                        return h.button
+                          .key(`arc:${item.dayId}`)
+                          .attr("type", "button")
+                          .attr("data-arc-drop-day", item.dayId)
+                          .class("wb-arc-pill", active && "is-active")
+                          .attr("aria-pressed", active ? "true" : "false")
+                          .attr("title", item.title)
+                          .on(
+                            "click",
+                            Message.Scope({ id: s.scopeId === item.dayId ? "" : item.dayId }),
+                          )
+                          .children(
+                            h.span.class("wb-arc-num").children(item.numText),
+                            item.shortName !== "" &&
+                              h.span.class("wb-arc-label").children(item.shortName),
+                            item.hasBooked &&
+                              h.span.class("wb-arc-dot").attr("aria-hidden", "true"),
+                          );
+                      }),
+                    ),
+                    h.button
+                      .key("arc:next")
+                      .attr("type", "button")
+                      .attr("data-arc-step", "next")
+                      .attr("aria-label", "Scroll days right")
+                      .class("wb-arc-stepper wb-arc-stepper--next")
+                      .disabled(true)
+                      .children(icon("M9 18l6-6-6-6", 13)),
+                    h.span.class("wb-arc-sep wb-arc-sep--end").attr("aria-hidden", "true"),
+                    h.button
+                      .key("arc:jump-trigger")
+                      .attr("type", "button")
+                      .class("wb-arc-jump-btn", s.dayJumpOpen && "is-open")
+                      .attrs({
+                        "aria-label": "Jump to any day",
+                        "aria-haspopup": "dialog",
+                        "aria-expanded": s.dayJumpOpen ? "true" : "false",
+                        title: "Jump to any day",
+                      })
+                      .on("click", Message.ToggleDayJump({ open: !s.dayJumpOpen }))
+                      .children(
+                        h.span.class("wb-arc-jump-count").children(String(tripDaysForArc.length)),
+                        icon("M6 9l6 6 6-6", 12),
+                      ),
                   ),
               h.div
                 .class("wb-top-right-island wb-glass-pill")
@@ -3166,6 +3364,7 @@ export const App = Html.component({
                                         OpenBudget: () => Message.OpenBudget({ tab: "budget" }),
                                         OpenFormula: ({ dayId }) =>
                                           Message.OpenFormula({ scope: "day", dayId }),
+                                        OpenDayJump: () => Message.ToggleDayJump({ open: true }),
                                         VoteOption: ({ entryId, vote }) =>
                                           Message.VoteOption({ entryId, vote }),
                                       },
@@ -4291,6 +4490,7 @@ export const App = Html.component({
             });
           })(),
         renderFormulaPopover(),
+        renderDayJumpPopover(),
         s.dialog === "commands" &&
           CommandPalette(h, {
             key: "commands",

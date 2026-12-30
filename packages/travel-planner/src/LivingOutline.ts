@@ -1,4 +1,5 @@
 import { computeDayLabels } from "./dayLabels.ts";
+import { DAY_JUMP_POPOVER_THRESHOLD } from "./dayArc.ts";
 import { dayDate, tripBudget, warnings } from "./model.ts";
 import { formatBudgetStripMeta } from "./bundleCViews.ts";
 import type { Day, Entry, Id } from "./types.ts";
@@ -371,6 +372,33 @@ export const LivingOutline = LivingOutlineComponent.make({
                       .attr("aria-label", "Scroll days right")
                       .class("wb-out__jump-nudge", "wb-out__jump-nudge--next")
                       .children(renderChevronRightIcon(h)),
+                    trip.days.filter((day) => day.kind !== "bucket").length >=
+                      DAY_JUMP_POPOVER_THRESHOLD
+                      ? h.button
+                          .attr("type", "button")
+                          .class("wb-out__jump-all-btn")
+                          .attr("aria-label", "Jump to any day")
+                          .attr("aria-haspopup", "listbox")
+                          .on("click", LivingOutlineMessage.ClickedOpenDayJump())
+                          .children(
+                            h.span(
+                              `All (${trip.days.filter((day) => day.kind !== "bucket").length})`,
+                            ),
+                            h.svg
+                              .attrs({
+                                viewBox: "0 0 12 12",
+                                width: "11",
+                                height: "11",
+                                fill: "none",
+                                stroke: "currentColor",
+                                "stroke-width": "1.6",
+                                "stroke-linecap": "round",
+                                "stroke-linejoin": "round",
+                                "aria-hidden": "true",
+                              })
+                              .children(h.path.attr("d", "M3 4.5L6 7.5L9 4.5")),
+                          )
+                      : null,
                   )
               : null,
           );

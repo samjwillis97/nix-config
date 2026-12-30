@@ -351,10 +351,11 @@
   border: 0;
   background: transparent;
   color: var(--wb-muted);
-  padding: 0.22rem 0.52rem;
+  padding: 0.28rem 0.52rem;
   border-radius: var(--wb-r-sm);
   font-family: var(--wb-font-sans);
   font-size: 0.77rem;
+  line-height: 1.4;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -390,10 +391,11 @@
   border: 0;
   background: transparent;
   color: var(--wb-muted);
-  padding: 0.22rem 0.52rem;
+  padding: 0.28rem 0.52rem;
   border-radius: var(--wb-r-sm);
   font-family: var(--wb-font-sans);
   font-size: 0.77rem;
+  line-height: 1.4;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -417,9 +419,43 @@
   color: var(--wb-muted);
   font-family: var(--wb-font-mono);
   font-size: 0.69rem;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   letter-spacing: 0.01em;
+}
+
+.wb-out__city-name {
+  line-height: 1.4;
+  padding-block: 1px;
+}
+
+.wb-out__jump-all-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 3px 9px;
+  margin-left: 2px;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: 999px;
+  background: var(--wb-paper);
+  color: var(--wb-ink-2);
+  font: 600 11.5px/1.4 var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--wb-ease-out),
+    color 140ms var(--wb-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-out__jump-all-btn:hover {
+    background: var(--wb-hover);
+    color: var(--wb-ink);
+  }
 }
 
 .wb-out__city-chip.is-active .wb-out__city-days {
@@ -3502,7 +3538,7 @@
     touch-action: pan-x;
     scrollbar-width: none;
     gap: 0.3rem;
-    padding: 0.05rem 0;
+    padding: 3px 0;
   }
 
   .wb-out__jumps::-webkit-scrollbar {
@@ -3538,9 +3574,17 @@
     align-items: center;
     flex-shrink: 0;
     min-height: 38px;
-    padding: 0.35rem 0.68rem;
+    padding: 0.38rem 0.68rem;
     font-size: 0.8rem;
+    line-height: 1.4;
     white-space: nowrap;
+  }
+
+  .wb-out__jump-all-btn {
+    min-height: 34px;
+    padding: 4px 10px;
+    font-size: 12px;
+    line-height: 1.4;
   }
 
   .wb-out__mode-btn,
