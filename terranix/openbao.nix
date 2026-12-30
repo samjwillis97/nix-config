@@ -1,0 +1,475 @@
+args@{
+  lib,
+  stateSettings,
+  ...
+}:
+let
+  openbaoSettings = args.openbaoSettings or { };
+
+  # Defaults match the repo's Tailscale WhoIs JWT issuer, OpenBao server on
+  # teeny, and GitHub Actions environment names in flake.nix / deploy.yml.
+  # Override any field via extraArgs.openbaoSettings in flake.nix.
+  settings = {
+    # Loopback OIDC discovery endpoint exposed by ts-whois-jwt on teeny.
+    whoisJwtDiscoveryUrl = "http://127.0.0.1:8205";
+    # Optional direct JWKS URL. Leave null to use oidc_discovery_url; the
+    # Vault provider forbids setting both simultaneously.
+    whoisJwtJwksUrl = null;
+    # Expected `iss` claim in JWTs minted by ts-whois-jwt.
+    whoisJwtIssuer = "http://127.0.0.1:8205";
+    # Optional default role for auth/jwt. Null fails closed unless a client
+    # explicitly requests its role.
+    whoisJwtDefaultRole = null;
+
+    # Expected `aud` claim across Tailscale and GitHub Actions JWT roles.
+    jwtAudience = "openbao";
+
+    # Optional Tailscale Identity Provider (tsidp) OIDC URL for human login.
+    # When null, auth/oidc and var.tsidp_client_secret are omitted so the stack
+    # can be applied before tsidp is configured.
+    tsidpUrl = null;
+    tsidpClientId = "openbao";
+    tsidpUserClaim = "email";
+    # Optional list of allowed email/subject values for the operator OIDC role.
+    # Strongly recommended to populate before enabling tsidpUrl.
+    operatorUsers = [ ];
+    # Optional HTTPS URL where OpenBao's UI is exposed over Tailscale (e.g.
+    # "https://openbao.<tailnet>.ts.net") to allow UI OIDC callbacks alongside
+    # the CLI localhost:8250 callback.
+    openbaoUiUrl = null;
+
+    # Audit log path (used only when enableApiAudit = true).
+    # OpenBao 2.5/2.6 disables API-driven audit creation by default
+    # (unsafe_allow_api_audit_creation = false), so configure `audit "file"`
+    # declaratively in my.openbao.server's HCL config instead of via OpenTofu.
+    auditLogPath = "/var/log/openbao/audit.log";
+    enableApiAudit = false;
+
+    # Keep state local by default because aws-state.nix scopes the existing CI
+    # IAM roles strictly to cloudflare/terraform.tfstate, and this stack is
+    # operator-applied during bootstrap. Switching to true stores state at
+    # openbao/terraform.tfstate in stateSettings.bucket (requires IAM access).
+    useRemoteState = false;
+    stateKey = "openbao/terraform.tfstate";
+
+    # GitHub Actions environment names matching .github/workflows/*.yml.
+    deployEnvironment = "production";
+
+    # Node identity (`sub` claim) each agent authenticates from. Because
+    # ts-whois-jwt attests the host's Tailscale node identity, agents sharing a
+    # host currently match that host's `sub`; override with dedicated node names
+    # once agents run with separate tsnet/Tailscale identities.
+    agentSubjects = {
+      amp-teeny = "teeny";
+      amp-personal-desktop = "personal-desktop";
+      opencode-personal-desktop = "personal-desktop";
+    };
+  }
+  // openbaoSettings;
+
+  # GitHub's OIDC subject embeds owner and repository IDs:
+  # repo:<owner>@<ownerId>/<repoName>@<repoId>:environment:<name>.
+  # Mirrors the verified format in terranix/aws-state.nix.
+  githubOidcUrl = "https://token.actions.githubusercontent.com";
+  repoName = lib.removePrefix "${stateSettings.githubOwner}/" stateSettings.githubRepo;
+  githubSubject =
+    env:
+    "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${env}";
+
+  # KV v2 mount and clean path layout mirroring every trust boundary in
+  # .sops.yaml:
+  #   kv/data/hosts/<host>/*
+  #   kv/data/shared/<group>/*
+  #   kv/data/agents/<agent>/*
+  #   kv/data/ci/<environment>/*
+  kvMount = "kv";
+
+  hosts = {
+    teeny = [
+      "supernote"
+      "supernote-opc"
+      "supernote-bridge"
+      "media"
+      "media-backup"
+      "tailscale"
+    ];
+    personal-desktop = [
+      "tailscale"
+    ];
+    staging-vm = [
+      "development"
+      "media"
+      "tailscale"
+    ];
+    wsl-personal = [
+      "tailscale"
+    ];
+  };
+
+  agents = [
+    "amp-teeny"
+    "amp-personal-desktop"
+    "opencode-personal-desktop"
+  ];
+
+  # TTLs (seconds)
+  hostTokenTtl = 3600;
+  hostTokenMaxTtl = 86400;
+  agentTokenTtl = 900;
+  agentTokenMaxTtl = 3600;
+  ciPlanApplyTtl = 300;
+  ciPlanApplyMaxTtl = 900;
+  ciDeployTtl = 600;
+  ciDeployMaxTtl = 1800;
+  operatorTokenTtl = 3600;
+  operatorTokenMaxTtl = 28800;
+
+  mkHostPolicy =
+    hostName: sharedGroups:
+    lib.concatStringsSep "\n" (
+      [
+        ''
+          path "${kvMount}/data/hosts/${hostName}/*" {
+            capabilities = ["read"]
+          }
+
+          path "${kvMount}/metadata/hosts/${hostName}/*" {
+            capabilities = ["list", "read"]
+          }
+        ''
+      ]
+      ++ map (group: ''
+        path "${kvMount}/data/shared/${group}/*" {
+          capabilities = ["read"]
+        }
+
+        path "${kvMount}/metadata/shared/${group}/*" {
+          capabilities = ["list", "read"]
+        }
+      '') sharedGroups
+    );
+
+  mkAgentPolicy = agentName: ''
+    path "${kvMount}/data/agents/${agentName}/*" {
+      capabilities = ["read"]
+    }
+
+    path "${kvMount}/metadata/agents/${agentName}/*" {
+      capabilities = ["list", "read"]
+    }
+  '';
+
+  mkCiPolicy = envName: ''
+    path "${kvMount}/data/ci/${envName}/*" {
+      capabilities = ["read"]
+    }
+
+    path "${kvMount}/metadata/ci/${envName}/*" {
+      capabilities = ["list", "read"]
+    }
+  '';
+
+  hostPolicies = lib.mapAttrs' (
+    hostName: sharedGroups:
+    lib.nameValuePair "host_${lib.replaceStrings [ "-" ] [ "_" ] hostName}" {
+      name = "host-${hostName}";
+      policy = mkHostPolicy hostName sharedGroups;
+    }
+  ) hosts;
+
+  agentPolicies = lib.listToAttrs (
+    map (
+      agentName:
+      lib.nameValuePair "agent_${lib.replaceStrings [ "-" ] [ "_" ] agentName}" {
+        name = "agent-${agentName}";
+        policy = mkAgentPolicy agentName;
+      }
+    ) agents
+  );
+
+  ciEnvironments = {
+    cloudflare_plan = {
+      roleName = stateSettings.planEnvironment;
+      policyName = "ci-cloudflare-plan";
+      ttl = ciPlanApplyTtl;
+      maxTtl = ciPlanApplyMaxTtl;
+    };
+    cloudflare_apply = {
+      roleName = stateSettings.applyEnvironment;
+      policyName = "ci-cloudflare-apply";
+      ttl = ciPlanApplyTtl;
+      maxTtl = ciPlanApplyMaxTtl;
+    };
+    production = {
+      roleName = settings.deployEnvironment;
+      policyName = "ci-deploy";
+      ttl = ciDeployTtl;
+      maxTtl = ciDeployMaxTtl;
+    };
+  };
+
+  ciPolicies = lib.mapAttrs' (
+    attrName: cfg:
+    lib.nameValuePair "ci_${attrName}" {
+      name = cfg.policyName;
+      policy = mkCiPolicy cfg.roleName;
+    }
+  ) ciEnvironments;
+
+  hostRoles = lib.mapAttrs' (
+    hostName: _sharedGroups:
+    lib.nameValuePair "tailscale_host_${lib.replaceStrings [ "-" ] [ "_" ] hostName}" {
+      backend = lib.tf.ref "vault_jwt_auth_backend.tailscale.path";
+      role_name = hostName;
+      role_type = "jwt";
+      user_claim = "sub";
+      bound_audiences = [ settings.jwtAudience ];
+      bound_subject = hostName;
+      token_policies = [ "host-${hostName}" ];
+      token_ttl = hostTokenTtl;
+      token_max_ttl = hostTokenMaxTtl;
+    }
+  ) hosts;
+
+  agentRoles = lib.listToAttrs (
+    map (
+      agentName:
+      lib.nameValuePair "tailscale_agent_${lib.replaceStrings [ "-" ] [ "_" ] agentName}" {
+        backend = lib.tf.ref "vault_jwt_auth_backend.tailscale.path";
+        role_name = agentName;
+        role_type = "jwt";
+        user_claim = "sub";
+        bound_audiences = [ settings.jwtAudience ];
+        bound_subject = settings.agentSubjects.${agentName};
+        # Agents receive only their dedicated policy and never inherit host-*
+        # policies, even while sharing the underlying host Tailscale node.
+        token_policies = [ "agent-${agentName}" ];
+        token_ttl = agentTokenTtl;
+        token_max_ttl = agentTokenMaxTtl;
+      }
+    ) agents
+  );
+
+  githubRoles = lib.mapAttrs' (
+    attrName: cfg:
+    lib.nameValuePair "github_${attrName}" {
+      backend = lib.tf.ref "vault_jwt_auth_backend.github.path";
+      role_name = cfg.roleName;
+      role_type = "jwt";
+      user_claim = "sub";
+      bound_audiences = [ settings.jwtAudience ];
+      bound_subject = githubSubject cfg.roleName;
+      token_policies = [ cfg.policyName ];
+      token_ttl = cfg.ttl;
+      token_max_ttl = cfg.maxTtl;
+    }
+  ) ciEnvironments;
+in
+{
+  terraform = {
+    required_providers.vault = {
+      source = "hashicorp/vault";
+      # 4.x is broadly verified against OpenBao 2.x API endpoints.
+      version = "~> 4.6";
+    };
+  }
+  // lib.optionalAttrs settings.useRemoteState {
+    backend.s3 = {
+      inherit (stateSettings) bucket region;
+      key = settings.stateKey;
+      encrypt = true;
+      use_lockfile = true;
+    };
+  };
+
+  # Connection target and credentials are supplied strictly at runtime via
+  # VAULT_ADDR and VAULT_TOKEN (if using BAO_ADDR / BAO_TOKEN, export matching
+  # VAULT_* variables in the shell or Terranix wrapper). Never hardcode them.
+  provider.vault = { };
+
+  variable = lib.optionalAttrs (settings.tsidpUrl != null) {
+    tsidp_client_secret = {
+      type = "string";
+      sensitive = true;
+      description = "OIDC client secret for tsidp (supply via TF_VAR_tsidp_client_secret).";
+    };
+  };
+
+  resource = {
+    vault_mount.kv = {
+      path = kvMount;
+      type = "kv";
+      description = "Key-value v2 secrets store mirroring .sops.yaml trust boundaries";
+      options = {
+        version = "2";
+      };
+    };
+
+    vault_jwt_auth_backend = {
+      # JWT auth backend trusting the local ts-whois-jwt issuer on teeny.
+      tailscale = {
+        path = "jwt";
+        type = "jwt";
+        description = "Tailscale WhoIs JWT authentication for nix-config hosts and agents";
+        bound_issuer = settings.whoisJwtIssuer;
+      }
+      // (
+        if settings.whoisJwtJwksUrl != null then
+          { jwks_url = settings.whoisJwtJwksUrl; }
+        else
+          { oidc_discovery_url = settings.whoisJwtDiscoveryUrl; }
+      )
+      // lib.optionalAttrs (settings.whoisJwtDefaultRole != null) {
+        default_role = settings.whoisJwtDefaultRole;
+      };
+
+      # JWT auth backend trusting GitHub Actions OIDC tokens.
+      github = {
+        path = "jwt-github";
+        type = "jwt";
+        description = "GitHub Actions OIDC authentication pinned to repository and environment IDs";
+        oidc_discovery_url = githubOidcUrl;
+        bound_issuer = githubOidcUrl;
+      };
+    }
+    // lib.optionalAttrs (settings.tsidpUrl != null) {
+      tsidp = {
+        path = "oidc";
+        type = "oidc";
+        description = "Tailscale tsidp OIDC login for human operators";
+        oidc_discovery_url = settings.tsidpUrl;
+        oidc_client_id = settings.tsidpClientId;
+        oidc_client_secret = lib.tf.ref "var.tsidp_client_secret";
+        default_role = "operator";
+      };
+    };
+
+    vault_policy =
+      hostPolicies
+      // agentPolicies
+      // ciPolicies
+      // {
+        operator_admin = {
+          name = "operator-admin";
+          policy = ''
+            # Day-to-day human operator administration without carrying a root token.
+            path "${kvMount}/*" {
+              capabilities = ["create", "read", "update", "delete", "list"]
+            }
+
+            path "sys/policies/acl/*" {
+              capabilities = ["create", "read", "update", "delete", "list"]
+            }
+
+            path "sys/auth" {
+              capabilities = ["read"]
+            }
+
+            path "sys/auth/*" {
+              capabilities = ["create", "read", "update", "delete", "list", "sudo"]
+            }
+
+            path "auth/*" {
+              capabilities = ["create", "read", "update", "delete", "list"]
+            }
+
+            path "sys/mounts" {
+              capabilities = ["read"]
+            }
+
+            path "sys/mounts/*" {
+              capabilities = ["create", "read", "update", "delete", "list"]
+            }
+
+            path "sys/audit" {
+              capabilities = ["read"]
+            }
+
+            path "sys/health" {
+              capabilities = ["read"]
+            }
+
+            path "sys/seal-status" {
+              capabilities = ["read"]
+            }
+          '';
+        };
+      };
+
+    vault_jwt_auth_backend_role =
+      hostRoles
+      // agentRoles
+      // githubRoles
+      // lib.optionalAttrs (settings.tsidpUrl != null) {
+        tsidp_operator = {
+          backend = lib.tf.ref "vault_jwt_auth_backend.tsidp.path";
+          role_name = "operator";
+          role_type = "oidc";
+          user_claim = settings.tsidpUserClaim;
+          oidc_scopes = [
+            "openid"
+            "profile"
+            "email"
+          ];
+          allowed_redirect_uris = [
+            "http://localhost:8250/oidc/callback"
+          ]
+          ++ lib.optional (
+            settings.openbaoUiUrl != null
+          ) "${settings.openbaoUiUrl}/ui/vault/auth/oidc/oidc/callback";
+          token_policies = [ "operator-admin" ];
+          token_ttl = operatorTokenTtl;
+          token_max_ttl = operatorTokenMaxTtl;
+        }
+        // lib.optionalAttrs (settings.operatorUsers != [ ]) {
+          bound_claims_type = "string";
+          bound_claims = {
+            "${settings.tsidpUserClaim}" = lib.concatStringsSep "," settings.operatorUsers;
+          };
+        };
+      };
+  }
+  // lib.optionalAttrs settings.enableApiAudit {
+    vault_audit.file = {
+      type = "file";
+      description = "File audit device (requires unsafe_allow_api_audit_creation = true on OpenBao 2.5+)";
+      options = {
+        file_path = settings.auditLogPath;
+      };
+    };
+  };
+
+  output = {
+    kv_mount_path = {
+      value = lib.tf.ref "vault_mount.kv.path";
+    };
+
+    tailscale_jwt_path = {
+      value = lib.tf.ref "vault_jwt_auth_backend.tailscale.path";
+    };
+
+    github_jwt_path = {
+      value = lib.tf.ref "vault_jwt_auth_backend.github.path";
+    };
+
+    host_roles = {
+      value = builtins.attrNames hosts;
+    };
+
+    agent_roles = {
+      value = agents;
+    };
+
+    ci_roles = {
+      value = lib.mapAttrsToList (_name: cfg: cfg.roleName) ciEnvironments;
+    };
+
+    tsidp_enabled = {
+      value = settings.tsidpUrl != null;
+    };
+
+    remote_state_enabled = {
+      value = settings.useRemoteState;
+    };
+  };
+}
