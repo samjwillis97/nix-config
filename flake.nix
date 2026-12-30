@@ -438,71 +438,131 @@
             program = "${pkgs.deploy-rs}/bin/deploy";
           };
 
-          terranix.terranixConfigurations.cloudflare = {
-            modules = [
-              ./terranix/cloudflare.nix
-              ./terranix/waybook.nix
-            ];
+          terranix.terranixConfigurations = {
+            cloudflare = {
+              modules = [
+                ./terranix/cloudflare.nix
+                ./terranix/waybook.nix
+              ];
 
-            extraArgs = {
-              inherit stateSettings;
-              inherit (self) cloudflareHosts;
-              # The demo's site only exists on Linux, and the tofu jobs build it on
-              # aarch64-linux runners; name that system so other systems still evaluate.
-              nvimWebDemoSite = self.packages.aarch64-linux.nvim-web-demo-site;
-              runPlannerSite = config.packages.run-planner;
-              travelPlannerSite = config.packages.travel-planner;
-              # Bundle the relay Worker with the site package so the plan reads a
-              # pure Nix store path and live multi-device sync is always enabled.
-              relayWorkerBundle = config.packages.travel-planner.relayWorker + "/index.js";
-              enableRelay = true;
-              cloudflareSettings = {
-                accountId = "75eabfce45add00e729e977b056ea024";
-                zoneId = "4a5b0bb6db200785f5dfe66b28f971e0";
-                zoneName = "williscloud.org";
+              extraArgs = {
+                inherit stateSettings;
+                inherit (self) cloudflareHosts;
+                # The demo's site only exists on Linux, and the tofu jobs build it on
+                # aarch64-linux runners; name that system so other systems still evaluate.
+                nvimWebDemoSite = self.packages.aarch64-linux.nvim-web-demo-site;
+                runPlannerSite = config.packages.run-planner;
+                travelPlannerSite = config.packages.travel-planner;
+                # Bundle the relay Worker with the site package so the plan reads a
+                # pure Nix store path and live multi-device sync is always enabled.
+                relayWorkerBundle = config.packages.travel-planner.relayWorker + "/index.js";
+                enableRelay = true;
+                locationRegion = "ap-southeast-2";
+                locationDailyBudgetCents = 200;
+                cloudflareSettings = {
+                  accountId = "75eabfce45add00e729e977b056ea024";
+                  zoneId = "4a5b0bb6db200785f5dfe66b28f971e0";
+                  zoneName = "williscloud.org";
+                };
+              };
+
+              workdir = ".terranix/cloudflare";
+
+              terraformWrapper = {
+                package = pkgs.opentofu;
+
+                extraRuntimeInputs = [
+                  pkgs.sops
+                ];
+
+                # CI provides CLOUDFLARE_API_TOKEN for the job, so only decrypt the
+                # token from SOPS when the variable is not already set. Optionally
+                # decrypt Waybook's Amazon Location proxy credentials when present.
+                prefixText = ''
+                  if [[ -z "''${CLOUDFLARE_API_TOKEN:-}" ]]; then
+                    CLOUDFLARE_API_TOKEN="$(
+                      sops \
+                        --decrypt \
+                        --extract '["api-token"]' \
+                        ${./secrets/terranix/cloudflare.yaml}
+                    )"
+                    export CLOUDFLARE_API_TOKEN
+                  fi
+
+                  WAYBOOK_LOCATION_SECRET="secrets/terranix/waybook-location.yaml"
+                  if [[ -f "$WAYBOOK_LOCATION_SECRET" ]]; then
+                    if [[ -z "''${TF_VAR_waybook_aws_access_key_id:-}" ]]; then
+                      TF_VAR_waybook_aws_access_key_id="$(
+                        sops \
+                          --decrypt \
+                          --extract '["aws-access-key-id"]' \
+                          "$WAYBOOK_LOCATION_SECRET"
+                      )"
+                      export TF_VAR_waybook_aws_access_key_id
+                    fi
+                    if [[ -z "''${TF_VAR_waybook_aws_secret_access_key:-}" ]]; then
+                      TF_VAR_waybook_aws_secret_access_key="$(
+                        sops \
+                          --decrypt \
+                          --extract '["aws-secret-access-key"]' \
+                          "$WAYBOOK_LOCATION_SECRET"
+                      )"
+                      export TF_VAR_waybook_aws_secret_access_key
+                    fi
+                  fi
+                '';
               };
             };
 
-            workdir = ".terranix/cloudflare";
-
-            terraformWrapper = {
-              package = pkgs.opentofu;
-
-              extraRuntimeInputs = [
-                pkgs.sops
+            # The aws-state stack creates the S3 state bucket and the GitHub OIDC
+            # roles that CI assumes. It is applied by an operator with AWS admin
+            # credentials and keeps its own state local.
+            aws-state = {
+              modules = [
+                ./terranix/aws-state.nix
               ];
 
-              # CI provides CLOUDFLARE_API_TOKEN for the job, so only decrypt the
-              # token from SOPS when the variable is not already set.
-              prefixText = ''
-                if [[ -z "''${CLOUDFLARE_API_TOKEN:-}" ]]; then
-                  CLOUDFLARE_API_TOKEN="$(
-                    sops \
-                      --decrypt \
-                      --extract '["api-token"]' \
-                      ${./secrets/terranix/cloudflare.yaml}
-                  )"
-                  export CLOUDFLARE_API_TOKEN
-                fi
-              '';
-            };
-          };
+              extraArgs = {
+                inherit stateSettings;
+              };
 
-          # The aws-state stack creates the S3 state bucket and the GitHub OIDC
-          # roles that CI assumes. It is applied by an operator with AWS admin
-          # credentials and keeps its own state local.
-          terranix.terranixConfigurations.aws-state = {
-            modules = [
-              ./terranix/aws-state.nix
-            ];
+              workdir = ".terranix/aws-state";
 
-            extraArgs = {
-              inherit stateSettings;
+              terraformWrapper.package = pkgs.opentofu;
             };
 
-            workdir = ".terranix/aws-state";
+            # Least-privilege AWS IAM user, monthly cost budget, and CloudWatch
+            # auto-kill circuit breaker for Waybook's Amazon Location v2 proxy.
+            aws-waybook-location = {
+              modules = [
+                ./terranix/aws-waybook-location.nix
+              ];
 
-            terraformWrapper.package = pkgs.opentofu;
+              extraArgs = {
+                inherit stateSettings;
+                circuitBreakerZip =
+                  pkgs.runCommand "waybook-location-circuit-breaker.zip"
+                    {
+                      nativeBuildInputs = [ pkgs.zip ];
+                    }
+                    ''
+                      mkdir -p work
+                      cp ${./terranix/waybook-circuit-breaker.py} work/index.py
+                      (cd work && zip -X -q "$out" index.py)
+                    '';
+                locationSettings = {
+                  region = "ap-southeast-2";
+                  monthlyBudgetUsd = 20;
+                  spikeCallThreshold = 50000;
+                  spikePeriodSeconds = 900;
+                  alertEmail = null;
+                };
+              };
+
+              workdir = ".terranix/aws-waybook-location";
+
+              terraformWrapper.package = pkgs.opentofu;
+            };
           };
 
           treefmt = {

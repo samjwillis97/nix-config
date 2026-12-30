@@ -6,6 +6,12 @@ import { bindPinMenu } from "./pinMenu.ts";
 import { computeDayLabels } from "./dayLabels.ts";
 import type { LatLon, MapCameraState, ProjectedLeg, ProjectedPin } from "./geo.ts";
 import { shouldFitMapCamera } from "./geo.ts";
+import {
+  peekCachedLocationStatus,
+  probeLocationStatus,
+  rewriteAwsMapUrlToProxy,
+  type MapProvider,
+} from "./location.ts";
 import { AREA_PALETTE, DAY_PALETTE, legColor, legDash, modeLabel } from "./mapsLinks.ts";
 import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "./outline/icons.ts";
 import type { Mode, Trip } from "./types.ts";
@@ -71,6 +77,8 @@ import {
 } from "./presence.ts";
 import {
   ALL_FIT_MAX_ZOOM,
+  AMAZON_LABEL_FONT,
+  AMAZON_LOCATION_URL,
   CLUSTER_MARKER_Z,
   COMPACT_ICON_SIZE,
   COMPACT_MAP_WIDTH,
@@ -92,6 +100,7 @@ import {
   FLY_DURATION_MS,
   FOCUS_DURATION_MS,
   GHOST_DASH_ARRAY,
+  HERE_ATTRIBUTION_URL,
   ICON_SIZE,
   IDEA_LABEL_FLIP_MARGIN,
   IDEA_LABEL_MIN_ZOOM,
@@ -232,7 +241,10 @@ const StreetMapMount = Mount.makeStream(
         let offlineEmitted = false;
         let tileHealth = INITIAL_TILE_HEALTH;
         let styleLoaded = false;
-        let activeStyleUrl = styleUrlForFinish(currentFinish(doc));
+        const cachedStatus = peekCachedLocationStatus();
+        let activeProvider: MapProvider =
+          cachedStatus?.enabled === true ? "amazon-location" : "openfreemap";
+        let activeStyleUrl = styleUrlForFinish(currentFinish(doc), activeProvider);
         let routeLayersInstalled = false;
         let lastZoomIn = initialArgs.zoomIn;
         let lastZoomOut = initialArgs.zoomOut;
@@ -376,6 +388,9 @@ const StreetMapMount = Mount.makeStream(
           map = new Api.Map({
             container: node,
             style: activeStyleUrl,
+            transformRequest: (url) => ({
+              url: rewriteAwsMapUrlToProxy(url),
+            }),
             center: DEFAULT_CENTER,
             zoom: DEFAULT_ZOOM,
             minZoom: MAP_MIN_ZOOM,
@@ -401,6 +416,55 @@ const StreetMapMount = Mount.makeStream(
           return;
         }
 
+        if (activeProvider === "amazon-location") {
+          offer(StreetMapMessage.MapProviderChanged({ provider: activeProvider }));
+        } else if (cachedStatus === null) {
+          // Probe in the background so initial MapLibre mount never blocks on a network RTT.
+          void probeLocationStatus().then((status) => {
+            if (
+              disposed ||
+              offlineEmitted ||
+              !status.enabled ||
+              activeProvider === "amazon-location"
+            ) {
+              return;
+            }
+            activeProvider = "amazon-location";
+            activeStyleUrl = styleUrlForFinish(currentFinish(doc), "amazon-location");
+            tileHealth = INITIAL_TILE_HEALTH;
+            styleLoaded = false;
+            routeLayersInstalled = false;
+            reFitOnStyleLoad = true;
+            offer(StreetMapMessage.MapProviderChanged({ provider: "amazon-location" }));
+            try {
+              map.setStyle(activeStyleUrl, { diff: false });
+            } catch {
+              reFitOnStyleLoad = false;
+              fallbackToOpenFreeMap();
+            }
+          });
+        }
+
+        // Degrade gracefully from Amazon Location (e.g. daily budget reached) to
+        // OpenFreeMap before falling back all the way to the offline SVG atlas.
+        const fallbackToOpenFreeMap = (): boolean => {
+          if (disposed || activeProvider !== "amazon-location") {
+            return false;
+          }
+          activeProvider = "openfreemap";
+          activeStyleUrl = styleUrlForFinish(currentFinish(doc), "openfreemap");
+          tileHealth = INITIAL_TILE_HEALTH;
+          styleLoaded = false;
+          routeLayersInstalled = false;
+          offer(StreetMapMessage.MapProviderChanged({ provider: "openfreemap" }));
+          try {
+            map.setStyle(activeStyleUrl, { diff: false });
+            return true;
+          } catch {
+            return false;
+          }
+        };
+
         const handleMapError = (event: Maplibre.ErrorEvent): void => {
           if (disposed) {
             return;
@@ -408,7 +472,7 @@ const StreetMapMount = Mount.makeStream(
           const error = event.error as (Error & { url?: string; status?: number }) | undefined;
           const message = error?.message ?? "";
           const url = error?.url ?? "";
-          if (/glyph/i.test(message) || url.includes("/fonts/")) {
+          if (/glyph/i.test(message) || url.includes("/fonts/") || url.includes("/glyphs/")) {
             return;
           }
           if (
@@ -417,13 +481,17 @@ const StreetMapMount = Mount.makeStream(
               /style/i.test(message) ||
               /Failed to fetch|NetworkError|AJAXError/i.test(message))
           ) {
-            emitOffline();
+            if (!fallbackToOpenFreeMap()) {
+              emitOffline();
+            }
             return;
           }
           const outcome = tileFailed(tileHealth);
           tileHealth = outcome.state;
           if (outcome.offline) {
-            emitOffline();
+            if (!fallbackToOpenFreeMap()) {
+              emitOffline();
+            }
           }
         };
         const handleMapLoad = (): void => {
@@ -619,7 +687,8 @@ const StreetMapMount = Mount.makeStream(
                 minzoom: 5.5,
                 layout: {
                   "text-field": ["get", "label"],
-                  "text-font": LABEL_FONT,
+                  "text-font":
+                    activeProvider === "amazon-location" ? AMAZON_LABEL_FONT : LABEL_FONT,
                   "text-size": 11.5,
                   "text-allow-overlap": false,
                   "text-overlap": "never",
@@ -1328,12 +1397,12 @@ const StreetMapMount = Mount.makeStream(
         };
         map.getCanvas().addEventListener("webglcontextlost", handleWebglContextLost);
 
-        // Theme switches swap between OpenFreeMap light and dark vector styles.
+        // Theme switches swap between light and dark vector styles for the active provider.
         const handleThemeMutation = (): void => {
           if (disposed) {
             return;
           }
-          const nextUrl = styleUrlForFinish(currentFinish(doc));
+          const nextUrl = styleUrlForFinish(currentFinish(doc), activeProvider);
           if (nextUrl === activeStyleUrl) {
             return;
           }
@@ -1345,7 +1414,9 @@ const StreetMapMount = Mount.makeStream(
             map.setStyle(nextUrl, { diff: false });
           } catch {
             reFitOnStyleLoad = false;
-            emitOffline();
+            if (!fallbackToOpenFreeMap()) {
+              emitOffline();
+            }
           }
         };
         if (typeof MutationObserver !== "undefined") {
@@ -3000,6 +3071,7 @@ export const StreetMap = Html.component({
     legendOpen: false,
     scrollFollowPaused: false,
     resumeFollow: 0,
+    provider: "openfreemap" as const,
   }),
   update: {
     Select: ($, { id }) => $.emit(StreetMapEvents.Select({ id })),
@@ -3010,6 +3082,7 @@ export const StreetMap = Html.component({
     UserPan: ($) => $.emit(StreetMapEvents.UserPan()),
     FocusPeer: ($, { clientId }) => $.emit(StreetMapEvents.FocusPeer({ clientId })),
     Offline: ($) => $.emit(StreetMapEvents.Offline()),
+    MapProviderChanged: ($, { provider }) => $.set({ ...$.model, provider }),
     ClickedZoomIn: ($) => $.evolve({ zoomIn: (value) => value + 1 }),
     ClickedZoomOut: ($) => $.evolve({ zoomOut: (value) => value + 1 }),
     ClickedFit: ($) => $.evolve({ fit: (value) => value + 1 }),
@@ -3266,27 +3339,44 @@ export const StreetMap = Html.component({
       h.div
         .class("street-map__attribution")
         .children(
-          h.span("© "),
-          h.a
-            .attr("href", OSM_COPYRIGHT_URL)
-            .attr("target", "_blank")
-            .attr("rel", "noopener noreferrer")
-            .children(
-              h.span.class("street-map__attr-long").children("OpenStreetMap contributors"),
-              h.span.class("street-map__attr-short").children("OSM"),
-            ),
-          h.span(" · "),
-          h.a
-            .attr("href", OPENFREEMAP_URL)
-            .attr("target", "_blank")
-            .attr("rel", "noopener noreferrer")
-            .children("OpenFreeMap"),
-          h.span(" · "),
-          h.a
-            .attr("href", OPENMAPTILES_URL)
-            .attr("target", "_blank")
-            .attr("rel", "noopener noreferrer")
-            .children("OpenMapTiles"),
+          ...(model.provider === "amazon-location"
+            ? [
+                h.span("© "),
+                h.a
+                  .attr("href", HERE_ATTRIBUTION_URL)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .children("HERE"),
+                h.span(" · "),
+                h.a
+                  .attr("href", AMAZON_LOCATION_URL)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .children("Amazon Location Service"),
+              ]
+            : [
+                h.span("© "),
+                h.a
+                  .attr("href", OSM_COPYRIGHT_URL)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .children(
+                    h.span.class("street-map__attr-long").children("OpenStreetMap contributors"),
+                    h.span.class("street-map__attr-short").children("OSM"),
+                  ),
+                h.span(" · "),
+                h.a
+                  .attr("href", OPENFREEMAP_URL)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .children("OpenFreeMap"),
+                h.span(" · "),
+                h.a
+                  .attr("href", OPENMAPTILES_URL)
+                  .attr("target", "_blank")
+                  .attr("rel", "noopener noreferrer")
+                  .children("OpenMapTiles"),
+              ]),
         ),
     );
   },

@@ -440,7 +440,7 @@ export async function startE2eServer(
 
   const server = https.createServer({ cert: certInfo.cert, key: certInfo.key }, (req, res) => {
     const url = new URL(req.url ?? "/", `https://${E2E_HOSTNAME}`);
-    if (url.pathname.startsWith("/api/relay/")) {
+    if (url.pathname.startsWith("/api/relay/") || url.pathname === "/api/location/status") {
       if (externalBase !== null) {
         proxyHttpRequest(externalBase, req, res);
         return;

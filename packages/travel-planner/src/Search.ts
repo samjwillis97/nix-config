@@ -4,12 +4,8 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import type { Day, Trip } from "./types.ts";
 import { TripData } from "./ui.ts";
 import { dayDate } from "./model.ts";
-import {
-  mergeSearchResults,
-  photonAttributionUrl,
-  searchLocalPlaces,
-  searchPhoton,
-} from "./photon.ts";
+import { mergeSearchResults, photonAttributionUrl, searchLocalPlaces } from "./photon.ts";
+import { searchRemotePlaces } from "./location.ts";
 import { FoundPlaceSchema, RemoteSearchStateSchema } from "./uiShared.ts";
 import "./search.css";
 
@@ -136,7 +132,7 @@ const SearchPhoton = Command.make(
   },
   ({ query, bias }) =>
     Effect.tryPromise({
-      try: () => searchPhoton(query, undefined, bias),
+      try: () => searchRemotePlaces(query, bias),
       catch: (error) => (error instanceof Error ? error.message : PHOTON_FAILURE_FALLBACK),
     }).pipe(
       Effect.match({

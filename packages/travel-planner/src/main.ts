@@ -17,6 +17,7 @@ import { defaultDayId } from "./dayLabels.ts";
 import { savePlaceActions } from "./savePlace.ts";
 import { parsePastedItinerary } from "./pasteImport.ts";
 import type { PasteImportMode } from "./pasteImport.ts";
+import { confirmActionsForAwsStorage, probeLocationStatus } from "./location.ts";
 import { describeChanges } from "./changes.ts";
 import { buildRouteBranchActions } from "./routeBranchApply.ts";
 import { encode, openStore, type Store } from "./store.ts";
@@ -3502,7 +3503,7 @@ function run(store: Store) {
     switch (event._tag) {
       case "QuickSave": {
         const destination = trip.days.find((day) => day.id === event.dayId)?.title ?? "Inbox";
-        const actions = savePlaceActions(trip, event);
+        const actions = await confirmActionsForAwsStorage(savePlaceActions(trip, event));
         const result = await api.apply({
           tripId: trip.id,
           revision: trip.revision,
@@ -3647,10 +3648,11 @@ function run(store: Store) {
             actions.splice(actions.indexOf(edited), 1);
           }
         }
+        const confirmedActions = await confirmActionsForAwsStorage(actions);
         await api.apply({
           tripId: target.id,
           revision: target.revision,
-          actions,
+          actions: confirmedActions,
         });
         if (event._tag === "Commit") {
           successNotice = bookedOptionSwapNotice(trip, actions);
@@ -3838,10 +3840,11 @@ function run(store: Store) {
         placeId: place.id,
       },
     });
+    const confirmedDetourActions = await confirmActionsForAwsStorage(actions);
     await api.apply({
       tripId: trip.id,
       revision: trip.revision,
-      actions,
+      actions: confirmedDetourActions,
     });
     set({
       ...closed,
@@ -3894,10 +3897,11 @@ function run(store: Store) {
       rejoinDayId: event.rejoinDayId === EMPTY_DAY_ID ? undefined : event.rejoinDayId,
     });
     await api.forkBranch(trip.id, branchName);
+    const confirmedBranchActions = await confirmActionsForAwsStorage(actions);
     await api.apply({
       tripId: trip.id,
       revision: trip.revision,
-      actions,
+      actions: confirmedBranchActions,
     });
     set({
       ...closed,
@@ -6840,6 +6844,10 @@ function run(store: Store) {
       );
     });
   }
+}
+
+if (typeof fetch === "function") {
+  void probeLocationStatus();
 }
 
 openStore()

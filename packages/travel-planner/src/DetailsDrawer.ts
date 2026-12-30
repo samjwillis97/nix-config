@@ -4,7 +4,8 @@ import { Html, HtmlCommand, HtmlSubscription } from "effect/ui/html";
 import { COMMON_CURRENCIES, convertMinor, parseDecimalInput } from "./fx.ts";
 import { checkDraftClashes } from "./gaps.ts";
 import { costInput, formatCost, isValidTimeZone, parseCostMinor } from "./model.ts";
-import { mergeSearchResults, searchLocalPlaces, searchPhoton } from "./photon.ts";
+import { mergeSearchResults, searchLocalPlaces } from "./photon.ts";
+import { searchRemotePlaces } from "./location.ts";
 import { normalizeSoftTime, parseMapUrl } from "./recognize.ts";
 import { COMMON_TIMEZONES, computeLegTiming } from "./timezones.ts";
 import {
@@ -418,7 +419,7 @@ const SearchPhoton = Command.make(
   { args: { slot: SlotSchema, query: Schema.String } },
   ({ slot, query }) =>
     Effect.tryPromise({
-      try: () => searchPhoton(query),
+      try: () => searchRemotePlaces(query),
       catch: (err) => (err instanceof Error ? err.message : PHOTON_ERROR),
     }).pipe(
       Effect.match({

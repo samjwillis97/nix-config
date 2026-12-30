@@ -1,4 +1,5 @@
 import type { ProjectedLeg, ProjectedPin } from "../geo.ts";
+import { amazonStyleUrlForFinish, type MapProvider } from "../location.ts";
 import { legColor, legDash } from "../mapsLinks.ts";
 import {
   DARK_STYLE_URL,
@@ -146,7 +147,13 @@ export function dashArrayForLayer(dash: string, weight: number): number[] {
   return values.map((value) => Math.max(0.05, value / scale));
 }
 
-export function styleUrlForFinish(finish: "light" | "dark"): string {
+export function styleUrlForFinish(
+  finish: "light" | "dark",
+  provider: MapProvider = "openfreemap",
+): string {
+  if (provider === "amazon-location") {
+    return amazonStyleUrlForFinish(finish);
+  }
   return finish === "dark" ? DARK_STYLE_URL : LIGHT_STYLE_URL;
 }
 

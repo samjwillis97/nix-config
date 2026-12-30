@@ -32,6 +32,8 @@ export const DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
 export const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
 export const OPENFREEMAP_URL = "https://openfreemap.org/";
 export const OPENMAPTILES_URL = "https://openmaptiles.org/";
+export const HERE_ATTRIBUTION_URL = "https://www.here.com/";
+export const AMAZON_LOCATION_URL = "https://aws.amazon.com/location/";
 export const GOOGLE_DIRECTIONS_URL = "https://www.google.com/maps/dir/?api=1&destination=";
 export const EARTH_RADIUS_METERS = 6_371_000;
 export const HALF_WORLD_DEGREES = 180;
@@ -161,6 +163,7 @@ export const DETOUR_CASING_LAYER = "detour-casing";
 export const DETOUR_LINE_LAYER = "detour-line";
 export const LEG_INTERACTIVE_LAYERS = [LEGS_HIT_LAYER, LEGS_LABELS_LAYER];
 export const LABEL_FONT = ["Noto Sans Regular"];
+export const AMAZON_LABEL_FONT = ["Amazon Ember Medium", "Noto Sans Medium"];
 export const DASHED_MODES: readonly Mode[] = [
   "walk",
   "cycle",
@@ -402,6 +405,8 @@ export const StreetMapEvents = UiSchema.TaggedEnum({
   Offline: {},
 });
 
+const MapProviderSchema = Schema.Literals(["amazon-location", "openfreemap"]);
+
 export const StreetMapMessage = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
@@ -411,6 +416,7 @@ export const StreetMapMessage = UiSchema.TaggedEnum({
   UserPan: {},
   FocusPeer: { clientId: Schema.String },
   Offline: {},
+  MapProviderChanged: { provider: MapProviderSchema },
   ClickedZoomIn: {},
   ClickedZoomOut: {},
   ClickedFit: {},
@@ -430,6 +436,7 @@ export const StreetMapModel = Schema.Struct({
   legendOpen: Schema.Boolean,
   scrollFollowPaused: Schema.Boolean,
   resumeFollow: Schema.Number,
+  provider: MapProviderSchema,
 });
 
 export const StreetMapMountArgs = Schema.Struct({
