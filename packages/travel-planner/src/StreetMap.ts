@@ -9,6 +9,7 @@ import { shouldFitMapCamera } from "./geo.ts";
 import {
   peekCachedLocationStatus,
   probeLocationStatus,
+  rememberBasemapPoiForSave,
   rewriteAwsMapUrlToProxy,
   type MapProvider,
 } from "./location.ts";
@@ -56,8 +57,24 @@ import { fillPinDisc, markerZOffset, pinGroupLabel } from "./street/markers.ts";
 import {
   buildLegPopupContent as buildLegPopupDom,
   buildPlacePopupContent as buildPlacePopupDom,
+  buildPoiPopupContent as buildPoiPopupDom,
   placePopupKeyFor,
 } from "./street/popups.ts";
+import {
+  POI_CATEGORIES,
+  POI_DENSITY_LABELS,
+  applyPoiStyleToMap,
+  extractClickedBasemapPoi,
+  interactiveBasemapPoiLayers,
+  loadPoiPreferences,
+  resolveEffectivePoiCategories,
+  resolveSmartPoiContext,
+  savePoiPreferences,
+  type ClickedBasemapPoi,
+  type PoiDensity,
+  type PoiPreferences,
+  type RenderedFeatureLike,
+} from "./street/poi.ts";
 import {
   INITIAL_TILE_HEALTH,
   currentFinish,
@@ -129,6 +146,8 @@ import {
   OPENMAPTILES_URL,
   OSM_COPYRIGHT_URL,
   OVERVIEW_ZOOM_THRESHOLD,
+  POI_PANEL_ID,
+  POI_POPUP_SHELL_CLASS,
   POPUP_COMPACT_BOTTOM_RATIO,
   POPUP_COMPACT_HEIGHT,
   POPUP_COMPACT_SIDE_PADDING,
@@ -333,8 +352,19 @@ const StreetMapMount = Mount.makeStream(
         let legPopupOpen = false;
         let legPopupContentKey = "";
         let legPopupSelectedId = "";
+        let poiPopup: Maplibre.Popup | null = null;
+        let poiPopupOpen = false;
         let activeLegId = "";
         let hoveredLegId = "";
+        let hoveringLeg = false;
+        let hoveringPoi = false;
+        let lastPoiHoverCheckAt = 0;
+        let currentPoiPrefs: PoiPreferences = {
+          mode: initialArgs.poiMode,
+          density: initialArgs.poiDensity,
+          categories: { ...initialArgs.poiCategories },
+        };
+        let lastPoiSignature = "";
         let currentScrollDayId = initialArgs.scrollDayId ?? "";
         let lastScrollDayId = currentScrollDayId;
         let hoveredEntryId = initialArgs.hoveredEntryId ?? "";
@@ -343,6 +373,7 @@ const StreetMapMount = Mount.makeStream(
         let lastSelectedId = "";
         let lastScopeId = "";
         let lastLegendOpen = initialArgs.legendOpen === true;
+        let lastPoiPanelOpen = initialArgs.poiPanelOpen === true;
         let suppressedPopupSelection = "";
         let pendingFitTarget: FitTarget = "all";
         let lastFitTarget: FitTarget = "all";
@@ -493,15 +524,37 @@ const StreetMapMount = Mount.makeStream(
             }
           }
         };
+        const syncPoiStyling = (force = false): void => {
+          if (disposed || !styleLoaded) {
+            return;
+          }
+          const finish = currentFinish(doc);
+          const smartContext = resolveSmartPoiContext(currentTrip, lastScopeId, lastSelectedId);
+          const effective = resolveEffectivePoiCategories(currentPoiPrefs, smartContext);
+          const signature = JSON.stringify([
+            activeProvider,
+            finish,
+            currentPoiPrefs.density,
+            effective,
+          ]);
+          if (!force && signature === lastPoiSignature) {
+            return;
+          }
+          lastPoiSignature = signature;
+          applyPoiStyleToMap(map, effective, currentPoiPrefs.density, finish, activeProvider);
+        };
+
         const handleMapLoad = (): void => {
           styleLoaded = true;
           tileHealth = tileLoaded();
           installRouteLayers();
+          syncPoiStyling(true);
         };
         const handleStyleLoad = (): void => {
           styleLoaded = true;
           boostDarkOverviewBasemap();
           installRouteLayers();
+          syncPoiStyling(true);
           if (reFitOnStyleLoad) {
             reFitOnStyleLoad = false;
             refitCurrentTarget(false);
@@ -1184,6 +1237,102 @@ const StreetMapMount = Mount.makeStream(
           if (legPopup !== null) {
             legPopup.setMaxWidth(maxWidth);
           }
+          if (poiPopup !== null) {
+            poiPopup.setMaxWidth(maxWidth);
+          }
+        };
+
+        const closePoiPopup = (): void => {
+          if (poiPopup !== null && poiPopupOpen) {
+            poiPopup.remove();
+          }
+          poiPopupOpen = false;
+        };
+
+        const openPoiPopup = (poi: ClickedBasemapPoi): void => {
+          if (disposed) {
+            return;
+          }
+          if (popupOpen) {
+            closePopupProgrammatically();
+          }
+          if (legPopupOpen) {
+            closeLegPopup();
+          }
+          if (lastLegendOpen) {
+            offer(StreetMapMessage.CloseLegend());
+          }
+          if (lastPoiPanelOpen) {
+            offer(StreetMapMessage.ClosePoiPanel());
+          }
+          const maxWidth = `${popupMaxWidthForCanvas(node.clientWidth)}px`;
+          if (poiPopup === null) {
+            poiPopup = new Api.Popup({
+              closeButton: false,
+              closeOnClick: false,
+              closeOnMove: false,
+              focusAfterOpen: false,
+              maxWidth,
+              className: POI_POPUP_SHELL_CLASS,
+              offset: POPUP_OFFSET_PX,
+            });
+          } else {
+            poiPopup.setMaxWidth(maxWidth);
+          }
+          const defaultDayId = lastScopeId !== "" ? lastScopeId : currentScrollDayId;
+          const content = buildPoiPopupDom(doc, currentTrip, poi, defaultDayId, {
+            onClose: closePoiPopup,
+            onSaveIdea: (clicked) => {
+              rememberBasemapPoiForSave(clicked);
+              closePoiPopup();
+              offer(
+                StreetMapMessage.QuickSavePoi({
+                  lat: clicked.lat,
+                  lon: clicked.lon,
+                  name: clicked.name,
+                  address: "",
+                  dayId: "",
+                }),
+              );
+            },
+            onAddToDay: (clicked, dayId) => {
+              rememberBasemapPoiForSave(clicked);
+              closePoiPopup();
+              offer(
+                StreetMapMessage.QuickSavePoi({
+                  lat: clicked.lat,
+                  lon: clicked.lon,
+                  name: clicked.name,
+                  address: "",
+                  dayId,
+                }),
+              );
+            },
+            onEditDetails: (clicked) => {
+              rememberBasemapPoiForSave(clicked);
+              closePoiPopup();
+              offer(
+                StreetMapMessage.AddPoiDetails({
+                  lat: clicked.lat,
+                  lon: clicked.lon,
+                  name: clicked.name,
+                  address: "",
+                }),
+              );
+            },
+            onSelectExisting: (entryId) => {
+              closePoiPopup();
+              suppressedPopupSelection = "";
+              offer(StreetMapMessage.Select({ id: entryId }));
+            },
+          });
+          const alignedLon = alignLonToReference(poi.lon, map.getCenter().lng);
+          poiPopup.setLngLat([alignedLon, poi.lat]).setDOMContent(content);
+          if (!poiPopupOpen) {
+            poiPopupOpen = true;
+            poiPopup.addTo(map);
+          }
+          schedulePopupPan();
         };
 
         const openLegPopup = (leg: ProjectedLeg, anchor?: Maplibre.LngLatLike): void => {
@@ -1193,8 +1342,14 @@ const StreetMapMount = Mount.makeStream(
           if (popupOpen) {
             closePopupProgrammatically();
           }
+          if (poiPopupOpen) {
+            closePoiPopup();
+          }
           if (lastLegendOpen) {
             offer(StreetMapMessage.CloseLegend());
+          }
+          if (lastPoiPanelOpen) {
+            offer(StreetMapMessage.ClosePoiPanel());
           }
           const targetId = legSelectionTargetId(leg);
           legPopupSelectedId = targetId;
@@ -1247,13 +1402,15 @@ const StreetMapMount = Mount.makeStream(
           clearHoveredLeg(hoveredLegId);
         };
         const handleLegLayerEnter = (): void => {
+          hoveringLeg = true;
           if (!disposed) {
             map.getCanvas().style.cursor = "pointer";
           }
         };
         const handleLegLayerExit = (): void => {
+          hoveringLeg = false;
           if (!disposed) {
-            map.getCanvas().style.cursor = "";
+            map.getCanvas().style.cursor = hoveringPoi ? "pointer" : "";
           }
         };
 
@@ -1304,6 +1461,34 @@ const StreetMapMount = Mount.makeStream(
               return;
             }
           }
+          const poiLayers =
+            styleLoaded && currentPoiPrefs.density > 0
+              ? interactiveBasemapPoiLayers(map, activeProvider)
+              : [];
+          if (poiLayers.length > 0) {
+            const pad = 7;
+            const poiFeatures = map.queryRenderedFeatures(
+              [
+                [event.point.x - pad, event.point.y - pad],
+                [event.point.x + pad, event.point.y + pad],
+              ],
+              { layers: poiLayers },
+            );
+            const fallback = validCoordinates(event.lngLat.lat, event.lngLat.lng);
+            if (fallback !== null && poiFeatures.length > 0) {
+              const clickedPoi = extractClickedBasemapPoi(
+                poiFeatures as unknown as ReadonlyArray<RenderedFeatureLike>,
+                fallback,
+                currentTrip,
+                currentFinish(doc),
+              );
+              if (clickedPoi !== null) {
+                openPoiPopup(clickedPoi);
+                return;
+              }
+            }
+          }
+          closePoiPopup();
           closeLegPopup();
           dismiss();
         };
@@ -1339,6 +1524,25 @@ const StreetMapMount = Mount.makeStream(
         };
         const handleMapMouseMove = (event: Maplibre.MapMouseEvent): void => {
           const now = Date.now();
+          if (now - lastPoiHoverCheckAt >= 60) {
+            lastPoiHoverCheckAt = now;
+            if (!currentPingMode && !hoveringLeg && styleLoaded) {
+              const poiLayers =
+                currentPoiPrefs.density > 0 ? interactiveBasemapPoiLayers(map, activeProvider) : [];
+              const overPoi =
+                poiLayers.length > 0 &&
+                map.queryRenderedFeatures(event.point, { layers: poiLayers }).length > 0;
+              if (overPoi !== hoveringPoi) {
+                hoveringPoi = overPoi;
+                map.getCanvas().style.cursor = overPoi ? "pointer" : "";
+              }
+            } else if (hoveringPoi) {
+              hoveringPoi = false;
+              if (!hoveringLeg) {
+                map.getCanvas().style.cursor = "";
+              }
+            }
+          }
           if (now - lastCursorEmitAt < 50) {
             return;
           }
@@ -1361,7 +1565,7 @@ const StreetMapMount = Mount.makeStream(
           updateClusterMode();
           relayoutClusterOffsets();
           // Re-clamp popups after zoom gestures and fit animations settle.
-          if (popupOpen || legPopupOpen) {
+          if (popupOpen || legPopupOpen || poiPopupOpen) {
             schedulePopupPan();
           }
         };
@@ -1485,6 +1689,10 @@ const StreetMapMount = Mount.makeStream(
             if (event.key !== "Escape" || doc.querySelector("dialog[open]") !== null) {
               return;
             }
+            if (poiPopupOpen) {
+              closePoiPopup();
+              return;
+            }
             if (legPopupOpen) {
               closeLegPopup();
               return;
@@ -1553,6 +1761,11 @@ const StreetMapMount = Mount.makeStream(
               searchMarkerElement = null;
               searchLabelElement = null;
             }
+            if (poiPopup !== null) {
+              poiPopup.remove();
+              poiPopup = null;
+            }
+            poiPopupOpen = false;
             if (legPopup !== null) {
               legPopup.remove();
               legPopup = null;
@@ -1775,15 +1988,17 @@ const StreetMapMount = Mount.makeStream(
         // Pan just enough to keep the whole popup inside the visible map pane.
         function clampPopupIntoView(): void {
           popupPanFrame = 0;
-          if (disposed || (!popupOpen && !legPopupOpen)) {
+          if (disposed || (!popupOpen && !legPopupOpen && !poiPopupOpen)) {
             return;
           }
           const popupElement =
-            legPopupOpen && legPopup !== null
-              ? legPopup.getElement()
-              : popup !== null
-                ? popup.getElement()
-                : undefined;
+            poiPopupOpen && poiPopup !== null
+              ? poiPopup.getElement()
+              : legPopupOpen && legPopup !== null
+                ? legPopup.getElement()
+                : popup !== null
+                  ? popup.getElement()
+                  : undefined;
           if (popupElement === undefined) {
             return;
           }
@@ -1895,6 +2110,9 @@ const StreetMapMount = Mount.makeStream(
           if (legPopupOpen) {
             closeLegPopup();
           }
+          if (poiPopupOpen) {
+            closePoiPopup();
+          }
           const group = pinGroups.find((candidate) =>
             candidate.pins.some((pin) => pin.id === selectedPin.id),
           );
@@ -1925,6 +2143,9 @@ const StreetMapMount = Mount.makeStream(
           if (!popupOpen) {
             if (lastLegendOpen) {
               offer(StreetMapMessage.CloseLegend());
+            }
+            if (lastPoiPanelOpen) {
+              offer(StreetMapMessage.ClosePoiPanel());
             }
             popup
               .setLngLat(lngLat)
@@ -2842,6 +3063,13 @@ const StreetMapMount = Mount.makeStream(
           const previousScopeId = lastScopeId;
           const legendOpened = args.legendOpen === true && !lastLegendOpen;
           lastLegendOpen = args.legendOpen === true;
+          const poiPanelOpened = args.poiPanelOpen === true && !lastPoiPanelOpen;
+          lastPoiPanelOpen = args.poiPanelOpen === true;
+          currentPoiPrefs = {
+            mode: args.poiMode,
+            density: args.poiDensity,
+            categories: { ...args.poiCategories },
+          };
           const nextScrollDayId = args.scrollDayId ?? "";
           const scrollDayChanged = nextScrollDayId !== lastScrollDayId;
           currentScrollDayId = nextScrollDayId;
@@ -2862,9 +3090,10 @@ const StreetMapMount = Mount.makeStream(
             scrollFollowPaused = false;
             offer(StreetMapMessage.SetScrollFollowPaused({ paused: false }));
           }
-          if (legendOpened && (popupOpen || legPopupOpen)) {
+          if ((legendOpened || poiPanelOpened) && (popupOpen || legPopupOpen || poiPopupOpen)) {
             closePopupProgrammatically();
             closeLegPopup();
+            closePoiPopup();
             suppressedPopupSelection = args.selectedId;
             if (lastSelectedId !== "") {
               lastSelectedId = "";
@@ -2874,6 +3103,7 @@ const StreetMapMount = Mount.makeStream(
           if (scopeCleared) {
             closePopupProgrammatically();
             closeLegPopup();
+            closePoiPopup();
             if (args.selectedId !== "") {
               suppressedPopupSelection = args.selectedId;
             }
@@ -2981,6 +3211,7 @@ const StreetMapMount = Mount.makeStream(
           if (scopeChanged) {
             closePopupProgrammatically();
             closeLegPopup();
+            closePoiPopup();
             suppressedPopupSelection = args.selectedId;
             lastPopupPinId = "";
             popupKey = "";
@@ -2988,6 +3219,7 @@ const StreetMapMount = Mount.makeStream(
           }
 
           syncPopup(args.trip, args.selectedId);
+          syncPoiStyling(false);
           updateZoomClass();
 
           const nextCamera: MapCameraState = {
@@ -3055,6 +3287,20 @@ const StreetMapMount = Mount.makeStream(
     ),
 );
 
+function parsePoiDensity(raw: string): PoiDensity {
+  const numeric = Number(raw);
+  if (numeric <= 0) {
+    return 0;
+  }
+  if (numeric === 1) {
+    return 1;
+  }
+  if (numeric === 2) {
+    return 2;
+  }
+  return 3;
+}
+
 export const StreetMap = Html.component({
   name: "StreetMap",
   props: StreetMapProps,
@@ -3062,19 +3308,30 @@ export const StreetMap = Html.component({
   message: StreetMapMessage,
   events: StreetMapEvents,
 }).make({
-  init: () => ({
-    zoomIn: 0,
-    zoomOut: 0,
-    fit: 0,
-    fitFocus: 0,
-    legendOpen: false,
-    scrollFollowPaused: false,
-    resumeFollow: 0,
-    provider: "openfreemap" as const,
-  }),
+  init: () => {
+    const poiPrefs = loadPoiPreferences();
+    return {
+      zoomIn: 0,
+      zoomOut: 0,
+      fit: 0,
+      fitFocus: 0,
+      legendOpen: false,
+      poiPanelOpen: false,
+      poiMode: poiPrefs.mode,
+      poiDensity: poiPrefs.density,
+      poiCategories: poiPrefs.categories,
+      scrollFollowPaused: false,
+      resumeFollow: 0,
+      provider: "openfreemap" as const,
+    };
+  },
   update: {
     Select: ($, { id }) => $.emit(StreetMapEvents.Select({ id })),
     Locate: ($, { lat, lon }) => $.emit(StreetMapEvents.Locate({ lat, lon })),
+    QuickSavePoi: ($, { lat, lon, name, address, dayId }) =>
+      $.emit(StreetMapEvents.QuickSave({ lat, lon, name, address, dayId })),
+    AddPoiDetails: ($, { lat, lon, name, address }) =>
+      $.emit(StreetMapEvents.Add({ lat, lon, name, address })),
     DropPing: ($, { lat, lon }) => $.emit(StreetMapEvents.DropPing({ lat, lon })),
     SelectPing: ($, { id }) => $.emit(StreetMapEvents.SelectPing({ id })),
     CursorMove: ($, { lat, lon }) => $.emit(StreetMapEvents.CursorMove({ lat, lon })),
@@ -3086,8 +3343,43 @@ export const StreetMap = Html.component({
     ClickedZoomOut: ($) => $.evolve({ zoomOut: (value) => value + 1 }),
     ClickedFit: ($) => $.evolve({ fit: (value) => value + 1 }),
     ClickedFitFocus: ($) => $.evolve({ fitFocus: (value) => value + 1 }),
-    ClickedToggleLegend: ($) => $.evolve({ legendOpen: (value) => !value }),
+    ClickedToggleLegend: ($) =>
+      $.set({ ...$.model, legendOpen: !$.model.legendOpen, poiPanelOpen: false }),
     CloseLegend: ($) => $.evolve({ legendOpen: () => false }),
+    ClickedTogglePoiPanel: ($) =>
+      $.set({ ...$.model, poiPanelOpen: !$.model.poiPanelOpen, legendOpen: false }),
+    ClosePoiPanel: ($) => $.evolve({ poiPanelOpen: () => false }),
+    SetPoiMode: ($, { mode }) => {
+      const next = { ...$.model, poiMode: mode };
+      savePoiPreferences({
+        mode: next.poiMode,
+        density: next.poiDensity,
+        categories: next.poiCategories,
+      });
+      return $.set(next);
+    },
+    SetPoiDensity: ($, { density }) => {
+      const next = { ...$.model, poiDensity: density };
+      savePoiPreferences({
+        mode: next.poiMode,
+        density: next.poiDensity,
+        categories: next.poiCategories,
+      });
+      return $.set(next);
+    },
+    SetPoiCategories: ($, { categories }) => {
+      const next = {
+        ...$.model,
+        poiMode: "custom" as const,
+        poiCategories: categories,
+      };
+      savePoiPreferences({
+        mode: next.poiMode,
+        density: next.poiDensity,
+        categories: next.poiCategories,
+      });
+      return $.set(next);
+    },
     SetScrollFollowPaused: ($, { paused }) => $.evolve({ scrollFollowPaused: () => paused }),
     ClickedFollowScroll: ($) =>
       $.evolve({
@@ -3239,6 +3531,141 @@ export const StreetMap = Html.component({
             h.ul.class("street-legend__lines").children(legendLines),
           )
       : null;
+    const smartPoiContext = resolveSmartPoiContext(trip, scopeId, h.props.selectedId);
+    const effectivePoiCategories = resolveEffectivePoiCategories(
+      {
+        mode: model.poiMode,
+        density: model.poiDensity,
+        categories: model.poiCategories,
+      },
+      smartPoiContext,
+    );
+    const poiCard = model.poiPanelOpen
+      ? h.div
+          .class("street-map__poi-card")
+          .attr("id", POI_PANEL_ID)
+          .attrs({ role: "group", "aria-label": "Map places filter" })
+          .children(
+            h.div.class("street-poi__head").children(
+              h.span.class("street-legend__title").children("Map places"),
+              h.button
+                .key("poi-smart-mode")
+                .attr("type", "button")
+                .class("street-poi__smart-btn", model.poiMode === "smart" && "is-active")
+                .attr("aria-pressed", model.poiMode === "smart" ? "true" : "false")
+                .attr(
+                  "title",
+                  model.poiMode === "smart"
+                    ? "Automatically adjusts places to match your itinerary"
+                    : "Switch back to automatic itinerary-aware places",
+                )
+                .on(
+                  "click",
+                  StreetMapMessage.SetPoiMode({
+                    mode: model.poiMode === "smart" ? "custom" : "smart",
+                  }),
+                )
+                .children(model.poiMode === "smart" ? "✦ Auto" : "Auto"),
+            ),
+            h.p
+              .class("street-poi__hint")
+              .children(
+                model.poiDensity === 0
+                  ? "Basemap places hidden"
+                  : model.poiMode === "smart"
+                    ? (smartPoiContext.reasons[0] ?? "Auto: itinerary-aware places")
+                    : "Custom categories active",
+              ),
+            h.div.class("street-poi__slider-row").children(
+              h.div
+                .class("street-poi__slider-labels")
+                .children(
+                  h.span.class("street-poi__slider-title").children("Density"),
+                  h.span
+                    .class("street-poi__slider-val")
+                    .children(POI_DENSITY_LABELS[model.poiDensity]),
+                ),
+              h.input
+                .key("poi-density-slider")
+                .class("street-poi__slider")
+                .attrs({
+                  type: "range",
+                  min: "0",
+                  max: "3",
+                  step: "1",
+                  "aria-label": "Map places density",
+                  "aria-valuetext": POI_DENSITY_LABELS[model.poiDensity],
+                })
+                .value(String(model.poiDensity))
+                .on("input", ({ value }) =>
+                  StreetMapMessage.SetPoiDensity({ density: parsePoiDensity(value) }),
+                ),
+            ),
+            h.div
+              .class("street-poi__cats", model.poiDensity === 0 && "is-muted")
+              .attrs({ role: "group", "aria-label": "Place categories" })
+              .children(
+                POI_CATEGORIES.map((category) => {
+                  const active = model.poiDensity > 0 && effectivePoiCategories[category.id];
+                  const nextCategories = {
+                    ...effectivePoiCategories,
+                    [category.id]: !effectivePoiCategories[category.id],
+                  };
+                  return h.button
+                    .key(`poi-cat-${category.id}`)
+                    .attr("type", "button")
+                    .class("street-poi__cat", active && "is-active")
+                    .attr("aria-pressed", active ? "true" : "false")
+                    .attr("title", category.label)
+                    .style({
+                      "--poi-cat-light": category.lightColor,
+                      "--poi-cat-dark": category.darkColor,
+                    })
+                    .on("click", StreetMapMessage.SetPoiCategories({ categories: nextCategories }))
+                    .children(
+                      h.span.class("street-poi__dot").attr("aria-hidden", "true").children(""),
+                      h.span.children(category.shortLabel),
+                    );
+                }),
+              ),
+          )
+      : null;
+    const poiToggle = h.button
+      .key("poi-toggle")
+      .attr("type", "button")
+      .class(
+        "street-control",
+        "street-map__poi-toggle",
+        model.poiPanelOpen && "is-open",
+        model.poiDensity === 0 && "is-off",
+      )
+      .attr("aria-label", model.poiPanelOpen ? "Hide map places filter" : "Show map places filter")
+      .attr("aria-expanded", model.poiPanelOpen ? "true" : "false")
+      .attr("aria-controls", POI_PANEL_ID)
+      .attr(
+        "title",
+        `Map places (${POI_DENSITY_LABELS[model.poiDensity]}${model.poiMode === "smart" ? " · Auto" : ""})`,
+      )
+      .on("click", StreetMapMessage.ClickedTogglePoiPanel())
+      .children(
+        h.svg
+          .attrs({
+            width: "15",
+            height: "15",
+            viewBox: "0 0 16 16",
+            "aria-hidden": "true",
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "1.6",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          })
+          .children(
+            h.path.attr("d", "M8 14s4.5-4.1 4.5-7.6a4.5 4.5 0 1 0-9 0C3.5 9.9 8 14 8 14z"),
+            h.circle.attrs({ cx: "8", cy: "6.4", r: "1.6" }),
+          ),
+        h.span.class("street-map__poi-toggle-label").children("Places"),
+      );
     const legendToggle = h.button
       .key("legend-toggle")
       .attr("type", "button")
@@ -3289,6 +3716,10 @@ export const StreetMap = Html.component({
             fit: model.fit,
             fitFocus: model.fitFocus,
             legendOpen: model.legendOpen,
+            poiPanelOpen: model.poiPanelOpen,
+            poiMode: model.poiMode,
+            poiDensity: model.poiDensity,
+            poiCategories: model.poiCategories,
             pingMode: h.props.pingMode === true,
             activePingId: h.props.activePingId ?? "",
             draftPing: h.props.draftPing ?? null,
@@ -3312,7 +3743,13 @@ export const StreetMap = Html.component({
               "Follow scroll",
             )
         : null,
-      h.div.class("street-map__legend").children(legendCard, legendToggle),
+      h.div
+        .class("street-map__legend")
+        .children(
+          poiCard,
+          legendCard,
+          h.div.class("street-map__dock-buttons").children(legendToggle, poiToggle),
+        ),
       h.div
         .class("street-map__actions")
         .attrs({ role: "group", "aria-label": "Map controls" })

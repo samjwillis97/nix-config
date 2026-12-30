@@ -2483,6 +2483,10 @@ export const App = Html.component({
                         },
                         onEmit: {
                           ...mapEvents,
+                          QuickSave: ({ lat, lon, name, address, dayId }) =>
+                            Message.QuickSave({ lat, lon, name, address, dayId }),
+                          Add: ({ lat, lon, name, address }) =>
+                            Message.Add({ lat, lon, name, address }),
                           Offline: () => Message.Offline(),
                         },
                       })
