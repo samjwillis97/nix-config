@@ -33,7 +33,6 @@ export const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
 export const OPENFREEMAP_URL = "https://openfreemap.org/";
 export const OPENMAPTILES_URL = "https://openmaptiles.org/";
 export const HERE_ATTRIBUTION_URL = "https://www.here.com/";
-export const AMAZON_LOCATION_URL = "https://aws.amazon.com/location/";
 export const GOOGLE_DIRECTIONS_URL = "https://www.google.com/maps/dir/?api=1&destination=";
 export const EARTH_RADIUS_METERS = 6_371_000;
 export const HALF_WORLD_DEGREES = 180;

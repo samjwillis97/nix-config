@@ -12,6 +12,7 @@ const AMAZON_DARK_STYLE_URL = "/api/maps/v2/styles/Standard/descriptor?color-sch
 const PLACES_SEARCH_URL = "/api/places/search";
 const PLACES_SAVE_URL = "/api/places/save";
 const AWS_PLACE_ID_PREFIX = "aws:";
+export const HERE_ATTRIBUTION_URL = "https://www.here.com/";
 
 const STATUS_CACHE_TTL_MS = 60_000;
 const MAX_REMEMBERED_CANDIDATES = 200;
@@ -99,6 +100,20 @@ export function resetLocationClientState(): void {
   cachedStatus = null;
   recentAwsCandidates.clear();
   confirmedAwsPlaceIds.clear();
+}
+
+// Returns true when remote results came from HERE/Amazon Location (or the
+// proxy is known enabled and results didn't fall back to Photon).
+export function isUsingHereLocation(
+  results?: ReadonlyArray<{ readonly id: string; readonly origin?: string }>,
+): boolean {
+  if (results !== undefined) {
+    const remote = results.filter((item) => item.origin === undefined || item.origin === "remote");
+    if (remote.length > 0) {
+      return remote.some((item) => item.id.startsWith(AWS_PLACE_ID_PREFIX));
+    }
+  }
+  return peekCachedLocationStatus()?.enabled === true;
 }
 
 // Synchronously returns the cached proxy status when fresh, or null before first probe.

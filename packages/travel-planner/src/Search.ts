@@ -5,7 +5,7 @@ import type { Day, Trip } from "./types.ts";
 import { TripData } from "./ui.ts";
 import { dayDate } from "./model.ts";
 import { mergeSearchResults, photonAttributionUrl, searchLocalPlaces } from "./photon.ts";
-import { searchRemotePlaces } from "./location.ts";
+import { HERE_ATTRIBUTION_URL, isUsingHereLocation, searchRemotePlaces } from "./location.ts";
 import { FoundPlaceSchema, RemoteSearchStateSchema } from "./uiShared.ts";
 import "./search.css";
 
@@ -986,18 +986,30 @@ const PlaceSearchDefinition = Html.component({
               .class("wb-search__footer")
               .children(
                 online
-                  ? h.span
-                      .class("wb-search__footer-note")
-                      .children(
-                        "Online search: ",
-                        h.a
-                          .attr("href", photonAttributionUrl())
-                          .attr("target", "_blank")
-                          .attr("rel", "noreferrer noopener")
-                          .attr("title", "Open Photon in a new tab")
-                          .children("Photon"),
-                        " · OpenStreetMap contributors",
-                      )
+                  ? isUsingHereLocation(photonResults)
+                    ? h.span
+                        .class("wb-search__footer-note")
+                        .children(
+                          "Online search: ",
+                          h.a
+                            .attr("href", HERE_ATTRIBUTION_URL)
+                            .attr("target", "_blank")
+                            .attr("rel", "noreferrer noopener")
+                            .attr("title", "Open HERE in a new tab")
+                            .children("HERE"),
+                        )
+                    : h.span
+                        .class("wb-search__footer-note")
+                        .children(
+                          "Online search: ",
+                          h.a
+                            .attr("href", photonAttributionUrl())
+                            .attr("target", "_blank")
+                            .attr("rel", "noreferrer noopener")
+                            .attr("title", "Open Photon in a new tab")
+                            .children("Photon"),
+                          " · OpenStreetMap contributors",
+                        )
                   : h.span.class("wb-search__footer-note").children("Offline · Saved places only"),
               ),
           )

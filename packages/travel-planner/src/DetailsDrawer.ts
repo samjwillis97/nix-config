@@ -2281,7 +2281,7 @@ export const DetailsDrawer = Html.component({
           h.p.class("wb-drawer__error").attr("role", "alert").children(remoteErr),
         showPicker &&
           emptyRemote &&
-          h.p.class("wb-drawer__hint").children("No Photon matches for that query."),
+          h.p.class("wb-drawer__hint").children("No online matches for that query."),
         showPicker &&
           results.length > 0 &&
           h.ul
@@ -2311,7 +2311,13 @@ export const DetailsDrawer = Html.component({
                               ? "wb-drawer__result-tag wb-drawer__result-tag--local"
                               : "wb-drawer__result-tag",
                           )
-                          .children(result.origin === "local" ? "Trip" : "Photon"),
+                          .children(
+                            result.origin === "local"
+                              ? "Trip"
+                              : result.id.startsWith("aws:")
+                                ? "HERE"
+                                : "Photon",
+                          ),
                       ),
                   ),
               ),

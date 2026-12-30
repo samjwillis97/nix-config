@@ -213,6 +213,36 @@ test("classifyMapsProxyPath allowlists Maps v2 descriptors, tiles, glyphs, sprit
   );
   assert.ok(tile !== null);
   assert.equal(tile.operation, "map_tile");
+
+  const versionedSpriteJson = classifyMapsProxyPath(
+    "/v2/styles/4_1_0-beta_1/Standard/Dark/Default/sprites/sprites.json",
+    new URLSearchParams(),
+  );
+  assert.ok(versionedSpriteJson !== null);
+  assert.equal(versionedSpriteJson.operation, "map_asset");
+  assert.equal(versionedSpriteJson.isStyleDescriptor, false);
+
+  const versionedSprite2x = classifyMapsProxyPath(
+    "/v2/styles/4_1_0-beta_1/Standard/Light/Default/sprites/sprites@2x.png",
+    new URLSearchParams(),
+  );
+  assert.ok(versionedSprite2x !== null);
+  assert.equal(versionedSprite2x.operation, "map_asset");
+
+  const directSprite = classifyMapsProxyPath(
+    "/v2/styles/Standard/sprites/sprites.png",
+    new URLSearchParams(),
+  );
+  assert.ok(directSprite !== null);
+  assert.equal(directSprite.operation, "map_asset");
+
+  assert.equal(
+    classifyMapsProxyPath(
+      "/v2/styles/4_1_0-beta_1/../Standard/sprites/sprites.json",
+      new URLSearchParams(),
+    ),
+    null,
+  );
 });
 
 test("rewriteStyleDescriptorUrls rewrites regional AWS URLs to same-origin /api/maps/", () => {
