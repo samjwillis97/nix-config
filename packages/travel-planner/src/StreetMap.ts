@@ -1017,43 +1017,71 @@ const StreetMapMount = Mount.makeStream(
           }
         };
 
-        const resolveGlassPadding = (
-          base: ReturnType<typeof fitPaddingForWidth>,
+        const resolveVisibleMapPadding = (
+          base: { top: number; left: number; bottom: number; right: number } = {
+            top: POPUP_PADDING_TOP,
+            left: POPUP_PADDING_SIDE,
+            bottom: POPUP_PADDING_BOTTOM,
+            right: POPUP_PADDING_SIDE,
+          },
         ): { top: number; left: number; bottom: number; right: number } => {
-          let top = base.topLeft[1];
-          let left = base.topLeft[0];
-          let bottom = base.bottomRight[1];
-          const right = base.bottomRight[0];
+          let { top, left, bottom, right } = base;
           const mapRect = node.getBoundingClientRect();
           if (mapRect.width <= 0 || mapRect.height <= 0) {
             return { top, left, bottom, right };
           }
-          const sheet = doc.querySelector(".wb-workspace .wb-doc-pane");
-          if (sheet !== null) {
-            const sheetRect = sheet.getBoundingClientRect();
-            const isMobileSheet = node.clientWidth <= 800;
-            if (isMobileSheet && sheetRect.height > 0 && sheetRect.top < mapRect.bottom) {
-              const overlapBottom = Math.round(mapRect.bottom - sheetRect.top);
+          const isMobileSheet = node.clientWidth <= 800;
+          // Account for the floating Itinerary/workspace drawer (in any tab, not just .wb-doc-pane)
+          // and any open left drawer (e.g. MaybePanel) so zoomed locations never land behind them.
+          const overlays = doc.querySelectorAll<HTMLElement>(
+            ".wb-workspace:not(.is-peek), .wb-maybe",
+          );
+          for (const overlay of overlays) {
+            const overlayRect = overlay.getBoundingClientRect();
+            if (overlayRect.width <= 0 || overlayRect.height <= 0) {
+              continue;
+            }
+            if (isMobileSheet && overlayRect.height > 80 && overlayRect.top < mapRect.bottom) {
+              const overlapBottom = Math.round(mapRect.bottom - overlayRect.top);
               bottom = Math.max(
                 bottom,
                 Math.min(Math.round(mapRect.height * 0.56), overlapBottom + 20),
               );
             } else if (
               !isMobileSheet &&
-              sheetRect.width > 0 &&
-              sheetRect.height > 120 &&
-              sheetRect.right > mapRect.left &&
-              sheetRect.left < mapRect.right
+              overlayRect.height > 120 &&
+              overlayRect.right > mapRect.left &&
+              overlayRect.left < mapRect.right
             ) {
-              const overlapLeft = Math.round(sheetRect.right - mapRect.left);
-              left = Math.max(left, Math.min(Math.round(mapRect.width * 0.52), overlapLeft + 28));
+              const overlapLeft = Math.round(overlayRect.right - mapRect.left);
+              left = Math.max(left, Math.min(Math.round(mapRect.width * 0.62), overlapLeft + 28));
             }
           }
-          if (node.clientWidth > 800) {
+          if (!isMobileSheet) {
             top = Math.max(top, 84);
           }
           return { top, left, bottom, right };
         };
+
+        const visibleViewportCenter = (): Maplibre.LngLatLike | undefined => {
+          if (!hasUsableSize()) {
+            return undefined;
+          }
+          const pad = resolveVisibleMapPadding();
+          const x = pad.left + Math.max(0, node.clientWidth - pad.left - pad.right) / 2;
+          const y = pad.top + Math.max(0, node.clientHeight - pad.top - pad.bottom) / 2;
+          return map.unproject([x, y]);
+        };
+
+        const resolveGlassPadding = (
+          base: ReturnType<typeof fitPaddingForWidth>,
+        ): { top: number; left: number; bottom: number; right: number } =>
+          resolveVisibleMapPadding({
+            top: base.topLeft[1],
+            left: base.topLeft[0],
+            bottom: base.bottomRight[1],
+            right: base.bottomRight[0],
+          });
 
         const fitToClusterBounds = (cluster: CityCluster): void => {
           if (disposed || !hasUsableSize()) {
@@ -1956,6 +1984,7 @@ const StreetMapMount = Mount.makeStream(
           map.flyTo({
             center: [targetLon, coords.lat],
             zoom: STREET_ZOOM,
+            padding: resolveVisibleMapPadding(),
             duration: reducedMotion() ? 0 : FLY_DURATION_MS,
           });
         }
@@ -1999,7 +2028,12 @@ const StreetMapMount = Mount.makeStream(
           }
           pendingPopupClamp = true;
           map.fitBounds(boundsToLngLatBounds(bounds), {
-            padding: LEG_FIT_PADDING,
+            padding: resolveVisibleMapPadding({
+              top: LEG_FIT_PADDING,
+              left: LEG_FIT_PADDING,
+              bottom: LEG_FIT_PADDING,
+              right: LEG_FIT_PADDING,
+            }),
             maxZoom: SCOPE_FIT_MAX_ZOOM,
             duration: reducedMotion() ? 0 : FOCUS_DURATION_MS,
           });
@@ -2113,34 +2147,44 @@ const StreetMapMount = Mount.makeStream(
                 Math.max(dockBottomPad, mapRect.height * POPUP_COMPACT_BOTTOM_RATIO),
               )
             : POPUP_PADDING_BOTTOM;
+          const visiblePad = resolveVisibleMapPadding({
+            top: topPad,
+            left: sidePad,
+            bottom: bottomPad,
+            right: sidePad,
+          });
+          const effectiveTopPad = visiblePad.top;
+          const effectiveLeftPad = visiblePad.left;
+          const effectiveBottomPad = visiblePad.bottom;
+          const effectiveRightPad = visiblePad.right;
           const availableHeight = Math.max(
             POPUP_MIN_VISIBLE_HEIGHT,
-            mapRect.height - topPad - bottomPad,
+            mapRect.height - effectiveTopPad - effectiveBottomPad,
           );
           const popupContent = popupElement.querySelector<HTMLElement>(".street-popup");
           if (popupContent !== null) {
             popupContent.style.maxHeight = `${Math.floor(availableHeight)}px`;
           }
           const rect = popupElement.getBoundingClientRect();
-          const availableWidth = mapRect.width - sidePad * 2;
-          const fitSlotHeight = mapRect.height - topPad - bottomPad;
+          const availableWidth = mapRect.width - effectiveLeftPad - effectiveRightPad;
+          const fitSlotHeight = mapRect.height - effectiveTopPad - effectiveBottomPad;
           const canFitHorizontally = rect.width <= availableWidth + POPUP_PAN_EPSILON_PX;
           const canFitVertically = rect.height <= fitSlotHeight + POPUP_PAN_EPSILON_PX;
           let dx = 0;
           let dy = 0;
           // MapLibre panBy shifts the camera center by the offset, so negate screen-space popup shifts.
           if (canFitHorizontally) {
-            if (rect.left < mapRect.left + sidePad) {
-              dx = mapRect.left + sidePad - rect.left;
-            } else if (rect.right > mapRect.right - sidePad) {
-              dx = mapRect.right - sidePad - rect.right;
+            if (rect.left < mapRect.left + effectiveLeftPad) {
+              dx = mapRect.left + effectiveLeftPad - rect.left;
+            } else if (rect.right > mapRect.right - effectiveRightPad) {
+              dx = mapRect.right - effectiveRightPad - rect.right;
             }
           }
           if (canFitVertically) {
-            if (rect.top < mapRect.top + topPad) {
-              dy = mapRect.top + topPad - rect.top;
-            } else if (rect.bottom > mapRect.bottom - bottomPad) {
-              dy = mapRect.bottom - bottomPad - rect.bottom;
+            if (rect.top < mapRect.top + effectiveTopPad) {
+              dy = mapRect.top + effectiveTopPad - rect.top;
+            } else if (rect.bottom > mapRect.bottom - effectiveBottomPad) {
+              dy = mapRect.bottom - effectiveBottomPad - rect.bottom;
             }
           }
           if (Math.abs(dx) >= POPUP_PAN_EPSILON_PX || Math.abs(dy) >= POPUP_PAN_EPSILON_PX) {
@@ -3062,6 +3106,7 @@ const StreetMapMount = Mount.makeStream(
           map.flyTo({
             center: [aligned, coords.lat],
             zoom: Math.max(map.getZoom(), SEARCH_ZOOM),
+            padding: resolveVisibleMapPadding(),
             duration: reducedMotion() ? 0 : FLY_DURATION_MS,
           });
         }
@@ -3194,12 +3239,22 @@ const StreetMapMount = Mount.makeStream(
           if (args.zoomIn !== lastZoomIn) {
             lastZoomIn = args.zoomIn;
             pendingPopupClamp = true;
-            map.zoomIn({ duration: ZOOM_BUTTON_DURATION_MS });
+            const around = visibleViewportCenter();
+            map.easeTo({
+              zoom: Math.min(MAP_MAX_ZOOM, map.getZoom() + 1),
+              ...(around !== undefined ? { around } : {}),
+              duration: reducedMotion() ? 0 : ZOOM_BUTTON_DURATION_MS,
+            });
           }
           if (args.zoomOut !== lastZoomOut) {
             lastZoomOut = args.zoomOut;
             pendingPopupClamp = true;
-            map.zoomOut({ duration: ZOOM_BUTTON_DURATION_MS });
+            const around = visibleViewportCenter();
+            map.easeTo({
+              zoom: Math.max(MAP_MIN_ZOOM, map.getZoom() - 1),
+              ...(around !== undefined ? { around } : {}),
+              duration: reducedMotion() ? 0 : ZOOM_BUTTON_DURATION_MS,
+            });
           }
 
           const projection = getCachedMapProjection(args.trip, args.scopeId, args.flights);
@@ -3276,7 +3331,11 @@ const StreetMapMount = Mount.makeStream(
               if (followKey !== lastFollowedKey) {
                 lastFollowedKey = followKey;
                 const alignedLon = alignLonToReference(targetPeer.lon, map.getCenter().lng);
-                map.easeTo({ center: [alignedLon, targetPeer.lat], duration: 320 });
+                map.easeTo({
+                  center: [alignedLon, targetPeer.lat],
+                  padding: resolveVisibleMapPadding(),
+                  duration: 320,
+                });
               }
             }
           } else {
