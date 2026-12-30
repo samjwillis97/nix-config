@@ -7,12 +7,15 @@ import {
   formatDistance,
   formatDurationMin,
   googleLegUrl,
+  googlePlaceUrl,
   modeLabel,
 } from "../mapsLinks.ts";
-import type { Trip } from "../types.ts";
+import { dayDate } from "../model.ts";
+import type { Day, Trip } from "../types.ts";
 import { validCoordinates } from "./camera.ts";
 import { describeProjectedPin, legEndpoints, legLabel } from "./geometry.ts";
 import { createEntryIcon, createKindIcon, createModeIcon, createPopupIcon } from "./markers.ts";
+import type { ClickedBasemapPoi } from "./poi.ts";
 import {
   LEG_ACTION_APPLE,
   LEG_ACTION_GOOGLE,
@@ -248,4 +251,170 @@ export function placePopupKeyFor(
     details.meta,
     details.directions,
   ]);
+}
+
+function dayOptionText(trip: Trip, day: Day, index: number): string {
+  const title = day.title.trim() || `Day ${index + 1}`;
+  if (day.kind === "bucket") {
+    return `Bucket · ${title}`;
+  }
+  const date = dayDate(trip, day.id);
+  return date !== "" ? `${index + 1}. ${title} · ${date}` : `${index + 1}. ${title}`;
+}
+
+export interface PoiPopupCallbacks {
+  readonly onClose: () => void;
+  readonly onSaveIdea: (poi: ClickedBasemapPoi) => void;
+  readonly onAddToDay: (poi: ClickedBasemapPoi, dayId: string) => void;
+  readonly onEditDetails: (poi: ClickedBasemapPoi) => void;
+  readonly onSelectExisting: (entryId: string) => void;
+}
+
+export function buildPoiPopupContent(
+  doc: Document,
+  trip: Trip,
+  poi: ClickedBasemapPoi,
+  defaultDayId: string,
+  callbacks: PoiPopupCallbacks,
+): HTMLElement {
+  const root = doc.createElement("article");
+  root.className = "street-popup street-popup--poi";
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", `Map place ${poi.name}`);
+
+  const header = doc.createElement("header");
+  header.className = "street-popup__head";
+  const kicker = doc.createElement("span");
+  kicker.className = "street-popup__kicker";
+  const dot = doc.createElement("span");
+  dot.className = "street-popup__poi-dot";
+  dot.style.backgroundColor = poi.accentColor;
+  const kickerText = doc.createElement("span");
+  kickerText.textContent = poi.categoryLabel;
+  kicker.append(dot, kickerText);
+
+  const closeButton = doc.createElement("button");
+  closeButton.type = "button";
+  closeButton.className = "street-popup__close";
+  closeButton.setAttribute("aria-label", "Close place popover");
+  closeButton.appendChild(createPopupIcon(doc, "close"));
+  closeButton.addEventListener("click", callbacks.onClose);
+  header.append(kicker, closeButton);
+
+  const title = doc.createElement("h3");
+  title.className = "street-popup__title";
+  title.textContent = poi.name;
+
+  const meta = doc.createElement("p");
+  meta.className = "street-popup__meta";
+  const latLabel = `${Math.abs(poi.lat).toFixed(4)}°${poi.lat >= 0 ? "N" : "S"}`;
+  const lonLabel = `${Math.abs(poi.lon).toFixed(4)}°${poi.lon >= 0 ? "E" : "W"}`;
+  meta.textContent =
+    poi.existingPlaceId !== null
+      ? `Already in this trip · ${latLabel} ${lonLabel}`
+      : `${latLabel} · ${lonLabel}`;
+
+  root.append(header, title, meta);
+
+  const quickRow = doc.createElement("div");
+  quickRow.className = "street-popup__poi-quick";
+
+  if (poi.existingEntryId !== null) {
+    const viewBtn = doc.createElement("button");
+    viewBtn.type = "button";
+    viewBtn.className = "street-popup__action street-popup__action--primary";
+    viewBtn.textContent = "View in trip";
+    viewBtn.addEventListener("click", () => callbacks.onSelectExisting(poi.existingEntryId!));
+    quickRow.appendChild(viewBtn);
+  }
+
+  const saveIdeaBtn = doc.createElement("button");
+  saveIdeaBtn.type = "button";
+  saveIdeaBtn.className =
+    poi.existingEntryId === null
+      ? "street-popup__action street-popup__action--primary"
+      : "street-popup__action";
+  saveIdeaBtn.textContent = poi.existingPlaceId !== null ? "Add visit idea" : "Save idea";
+  saveIdeaBtn.addEventListener("click", () => callbacks.onSaveIdea(poi));
+  quickRow.appendChild(saveIdeaBtn);
+  root.appendChild(quickRow);
+
+  if (trip.days.length > 0) {
+    const dayRow = doc.createElement("div");
+    dayRow.className = "street-popup__poi-day";
+
+    const select = doc.createElement("select");
+    select.className = "street-popup__poi-select";
+    select.setAttribute("aria-label", "Choose day to add this place");
+    const placeholder = doc.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Choose day…";
+    select.appendChild(placeholder);
+
+    let initialDay = "";
+    for (let index = 0; index < trip.days.length; index += 1) {
+      const day = trip.days[index]!;
+      const option = doc.createElement("option");
+      option.value = day.id;
+      option.textContent = dayOptionText(trip, day, index);
+      select.appendChild(option);
+      if (day.id === defaultDayId) {
+        initialDay = day.id;
+      }
+    }
+    if (initialDay === "" && trip.days.length > 0) {
+      initialDay = trip.days[0]!.id;
+    }
+    select.value = initialDay;
+
+    const addDayBtn = doc.createElement("button");
+    addDayBtn.type = "button";
+    addDayBtn.className = "street-popup__action";
+    addDayBtn.textContent = "Add to day";
+    addDayBtn.disabled = select.value === "";
+    select.addEventListener("change", () => {
+      addDayBtn.disabled = select.value === "";
+    });
+    addDayBtn.addEventListener("click", () => {
+      if (select.value !== "") {
+        callbacks.onAddToDay(poi, select.value);
+      }
+    });
+
+    dayRow.append(select, addDayBtn);
+    root.appendChild(dayRow);
+  }
+
+  const actions = doc.createElement("div");
+  actions.className = "street-popup__actions";
+
+  const editBtn = doc.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "street-popup__action";
+  editBtn.textContent = "Edit details";
+  editBtn.addEventListener("click", () => callbacks.onEditDetails(poi));
+
+  const googleLink = doc.createElement("a");
+  googleLink.className = "street-popup__action";
+  googleLink.href = googlePlaceUrl(poi.lat, poi.lon, poi.name);
+  googleLink.target = "_blank";
+  googleLink.rel = "noopener noreferrer";
+  googleLink.appendChild(createPopupIcon(doc, "external"));
+  const googleText = doc.createElement("span");
+  googleText.textContent = PLACE_ACTION_GOOGLE;
+  googleLink.appendChild(googleText);
+
+  const appleLink = doc.createElement("a");
+  appleLink.className = "street-popup__action";
+  appleLink.href = applePlaceUrl(poi.lat, poi.lon, poi.name);
+  appleLink.target = "_blank";
+  appleLink.rel = "noopener noreferrer";
+  appleLink.appendChild(createPopupIcon(doc, "external"));
+  const appleText = doc.createElement("span");
+  appleText.textContent = PLACE_ACTION_APPLE;
+  appleLink.appendChild(appleText);
+
+  actions.append(editBtn, googleLink, appleLink);
+  root.appendChild(actions);
+  return root;
 }

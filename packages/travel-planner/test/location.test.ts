@@ -573,3 +573,67 @@ test("client searchRemotePlaces falls back to Photon on 503 and confirms AWS pla
   await confirmActionsForAwsStorage(actions, saveFetch);
   assert.equal(saveCalls, 1);
 });
+
+test("handleLocationRequest forwards ETag/If-None-Match and returns private Cache-Control with 304 support", async () => {
+  const env: LocationEnv = {
+    LOCATION_BUDGET: makeBudgetNamespace(),
+    AWS_ACCESS_KEY_ID: "AKIAEXAMPLE",
+    AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    AWS_LOCATION_REGION: "ap-southeast-2",
+    LOCATION_DAILY_BUDGET_CENTS: "200",
+  };
+
+  let seenIfNoneMatch: string | undefined;
+  const fakeFetch = async (_input: string, init?: RequestInit): Promise<Response> => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    seenIfNoneMatch = headers["if-none-match"];
+    if (seenIfNoneMatch === '"tile-v1"') {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          etag: '"tile-v1"',
+          "cache-control": "public, max-age=43200",
+        },
+      });
+    }
+    return new Response("pbf-bytes", {
+      status: 200,
+      headers: {
+        "content-type": "application/vnd.mapbox-vector-tile",
+        etag: '"tile-v1"',
+        "cache-control": "public, max-age=43200",
+      },
+    });
+  };
+
+  const first = await handleLocationRequest(
+    new Request("https://waybook.williscloud.org/api/maps/v2/tiles/vector.basemap/14/8299/5638", {
+      method: "GET",
+      headers: { "cf-connecting-ip": "203.0.113.11" },
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.ok(first !== null);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("etag"), '"tile-v1"');
+  // Must stay private (browser-only) while preserving AWS's upstream max-age.
+  assert.equal(first.headers.get("cache-control"), "private, max-age=43200, no-transform");
+
+  const revalidated = await handleLocationRequest(
+    new Request("https://waybook.williscloud.org/api/maps/v2/tiles/vector.basemap/14/8299/5638", {
+      method: "GET",
+      headers: {
+        "cf-connecting-ip": "203.0.113.11",
+        "if-none-match": '"tile-v1"',
+      },
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.ok(revalidated !== null);
+  assert.equal(seenIfNoneMatch, '"tile-v1"');
+  assert.equal(revalidated.status, 304);
+  assert.equal(revalidated.headers.get("etag"), '"tile-v1"');
+  assert.equal(revalidated.headers.get("cache-control"), "private, max-age=43200, no-transform");
+});

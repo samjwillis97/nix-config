@@ -148,9 +148,11 @@ export const LEG_ACTION_GOOGLE = "Google Maps";
 export const LEG_ACTION_APPLE = "Apple Maps";
 export const LEG_POPUP_CLASS = "street-popup street-popup--leg";
 export const LEG_POPUP_SHELL_CLASS = "street-popup-shell street-popup-shell--leg";
+export const POI_POPUP_SHELL_CLASS = "street-popup-shell street-popup-shell--poi";
 export const PLACE_ACTION_GOOGLE = "Google Maps";
 export const PLACE_ACTION_APPLE = "Apple Maps";
 export const LEGEND_ID = "street-map-legend";
+export const POI_PANEL_ID = "street-map-poi-panel";
 export const LEGS_SOURCE_ID = "street-legs";
 export const LEG_LABELS_SOURCE_ID = "street-leg-labels";
 export const DETOUR_SOURCE_ID = "street-detour";
@@ -396,6 +398,19 @@ export const StreetMapProps = Schema.Struct({
 export const StreetMapEvents = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  QuickSave: {
+    lat: Schema.Number,
+    lon: Schema.Number,
+    name: Schema.String,
+    address: Schema.String,
+    dayId: Schema.String,
+  },
+  Add: {
+    lat: Schema.Number,
+    lon: Schema.Number,
+    name: Schema.String,
+    address: Schema.String,
+  },
   DropPing: { lat: Schema.Number, lon: Schema.Number },
   SelectPing: { id: Schema.String },
   CursorMove: { lat: Schema.Number, lon: Schema.Number },
@@ -405,10 +420,34 @@ export const StreetMapEvents = UiSchema.TaggedEnum({
 });
 
 const MapProviderSchema = Schema.Literals(["amazon-location", "openfreemap"]);
+const PoiDensitySchema = Schema.Literals([0, 1, 2, 3]);
+const PoiModeSchema = Schema.Literals(["smart", "custom"]);
+const PoiCategoriesSchema = Schema.Struct({
+  sights: Schema.Boolean,
+  food: Schema.Boolean,
+  stays: Schema.Boolean,
+  parks: Schema.Boolean,
+  transit: Schema.Boolean,
+  shops: Schema.Boolean,
+  essentials: Schema.Boolean,
+});
 
 export const StreetMapMessage = UiSchema.TaggedEnum({
   Select: { id: Schema.String },
   Locate: { lat: Schema.Number, lon: Schema.Number },
+  QuickSavePoi: {
+    lat: Schema.Number,
+    lon: Schema.Number,
+    name: Schema.String,
+    address: Schema.String,
+    dayId: Schema.String,
+  },
+  AddPoiDetails: {
+    lat: Schema.Number,
+    lon: Schema.Number,
+    name: Schema.String,
+    address: Schema.String,
+  },
   DropPing: { lat: Schema.Number, lon: Schema.Number },
   SelectPing: { id: Schema.String },
   CursorMove: { lat: Schema.Number, lon: Schema.Number },
@@ -422,6 +461,11 @@ export const StreetMapMessage = UiSchema.TaggedEnum({
   ClickedFitFocus: {},
   ClickedToggleLegend: {},
   CloseLegend: {},
+  ClickedTogglePoiPanel: {},
+  ClosePoiPanel: {},
+  SetPoiMode: { mode: PoiModeSchema },
+  SetPoiDensity: { density: PoiDensitySchema },
+  SetPoiCategories: { categories: PoiCategoriesSchema },
   SetScrollFollowPaused: { paused: Schema.Boolean },
   ClickedFollowScroll: {},
 });
@@ -433,6 +477,10 @@ export const StreetMapModel = Schema.Struct({
   fit: Schema.Number,
   fitFocus: Schema.Number,
   legendOpen: Schema.Boolean,
+  poiPanelOpen: Schema.Boolean,
+  poiMode: PoiModeSchema,
+  poiDensity: PoiDensitySchema,
+  poiCategories: PoiCategoriesSchema,
   scrollFollowPaused: Schema.Boolean,
   resumeFollow: Schema.Number,
   provider: MapProviderSchema,
@@ -455,6 +503,10 @@ export const StreetMapMountArgs = Schema.Struct({
   fit: Schema.Number,
   fitFocus: Schema.Number,
   legendOpen: Schema.optional(Schema.Boolean),
+  poiPanelOpen: Schema.optional(Schema.Boolean),
+  poiMode: PoiModeSchema,
+  poiDensity: PoiDensitySchema,
+  poiCategories: PoiCategoriesSchema,
   pingMode: Schema.optional(Schema.Boolean),
   activePingId: Schema.optional(Schema.String),
   draftPing: Schema.optional(Schema.NullOr(DraftPingSchema)),

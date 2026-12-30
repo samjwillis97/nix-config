@@ -7,8 +7,10 @@ import type { Action } from "./types.ts";
 import { searchPhoton, type FoundPlace, type PhotonBias, type PhotonFetch } from "./photon.ts";
 
 const LOCATION_STATUS_URL = "/api/location/status";
-const AMAZON_LIGHT_STYLE_URL = "/api/maps/v2/styles/Standard/descriptor?color-scheme=Light";
-const AMAZON_DARK_STYLE_URL = "/api/maps/v2/styles/Standard/descriptor?color-scheme=Dark";
+const AMAZON_LIGHT_STYLE_URL =
+  "/api/maps/v2/styles/Standard/descriptor?color-scheme=Light&travel-modes=Transit";
+const AMAZON_DARK_STYLE_URL =
+  "/api/maps/v2/styles/Standard/descriptor?color-scheme=Dark&travel-modes=Transit";
 const PLACES_SEARCH_URL = "/api/places/search";
 const PLACES_SAVE_URL = "/api/places/save";
 const AWS_PLACE_ID_PREFIX = "aws:";
@@ -45,7 +47,38 @@ let cachedStatus: CachedStatus | null = null;
 // flow (QuickSave, DetailsDrawer, LivingOutline, MaybePanel) upgrades them via
 // /api/places/save (IntendedUse="Storage") once before persisting to IndexedDB.
 const recentAwsCandidates = new Map<string, string>();
+const recentBasemapPoiKeys = new Set<string>();
 const confirmedAwsPlaceIds = new Set<string>();
+const BASEMAP_POI_MATCH_METERS = 250;
+const EARTH_RADIUS_METERS = 6_371_000;
+
+function approxDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_RADIUS_METERS * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+// Marks a clicked basemap POI so saving it enriches its address and records
+// IntendedUse="Storage" when the Amazon Location proxy is enabled.
+export function rememberBasemapPoiForSave(place: {
+  readonly name: string;
+  readonly lat: number;
+  readonly lon: number;
+}): void {
+  const key = candidateKey(place.lat, place.lon, place.name);
+  recentBasemapPoiKeys.add(key);
+  while (recentBasemapPoiKeys.size > MAX_REMEMBERED_CANDIDATES) {
+    const oldest = recentBasemapPoiKeys.values().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    recentBasemapPoiKeys.delete(oldest);
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -99,6 +132,7 @@ function rememberConfirmedPlaceId(placeId: string): void {
 export function resetLocationClientState(): void {
   cachedStatus = null;
   recentAwsCandidates.clear();
+  recentBasemapPoiKeys.clear();
   confirmedAwsPlaceIds.clear();
 }
 
@@ -311,7 +345,7 @@ export async function confirmActionsForAwsStorage(
   actions: readonly Action[],
   fetchImpl: BrowserFetch = defaultFetch,
 ): Promise<Action[]> {
-  if (recentAwsCandidates.size === 0) {
+  if (recentAwsCandidates.size === 0 && recentBasemapPoiKeys.size === 0) {
     return [...actions];
   }
 
@@ -327,7 +361,49 @@ export async function confirmActionsForAwsStorage(
     }
 
     const key = candidateKey(action.place.lat, action.place.lon, action.place.name);
-    const awsPlaceId = recentAwsCandidates.get(key);
+    let awsPlaceId = recentAwsCandidates.get(key);
+
+    // Clicked basemap POIs don't have a PlaceId yet; resolve tightly near the
+    // clicked coordinates to fetch the street address and record Storage intent.
+    if (
+      awsPlaceId === undefined &&
+      recentBasemapPoiKeys.has(key) &&
+      (fetchImpl !== defaultFetch || peekCachedLocationStatus()?.enabled === true)
+    ) {
+      recentBasemapPoiKeys.delete(key);
+      try {
+        const searchRes = await fetchImpl(PLACES_SEARCH_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            query: action.place.name,
+            bias: { lat: action.place.lat, lon: action.place.lon },
+          }),
+        });
+        if (searchRes.ok) {
+          const payload: unknown = await searchRes.json();
+          if (isRecord(payload) && Array.isArray(payload.results)) {
+            for (const raw of payload.results) {
+              const parsed = parseFoundPlace(raw);
+              if (
+                parsed !== null &&
+                approxDistanceMeters(action.place.lat, action.place.lon, parsed.lat, parsed.lon) <=
+                  BASEMAP_POI_MATCH_METERS
+              ) {
+                const matchedId = awsPlaceIdFromFoundId(parsed.id);
+                if (matchedId !== null) {
+                  awsPlaceId = matchedId;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Proceed with the clicked coordinates if enrichment fails transiently.
+      }
+    }
+
     if (awsPlaceId === undefined || confirmedAwsPlaceIds.has(awsPlaceId)) {
       next.push(action);
       continue;
