@@ -591,6 +591,222 @@ function awsLayerRuleForDensity(
   }
 }
 
+const OPENMAPTILES_CLASSES: Readonly<Record<PoiCategoryId, readonly string[]>> = {
+  sights: [
+    "museum",
+    "gallery",
+    "attraction",
+    "monument",
+    "castle",
+    "ruins",
+    "artwork",
+    "theatre",
+    "cinema",
+    "theme_park",
+    "zoo",
+    "aquarium",
+    "stadium",
+    "place_of_worship",
+    "library",
+    "arts_centre",
+    "town_hall",
+    "college",
+    "university",
+  ],
+  food: [
+    "restaurant",
+    "cafe",
+    "fast_food",
+    "bar",
+    "pub",
+    "biergarten",
+    "ice_cream",
+    "bakery",
+    "winery",
+    "brewery",
+    "nightclub",
+  ],
+  stays: ["lodging", "hotel", "hostel", "motel", "guest_house", "campsite", "camp_site", "chalet"],
+  parks: [
+    "park",
+    "garden",
+    "cemetery",
+    "pitch",
+    "playground",
+    "golf",
+    "swimming_pool",
+    "dog_park",
+    "nature_reserve",
+    "viewpoint",
+  ],
+  transit: [
+    "rail",
+    "bus",
+    "airport",
+    "railway",
+    "ferry_terminal",
+    "aerialway",
+    "harbor",
+    "parking",
+    "bicycle_rental",
+  ],
+  shops: [
+    "shop",
+    "grocery",
+    "clothing_store",
+    "department_store",
+    "shopping_mall",
+    "books",
+    "gift",
+    "jewelry",
+    "shoe",
+    "florist",
+    "beverages",
+    "alcohol",
+    "butcher",
+    "convenience",
+    "hardware",
+    "furniture",
+    "electronics",
+    "kiosk",
+    "marketplace",
+    "supermarket",
+  ],
+  essentials: [
+    "hospital",
+    "clinic",
+    "pharmacy",
+    "doctors",
+    "dentist",
+    "bank",
+    "atm",
+    "post",
+    "police",
+    "fire_station",
+    "embassy",
+    "fuel",
+    "toilets",
+    "laundry",
+    "hairdresser",
+    "school",
+    "kindergarten",
+    "veterinary",
+    "office",
+    "car",
+  ],
+};
+
+function buildOpenFreeMapColorExpression(
+  finish: "light" | "dark",
+): Maplibre.ExpressionSpecification {
+  const branches: Array<string | string[]> = [];
+  for (const meta of POI_CATEGORIES) {
+    branches.push([...OPENMAPTILES_CLASSES[meta.id]]);
+    branches.push(finish === "dark" ? meta.darkColor : meta.lightColor);
+  }
+  return [
+    "match",
+    ["get", "class"],
+    ...branches,
+    finish === "dark" ? "#cbd5e1" : "#475569",
+  ] as unknown as Maplibre.ExpressionSpecification;
+}
+
+function applyOpenFreeMapPoiStyle(
+  map: Maplibre.Map,
+  style: Maplibre.StyleSpecification,
+  effectiveCategories: Record<PoiCategoryId, boolean>,
+  density: PoiDensity,
+  finish: "light" | "dark",
+  haloColor: string,
+): void {
+  const enabledClasses: string[] = [];
+  for (const meta of POI_CATEGORIES) {
+    if (effectiveCategories[meta.id] === true) {
+      enabledClasses.push(...OPENMAPTILES_CLASSES[meta.id]);
+    }
+  }
+  const hasEnabled = density > 0 && enabledClasses.length > 0;
+  const transitEnabled = density > 0 && effectiveCategories.transit === true;
+  const colorExpr = buildOpenFreeMapColorExpression(finish);
+  const transitColor = finish === "dark" ? "#93c5fd" : "#1d4ed8";
+
+  for (const layer of style.layers) {
+    const sourceLayer = "source-layer" in layer ? layer["source-layer"] : undefined;
+    const isPoiLayer = sourceLayer === "poi" || layer.id.toLowerCase().includes("poi");
+    if (!isPoiLayer) {
+      continue;
+    }
+
+    try {
+      if (layer.id === "poi_transit") {
+        map.setLayoutProperty(layer.id, "visibility", transitEnabled ? "visible" : "none");
+        if (transitEnabled && layer.type === "symbol") {
+          map.setLayerZoomRange(layer.id, density === 1 ? 13 : density === 2 ? 12 : 11.5, 24);
+          map.setPaintProperty(layer.id, "text-color", transitColor);
+          map.setPaintProperty(layer.id, "text-halo-color", haloColor);
+          map.setPaintProperty(layer.id, "text-halo-width", 1.5);
+        }
+        continue;
+      }
+
+      if (layer.id === "poi_r1" || layer.id === "poi_r7" || layer.id === "poi_r20") {
+        const tierVisible =
+          hasEnabled &&
+          (layer.id === "poi_r1" ||
+            (layer.id === "poi_r7" && density >= 2) ||
+            (layer.id === "poi_r20" && density >= 3));
+        map.setLayoutProperty(layer.id, "visibility", tierVisible ? "visible" : "none");
+        if (!tierVisible) {
+          continue;
+        }
+        const rankClauses: unknown[] =
+          layer.id === "poi_r1"
+            ? [
+                [">=", ["get", "rank"], 1],
+                ["<", ["get", "rank"], 7],
+              ]
+            : layer.id === "poi_r7"
+              ? [
+                  [">=", ["get", "rank"], 7],
+                  ["<", ["get", "rank"], 20],
+                ]
+              : [[">=", ["get", "rank"], 20]];
+        const minZoom =
+          layer.id === "poi_r1"
+            ? density === 1
+              ? 13.5
+              : density === 2
+                ? 12.5
+                : 12
+            : layer.id === "poi_r7"
+              ? density === 2
+                ? 14.5
+                : 13.5
+              : 15;
+        map.setLayerZoomRange(layer.id, minZoom, 24);
+        map.setFilter(layer.id, [
+          "all",
+          ["match", ["geometry-type"], ["MultiPoint", "Point"], true, false],
+          ["has", "rank"],
+          ...rankClauses,
+          ["in", ["get", "class"], ["literal", enabledClasses]],
+        ] as unknown as Maplibre.FilterSpecification);
+        if (layer.type === "symbol") {
+          map.setPaintProperty(layer.id, "text-color", colorExpr);
+          map.setPaintProperty(layer.id, "text-halo-color", haloColor);
+          map.setPaintProperty(layer.id, "text-halo-width", 1.5);
+        }
+        continue;
+      }
+
+      map.setLayoutProperty(layer.id, "visibility", hasEnabled ? "visible" : "none");
+    } catch {
+      // Skip non-standard layers.
+    }
+  }
+}
+
 // Applies dynamic category visibility, density zoom thresholds, and Google-style
 // color-coded label tints to the live MapLibre style with zero network calls.
 export function applyPoiStyleToMap(
@@ -608,18 +824,7 @@ export function applyPoiStyleToMap(
   const haloColor = finish === "dark" ? LABEL_HALO_DARK : LABEL_HALO_LIGHT;
 
   if (provider === "openfreemap") {
-    const anyEnabled =
-      density > 0 && POI_CATEGORIES.some((meta) => effectiveCategories[meta.id] === true);
-    for (const layer of style.layers) {
-      const sourceLayer = "source-layer" in layer ? layer["source-layer"] : undefined;
-      if (sourceLayer === "poi" || layer.id.toLowerCase().includes("poi")) {
-        try {
-          map.setLayoutProperty(layer.id, "visibility", anyEnabled ? "visible" : "none");
-        } catch {
-          // Skip non-standard layers.
-        }
-      }
-    }
+    applyOpenFreeMapPoiStyle(map, style, effectiveCategories, density, finish, haloColor);
     return;
   }
 

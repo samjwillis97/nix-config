@@ -1193,6 +1193,19 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
+  transition: left 280ms var(--ease-spring, ease);
+}
+
+@media (min-width: 801px) {
+  .wb-shell--trip:has(.wb-workspace:not(.is-peek)) .street-map__legend {
+    left: calc(14px + var(--wb-sheet-width, 454px) + 12px);
+    bottom: 16px;
+  }
+
+  .wb-shell--trip:has(.wb-workspace.is-expanded) .street-map__legend {
+    left: calc(14px + var(--wb-sheet-width-expanded, 572px) + 12px);
+    bottom: 16px;
+  }
 }
 
 .street-map__legend:has(.street-map__legend-card),
@@ -1206,25 +1219,28 @@
   gap: 6px;
 }
 
-.street-map__poi-toggle {
+.street-control.street-map__poi-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   width: auto;
-  padding: 0 10px;
+  min-width: 0;
+  padding: 0 11px;
   font-family: var(--wb-font-sans);
   font-size: 11.5px;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.street-map__poi-toggle.is-open {
+.street-control.street-map__poi-toggle.is-open {
   border-color: var(--wb-place);
   background: var(--wb-place-soft);
   color: var(--wb-place);
 }
 
-.street-map__poi-toggle.is-off {
+.street-control.street-map__poi-toggle.is-off {
   opacity: 0.72;
 }
 
@@ -1417,6 +1433,11 @@
   align-items: center;
   gap: 6px;
   margin-top: 7px;
+}
+
+.street-map .maplibregl-popup .street-popup__poi-day .street-popup__action {
+  flex: none;
+  white-space: nowrap;
 }
 
 .street-popup__poi-select {
