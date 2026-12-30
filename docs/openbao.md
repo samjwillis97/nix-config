@@ -209,11 +209,14 @@ In a follow-up PR, configure `my.openbao.server` in
 
 - `seal.type = "awskms"`, `region`, `kmsKeyId`, and
   `credentialsEnvironmentFile` pointing at the SOPS secret path.
+- `auditLog.enable = true` (default) to configure the declarative file audit
+  device at `/var/log/openbao/audit.log`.
 - `tailscaleServe.enable = true`.
-- `whoisJwt.enable = true` (wired to `packages/ts-whois-jwt`: `-jwks-listen`
-  default `127.0.0.1:8205`, `-default-audience` default `openbao`, `-ttl`
-  default `60s`, `-issuer` auto-derived from `tsnet` `Self.DNSName` or pinned
-  via `TS_WHOIS_JWT_ISSUER`, and optional `-ts-authkey-file`).
+- `whoisJwt.enable = true` (defaults to `packages/ts-whois-jwt` via `self`;
+  `-jwks-listen` default `127.0.0.1:8205`, `-default-audience` default
+  `openbao`, `-ttl` default `60s`, `-issuer` auto-derived from `tsnet`
+  `Self.DNSName` or pinned via `TS_WHOIS_JWT_ISSUER`, and optional
+  `-ts-authkey-file`).
 - `tsidp.enable = true` (for human OIDC login).
 
 Verify the PR checks (`nix-eval`, `nix-github-actions`, and `dix` closure diff
@@ -258,8 +261,11 @@ and `Seal Type` should be `awskms`.
 From a machine on the tailnet (or on `teeny`), export `VAULT_ADDR` and
 `VAULT_TOKEN`, then apply the declarative auth backends, roles, and policies.
 The `hashicorp/vault` provider (`~> 4.6`) does **not** read `BAO_ADDR` /
-`BAO_TOKEN` directly, so always export the `VAULT_*` variables (optionally
-mirroring them to `BAO_*` for the `bao` CLI).
+`BAO_TOKEN` directly. The `openbao` flake wrapper automatically maps
+`BAO_ADDR` and `BAO_TOKEN` to `VAULT_ADDR` and `VAULT_TOKEN` when `VAULT_*` are
+unset, so operators using `bao login` can run `nix run .#openbao.plan`
+directly; exporting `VAULT_*` explicitly also works when calling `tofu`
+outside the wrapper.
 
 Key defaults in `terranix/openbao.nix`:
 
@@ -312,7 +318,8 @@ Migrate one secret group at a time:
    an interactive operator shell; avoid passing secrets on shared command lines
    or logging them).
 2. Enable `my.openbao.agent` on the target host and declare the secret/template
-   mappings under `my.openbao.agent.secrets` / `my.openbao.agent.templates`.
+   mappings under `my.openbao.agent.secrets` (using `secretPath` and computed
+   read-only `path`) / `my.openbao.agent.templates`.
 3. Deploy and verify the rendered file path, ownership, mode, and consuming
    service health.
 4. Remove the redundant SOPS secret only after the OpenBao-backed consumer is

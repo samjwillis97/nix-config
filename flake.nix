@@ -310,6 +310,7 @@
           packages = {
             f = pkgs.callPackage ./packages/f { };
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
+            ts-whois-jwt = pkgs.callPackage ./packages/ts-whois-jwt { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
             run-planner = pkgs.callPackage ./packages/run-planner {
@@ -396,6 +397,7 @@
 
           checks = {
             supernote-bridge = config.packages.supernote-bridge;
+            ts-whois-jwt = config.packages.ts-whois-jwt;
             httpcraft = config.packages.httpcraft.tests.smoke;
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
@@ -415,6 +417,7 @@
             buildkite-agents = import ./nixos-modules/buildkite/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
+            openbao = import ./nixos-modules/openbao/tests.nix { inherit pkgs; };
             supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
             supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix {
               inherit pkgs;
@@ -563,6 +566,53 @@
 
               terraformWrapper.package = pkgs.opentofu;
             };
+
+            # Dedicated AWS KMS auto-unseal key and least-privilege IAM user for
+            # OpenBao on teeny. Applied by an operator with AWS admin
+            # credentials; keeps its own state local.
+            aws-openbao-kms = {
+              modules = [
+                ./terranix/aws-openbao-kms.nix
+              ];
+
+              extraArgs = {
+                inherit stateSettings;
+              };
+
+              workdir = ".terranix/aws-openbao-kms";
+
+              terraformWrapper.package = pkgs.opentofu;
+            };
+
+            # Declarative OpenBao mounts, JWT/OIDC auth backends, roles, and
+            # policies matching .sops.yaml trust boundaries.
+            openbao = {
+              modules = [
+                ./terranix/openbao.nix
+              ];
+
+              extraArgs = {
+                inherit stateSettings;
+              };
+
+              workdir = ".terranix/openbao";
+
+              terraformWrapper = {
+                package = pkgs.opentofu;
+
+                # hashicorp/vault reads VAULT_* rather than BAO_*. Reuse
+                # BAO_ADDR/BAO_TOKEN when VAULT_* are unset so operators using
+                # `bao login` can run `nix run .#openbao.plan` seamlessly.
+                prefixText = ''
+                  if [[ -z "''${VAULT_ADDR:-}" && -n "''${BAO_ADDR:-}" ]]; then
+                    export VAULT_ADDR="$BAO_ADDR"
+                  fi
+                  if [[ -z "''${VAULT_TOKEN:-}" && -n "''${BAO_TOKEN:-}" ]]; then
+                    export VAULT_TOKEN="$BAO_TOKEN"
+                  fi
+                '';
+              };
+            };
           };
 
           treefmt = {
@@ -625,6 +675,7 @@
                 ++ (with pkgs; [
                   # Secrets
                   age
+                  openbao
                   ssh-to-age
                   sops
 

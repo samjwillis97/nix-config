@@ -48,7 +48,8 @@ assume every tool mentioned in a guide is included in the development shell.
 | [`.github/workflows/`](.github/workflows/) | Evaluation, build, closure-diff, deployment and dependency-update automation                                                | [CI](docs/development.md#continuous-integration)       |
 
 For day-to-day work, see [build, deploy, inspect and compare closures](docs/operations.md),
-[stateful services and networking](docs/services.md), and the
+[stateful services and networking](docs/services.md),
+[OpenBao secrets management](docs/openbao.md), and the
 [media restore playbook](docs/media-restore-playbook.md).
 
 ## How composition works

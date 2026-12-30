@@ -4,8 +4,8 @@ This directory contains the Terranix modules that render the repository's
 infrastructure as Terraform JSON for OpenTofu. They do not deploy NixOS hosts,
 create SOPS files, or provision the Cloudflare API token.
 
-The flake registers two Terranix configurations in
-[`flake.nix`](../flake.nix):
+The flake registers Terranix configurations in [`flake.nix`](../flake.nix),
+including:
 
 - `terranix.terranixConfigurations.cloudflare` imports
   [`cloudflare.nix`](cloudflare.nix) and renders the Cloudflare tunnels, DNS
@@ -14,6 +14,11 @@ The flake registers two Terranix configurations in
   [`aws-state.nix`](aws-state.nix) and renders the S3 state bucket and the two
   GitHub OIDC roles that CI assumes. Its own state stays local and is applied
   once by an operator with AWS admin credentials.
+- `terranix.terranixConfigurations.aws-openbao-kms` and
+  `terranix.terranixConfigurations.openbao` import
+  [`aws-openbao-kms.nix`](aws-openbao-kms.nix) and [`openbao.nix`](openbao.nix)
+  for OpenBao's AWS KMS auto-unseal key and declarative auth/policy
+  configuration. See the [OpenBao runbook](../docs/openbao.md).
 
 Both configurations receive the same non-secret `stateSettings` attrset through
 `extraArgs`: the AWS account and region, the state bucket name and key, the

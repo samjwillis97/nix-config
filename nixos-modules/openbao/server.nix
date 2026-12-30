@@ -1,4 +1,4 @@
-{
+args@{
   config,
   lib,
   pkgs,
@@ -405,8 +405,13 @@ in
 
       package = lib.mkOption {
         type = lib.types.nullOr lib.types.package;
-        default = null;
-        description = "Package providing the Tailscale WhoIs JWT issuer binary (nullable so this module evaluates safely before the package is wired).";
+        default =
+          if args ? self && args.self ? packages then
+            args.self.packages.${pkgs.stdenv.hostPlatform.system}.ts-whois-jwt or null
+          else
+            null;
+        defaultText = lib.literalExpression "self.packages.\${pkgs.stdenv.hostPlatform.system}.ts-whois-jwt or null";
+        description = "Package providing the Tailscale WhoIs JWT issuer binary (defaults to the flake's ts-whois-jwt package when self is supplied, or null in standalone tests).";
       };
 
       listenAddr = lib.mkOption {
