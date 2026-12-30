@@ -425,6 +425,8 @@ const PoiModeSchema = Schema.Literals(["smart", "custom"]);
 const PoiCategoriesSchema = Schema.Struct({
   sights: Schema.Boolean,
   food: Schema.Boolean,
+  cafes: Schema.Boolean,
+  nightlife: Schema.Boolean,
   stays: Schema.Boolean,
   parks: Schema.Boolean,
   transit: Schema.Boolean,

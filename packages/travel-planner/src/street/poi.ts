@@ -4,12 +4,15 @@
 import type * as Maplibre from "maplibre-gl";
 import type { LatLon } from "../geo.ts";
 import type { MapProvider } from "../location.ts";
+import { kindIconPrimitives, modeIconPrimitives, type IconPrimitive } from "../outline/icons.ts";
 import type { Day, Entry, Place, Trip } from "../types.ts";
 import { haversineMeters, validCoordinates } from "./camera.ts";
 
 export type PoiCategoryId =
   | "sights"
   | "food"
+  | "cafes"
+  | "nightlife"
   | "stays"
   | "parks"
   | "transit"
@@ -49,6 +52,14 @@ export interface ClickedBasemapPoi {
   readonly existingEntryId: string | null;
 }
 
+export interface AwsLayerConfig {
+  readonly visibility: "visible" | "none";
+  readonly minzoom?: number;
+  readonly maxzoom?: number;
+  readonly filter?: Maplibre.FilterSpecification;
+  readonly textColor?: string | Maplibre.ExpressionSpecification;
+}
+
 export const POI_STORAGE_KEY = "waybook-poi-prefs";
 const EXISTING_PLACE_MATCH_METERS = 85;
 const LABEL_HALO_LIGHT = "#ffffff";
@@ -65,18 +76,34 @@ export const POI_CATEGORIES: readonly PoiCategoryMeta[] = [
   },
   {
     id: "food",
-    label: "Food & Drink",
-    shortLabel: "Food",
+    label: "Restaurants & Dining",
+    shortLabel: "Dining",
     lightColor: "#c2410c",
     darkColor: "#fdba74",
     awsLayers: ["poi_100_food_drink"],
   },
   {
+    id: "cafes",
+    label: "Cafes & Coffee",
+    shortLabel: "Cafes",
+    lightColor: "#92400e",
+    darkColor: "#fcd34d",
+    awsLayers: ["poi_100_food_drink"],
+  },
+  {
+    id: "nightlife",
+    label: "Bars & Nightlife",
+    shortLabel: "Bars",
+    lightColor: "#be123c",
+    darkColor: "#fda4af",
+    awsLayers: ["poi_200_going_out_entertainment"],
+  },
+  {
     id: "stays",
     label: "Stays & Hotels",
     shortLabel: "Stays",
-    lightColor: "#be185d",
-    darkColor: "#f9a8d4",
+    lightColor: "#0f766e",
+    darkColor: "#5eead4",
     awsLayers: ["poi_500_accommodations"],
   },
   {
@@ -126,6 +153,61 @@ export const POI_CATEGORIES: readonly PoiCategoryMeta[] = [
   },
 ];
 
+const POI_CATEGORY_BY_ID: Readonly<Record<PoiCategoryId, PoiCategoryMeta>> = Object.fromEntries(
+  POI_CATEGORIES.map((category) => [category.id, category]),
+) as Record<PoiCategoryId, PoiCategoryMeta>;
+
+// Uniform 16x16 1.5px-stroke monochrome SVG icons matching Waybook's outline icon set.
+const POI_ICON_PRIMITIVES: Readonly<Record<PoiCategoryId, readonly IconPrimitive[]>> = {
+  // Classical landmark facade
+  sights: [
+    { tag: "path", attrs: { d: "M2 6.2L8 2.4l6 3.8H2z" } },
+    { tag: "path", attrs: { d: "M3.8 6.2v5.4M8 6.2v5.4M12.2 6.2v5.4" } },
+    { tag: "path", attrs: { d: "M2 13h12" } },
+  ],
+  // Fork & knife (shared with outline meal icon)
+  food: kindIconPrimitives("meal"),
+  // Coffee cup with handle & saucer
+  cafes: [
+    {
+      tag: "path",
+      attrs: { d: "M3 5.5h7.6v4.1a3.2 3.2 0 0 1-3.2 3.2H6.2A3.2 3.2 0 0 1 3 9.6V5.5z" },
+    },
+    { tag: "path", attrs: { d: "M10.6 6.4h1.3a1.7 1.7 0 0 1 0 3.4h-1.3" } },
+    { tag: "path", attrs: { d: "M2.4 13.6h9.6" } },
+    { tag: "path", attrs: { d: "M5.5 2.4v1.4M8.1 2.4v1.4" } },
+  ],
+  // Cocktail glass
+  nightlife: [
+    { tag: "path", attrs: { d: "M2.8 3.2h10.4L8 8.7 2.8 3.2z" } },
+    { tag: "path", attrs: { d: "M8 8.7v4.6M5.2 13.3h5.6" } },
+    { tag: "path", attrs: { d: "M4.8 5.4h6.4" } },
+  ],
+  // Bed (shared with outline stay icon)
+  stays: kindIconPrimitives("stay"),
+  // Simple tree
+  parks: [
+    { tag: "path", attrs: { d: "M8 2.2L4.2 7.2h2.2L3.4 11h9.2l-3-3.8h2.2L8 2.2z" } },
+    { tag: "path", attrs: { d: "M8 11v2.8" } },
+  ],
+  // Train (shared with outline train icon)
+  transit: modeIconPrimitives("train"),
+  // Shopping bag
+  shops: [
+    { tag: "path", attrs: { d: "M3.2 5.4h9.6l-.8 8H4l-.8-8z" } },
+    { tag: "path", attrs: { d: "M5.6 5.4V4.2a2.4 2.4 0 0 1 4.8 0v1.2" } },
+  ],
+  // Essentials cross inside rounded square
+  essentials: [
+    { tag: "rect", attrs: { x: "2.4", y: "2.4", width: "11.2", height: "11.2", rx: "2.6" } },
+    { tag: "path", attrs: { d: "M8 5.2v5.6M5.2 8h5.6" } },
+  ],
+};
+
+export function poiCategoryIconPrimitives(id: PoiCategoryId): readonly IconPrimitive[] {
+  return POI_ICON_PRIMITIVES[id];
+}
+
 export const POI_DENSITY_LABELS: Readonly<Record<PoiDensity, string>> = {
   0: "Off",
   1: "Top",
@@ -133,11 +215,30 @@ export const POI_DENSITY_LABELS: Readonly<Record<PoiDensity, string>> = {
   3: "All",
 };
 
-const AWS_LAYER_TO_CATEGORY = new Map<string, PoiCategoryMeta>();
+const ALL_AWS_LAYERS = new Set<string>();
+const AWS_SHARED_LAYERS = new Set(["poi_100_food_drink", "poi_200_going_out_entertainment"]);
+const AWS_SINGLE_LAYER_TO_CATEGORY = new Map<string, PoiCategoryMeta>();
 for (const category of POI_CATEGORIES) {
   for (const layerId of category.awsLayers) {
-    AWS_LAYER_TO_CATEGORY.set(layerId, category);
+    ALL_AWS_LAYERS.add(layerId);
+    if (!AWS_SHARED_LAYERS.has(layerId)) {
+      AWS_SINGLE_LAYER_TO_CATEGORY.set(layerId, category);
+    }
   }
+}
+
+export function allPoiCategories(enabled: boolean): Record<PoiCategoryId, boolean> {
+  return {
+    sights: enabled,
+    food: enabled,
+    cafes: enabled,
+    nightlife: enabled,
+    stays: enabled,
+    parks: enabled,
+    transit: enabled,
+    shops: enabled,
+    essentials: enabled,
+  };
 }
 
 export function defaultPoiPreferences(): PoiPreferences {
@@ -147,6 +248,8 @@ export function defaultPoiPreferences(): PoiPreferences {
     categories: {
       sights: true,
       food: true,
+      cafes: true,
+      nightlife: false,
       stays: true,
       parks: true,
       transit: true,
@@ -178,9 +281,16 @@ export function loadPoiPreferences(): PoiPreferences {
         ? (parsed.categories as Record<string, unknown>)
         : {};
     const categories: Record<PoiCategoryId, boolean> = { ...fallback.categories };
+    const hasLegacyFood = typeof rawCats.food === "boolean";
+    const legacyFood = rawCats.food === true;
+
     for (const meta of POI_CATEGORIES) {
       if (typeof rawCats[meta.id] === "boolean") {
         categories[meta.id] = rawCats[meta.id] as boolean;
+      } else if (hasLegacyFood && (meta.id === "cafes" || meta.id === "nightlife")) {
+        // Migrate legacy combined `food` toggle so previously visible cafes and
+        // bars do not suddenly vanish (or re-appear when `food` was turned off).
+        categories[meta.id] = legacyFood;
       }
     }
     return { mode, density, categories };
@@ -239,6 +349,7 @@ export function resolveSmartPoiContext(
     selected?.kind === "meal" ||
     (isNormalDay(focusedDay) && (!hasMeal || busySightseeingDay)) ||
     effectiveDayId === "";
+  const wantsCafes = wantsFood;
   const wantsTransit = true;
   const wantsShops = selected?.kind === "visit" && isNormalDay(focusedDay);
 
@@ -248,14 +359,14 @@ export function resolveSmartPoiContext(
   } else if (selected?.kind === "stay") {
     reasons.push("Showing hotels near selected stay");
   } else if (selected?.kind === "meal") {
-    reasons.push("Showing food & drink for selected meal");
+    reasons.push("Showing dining & cafes for selected meal");
   } else if (isNormalDay(focusedDay)) {
     if (!hasStay && !hasMeal) {
-      reasons.push("Auto: showing stays & dining for open day");
+      reasons.push("Auto: stays, dining & cafes for open day");
     } else if (!hasStay) {
-      reasons.push("Auto: showing stays (none booked on day)");
+      reasons.push("Auto: stays (none booked on day)");
     } else if (!hasMeal) {
-      reasons.push("Auto: showing food & drink for day");
+      reasons.push("Auto: dining & cafes for day");
     } else {
       reasons.push("Auto: sights, parks & transit for focused day");
     }
@@ -269,6 +380,8 @@ export function resolveSmartPoiContext(
     categories: {
       sights: true,
       food: wantsFood,
+      cafes: wantsCafes,
+      nightlife: false,
       stays: wantsStays,
       parks: true,
       transit: wantsTransit,
@@ -292,9 +405,178 @@ interface LayerRule {
   readonly filter?: Maplibre.FilterSpecification;
 }
 
+const AWS_CAFE_PDS_FILTER: unknown[] = ["in", "100-1100", ["get", "pds_category"]];
+const AWS_DINING_PDS_FILTER: unknown[] = [
+  "all",
+  ["in", "100-1", ["get", "pds_category"]],
+  ["!", AWS_CAFE_PDS_FILTER],
+];
+const AWS_NIGHTLIFE_PDS_FILTER: unknown[] = ["in", "200-2000", ["get", "pds_category"]];
+const AWS_SIGHTS_CINEMA_THEATER_FILTER: unknown[] = [
+  "any",
+  ["in", "200-2100", ["get", "pds_category"]],
+  ["in", "200-2200", ["get", "pds_category"]],
+];
+const AWS_SIGHTS_ALL_NON_NIGHTLIFE_FILTER: unknown[] = [
+  "all",
+  ["in", "200-2", ["get", "pds_category"]],
+  ["!", AWS_NIGHTLIFE_PDS_FILTER],
+];
+
 // Per-layer zoom & filter tuning matching AWS Maps v2 `vector.basemap` schema.
-// Lower densities prioritize `has_national_importance`; higher densities surface
-// neighborhood sights, metro stops, hotels, and restaurants earlier (Google-style).
+// Shared layers (`poi_100_food_drink`, `poi_200_going_out_entertainment`) are
+// split cleanly so Dining, Cafes, Sights, and Bars & Nightlife toggle and tint
+// independently with zero overlap.
+function resolveAwsFoodDrinkConfig(
+  effectiveCategories: Record<PoiCategoryId, boolean>,
+  density: Exclude<PoiDensity, 0>,
+  finish: "light" | "dark",
+): AwsLayerConfig {
+  const showFood = effectiveCategories.food === true;
+  const showCafes = effectiveCategories.cafes === true;
+  if (!showFood && !showCafes) {
+    return { visibility: "none" };
+  }
+
+  const foodColor =
+    finish === "dark" ? POI_CATEGORY_BY_ID.food.darkColor : POI_CATEGORY_BY_ID.food.lightColor;
+  const cafeColor =
+    finish === "dark" ? POI_CATEGORY_BY_ID.cafes.darkColor : POI_CATEGORY_BY_ID.cafes.lightColor;
+
+  const foodMinZoom = density === 1 ? 16.9 : density === 2 ? 14.5 : 13.5;
+  const cafeMinZoom = density === 1 ? 16 : density === 2 ? 14.2 : 13.2;
+
+  const foodFilter: unknown[] =
+    density === 1
+      ? ["step", ["zoom"], false, 17.5, AWS_DINING_PDS_FILTER]
+      : density === 2
+        ? ["step", ["zoom"], false, 15, AWS_DINING_PDS_FILTER]
+        : AWS_DINING_PDS_FILTER;
+
+  const cafeFilter: unknown[] =
+    density === 1
+      ? ["step", ["zoom"], false, 16, AWS_CAFE_PDS_FILTER]
+      : density === 2
+        ? ["step", ["zoom"], false, 14.2, AWS_CAFE_PDS_FILTER]
+        : AWS_CAFE_PDS_FILTER;
+
+  if (showFood && showCafes) {
+    return {
+      visibility: "visible",
+      minzoom: Math.min(foodMinZoom, cafeMinZoom),
+      maxzoom: 24,
+      filter: ["any", foodFilter, cafeFilter] as unknown as Maplibre.FilterSpecification,
+      textColor: [
+        "case",
+        AWS_CAFE_PDS_FILTER,
+        cafeColor,
+        foodColor,
+      ] as unknown as Maplibre.ExpressionSpecification,
+    };
+  }
+
+  if (showCafes) {
+    return {
+      visibility: "visible",
+      minzoom: cafeMinZoom,
+      maxzoom: 24,
+      filter: cafeFilter as unknown as Maplibre.FilterSpecification,
+      textColor: cafeColor,
+    };
+  }
+
+  return {
+    visibility: "visible",
+    minzoom: foodMinZoom,
+    maxzoom: 24,
+    filter: foodFilter as unknown as Maplibre.FilterSpecification,
+    textColor: foodColor,
+  };
+}
+
+function resolveAwsEntertainmentConfig(
+  effectiveCategories: Record<PoiCategoryId, boolean>,
+  density: Exclude<PoiDensity, 0>,
+  finish: "light" | "dark",
+): AwsLayerConfig {
+  const showSights = effectiveCategories.sights === true;
+  const showNightlife = effectiveCategories.nightlife === true;
+  if (!showSights && !showNightlife) {
+    return { visibility: "none" };
+  }
+
+  const sightsColor =
+    finish === "dark" ? POI_CATEGORY_BY_ID.sights.darkColor : POI_CATEGORY_BY_ID.sights.lightColor;
+  const nightlifeColor =
+    finish === "dark"
+      ? POI_CATEGORY_BY_ID.nightlife.darkColor
+      : POI_CATEGORY_BY_ID.nightlife.lightColor;
+
+  const sightsMinZoom = density === 1 ? 13.5 : density === 2 ? 12.5 : 12;
+  const nightlifeMinZoom = density === 1 ? 16 : density === 2 ? 14.2 : 13.2;
+
+  const sightsFilter: unknown[] =
+    density === 1
+      ? ["all", ["has", "has_national_importance"], AWS_SIGHTS_CINEMA_THEATER_FILTER]
+      : density === 2
+        ? [
+            "step",
+            ["zoom"],
+            ["all", ["has", "has_national_importance"], AWS_SIGHTS_CINEMA_THEATER_FILTER],
+            14.5,
+            AWS_SIGHTS_CINEMA_THEATER_FILTER,
+            16,
+            AWS_SIGHTS_ALL_NON_NIGHTLIFE_FILTER,
+          ]
+        : [
+            "step",
+            ["zoom"],
+            ["all", ["has", "has_national_importance"], AWS_SIGHTS_CINEMA_THEATER_FILTER],
+            13.5,
+            AWS_SIGHTS_ALL_NON_NIGHTLIFE_FILTER,
+          ];
+
+  const nightlifeFilter: unknown[] =
+    density === 1
+      ? ["step", ["zoom"], false, 16, AWS_NIGHTLIFE_PDS_FILTER]
+      : density === 2
+        ? ["step", ["zoom"], false, 14.2, AWS_NIGHTLIFE_PDS_FILTER]
+        : AWS_NIGHTLIFE_PDS_FILTER;
+
+  if (showSights && showNightlife) {
+    return {
+      visibility: "visible",
+      minzoom: Math.min(sightsMinZoom, nightlifeMinZoom),
+      maxzoom: 24,
+      filter: ["any", sightsFilter, nightlifeFilter] as unknown as Maplibre.FilterSpecification,
+      textColor: [
+        "case",
+        AWS_NIGHTLIFE_PDS_FILTER,
+        nightlifeColor,
+        sightsColor,
+      ] as unknown as Maplibre.ExpressionSpecification,
+    };
+  }
+
+  if (showNightlife) {
+    return {
+      visibility: "visible",
+      minzoom: nightlifeMinZoom,
+      maxzoom: 24,
+      filter: nightlifeFilter as unknown as Maplibre.FilterSpecification,
+      textColor: nightlifeColor,
+    };
+  }
+
+  return {
+    visibility: "visible",
+    minzoom: sightsMinZoom,
+    maxzoom: 24,
+    filter: sightsFilter as unknown as Maplibre.FilterSpecification,
+    textColor: sightsColor,
+  };
+}
+
 function awsLayerRuleForDensity(
   layerId: string,
   density: Exclude<PoiDensity, 0>,
@@ -351,98 +633,6 @@ function awsLayerRuleForDensity(
           ],
           ["has", "pds_category"],
         ] as unknown as Maplibre.FilterSpecification,
-      };
-    }
-
-    case "poi_200_going_out_entertainment": {
-      if (density === 1) {
-        return {
-          minzoom: 13.5,
-          filter: [
-            "all",
-            ["has", "has_national_importance"],
-            [
-              "any",
-              ["in", "200-2100", ["get", "pds_category"]],
-              ["in", "200-2200", ["get", "pds_category"]],
-            ],
-          ] as unknown as Maplibre.FilterSpecification,
-        };
-      }
-      if (density === 2) {
-        return {
-          minzoom: 12.5,
-          filter: [
-            "step",
-            ["zoom"],
-            [
-              "all",
-              ["has", "has_national_importance"],
-              [
-                "any",
-                ["in", "200-2100", ["get", "pds_category"]],
-                ["in", "200-2200", ["get", "pds_category"]],
-              ],
-            ],
-            14.5,
-            [
-              "any",
-              ["in", "200-2100", ["get", "pds_category"]],
-              ["in", "200-2200", ["get", "pds_category"]],
-            ],
-            16,
-            ["in", "200-2", ["get", "pds_category"]],
-          ] as unknown as Maplibre.FilterSpecification,
-        };
-      }
-      return {
-        minzoom: 12,
-        filter: [
-          "step",
-          ["zoom"],
-          [
-            "all",
-            ["has", "has_national_importance"],
-            [
-              "any",
-              ["in", "200-2100", ["get", "pds_category"]],
-              ["in", "200-2200", ["get", "pds_category"]],
-            ],
-          ],
-          13.5,
-          ["in", "200-2", ["get", "pds_category"]],
-        ] as unknown as Maplibre.FilterSpecification,
-      };
-    }
-
-    case "poi_100_food_drink": {
-      if (density === 1) {
-        return {
-          minzoom: 16.9,
-          filter: [
-            "step",
-            ["zoom"],
-            false,
-            17.5,
-            ["in", "100-1", ["get", "pds_category"]],
-          ] as unknown as Maplibre.FilterSpecification,
-        };
-      }
-      if (density === 2) {
-        return {
-          minzoom: 14.5,
-          filter: [
-            "step",
-            ["zoom"],
-            false,
-            15,
-            ["in", "100-1", ["get", "pds_category"]],
-          ] as unknown as Maplibre.FilterSpecification,
-        };
-      }
-      return {
-        minzoom: 13.5,
-        filter: ["in", "100-1", ["get", "pds_category"]] as unknown as Maplibre.FilterSpecification,
       };
     }
 
@@ -591,7 +781,43 @@ function awsLayerRuleForDensity(
   }
 }
 
-const OPENMAPTILES_CLASSES: Readonly<Record<PoiCategoryId, readonly string[]>> = {
+export function resolveAwsLayerConfig(
+  layerId: string,
+  effectiveCategories: Record<PoiCategoryId, boolean>,
+  density: PoiDensity,
+  finish: "light" | "dark",
+): AwsLayerConfig | null {
+  if (!ALL_AWS_LAYERS.has(layerId)) {
+    return null;
+  }
+  if (density === 0) {
+    return { visibility: "none" };
+  }
+  if (layerId === "poi_100_food_drink") {
+    return resolveAwsFoodDrinkConfig(effectiveCategories, density, finish);
+  }
+  if (layerId === "poi_200_going_out_entertainment") {
+    return resolveAwsEntertainmentConfig(effectiveCategories, density, finish);
+  }
+  const category = AWS_SINGLE_LAYER_TO_CATEGORY.get(layerId);
+  if (category === undefined) {
+    return null;
+  }
+  if (effectiveCategories[category.id] !== true) {
+    return { visibility: "none" };
+  }
+  const rule = awsLayerRuleForDensity(layerId, density);
+  return {
+    visibility: "visible",
+    minzoom: rule?.minzoom,
+    maxzoom: rule !== null ? (rule.maxzoom ?? 24) : undefined,
+    filter: rule?.filter,
+    textColor: finish === "dark" ? category.darkColor : category.lightColor,
+  };
+}
+
+// Broad OpenMapTiles `class` buckets (strictly disjoint across all categories).
+export const OPENMAPTILES_CLASSES: Readonly<Record<PoiCategoryId, readonly string[]>> = {
   sights: [
     "museum",
     "gallery",
@@ -613,18 +839,19 @@ const OPENMAPTILES_CLASSES: Readonly<Record<PoiCategoryId, readonly string[]>> =
     "college",
     "university",
   ],
-  food: [
-    "restaurant",
-    "cafe",
-    "fast_food",
+  food: ["restaurant", "fast_food", "food_court", "ice_cream", "bakery", "deli"],
+  cafes: ["cafe", "coffee", "coffee_shop", "tea"],
+  // In OpenMapTiles, `bar` groups bar + nightclub and `beer` groups pub + biergarten.
+  nightlife: [
     "bar",
+    "beer",
     "pub",
     "biergarten",
-    "ice_cream",
-    "bakery",
+    "nightclub",
     "winery",
     "brewery",
-    "nightclub",
+    "wine_bar",
+    "cocktail_bar",
   ],
   stays: ["lodging", "hotel", "hostel", "motel", "guest_house", "campsite", "camp_site", "chalet"],
   parks: [
@@ -696,19 +923,118 @@ const OPENMAPTILES_CLASSES: Readonly<Record<PoiCategoryId, readonly string[]>> =
   ],
 };
 
-function buildOpenFreeMapColorExpression(
+// Granular OpenMapTiles `subclass` overrides that take precedence over broader `class`
+// values (for example `class: "shop", subclass: "bakery"` -> Dining, and
+// `class: "beer", subclass: "pub"` -> Bars & Nightlife). Strictly disjoint.
+export const OPENMAPTILES_SUBCLASS_OVERRIDES: Readonly<
+  Partial<Record<PoiCategoryId, readonly string[]>>
+> = {
+  cafes: ["cafe", "coffee", "coffee_shop", "tea", "tea_house", "espresso_bar", "roastery"],
+  nightlife: [
+    "bar",
+    "pub",
+    "biergarten",
+    "nightclub",
+    "wine_bar",
+    "cocktail_bar",
+    "brewery",
+    "winery",
+    "music_venue",
+    "live_music",
+    "taproom",
+    "karaoke_box",
+    "lounge",
+  ],
+  food: [
+    "restaurant",
+    "fast_food",
+    "food_court",
+    "ice_cream",
+    "bakery",
+    "pastry",
+    "deli",
+    "delicatessen",
+    "confectionery",
+    "bistro",
+    "diner",
+  ],
+};
+
+const OPENMAPTILES_ALL_SUBCLASS_OVERRIDES: readonly string[] = Object.values(
+  OPENMAPTILES_SUBCLASS_OVERRIDES,
+).flat();
+
+const OPENMAPTILES_SUBCLASS_TO_CATEGORY = new Map<string, PoiCategoryMeta>();
+for (const meta of POI_CATEGORIES) {
+  for (const subclass of OPENMAPTILES_SUBCLASS_OVERRIDES[meta.id] ?? []) {
+    OPENMAPTILES_SUBCLASS_TO_CATEGORY.set(subclass, meta);
+  }
+}
+
+const OPENMAPTILES_CLASS_TO_CATEGORY = new Map<string, PoiCategoryMeta>();
+for (const meta of POI_CATEGORIES) {
+  for (const cls of OPENMAPTILES_CLASSES[meta.id]) {
+    OPENMAPTILES_CLASS_TO_CATEGORY.set(cls, meta);
+  }
+}
+
+export function buildOpenFreeMapCategoryMatchExpression(
+  effectiveCategories: Record<PoiCategoryId, boolean>,
+): Maplibre.ExpressionSpecification {
+  const enabledSubclasses: string[] = [];
+  const enabledClasses: string[] = [];
+  for (const meta of POI_CATEGORIES) {
+    if (effectiveCategories[meta.id] === true) {
+      enabledSubclasses.push(...(OPENMAPTILES_SUBCLASS_OVERRIDES[meta.id] ?? []));
+      enabledClasses.push(...OPENMAPTILES_CLASSES[meta.id]);
+    }
+  }
+  if (enabledSubclasses.length === 0 && enabledClasses.length === 0) {
+    return false as unknown as Maplibre.ExpressionSpecification;
+  }
+
+  const classMatch: unknown[] = [
+    "all",
+    ["!", ["in", ["get", "subclass"], ["literal", OPENMAPTILES_ALL_SUBCLASS_OVERRIDES]]],
+    ["in", ["get", "class"], ["literal", enabledClasses]],
+  ];
+
+  if (enabledSubclasses.length === 0) {
+    return classMatch as unknown as Maplibre.ExpressionSpecification;
+  }
+
+  return [
+    "any",
+    ["in", ["get", "subclass"], ["literal", enabledSubclasses]],
+    classMatch,
+  ] as unknown as Maplibre.ExpressionSpecification;
+}
+
+export function buildOpenFreeMapColorExpression(
   finish: "light" | "dark",
 ): Maplibre.ExpressionSpecification {
-  const branches: Array<string | string[]> = [];
+  const classBranches: Array<string | string[]> = [];
   for (const meta of POI_CATEGORIES) {
-    branches.push([...OPENMAPTILES_CLASSES[meta.id]]);
-    branches.push(finish === "dark" ? meta.darkColor : meta.lightColor);
+    classBranches.push([...OPENMAPTILES_CLASSES[meta.id]]);
+    classBranches.push(finish === "dark" ? meta.darkColor : meta.lightColor);
   }
+  const fallbackColor = finish === "dark" ? "#cbd5e1" : "#475569";
+  const classMatch = ["match", ["get", "class"], ...classBranches, fallbackColor];
+
+  const subclassBranches: Array<string | string[]> = [];
+  for (const meta of POI_CATEGORIES) {
+    const overrides = OPENMAPTILES_SUBCLASS_OVERRIDES[meta.id];
+    if (overrides !== undefined && overrides.length > 0) {
+      subclassBranches.push([...overrides]);
+      subclassBranches.push(finish === "dark" ? meta.darkColor : meta.lightColor);
+    }
+  }
+
   return [
     "match",
-    ["get", "class"],
-    ...branches,
-    finish === "dark" ? "#cbd5e1" : "#475569",
+    ["get", "subclass"],
+    ...subclassBranches,
+    classMatch,
   ] as unknown as Maplibre.ExpressionSpecification;
 }
 
@@ -720,16 +1046,14 @@ function applyOpenFreeMapPoiStyle(
   finish: "light" | "dark",
   haloColor: string,
 ): void {
-  const enabledClasses: string[] = [];
-  for (const meta of POI_CATEGORIES) {
-    if (effectiveCategories[meta.id] === true) {
-      enabledClasses.push(...OPENMAPTILES_CLASSES[meta.id]);
-    }
-  }
-  const hasEnabled = density > 0 && enabledClasses.length > 0;
+  const hasEnabled = density > 0 && POI_CATEGORIES.some((meta) => effectiveCategories[meta.id]);
   const transitEnabled = density > 0 && effectiveCategories.transit === true;
   const colorExpr = buildOpenFreeMapColorExpression(finish);
-  const transitColor = finish === "dark" ? "#93c5fd" : "#1d4ed8";
+  const categoryFilter = buildOpenFreeMapCategoryMatchExpression(effectiveCategories);
+  const transitColor =
+    finish === "dark"
+      ? POI_CATEGORY_BY_ID.transit.darkColor
+      : POI_CATEGORY_BY_ID.transit.lightColor;
 
   for (const layer of style.layers) {
     const sourceLayer = "source-layer" in layer ? layer["source-layer"] : undefined;
@@ -790,7 +1114,7 @@ function applyOpenFreeMapPoiStyle(
           ["match", ["geometry-type"], ["MultiPoint", "Point"], true, false],
           ["has", "rank"],
           ...rankClauses,
-          ["in", ["get", "class"], ["literal", enabledClasses]],
+          categoryFilter,
         ] as unknown as Maplibre.FilterSpecification);
         if (layer.type === "symbol") {
           map.setPaintProperty(layer.id, "text-color", colorExpr);
@@ -828,39 +1152,35 @@ export function applyPoiStyleToMap(
     return;
   }
 
-  for (const meta of POI_CATEGORIES) {
-    const visible = density > 0 && effectiveCategories[meta.id] === true;
-    const textColor = finish === "dark" ? meta.darkColor : meta.lightColor;
+  for (const layerId of ALL_AWS_LAYERS) {
+    const existing = map.getLayer(layerId);
+    if (existing === undefined) {
+      continue;
+    }
+    const config = resolveAwsLayerConfig(layerId, effectiveCategories, density, finish);
+    if (config === null) {
+      continue;
+    }
 
-    for (const layerId of meta.awsLayers) {
-      const existing = map.getLayer(layerId);
-      if (existing === undefined) {
+    try {
+      map.setLayoutProperty(layerId, "visibility", config.visibility);
+      if (config.visibility !== "visible") {
         continue;
       }
 
-      try {
-        map.setLayoutProperty(layerId, "visibility", visible ? "visible" : "none");
-        if (!visible || density === 0) {
-          continue;
-        }
-
-        const rule = awsLayerRuleForDensity(layerId, density);
-        if (rule !== null) {
-          const maxZoom = rule.maxzoom ?? 24;
-          map.setLayerZoomRange(layerId, rule.minzoom, maxZoom);
-          if (rule.filter !== undefined) {
-            map.setFilter(layerId, rule.filter);
-          }
-        }
-
-        if (existing.type === "symbol") {
-          map.setPaintProperty(layerId, "text-color", textColor);
-          map.setPaintProperty(layerId, "text-halo-color", haloColor);
-          map.setPaintProperty(layerId, "text-halo-width", 1.5);
-        }
-      } catch {
-        // Ignore individual layer mismatches across style revisions.
+      if (config.minzoom !== undefined) {
+        map.setLayerZoomRange(layerId, config.minzoom, config.maxzoom ?? 24);
       }
+      if (config.filter !== undefined) {
+        map.setFilter(layerId, config.filter);
+      }
+      if (existing.type === "symbol" && config.textColor !== undefined) {
+        map.setPaintProperty(layerId, "text-color", config.textColor);
+        map.setPaintProperty(layerId, "text-halo-color", haloColor);
+        map.setPaintProperty(layerId, "text-halo-width", 1.5);
+      }
+    } catch {
+      // Ignore individual layer mismatches across style revisions.
     }
   }
 }
@@ -877,7 +1197,7 @@ export function interactiveBasemapPoiLayers(map: Maplibre.Map, provider: MapProv
       continue;
     }
     if (provider === "amazon-location") {
-      if (AWS_LAYER_TO_CATEGORY.has(layer.id)) {
+      if (ALL_AWS_LAYERS.has(layer.id)) {
         layers.push(layer.id);
       }
       continue;
@@ -890,26 +1210,72 @@ export function interactiveBasemapPoiLayers(map: Maplibre.Map, provider: MapProv
   return layers;
 }
 
+function readToken(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
 function humanizeCategory(category: PoiCategoryMeta, props: Record<string, unknown>): string {
   const pds = typeof props.pds_category === "string" ? props.pds_category : "";
-  const kind = typeof props.kind === "string" ? props.kind : "";
+  const subclass = readToken(props.subclass);
+  const cls = readToken(props.class);
+  const kind = readToken(props.kind);
+  const token = subclass || cls || kind;
 
   if (pds.startsWith("300-3100") || pds.startsWith("300-3200")) {
     return "Museum & Landmark";
   }
-  if (pds.startsWith("100-1100")) {
-    return "Cafe & Coffee";
+  if (pds === "100-1100-0331" || token === "tea_house" || token === "tea") {
+    return "Tea House";
   }
-  if (pds.startsWith("100-1000")) {
+  if (pds.startsWith("100-1100") || category.id === "cafes") {
+    return "Cafe";
+  }
+  if (pds === "100-1000-0009" || token === "fast_food") {
+    return "Fast Food";
+  }
+  if (token === "food_court") {
+    return "Food Court";
+  }
+  if (token === "bakery" || token === "pastry") {
+    return "Bakery";
+  }
+  if (token === "ice_cream") {
+    return "Ice Cream";
+  }
+  if (token === "deli" || token === "delicatessen") {
+    return "Deli";
+  }
+  if (pds.startsWith("100-1000") || token === "restaurant") {
     return "Restaurant";
   }
-  if (pds.startsWith("200-2000")) {
-    return "Bar & Nightlife";
+  if (pds === "200-2000-0011" || token === "bar" || token === "pub" || token === "taproom") {
+    return "Bar / Pub";
   }
-  if (pds.startsWith("200-2200")) {
+  if (token === "biergarten") {
+    return "Biergarten";
+  }
+  if (token === "brewery") {
+    return "Brewery";
+  }
+  if (token === "wine_bar" || token === "winery") {
+    return "Wine Bar";
+  }
+  if (token === "cocktail_bar" || token === "lounge") {
+    return "Cocktail Lounge";
+  }
+  if (pds === "200-2000-0015" || token === "live_music" || token === "music_venue") {
+    return "Live Music";
+  }
+  if (pds === "200-2000-0012" || pds.startsWith("200-2000") || token === "nightclub") {
+    return "Nightlife";
+  }
+  if (pds.startsWith("200-2200") || token === "theatre" || token === "arts_centre") {
     return "Arts & Theater";
   }
-  if (pds.startsWith("500-5000")) {
+  if (pds.startsWith("200-2100") || token === "cinema") {
+    return "Cinema";
+  }
+  if (pds.startsWith("500-5000") || token === "hotel") {
     return "Hotel";
   }
   if (pds === "400-4100-0037") {
@@ -918,7 +1284,7 @@ function humanizeCategory(category: PoiCategoryMeta, props: Record<string, unkno
   if (pds === "400-4100-0035") {
     return "Train Station";
   }
-  if (kind === "airport") {
+  if (kind === "airport" || cls === "airport") {
     return "Airport";
   }
   if (kind === "park" || kind === "garden" || kind === "national_park") {
@@ -928,40 +1294,72 @@ function humanizeCategory(category: PoiCategoryMeta, props: Record<string, unkno
 }
 
 function categoryForFeature(layerId: string, props: Record<string, unknown>): PoiCategoryMeta {
-  const byLayer = AWS_LAYER_TO_CATEGORY.get(layerId);
+  // Check exact HERE PDS category prefixes first so shared AWS layers split cleanly.
+  const pds = typeof props.pds_category === "string" ? props.pds_category : "";
+  if (pds.startsWith("100-1100")) {
+    return POI_CATEGORY_BY_ID.cafes;
+  }
+  if (pds.startsWith("100-")) {
+    return POI_CATEGORY_BY_ID.food;
+  }
+  if (pds.startsWith("200-2000")) {
+    return POI_CATEGORY_BY_ID.nightlife;
+  }
+  if (pds.startsWith("200-") || pds.startsWith("300-")) {
+    return POI_CATEGORY_BY_ID.sights;
+  }
+  if (pds.startsWith("500-")) {
+    return POI_CATEGORY_BY_ID.stays;
+  }
+  if (pds.startsWith("550-")) {
+    return POI_CATEGORY_BY_ID.parks;
+  }
+  if (pds.startsWith("400-")) {
+    return POI_CATEGORY_BY_ID.transit;
+  }
+  if (pds.startsWith("600-")) {
+    return POI_CATEGORY_BY_ID.shops;
+  }
+  if (pds.startsWith("700-") || pds.startsWith("800-") || pds.startsWith("900-")) {
+    return POI_CATEGORY_BY_ID.essentials;
+  }
+
+  const byLayer = AWS_SINGLE_LAYER_TO_CATEGORY.get(layerId);
   if (byLayer !== undefined) {
     return byLayer;
   }
-  const cls = String(props.class ?? props.subclass ?? props.kind ?? "").toLowerCase();
-  if (cls.includes("museum") || cls.includes("attraction") || cls.includes("monument")) {
-    return POI_CATEGORIES[0]!;
+
+  // Exact OpenMapTiles subclass override -> class -> kind token lookup
+  // (avoids substring false positives such as "barber" matching "bar").
+  const subclass = readToken(props.subclass);
+  const bySubclass = OPENMAPTILES_SUBCLASS_TO_CATEGORY.get(subclass);
+  if (bySubclass !== undefined) {
+    return bySubclass;
   }
-  if (
-    cls.includes("restaurant") ||
-    cls.includes("cafe") ||
-    cls.includes("bar") ||
-    cls.includes("food")
-  ) {
-    return POI_CATEGORIES[1]!;
+
+  const cls = readToken(props.class);
+  const byClass = OPENMAPTILES_CLASS_TO_CATEGORY.get(cls);
+  if (byClass !== undefined) {
+    return byClass;
   }
-  if (cls.includes("hotel") || cls.includes("hostel") || cls.includes("lodging")) {
-    return POI_CATEGORIES[2]!;
+
+  const kind = readToken(props.kind);
+  const byKindOverride = OPENMAPTILES_SUBCLASS_TO_CATEGORY.get(kind);
+  if (byKindOverride !== undefined) {
+    return byKindOverride;
   }
-  if (cls.includes("park") || cls.includes("garden") || cls.includes("nature")) {
-    return POI_CATEGORIES[3]!;
+  const byKind = OPENMAPTILES_CLASS_TO_CATEGORY.get(kind);
+  if (byKind !== undefined) {
+    return byKind;
   }
-  if (
-    cls.includes("station") ||
-    cls.includes("rail") ||
-    cls.includes("bus") ||
-    cls.includes("airport")
-  ) {
-    return POI_CATEGORIES[4]!;
+
+  if (layerId === "poi_100_food_drink") {
+    return POI_CATEGORY_BY_ID.food;
   }
-  if (cls.includes("shop") || cls.includes("mall") || cls.includes("market")) {
-    return POI_CATEGORIES[5]!;
+  if (layerId === "poi_transit") {
+    return POI_CATEGORY_BY_ID.transit;
   }
-  return POI_CATEGORIES[0]!;
+  return POI_CATEGORY_BY_ID.sights;
 }
 
 function readFeatureName(props: Record<string, unknown>): string {
