@@ -31,6 +31,12 @@ jobs:
           nix eval --json .#darwinConfigurations
           --apply 'builtins.mapAttrs (_: host: host.config.system.build.toplevel.drvPath)'
           > /dev/null
+      - name: Evaluate Terranix configurations
+        run: |
+          set -euo pipefail
+          nix eval --json .#packages.x86_64-linux \
+            --apply 'pkgs: builtins.listToAttrs (builtins.concatMap (n: let p = builtins.getAttr n pkgs; in if (p ? terranixConfig) && (p ? config) && (p.config ? drvPath) then [{ name = n; value = p.config.drvPath; }] else []) (builtins.attrNames pkgs))' \
+            | jq -r 'keys[]'
       - name: Evaluate custom flake outputs
         run: |
           set -euo pipefail
