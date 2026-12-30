@@ -51,13 +51,13 @@ flowchart LR
   Bao -->|"Encrypt / Decrypt\nDEK"| AWS
 ```
 
-| Component                  | Responsibility                                                                                                                                                 | Exposure                                                   |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| **OpenBao server**         | Integrated Raft storage (`/var/lib/openbao`), KV v2 at `kv/`, file audit log, Web UI enabled, auto-unseal via `seal "awskms"`.                                 | Loopback `127.0.0.1:8200`; `tailscale serve` HTTPS only.   |
-| **`ts-whois-jwt`**         | `tsnet` service verifying peers with Tailscale WhoIs and minting short-lived signed JWTs (`sub`, `aud`, `tailscale_node_name`, `tailscale_tags`, etc.).        | `/token` on `tsnet` only; OIDC/JWKS on `127.0.0.1:8205`.   |
-| **`tsidp`**                | Tailscale-backed OIDC provider for human operator login (`bao login -method=oidc` and Web UI).                                                                 | Tailnet-only HTTPS via Tailscale.                          |
-| **AWS KMS (`awskms`)**     | Symmetric `ENCRYPT_DECRYPT` key with automatic annual rotation, `deletion_window_in_days = 30`, `prevent_destroy = true`, and a least-privilege IAM user.      | AWS API (`ap-southeast-2`) from `teeny` outbound HTTPS.    |
-| **GitHub Actions (`jwt`)** | `auth/jwt-github` trusting `https://token.actions.githubusercontent.com`, pinned to owner/repo IDs and GitHub environment (matching `terranix/aws-state.nix`). | Reached over Tailscale after the runner joins the tailnet. |
+| Component                  | Responsibility                                                                                                                                                                                                                | Exposure                                                                                                                        |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **OpenBao server**         | Integrated Raft storage (`/var/lib/openbao`), KV v2 at `kv/`, file audit log, Web UI enabled, auto-unseal via `seal "awskms"`.                                                                                                | Loopback `127.0.0.1:8200`; `tailscale serve` HTTPS only.                                                                        |
+| **`ts-whois-jwt`**         | `tsnet` service (`packages/ts-whois-jwt`) verifying peers via Tailscale WhoIs and minting ES256 JWTs (60s TTL; `sub`, `aud`, `tailscale_node_name`, `tailscale_node_id`, `tailscale_tags`, `tailscale_user`, `tailscale_ip`). | `/token` (`?format=raw`, `?aud=`) on `tsnet` only; OIDC/JWKS/`/healthz` on `127.0.0.1:8205` (`/token` returns 404 on loopback). |
+| **`tsidp`**                | Tailscale-backed OIDC provider for human operator login (`bao login -method=oidc` and Web UI).                                                                                                                                | Tailnet-only HTTPS via Tailscale.                                                                                               |
+| **AWS KMS (`awskms`)**     | Symmetric `ENCRYPT_DECRYPT` key with automatic annual rotation, `deletion_window_in_days = 30`, `prevent_destroy = true`, and a least-privilege IAM user.                                                                     | AWS API (`ap-southeast-2`) from `teeny` outbound HTTPS.                                                                         |
+| **GitHub Actions (`jwt`)** | `auth/jwt-github` trusting `https://token.actions.githubusercontent.com`, pinned to owner/repo IDs and GitHub environment (matching `terranix/aws-state.nix`).                                                                | Reached over Tailscale after the runner joins the tailnet.                                                                      |
 
 Key security properties:
 
@@ -87,7 +87,11 @@ Key security properties:
     `token_max_ttl = 3600`).
   - `kv/data/ci/<environment>/*` — GitHub Actions environments
     (`cloudflare-plan`, `cloudflare-apply`, `production`).
-  - Human `operator-admin` policy via `auth/oidc` (`tsidp`).
+  - Human `operator-admin` policy via `auth/oidc` (`tsidp`, enabled when
+    `openbaoSettings.tsidpUrl != null`).
+  - Agent JWT roles currently bind `agentSubjects` to the host Tailscale node
+    (`teeny` / `personal-desktop`) because WhoIs attests the node; override when
+    agents gain dedicated `tsnet` identities.
 
 ## Safe rollout and CI interaction
 
@@ -160,14 +164,23 @@ nix run .#aws-openbao-kms.plan -- -input=false
 nix run .#aws-openbao-kms.apply -- -input=false
 ```
 
-Record the `kms_key_id`, `kms_key_arn`, `kms_key_alias`, `iam_user_name`, and
-`region` outputs. Back up the state file (if local) to protected encrypted
-storage.
+Record the `kms_key_id`, `kms_key_arn`, `kms_key_alias`
+(`alias/openbao-teeny-unseal`), `iam_user_name` (`openbao-teeny-unseal`), and
+`region` outputs. Back up the local state file
+`.terranix/aws-openbao-kms/terraform.tfstate` to protected encrypted storage.
 
 The IAM user is scoped solely to `kms:Encrypt`, `kms:Decrypt`, and
-`kms:DescribeKey` on the single unseal key ARN. Create its access key (via
-OpenTofu output if declared, or out-of-band in IAM) and store a copy in
-1Password.
+`kms:DescribeKey` on the single unseal key ARN (no wildcards). The stack creates
+`aws_iam_access_key.openbao_unseal` (matching `aws-waybook-location.nix`) and
+exposes sensitive `openbao_aws_access_key_id` and
+`openbao_aws_secret_access_key` outputs. Extract them into 1Password and the
+bootstrap SOPS file without printing them to logs:
+
+```console
+nix run .#aws-openbao-kms.init -- -input=false >/dev/null
+tofu -chdir=.terranix/aws-openbao-kms output -raw openbao_aws_access_key_id
+tofu -chdir=.terranix/aws-openbao-kms output -raw openbao_aws_secret_access_key
+```
 
 ### 2. Add the bootstrap SOPS secret for `teeny`
 
@@ -183,9 +196,11 @@ sops decrypt secrets/openbao/teeny.yaml >/dev/null
 
 Store only the KMS unseal environment variables needed by OpenBao's systemd
 `EnvironmentFile` (for example `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-and `AWS_REGION`), plus a `tsnet` auth key if `whoisJwt` requires one for its
-first join. Never place credentials in Nix expressions or commit plaintext
-files. See [Secrets](../secrets/README.md) for recipient rules and verification.
+and `AWS_REGION`), plus a `tsnet` auth key file for `ts-whois-jwt`
+(`-ts-authkey-file` / `TS_WHOIS_JWT_AUTHKEY_FILE`, fallback `TS_AUTHKEY`; never
+passed as a CLI flag) if needed for its initial tailnet join. Never place
+credentials in Nix expressions or commit plaintext files. See
+[Secrets](../secrets/README.md) for recipient rules and verification.
 
 ### 3. Enable and deploy `my.openbao.server` on `teeny`
 
@@ -195,8 +210,10 @@ In a follow-up PR, configure `my.openbao.server` in
 - `seal.type = "awskms"`, `region`, `kmsKeyId`, and
   `credentialsEnvironmentFile` pointing at the SOPS secret path.
 - `tailscaleServe.enable = true`.
-- `whoisJwt.enable = true` (wired to the WhoIs JWT package and optional auth
-  key file).
+- `whoisJwt.enable = true` (wired to `packages/ts-whois-jwt`: `-jwks-listen`
+  default `127.0.0.1:8205`, `-default-audience` default `openbao`, `-ttl`
+  default `60s`, `-issuer` auto-derived from `tsnet` `Self.DNSName` or pinned
+  via `TS_WHOIS_JWT_ISSUER`, and optional `-ts-authkey-file`).
 - `tsidp.enable = true` (for human OIDC login).
 
 Verify the PR checks (`nix-eval`, `nix-github-actions`, and `dix` closure diff
@@ -238,21 +255,43 @@ and `Seal Type` should be `awskms`.
 
 ### 5. Apply `terranix/openbao.nix`
 
-From a machine on the tailnet (or on `teeny`), export the OpenBao address and
-the temporary initial root token, then apply the declarative auth backends,
-roles, and policies (the file audit device is configured declaratively in
-OpenBao HCL because OpenBao 2.5/2.6 disables API-based audit creation by
-default):
+From a machine on the tailnet (or on `teeny`), export `VAULT_ADDR` and
+`VAULT_TOKEN`, then apply the declarative auth backends, roles, and policies.
+The `hashicorp/vault` provider (`~> 4.6`) does **not** read `BAO_ADDR` /
+`BAO_TOKEN` directly, so always export the `VAULT_*` variables (optionally
+mirroring them to `BAO_*` for the `bao` CLI).
+
+Key defaults in `terranix/openbao.nix`:
+
+- **State**: local by default (`.terranix/openbao/terraform.tfstate`,
+  `useRemoteState = false`). Set `openbaoSettings.useRemoteState = true` only
+  after extending IAM/state permissions to cover `openbao/terraform.tfstate`.
+- **Tailscale JWT backend (`auth/jwt`)**: defaults to
+  `jwks_url = "http://127.0.0.1:8205/.well-known/jwks.json"`,
+  `jwt_supported_algs = [ "ES256" ]` (matching `ts-whois-jwt`), and
+  `bound_audiences = [ "openbao" ]`. Set `openbaoSettings.whoisJwtIssuer` to
+  match `ts-whois-jwt`'s issuer (`https://ts-whois-jwt.<tailnet>.ts.net`).
+- **Audit device**: `enableApiAudit = false` because OpenBao 2.5/2.6 disables
+  API-based audit creation by default; configure `audit "file"` declaratively in
+  `my.openbao.server`'s HCL.
+- **Human OIDC (`tsidp`)**: enabled when `openbaoSettings.tsidpUrl != null`;
+  supply the client secret via `TF_VAR_tsidp_client_secret`.
 
 ```console
 export VAULT_ADDR="https://teeny.<tailnet>.ts.net"
-export BAO_ADDR="$VAULT_ADDR"
 export VAULT_TOKEN="<initial-root-token-from-1password>"
+export BAO_ADDR="$VAULT_ADDR"
+export BAO_TOKEN="$VAULT_TOKEN"
 
 nix run .#openbao.init -- -input=false
 nix run .#openbao.plan -- -input=false
 nix run .#openbao.apply -- -input=false
 ```
+
+Record the stack outputs (`kv_mount_path`, `tailscale_jwt_path`,
+`github_jwt_path`, `host_roles`, `agent_roles`, `ci_roles`, `tsidp_enabled`,
+`remote_state_enabled`) and back up `.terranix/openbao/terraform.tfstate` if
+using local state.
 
 After verifying `auth/jwt`, `auth/jwt-github`, `auth/oidc`, `kv/`, and the
 policies:
@@ -262,7 +301,7 @@ policies:
 
 ```sh
 bao token revoke -self
-unset VAULT_TOKEN
+unset VAULT_TOKEN BAO_TOKEN
 ```
 
 ### 6. Migrate secret groups and agents
@@ -319,9 +358,11 @@ bao token revoke -self
   `secrets/openbao/teeny.yaml` with `sops edit`, deploy `teeny`, verify
   `systemctl restart openbao && bao status`, then deactivate and delete the old
   IAM access key.
-- **`ts-whois-jwt` signing key**: Rotate/replace the key in the service's state
-  directory and restart `ts-whois-jwt`. Existing JWTs have a short TTL (60s), so
-  OpenBao refreshes JWKS cleanly on rotation.
+- **`ts-whois-jwt` signing key**: Send `SIGHUP` to `ts-whois-jwt` to rotate
+  the ES256 key (`<state-dir>/signing-key.pem`, mode `0600`) cleanly; the
+  service keeps the previous public JWK in `previous-jwks.json` and
+  `/.well-known/jwks.json` for `max(2*ttl, 5m)` so in-flight 60s JWTs continue
+  verifying while OpenBao refreshes JWKS.
 - **AWS KMS key material**: Automatic annual rotation is enabled on the
   symmetric KMS key (`enable_key_rotation = true`); OpenBao re-wraps DEKs
   transparently without downtime.
