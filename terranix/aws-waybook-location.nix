@@ -30,7 +30,7 @@ in
 
   terraform.backend.s3 = {
     inherit (stateSettings) bucket region;
-    key = "waybook-location/terraform.tfstate";
+    key = stateSettings.waybookLocationKey;
     encrypt = true;
     use_lockfile = true;
   };

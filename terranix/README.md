@@ -11,20 +11,28 @@ including:
   [`cloudflare.nix`](cloudflare.nix) and renders the Cloudflare tunnels, DNS
   records and Workers script. Its state lives in a shared S3 bucket.
 - `terranix.terranixConfigurations.aws-state` imports
-  [`aws-state.nix`](aws-state.nix) and renders the S3 state bucket and the two
-  GitHub OIDC roles that CI assumes. Its own state stays local and is applied
-  once by an operator with AWS admin credentials.
+  [`aws-state.nix`](aws-state.nix) and renders the S3 state bucket and the
+  GitHub OIDC roles that CI assumes (`NixConfigTofuPlan`, `NixConfigTofuApply`,
+  `NixConfigAwsTofuPlan`, and `NixConfigAwsTofuApply`). Its own state stays
+  local and is applied once by an operator with AWS admin credentials.
 - `terranix.terranixConfigurations.aws-openbao-kms` and
-  `terranix.terranixConfigurations.openbao` import
-  [`aws-openbao-kms.nix`](aws-openbao-kms.nix) and [`openbao.nix`](openbao.nix)
-  for OpenBao's AWS KMS auto-unseal key and declarative auth/policy
+  `terranix.terranixConfigurations.aws-waybook-location` import
+  [`aws-openbao-kms.nix`](aws-openbao-kms.nix) and
+  [`aws-waybook-location.nix`](aws-waybook-location.nix). Their state lives in
+  the shared S3 bucket (`openbao-kms/terraform.tfstate` and
+  `waybook-location/terraform.tfstate`), and CI plans/applies both stacks via
+  the `aws-plan` and `aws-apply` GitHub environments.
+- `terranix.terranixConfigurations.openbao` imports
+  [`openbao.nix`](openbao.nix) for OpenBao's declarative auth/policy
   configuration. See the [OpenBao runbook](../docs/openbao.md).
 
-Both configurations receive the same non-secret `stateSettings` attrset through
-`extraArgs`: the AWS account and region, the state bucket name and key, the
-GitHub repository, and the two environment names. The Cloudflare account and
-zone identifiers are configuration values as well, not secrets; the values
-intentionally are not repeated here.
+All configurations receive the same non-secret `stateSettings` attrset through
+`extraArgs`: the AWS account and region, the state bucket name and per-stack
+keys (`cloudflareKey`, `openbaoKmsKey`, `waybookLocationKey`), the GitHub
+repository, and the environment names (`cloudflare-plan`, `cloudflare-apply`,
+`aws-plan`, `aws-apply`). The Cloudflare account and zone identifiers are
+configuration values as well, not secrets; the values intentionally are not
+repeated here.
 
 ## Discover the generated interface
 
@@ -41,7 +49,8 @@ nix eval --json ".#devShells.${system}" --apply builtins.attrNames
 ```
 
 For this repository, the Terranix names shown by those commands are
-`cloudflare` and `aws-state`. Each is exposed as:
+`cloudflare`, `aws-state`, `aws-openbao-kms`, `aws-waybook-location`, and
+`openbao`. Each is exposed as:
 
 - `packages.<system>.<name>`: the default **apply** script, with `init`,
   `plan`, `apply`, and `destroy` scripts available as package passthru
@@ -121,49 +130,62 @@ Each generated script also symlinks the immutable Terranix JSON result to
 `<workdir>/config.tf.json` before invoking the wrapper. Both workdirs are
 ignored by Git.
 
-The two configurations differ in where their state lives:
+The configurations differ in where their state lives:
 
-- The `cloudflare` module declares an S3 backend, so its state object lives in
-  the versioned, encrypted, public-access-blocked bucket that the `aws-state`
-  configuration creates. AWS credentials come from the ambient environment:
-  the CI roles assume themselves through GitHub OIDC, and an operator uses an
-  AWS profile or environment variables. The backend also provides locking
-  through its native lock object, so no DynamoDB table is involved.
+- The `cloudflare`, `aws-openbao-kms`, and `aws-waybook-location` modules
+  declare an S3 backend, so their state objects live in the versioned,
+  encrypted, public-access-blocked bucket that the `aws-state` configuration
+  creates (`cloudflare/terraform.tfstate`, `openbao-kms/terraform.tfstate`, and
+  `waybook-location/terraform.tfstate`). AWS credentials come from the ambient
+  environment: the CI roles assume themselves through GitHub OIDC, and an
+  operator uses an AWS profile or environment variables. The backend also
+  provides locking through its native lock object, so no DynamoDB table is
+  involved.
 - The `aws-state` module has no backend block, so OpenTofu uses its default
   local state in `.terranix/aws-state`. That file is the only record of the
-  state bucket and the two roles. It is never committed or uploaded and must be
+  state bucket and the CI roles. It is never committed or uploaded and must be
   backed up like a secret; [AWS state stack](#aws-state-stack) covers recovery.
 
-The `cloudflare` state contains the tunnel-token data source results, so the
-state object is itself infrastructure-sensitive material. A `sensitive` output
-still may be present in state.
+The `cloudflare` state contains the tunnel-token data source results, and the
+AWS stack states record IAM access key secrets (`openbao_unseal` and
+`waybook_location`), so those state objects are themselves
+infrastructure-sensitive material. A `sensitive` output still may be present in
+state.
 
 ## Remote state and CI
 
 Two workflows drive this configuration; both work against the same S3 state
 object:
 
-| Workflow                                     | Trigger                                                          | Command and role                                                                                                                                                                                                   |
-| -------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Plan](../.github/workflows/tofu-plan.yml)   | Pull request touching the Terranix, host, module or flake inputs | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                |
-| [Apply](../.github/workflows/tofu-apply.yml) | Push to main, or a manual dispatch                               | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment. |
+| Workflow                                               | Trigger                                                               | Command and role                                                                                                                                                                                                   |
+| ------------------------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Plan](../.github/workflows/tofu-plan.yml)             | Pull request touching Cloudflare Terranix, host, module or flake      | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                |
+| [Apply](../.github/workflows/tofu-apply.yml)           | Push to main, or a manual dispatch                                    | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment. |
+| [Plan (AWS)](../.github/workflows/tofu-aws-plan.yml)   | Pull request touching AWS Terranix or flake files                     | Matrix over `aws-openbao-kms` and `aws-waybook-location`: `init` then `plan -input=false -lock=false -no-color`, assuming `NixConfigAwsTofuPlan` through the `aws-plan` environment.                               |
+| [Apply (AWS)](../.github/workflows/tofu-aws-apply.yml) | Push to main touching AWS Terranix or flake files, or manual dispatch | `init` then `apply -input=false -auto-approve -no-color` for `aws-openbao-kms` and/or `aws-waybook-location`, assuming `NixConfigAwsTofuApply` through the `aws-apply` environment.                                |
 
-The plan role may read and list the state bucket but not write to it, so the
-plan passes `-lock=false` and never contends for the lock with an apply. The
-plan result is uploaded as an artifact and posted as one sticky pull request
-comment; a failed plan still produces that comment.
+The plan roles may read and list the state bucket (and, for `NixConfigAwsTofuPlan`,
+read-only AWS refresh APIs) but not write to it, so the plans pass `-lock=false`
+and never contend for the lock with an apply. Plan results are uploaded as
+artifacts and posted as sticky pull request comments; a failed plan still
+produces that comment.
 
 An apply re-plans the merged revision instead of consuming the pull request
 plan. A saved plan goes stale as soon as main moves, and plan files can contain
 sensitive values, so no plan artifact crosses from one workflow to the other.
 A merge therefore always shows the exact diff it applies in the job log.
 
-The `cloudflare-apply` environment has a required reviewer and a deployment
-branch policy limited to `main`, so a merge alone does not apply; the operator
-approves the deployment. The `cloudflare-plan` environment has no reviewer,
-because a plan changes nothing. Both environments hold a secret
-`CLOUDFLARE_API_TOKEN` and a variable `AWS_TOFU_ROLE_ARN`; the variable names
-the role, which the `aws-state` stack creates.
+The `cloudflare-apply` and `aws-apply` environments each have a required
+reviewer and a deployment branch policy limited to `main`, so a merge alone does
+not apply; the operator approves the deployment. The `cloudflare-plan` and
+`aws-plan` environments have no reviewer, because a plan changes nothing.
+
+- `cloudflare-plan` and `cloudflare-apply` hold a secret `CLOUDFLARE_API_TOKEN`
+  and a variable `AWS_TOFU_ROLE_ARN` (`NixConfigTofuPlan` /
+  `NixConfigTofuApply`).
+- `aws-plan` and `aws-apply` hold only the variable `AWS_TOFU_ROLE_ARN`
+  (`NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply`) — no static secrets or
+  SOPS keys are needed.
 
 Fork pull requests are skipped. They receive no secrets and no OIDC token, so
 neither environment can be assumed from an untrusted revision.
@@ -177,12 +199,19 @@ the CI runs depend on. It creates:
   full public access blocking, bucket-owner ownership, a TLS-only bucket
   policy, lifecycle expiry for superseded state versions, and
   `prevent_destroy`.
-- Two IAM roles, `NixConfigTofuPlan` and `NixConfigTofuApply`, each trusted for
-  `sts:AssumeRoleWithWebIdentity` from exactly one GitHub environment of this
-  repository, plus the inline policy that scopes each role to the state object,
-  its lock sibling, and the bucket listing.
-- Three outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn` and
-  `tofu_state_bucket`.
+- Two Cloudflare CI IAM roles, `NixConfigTofuPlan` and `NixConfigTofuApply`,
+  each trusted for `sts:AssumeRoleWithWebIdentity` from `cloudflare-plan` or
+  `cloudflare-apply`, plus the inline `state-access` policy scoped to
+  `cloudflare/terraform.tfstate`, its lock sibling, and the bucket listing.
+- Two AWS CI IAM roles, `NixConfigAwsTofuPlan` and `NixConfigAwsTofuApply`,
+  each trusted for `sts:AssumeRoleWithWebIdentity` from `aws-plan` or
+  `aws-apply`, plus inline `state-access` (scoped to
+  `openbao-kms/terraform.tfstate` and `waybook-location/terraform.tfstate`) and
+  `aws-stacks-access` (read-only refresh permissions on plan; scoped
+  read/write/delete permissions on apply, with `kms:ScheduleKeyDeletion`
+  intentionally omitted because the OpenBao CMK has `prevent_destroy = true`).
+- Five outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
+  `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`, and `tofu_state_bucket`.
 
 The roles trust the account's existing GitHub OIDC provider, which the separate
 `aws-tf` repository creates. The module reads that provider with a
@@ -220,6 +249,12 @@ tofu import aws_iam_role.plan NixConfigTofuPlan
 tofu import aws_iam_role.apply NixConfigTofuApply
 tofu import aws_iam_role_policy.plan NixConfigTofuPlan:state-access
 tofu import aws_iam_role_policy.apply NixConfigTofuApply:state-access
+tofu import aws_iam_role.aws_plan NixConfigAwsTofuPlan
+tofu import aws_iam_role.aws_apply NixConfigAwsTofuApply
+tofu import aws_iam_role_policy.aws_plan_state NixConfigAwsTofuPlan:state-access
+tofu import aws_iam_role_policy.aws_plan_resources NixConfigAwsTofuPlan:aws-stacks-access
+tofu import aws_iam_role_policy.aws_apply_state NixConfigAwsTofuApply:state-access
+tofu import aws_iam_role_policy.aws_apply_resources NixConfigAwsTofuApply:aws-stacks-access
 
 plan
 ```
@@ -310,9 +345,15 @@ AWS account and the GitHub repository.
    nix run .#aws-state.apply -- -input=false
    ```
 
-   Copy the `tofu_plan_role_arn` and `tofu_apply_role_arn` outputs; step 3
-   needs both. Back up `.terranix/aws-state/terraform.tfstate` somewhere
+   Copy the `tofu_plan_role_arn`, `tofu_apply_role_arn`,
+   `aws_tofu_plan_role_arn`, and `aws_tofu_apply_role_arn` outputs; step 3
+   needs all four. Back up `.terranix/aws-state/terraform.tfstate` somewhere
    protected.
+
+   If `aws-state` was already applied earlier (for Cloudflare only), re-run
+   `nix run .#aws-state.apply -- -input=false` once with AWS admin credentials
+   to provision the new `NixConfigAwsTofuPlan` and `NixConfigAwsTofuApply`
+   roles without touching the existing Cloudflare roles.
 
 2. **Migrate the Cloudflare state.** The Cloudflare stack previously kept local
    state in `.terranix/cloudflare`. The S3 backend now supersedes it, so copy
@@ -338,21 +379,26 @@ AWS account and the GitHub repository.
    be empty. A non-empty plan means the migration did not carry the state and
    must be investigated before anything else.
 
-3. **Configure the GitHub repository.** Create two environments under
+3. **Configure the GitHub repository.** Create four environments under
    Settings > Environments:
    - `cloudflare-plan`: no required reviewer.
    - `cloudflare-apply`: required reviewer, with deployment branches limited to
      `main`.
+   - `aws-plan`: no required reviewer.
+   - `aws-apply`: required reviewer, with deployment branches limited to
+     `main`.
 
-   In each environment add a secret `CLOUDFLARE_API_TOKEN` and a variable
-   `AWS_TOFU_ROLE_ARN`. The plan environment takes the `NixConfigTofuPlan` ARN
-   and the apply environment the `NixConfigTofuApply` ARN; a role trusted for
-   one environment cannot be assumed from the other.
+   In `cloudflare-plan` and `cloudflare-apply`, add a secret
+   `CLOUDFLARE_API_TOKEN` and a variable `AWS_TOFU_ROLE_ARN`
+   (`NixConfigTofuPlan` / `NixConfigTofuApply`). In `aws-plan` and `aws-apply`,
+   add the variable `AWS_TOFU_ROLE_ARN` (`NixConfigAwsTofuPlan` /
+   `NixConfigAwsTofuApply`); no static secrets are required. A role trusted for
+   one environment cannot be assumed from any other.
 
    Then protect `main` with a branch ruleset that requires pull requests and the
    `Plan cloudflare` status check, and set Settings > Actions > General to
    require approval for workflows from outside collaborators. Without those, a
-   push could reach the apply environment unreviewed.
+   push could reach the apply environments unreviewed.
 
 4. **Give the CI token the right Cloudflare permissions.** The workflows use
    their own token, not the SOPS one, so scope it to what the module manages.

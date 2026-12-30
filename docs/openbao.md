@@ -124,8 +124,10 @@ Follow this phased merge order:
        skipped by the Jellyfin playback guard) and queues `tofu-apply.yml` at
        the `cloudflare-apply` required-reviewer gate.
 2. **Operator bootstrap (between PR 1 and PR 2)**:
-   - Apply `terranix/aws-openbao-kms.nix` and store the least-privilege IAM
-     credentials in SOPS for `teeny` (steps 1–2 below).
+   - Apply `terranix/aws-openbao-kms.nix` via GitHub Actions (`aws-plan` /
+     `aws-apply`, after running `nix run .#aws-state.apply` once to create the
+     AWS OIDC roles) and store the least-privilege IAM credentials in SOPS for
+     `teeny` (steps 1–2 below).
 3. **PR 2 — Enable OpenBao server on `teeny`**:
    - Import the bootstrap secret module and enable `my.openbao.server` (plus
      `tailscaleServe`, `whoisJwt`, and `tsidp`) in `nixos-hosts/teeny/default.nix`.
@@ -142,32 +144,59 @@ Follow this phased merge order:
    - Migrate GitHub Actions workflows to Tailscale OIDC + OpenBao
      `auth/jwt-github` (see [Future CI migration](#future-ci-migration)).
 
-Both `aws-openbao-kms` and `openbao` remain **operator-applied** initially:
-`NixConfigTofuPlan` / `NixConfigTofuApply` only have access to the Cloudflare
-state object in S3 (not KMS/IAM), and OpenBao is unreachable until after PR 2
-and `bao operator init`.
+`aws-openbao-kms` (and `aws-waybook-location`) use the shared S3 state bucket
+and run in GitHub Actions via the `aws-plan` (`NixConfigAwsTofuPlan`) and
+`aws-apply` (`NixConfigAwsTofuApply`) environments. Only `aws-state` (which
+bootstraps the bucket and OIDC roles) and `openbao` (which is unreachable on the
+tailnet until after PR 2 and `bao operator init`) remain **operator-applied**.
 
 ## First-time bootstrap
 
-### 1. Apply `terranix/aws-openbao-kms.nix`
+### 1. Provision `aws-state` OIDC roles and apply `terranix/aws-openbao-kms.nix`
 
-Use AWS administrator credentials (following the same flow as `aws-state` in
-[Terranix](../terranix/README.md)):
+First, apply `aws-state` once with AWS administrator credentials (following
+[Terranix](../terranix/README.md)) so `NixConfigAwsTofuPlan` and
+`NixConfigAwsTofuApply` exist:
 
 ```console
 aws login --profile <admin>
 eval $(aws configure export-credentials --format env --profile <admin>)
 unset AWS_PROFILE
 
+nix run .#aws-state.apply -- -input=false
+```
+
+Copy the `aws_tofu_plan_role_arn` and `aws_tofu_apply_role_arn` outputs into
+the `AWS_TOFU_ROLE_ARN` variable on the GitHub `aws-plan` (no required reviewer)
+and `aws-apply` (required reviewer, `main` branch policy) environments.
+
+Then let GitHub Actions plan and apply `aws-openbao-kms` (via
+[`.github/workflows/tofu-aws-plan.yml`](../.github/workflows/tofu-aws-plan.yml)
+and
+[`.github/workflows/tofu-aws-apply.yml`](../.github/workflows/tofu-aws-apply.yml);
+or dispatch `OpenTofu apply (AWS)` with `stack: aws-openbao-kms`).
+
+For break-glass local execution (or to read outputs), use AWS credentials with
+access to the shared S3 state bucket (`openbao-kms/terraform.tfstate`):
+
+```console
 nix run .#aws-openbao-kms.init -- -input=false
-nix run .#aws-openbao-kms.plan -- -input=false
-nix run .#aws-openbao-kms.apply -- -input=false
+nix run .#aws-openbao-kms.plan -- -input=false -lock=false
+```
+
+If you previously applied `aws-openbao-kms` with local state, migrate it into
+the shared S3 bucket before running the CI workflow:
+
+```console
+nix run .#aws-openbao-kms.init -- -migrate-state -force-copy -reconfigure -input=false
+nix run .#aws-openbao-kms.plan -- -lock=false -no-color
 ```
 
 Record the `kms_key_id`, `kms_key_arn`, `kms_key_alias`
 (`alias/openbao-teeny-unseal`), `iam_user_name` (`openbao-teeny-unseal`), and
-`region` outputs. Back up the local state file
-`.terranix/aws-openbao-kms/terraform.tfstate` to protected encrypted storage.
+`region` outputs. State lives in the shared S3 bucket (SSE-AES256, private,
+versioned, native `.tflock` locking); treat it as secret material because it
+records the IAM access key secret.
 
 The IAM user is scoped solely to `kms:Encrypt`, `kms:Decrypt`, and
 `kms:DescribeKey` on the single unseal key ARN (no wildcards). The stack creates

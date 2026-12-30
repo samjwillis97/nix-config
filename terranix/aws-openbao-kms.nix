@@ -19,14 +19,19 @@ in
     version = "~> 5.100";
   };
 
-  # Local state only (no terraform.backend.s3 block): this bootstrap stack is
-  # applied once by an operator with AWS admin credentials before OpenBao runs
-  # on teeny. Follow the aws-state.nix precedent and back up
-  # .terranix/aws-openbao-kms/terraform.tfstate to encrypted storage because it
-  # records the IAM access key secret.
-  #
-  # Pin the region so ambient admin credentials cannot create the unseal key
-  # in a different region by mistake.
+  # State lives in the shared S3 bucket created by aws-state (SSE-AES256,
+  # private, versioned, native .tflock locking). Plan and apply run via GitHub
+  # Actions using the aws-plan and aws-apply environments after aws-state
+  # provisions the NixConfigAwsTofuPlan and NixConfigAwsTofuApply OIDC roles.
+  terraform.backend.s3 = {
+    inherit (stateSettings) bucket region;
+    key = stateSettings.openbaoKmsKey;
+    encrypt = true;
+    use_lockfile = true;
+  };
+
+  # Pin the region so ambient credentials cannot create the unseal key in a
+  # different region by mistake.
   provider.aws.region = region;
 
   data.aws_iam_policy_document = {
@@ -83,10 +88,11 @@ in
     # Mirrors terranix/aws-waybook-location.nix: OpenTofu creates the IAM
     # access key and exposes it via sensitive outputs so the operator can copy
     # it directly into teeny's bootstrap SOPS secret (AWS_ACCESS_KEY_ID /
-    # AWS_SECRET_ACCESS_KEY). Note that the secret is stored in local state;
-    # treat .terranix/aws-openbao-kms/terraform.tfstate as secret material.
-    # To rotate out-of-band without keeping secrets in state, remove this
-    # resource after creating a replacement key via the AWS CLI/console.
+    # AWS_SECRET_ACCESS_KEY). Note that the secret is stored in the shared S3
+    # state bucket (SSE-AES256, private, versioned); treat the state object as
+    # secret material. To rotate out-of-band without keeping secrets in state,
+    # remove this resource after creating a replacement key via the AWS
+    # CLI/console.
     aws_iam_access_key.openbao_unseal = {
       user = lib.tf.ref "aws_iam_user.openbao_unseal.name";
     };

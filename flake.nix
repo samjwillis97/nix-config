@@ -282,9 +282,10 @@
           };
 
           # Remote state settings shared by the aws-state stack that creates the
-          # state bucket and IAM roles, and the cloudflare stack that stores its
-          # state in that bucket. Both Terranix configurations receive this
-          # attrset as the extraArgs argument `stateSettings`.
+          # state bucket and IAM roles, and the stacks that store their state in
+          # that bucket (cloudflare, aws-openbao-kms, aws-waybook-location).
+          # Every Terranix configuration receives this attrset as the extraArgs
+          # argument `stateSettings`.
           stateSettings =
             let
               # The bucket name is derived so the account id cannot drift from it.
@@ -295,6 +296,8 @@
               region = "ap-southeast-2";
               bucket = "${awsAccount}-nix-config-tofu-state";
               cloudflareKey = "cloudflare/terraform.tfstate";
+              openbaoKmsKey = "openbao-kms/terraform.tfstate";
+              waybookLocationKey = "waybook-location/terraform.tfstate";
               githubRepo = "samjwillis97/nix-config";
 
               # GitHub's OIDC subject embeds these two IDs since 2026, so the
@@ -304,6 +307,8 @@
               githubRepoId = "1340405325";
               planEnvironment = "cloudflare-plan";
               applyEnvironment = "cloudflare-apply";
+              awsPlanEnvironment = "aws-plan";
+              awsApplyEnvironment = "aws-apply";
             };
         in
         {
@@ -568,8 +573,9 @@
             };
 
             # Dedicated AWS KMS auto-unseal key and least-privilege IAM user for
-            # OpenBao on teeny. Applied by an operator with AWS admin
-            # credentials; keeps its own state local.
+            # OpenBao on teeny. State lives in the shared S3 bucket; plan/apply
+            # run via GitHub Actions (aws-plan / aws-apply) after aws-state
+            # provisions the OIDC roles.
             aws-openbao-kms = {
               modules = [
                 ./terranix/aws-openbao-kms.nix
