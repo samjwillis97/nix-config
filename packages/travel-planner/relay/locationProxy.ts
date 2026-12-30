@@ -58,7 +58,9 @@ const ALLOWED_REGION_PATTERN = /^[a-z]{2}-[a-z]+-\d$/;
 const STYLE_DESCRIPTOR_PATH = /^\/v2\/styles\/([A-Za-z0-9-]+)\/descriptor$/;
 const TILE_PATH = /^\/v2\/tiles\/[A-Za-z0-9._/-]+$/;
 const GLYPH_PATH = /^\/v2\/glyphs\/[^?#]+$/;
-const SPRITE_PATH = /^\/v2\/styles\/[A-Za-z0-9-]+\/sprites\/[A-Za-z0-9._@-]+$/;
+// Matches both direct and versioned AWS Maps v2 sprite paths
+// (e.g. /v2/styles/4_1_0-beta_1/Standard/Dark/Default/sprites/sprites@2x.png).
+const SPRITE_PATH = /^\/v2\/styles\/(?:[A-Za-z0-9._-]+\/){1,5}sprites\/[A-Za-z0-9._@-]+$/;
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._~:@!$&'()*+,;=%/-]+$/;
 
 export interface LocationEnv {

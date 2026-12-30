@@ -78,7 +78,6 @@ import {
 import {
   ALL_FIT_MAX_ZOOM,
   AMAZON_LABEL_FONT,
-  AMAZON_LOCATION_URL,
   CLUSTER_MARKER_Z,
   COMPACT_ICON_SIZE,
   COMPACT_MAP_WIDTH,
@@ -3347,12 +3346,6 @@ export const StreetMap = Html.component({
                   .attr("target", "_blank")
                   .attr("rel", "noopener noreferrer")
                   .children("HERE"),
-                h.span(" · "),
-                h.a
-                  .attr("href", AMAZON_LOCATION_URL)
-                  .attr("target", "_blank")
-                  .attr("rel", "noopener noreferrer")
-                  .children("Amazon Location Service"),
               ]
             : [
                 h.span("© "),

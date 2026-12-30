@@ -2,6 +2,7 @@ import { Effect, Stream } from "effect";
 import { Mount } from "effect/ui";
 import { buildLiveHighlightRuns } from "../livingLine.ts";
 import { formatMoney } from "../fx.ts";
+import { HERE_ATTRIBUTION_URL, isUsingHereLocation } from "../location.ts";
 import { photonAttributionUrl } from "../photon.ts";
 import { parseMapUrl } from "../recognize.ts";
 import { parseInlineCost, type SmartToken } from "../smartTime.ts";
@@ -212,10 +213,13 @@ export function createCaptureRenderers(state: OutlineViewState) {
         h.div.class("wb-out__at-foot").children(
           h.a
             .class("wb-out__at-attr")
-            .attr("href", photonAttributionUrl())
+            .attr(
+              "href",
+              isUsingHereLocation(results) ? HERE_ATTRIBUTION_URL : photonAttributionUrl(),
+            )
             .attr("target", "_blank")
             .attr("rel", "noreferrer noopener")
-            .children("Map data"),
+            .children(isUsingHereLocation(results) ? "© HERE" : "Map data"),
           queryTrimmed !== "" && !loading
             ? h.button
                 .attr("type", "button")
