@@ -19,15 +19,17 @@ put it in a URL, commit it, or include it in an uploaded document.
 ```http
 GET $SUPERNOTE_BRIDGE_API_URL/api/v1/requests/<request-id>
 POST $SUPERNOTE_BRIDGE_API_URL/api/v1/requests/<request-id>/claim
-{"agent": "<your thread URL>"}
+{"agent": "<your identity>"}
 ```
+
+`agent` is your identity: your thread URL in Amp, `opencode:session:$OPENCODE_SESSION_ID` in OpenCode. Only the string used at claim time can close the request.
 
 If the request is not `open`, stop; another agent owns it. A 409 from the claim
 means the same thing. When the pass ends, close it:
 
 ```http
 POST $SUPERNOTE_BRIDGE_API_URL/api/v1/requests/<request-id>/done
-{"agent": "<your thread URL>", "result": "<short summary of what changed>"}
+{"agent": "<your identity>", "result": "<short summary of what changed>"}
 ```
 
 Use `.../failed` with a short reason if the pass could not run. The `result` is
@@ -149,6 +151,5 @@ as `No changes needed.` and do not upload anything.
 
 Only when something truly needs the user's decision, upload one review EPUB to
 `/INBOX/Agent` and register it with the bridge, following the review loop in
-`home-modules/skills/supernote-agent/SKILL.md`. The review is for a decision the
-agent cannot make on its own, not for routine fixes or a report of completed
-work.
+the `supernote-agent` skill. The review is for a decision the agent cannot make
+on its own, not for routine fixes or a report of completed work.

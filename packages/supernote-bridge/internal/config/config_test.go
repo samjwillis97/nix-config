@@ -140,6 +140,86 @@ func TestLoadWebhookSubscribers(t *testing.T) {
 	}
 }
 
+// TestLoadWebhookSubscriberEvents checks the per-subscriber event filter: an
+// unset variable leaves the subscriber unfiltered, and a comma-separated value
+// is parsed with surrounding whitespace removed.
+func TestLoadWebhookSubscriberEvents(t *testing.T) {
+	env := validEnv(t)
+	dir := t.TempDir()
+	urlPath := filepath.Join(dir, "url")
+	secretPath := filepath.Join(dir, "secret")
+	if err := os.WriteFile(urlPath, []byte("https://hooks.example.invalid/webhook"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretPath, []byte("signing-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env[EnvWebhookSubscribers] = "amp,reviewer"
+	for _, name := range []string{"amp", "reviewer"} {
+		env[webhookSubscriberEnv(name, "URL_FILE")] = urlPath
+		env[webhookSubscriberEnv(name, "SECRET_FILE")] = secretPath
+	}
+	env[webhookSubscriberEnv("reviewer", "EVENTS")] = " review.decided , request.created "
+
+	cfg, err := loadEnv(env)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Webhooks.Subscribers) != 2 {
+		t.Fatalf("subscribers = %v, want two", cfg.Webhooks.Subscribers)
+	}
+	if cfg.Webhooks.Subscribers[0].Events != nil {
+		t.Errorf("amp events = %v, want no filter", cfg.Webhooks.Subscribers[0].Events)
+	}
+	if !slices.Equal(cfg.Webhooks.Subscribers[1].Events, []string{"review.decided", "request.created"}) {
+		t.Errorf("reviewer events = %v, want [review.decided request.created]", cfg.Webhooks.Subscribers[1].Events)
+	}
+}
+
+// TestLoadRejectsInvalidWebhookEvents checks that a filter naming an unknown
+// event type, or one that lists no type at all, stops startup with an error
+// naming the subscriber's environment variable.
+func TestLoadRejectsInvalidWebhookEvents(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "unknown type", value: "review.archived", want: "review.archived"},
+		{name: "no types", value: " , , ", want: "at least one"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := validEnv(t)
+			dir := t.TempDir()
+			urlPath := filepath.Join(dir, "url")
+			secretPath := filepath.Join(dir, "secret")
+			if err := os.WriteFile(urlPath, []byte("https://hooks.example.invalid/webhook"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(secretPath, []byte("signing-secret"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			eventsEnv := webhookSubscriberEnv("amp", "EVENTS")
+			env[EnvWebhookSubscribers] = "amp"
+			env[webhookSubscriberEnv("amp", "URL_FILE")] = urlPath
+			env[webhookSubscriberEnv("amp", "SECRET_FILE")] = secretPath
+			env[eventsEnv] = tt.value
+
+			_, err := loadEnv(env)
+			if err == nil {
+				t.Fatalf("Load accepted %s=%q", eventsEnv, tt.value)
+			}
+			if !strings.Contains(err.Error(), eventsEnv) {
+				t.Fatalf("error %q does not name %s", err, eventsEnv)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error %q does not mention %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsInvalidWebhookSubscribers(t *testing.T) {
 	tests := []struct {
 		name  string

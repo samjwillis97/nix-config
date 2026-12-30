@@ -36,7 +36,8 @@ older request is marked failed and replaced.
 
 // runWiki creates the weekly wiki request in the bridge's state database. The
 // running bridge's webhook worker delivers the request.created event to every
-// configured subscriber, exactly as it does for a device-created request.
+// configured subscriber whose event filter accepts it, exactly as it does for a
+// device-created request.
 func runWiki(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, logger *slog.Logger) int {
 	if err := parseWikiArgs(args, stderr); err != nil {
 		fmt.Fprintln(stderr, err)
@@ -63,11 +64,14 @@ func runWiki(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		}
 	}()
 
-	names := make([]string, 0, len(cfg.Webhooks.Subscribers))
+	subscribers := make([]state.WebhookSubscriber, 0, len(cfg.Webhooks.Subscribers))
 	for _, subscriber := range cfg.Webhooks.Subscribers {
-		names = append(names, subscriber.Name)
+		subscribers = append(subscribers, state.WebhookSubscriber{
+			Name:   subscriber.Name,
+			Events: subscriber.Events,
+		})
 	}
-	store.SetWebhookSubscribers(names)
+	store.SetWebhookSubscribers(subscribers)
 
 	request, created, err := store.CreateWikiRequest(ctx, wikiRequestInstruction)
 	if err != nil {
