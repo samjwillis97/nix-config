@@ -1,0 +1,365 @@
+# OpenBao secrets management
+
+[Project overview](../README.md) · [Operations](operations.md) ·
+[Development and CI](development.md) · [Secrets](../secrets/README.md) ·
+[Terranix](../terranix/README.md)
+
+This document describes the architecture, safe bootstrap sequence, CI
+interaction, and recovery procedures for running [OpenBao](https://openbao.org/)
+on `teeny` with AWS KMS auto-unseal, Tailscale WhoIs-based workload identity,
+`tsidp` human OIDC, and GitHub Actions OIDC.
+
+> [!NOTE]
+> The modules, WhoIs JWT issuer, and Terranix stacks are staged **disabled by
+> default**. `my.openbao.server` and `my.openbao.agent` must not be enabled on
+> `teeny` until the AWS KMS stack is applied and its bootstrap credentials are
+> encrypted in SOPS (see [First-time bootstrap](#first-time-bootstrap)).
+
+## Architecture and trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph Tailnet["Tailscale tailnet (WireGuard)"]
+    Hosts["NixOS hosts\n(teeny, personal-desktop,\nstaging-vm, wsl-personal)"]
+    Agents["AI agents\n(amp, opencode)"]
+    Human["Operator browser / CLI"]
+    CI["GitHub Actions runner\n(after Tailscale join)"]
+  end
+
+  subgraph Teeny["teeny (x86_64-linux)"]
+    Serve["tailscale serve\n(HTTPS, tailnet-only)"]
+    WhoIs["ts-whois-jwt\n(tsnet /token +\n127.0.0.1:8205 JWKS)"]
+    TsIdp["tsidp\n(human OIDC)"]
+    Bao["OpenBao server\n(127.0.0.1:8200,\nRaft /var/lib/openbao)"]
+  end
+
+  AWS["AWS KMS\n(auto-unseal key,\nap-southeast-2)"]
+  GH["GitHub OIDC\n(token.actions.githubusercontent.com)"]
+
+  Hosts -->|"1. WireGuard /token"| WhoIs
+  Agents -->|"1. WireGuard /token"| WhoIs
+  WhoIs -->|"Short-lived JWT (60s)"| Hosts
+  WhoIs -->|"Short-lived JWT (60s)"| Agents
+  Hosts -->|"2. auth/jwt login"| Serve
+  Agents -->|"2. auth/jwt login"| Serve
+  Human -->|"auth/oidc login"| TsIdp
+  TsIdp --> Serve
+  CI -->|"auth/jwt-github login"| Serve
+  Serve --> Bao
+  Bao -->|"JWKS verify\n(loopback)"| WhoIs
+  Bao -->|"OIDC verify"| GH
+  Bao -->|"Encrypt / Decrypt\nDEK"| AWS
+```
+
+| Component                  | Responsibility                                                                                                                                                 | Exposure                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| **OpenBao server**         | Integrated Raft storage (`/var/lib/openbao`), KV v2 at `kv/`, file audit log, Web UI enabled, auto-unseal via `seal "awskms"`.                                 | Loopback `127.0.0.1:8200`; `tailscale serve` HTTPS only.   |
+| **`ts-whois-jwt`**         | `tsnet` service verifying peers with Tailscale WhoIs and minting short-lived signed JWTs (`sub`, `aud`, `tailscale_node_name`, `tailscale_tags`, etc.).        | `/token` on `tsnet` only; OIDC/JWKS on `127.0.0.1:8205`.   |
+| **`tsidp`**                | Tailscale-backed OIDC provider for human operator login (`bao login -method=oidc` and Web UI).                                                                 | Tailnet-only HTTPS via Tailscale.                          |
+| **AWS KMS (`awskms`)**     | Symmetric `ENCRYPT_DECRYPT` key with automatic annual rotation, `deletion_window_in_days = 30`, `prevent_destroy = true`, and a least-privilege IAM user.      | AWS API (`ap-southeast-2`) from `teeny` outbound HTTPS.    |
+| **GitHub Actions (`jwt`)** | `auth/jwt-github` trusting `https://token.actions.githubusercontent.com`, pinned to owner/repo IDs and GitHub environment (matching `terranix/aws-state.nix`). | Reached over Tailscale after the runner joins the tailnet. |
+
+Key security properties:
+
+- **No public internet exposure**: OpenBao binds to loopback and is exposed
+  solely through `tailscale serve` on the tailnet. No Cloudflare Tunnel route or
+  firewall port is opened.
+- **No static runtime secrets for tailnet nodes**: Hosts and services obtain
+  short-lived JWTs over WireGuard via Tailscale WhoIs. Because `ts-whois-jwt`
+  runs on its own `tsnet` identity, even `teeny` itself authenticates over real
+  WireGuard rather than a loopback bypass.
+- **Minimal bootstrap secret surface**: SOPS remains the bootstrap layer only
+  for the AWS KMS unseal IAM credentials on `teeny` (and, if needed, Tailscale
+  or `tsnet` join keys). No AWS credentials are placed in the Nix store or
+  Terranix JSON.
+- **Offline / KMS outage caveat**: Auto-unseal depends on AWS KMS reachability.
+  While OpenBao is running and already unsealed, an AWS outage does not take
+  down existing Raft reads/writes; however, **restarting OpenBao while AWS KMS
+  or the internet is unreachable leaves it sealed** until connectivity returns
+  (or until seal migration is performed using the offline recovery keys).
+- **Least-privilege namespaces**: Policies in `terranix/openbao.nix` mirror the
+  trust boundaries in [`.sops.yaml`](../.sops.yaml):
+  - `kv/data/hosts/<host>/*` — host-specific secrets (`teeny`,
+    `personal-desktop`, `staging-vm`, `wsl-personal`).
+  - `kv/data/shared/<group>/*` — shared service groups scoped explicitly per
+    host policy.
+  - `kv/data/agents/<agent>/*` — short-TTL agent roles (`token_ttl = 900`,
+    `token_max_ttl = 3600`).
+  - `kv/data/ci/<environment>/*` — GitHub Actions environments
+    (`cloudflare-plan`, `cloudflare-apply`, `production`).
+  - Human `operator-admin` policy via `auth/oidc` (`tsidp`).
+
+## Safe rollout and CI interaction
+
+`teeny` auto-deploys on **every push to `main`** via
+[`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml), and a
+failing SOPS secret installation or systemd unit causes `switch-to-configuration`
+to exit non-zero and `deploy-rs` to roll back the entire host deployment.
+
+Follow this phased merge order:
+
+1. **PR 1 — Code, modules, tests, and Terranix (disabled on `teeny`)**:
+   - Adds the WhoIs JWT package, `nixos-modules/openbao/` (with its VM test),
+     `terranix/aws-openbao-kms.nix`, `terranix/openbao.nix`, `docs/openbao.md`,
+     and explicit Terranix evaluation in `nix-eval.yml`.
+   - `my.openbao.server.enable` and `my.openbao.agent.enable` stay `false` on
+     every host.
+   - Expected CI behavior on PR 1:
+     - `nix-eval.yml` evaluates all flake outputs, Darwin configs, and
+       Terranix `config.drvPath` derivations (auto-discovered via
+       `terranixConfig`).
+     - `nix-github-actions.yml` automatically picks up new checks registered
+       under `checks.x86_64-linux` (Go package tests and the `openbao` NixOS VM
+       test).
+     - `dix.yml` reports no unintended closure change on `teeny`.
+     - `tofu-plan.yml` triggers because `paths:` includes `terranix/**`,
+       `nixos-modules/**`, and `flake.nix`; it only plans `cloudflare` and
+       should show no unintended route/tunnel diff (the Neovim web demo script
+       may show an in-place update because it embeds Git history).
+     - Merging PR 1 triggers `deploy.yml` (safe no-op on `teeny` unless
+       skipped by the Jellyfin playback guard) and queues `tofu-apply.yml` at
+       the `cloudflare-apply` required-reviewer gate.
+2. **Operator bootstrap (between PR 1 and PR 2)**:
+   - Apply `terranix/aws-openbao-kms.nix` and store the least-privilege IAM
+     credentials in SOPS for `teeny` (steps 1–2 below).
+3. **PR 2 — Enable OpenBao server on `teeny`**:
+   - Import the bootstrap secret module and enable `my.openbao.server` (plus
+     `tailscaleServe`, `whoisJwt`, and `tsidp`) in `nixos-hosts/teeny/default.nix`.
+   - Merging auto-deploys `teeny`; OpenBao starts uninitialized and ready for
+     `bao operator init`.
+4. **Operator initialization & configuration**:
+   - Initialize OpenBao, save recovery keys and the initial root token in
+     1Password, apply `terranix/openbao.nix`, and revoke the initial root token
+     (steps 4–5 below).
+5. **PR 3+ — Migrate secret consumers and CI**:
+   - Enable `my.openbao.agent` incrementally per secret group (keep
+     `openbao-agent.service` non-blocking so a transient seal/network issue
+     never rolls back a deploy).
+   - Migrate GitHub Actions workflows to Tailscale OIDC + OpenBao
+     `auth/jwt-github` (see [Future CI migration](#future-ci-migration)).
+
+Both `aws-openbao-kms` and `openbao` remain **operator-applied** initially:
+`NixConfigTofuPlan` / `NixConfigTofuApply` only have access to the Cloudflare
+state object in S3 (not KMS/IAM), and OpenBao is unreachable until after PR 2
+and `bao operator init`.
+
+## First-time bootstrap
+
+### 1. Apply `terranix/aws-openbao-kms.nix`
+
+Use AWS administrator credentials (following the same flow as `aws-state` in
+[Terranix](../terranix/README.md)):
+
+```console
+aws login --profile <admin>
+eval $(aws configure export-credentials --format env --profile <admin>)
+unset AWS_PROFILE
+
+nix run .#aws-openbao-kms.init -- -input=false
+nix run .#aws-openbao-kms.plan -- -input=false
+nix run .#aws-openbao-kms.apply -- -input=false
+```
+
+Record the `kms_key_id`, `kms_key_arn`, `kms_key_alias`, `iam_user_name`, and
+`region` outputs. Back up the state file (if local) to protected encrypted
+storage.
+
+The IAM user is scoped solely to `kms:Encrypt`, `kms:Decrypt`, and
+`kms:DescribeKey` on the single unseal key ARN. Create its access key (via
+OpenTofu output if declared, or out-of-band in IAM) and store a copy in
+1Password.
+
+### 2. Add the bootstrap SOPS secret for `teeny`
+
+Create an encrypted file scoped strictly to the operator recovery key and
+`teeny`'s age recipient (confirm the matching rule in `.sops.yaml` first):
+
+```console
+nix develop
+sops edit secrets/openbao/teeny.yaml
+sops filestatus secrets/openbao/teeny.yaml
+sops decrypt secrets/openbao/teeny.yaml >/dev/null
+```
+
+Store only the KMS unseal environment variables needed by OpenBao's systemd
+`EnvironmentFile` (for example `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+and `AWS_REGION`), plus a `tsnet` auth key if `whoisJwt` requires one for its
+first join. Never place credentials in Nix expressions or commit plaintext
+files. See [Secrets](../secrets/README.md) for recipient rules and verification.
+
+### 3. Enable and deploy `my.openbao.server` on `teeny`
+
+In a follow-up PR, configure `my.openbao.server` in
+[`nixos-hosts/teeny/default.nix`](../nixos-hosts/teeny/default.nix) with:
+
+- `seal.type = "awskms"`, `region`, `kmsKeyId`, and
+  `credentialsEnvironmentFile` pointing at the SOPS secret path.
+- `tailscaleServe.enable = true`.
+- `whoisJwt.enable = true` (wired to the WhoIs JWT package and optional auth
+  key file).
+- `tsidp.enable = true` (for human OIDC login).
+
+Verify the PR checks (`nix-eval`, `nix-github-actions`, and `dix` closure diff
+for `teeny`), merge to `main`, and wait for `deploy.yml` to finish. Confirm the
+services are active on `teeny`:
+
+```sh
+systemctl status openbao.service
+systemctl status tailscaled.service
+journalctl -u openbao --since today
+```
+
+An uninitialized server responds with `Initialized: false` and remains active
+in systemd (it will not roll back the deploy).
+
+### 4. Initialize OpenBao and save recovery keys
+
+Run initialization **once** on `teeny` (or over Tailscale against the OpenBao
+URL):
+
+```sh
+export BAO_ADDR="http://127.0.0.1:8200"
+bao operator init -recovery-shares=5 -recovery-threshold=3
+```
+
+Because `seal "awskms"` is configured, OpenBao generates **recovery keys** (used
+for root-token generation and seal migration), not Shamir unseal keys.
+
+1. Immediately save all recovery key shares and the initial root token in
+   **1Password** (never in Git, shell logs, or agent threads).
+2. Confirm auto-unseal status:
+
+```sh
+bao status
+```
+
+`Initialized` and `Unsealed` (i.e. `Sealed: false`) should both report ready,
+and `Seal Type` should be `awskms`.
+
+### 5. Apply `terranix/openbao.nix`
+
+From a machine on the tailnet (or on `teeny`), export the OpenBao address and
+the temporary initial root token, then apply the declarative auth backends,
+roles, and policies (the file audit device is configured declaratively in
+OpenBao HCL because OpenBao 2.5/2.6 disables API-based audit creation by
+default):
+
+```console
+export VAULT_ADDR="https://teeny.<tailnet>.ts.net"
+export BAO_ADDR="$VAULT_ADDR"
+export VAULT_TOKEN="<initial-root-token-from-1password>"
+
+nix run .#openbao.init -- -input=false
+nix run .#openbao.plan -- -input=false
+nix run .#openbao.apply -- -input=false
+```
+
+After verifying `auth/jwt`, `auth/jwt-github`, `auth/oidc`, `kv/`, and the
+policies:
+
+1. Verify human operator login works via `bao login -method=oidc`.
+2. **Revoke the initial root token**:
+
+```sh
+bao token revoke -self
+unset VAULT_TOKEN
+```
+
+### 6. Migrate secret groups and agents
+
+Migrate one secret group at a time:
+
+1. Copy values from SOPS into the matching `kv/` path using `bao kv put` (from
+   an interactive operator shell; avoid passing secrets on shared command lines
+   or logging them).
+2. Enable `my.openbao.agent` on the target host and declare the secret/template
+   mappings under `my.openbao.agent.secrets` / `my.openbao.agent.templates`.
+3. Deploy and verify the rendered file path, ownership, mode, and consuming
+   service health.
+4. Remove the redundant SOPS secret only after the OpenBao-backed consumer is
+   stable across a restart.
+
+## Recovery and rotation
+
+### AWS KMS outage or unreachable network
+
+- **While OpenBao stays running**: normal operations continue with the in-memory
+  barrier key. Do not restart `openbao.service` during an AWS outage.
+- **After a restart during an outage**: OpenBao remains sealed until KMS is
+  reachable again; retry once connectivity returns (`systemctl restart openbao`
+  or wait for automatic unseal attempts).
+- **Permanent loss of KMS access (seal migration)**:
+  1. Provision a replacement KMS key (or temporary Shamir configuration).
+  2. Update the `seal` stanza in `openbao.nix` / NixOS config and restart with
+     `bao operator unseal -migrate` using the threshold of **recovery keys**
+     from 1Password.
+  3. Record the new key metadata in `terranix/aws-openbao-kms.nix` and rotate
+     credentials.
+
+### Raft backups
+
+Snapshot `/var/lib/openbao` regularly via `bao operator raft snapshot save` to
+encrypted off-host storage (never store unencrypted snapshots alongside the
+recovery keys). Keep at least one offline copy of the KMS recovery key quorum.
+
+### Generating a temporary root token
+
+Avoid keeping a long-lived root token. When emergency recovery requires one:
+
+```sh
+bao operator generate-root -init
+# Supply the threshold of recovery key shares from 1Password, decode, run the
+# recovery action, then immediately revoke:
+bao token revoke -self
+```
+
+### Credential rotation
+
+- **KMS IAM access key**: Create a second key for `openbao-teeny-unseal`, update
+  `secrets/openbao/teeny.yaml` with `sops edit`, deploy `teeny`, verify
+  `systemctl restart openbao && bao status`, then deactivate and delete the old
+  IAM access key.
+- **`ts-whois-jwt` signing key**: Rotate/replace the key in the service's state
+  directory and restart `ts-whois-jwt`. Existing JWTs have a short TTL (60s), so
+  OpenBao refreshes JWKS cleanly on rotation.
+- **AWS KMS key material**: Automatic annual rotation is enabled on the
+  symmetric KMS key (`enable_key_rotation = true`); OpenBao re-wraps DEKs
+  transparently without downtime.
+- **Workload / service secrets**: Write the new version to `kv/` with
+  `bao kv put`; `bao agent` polls for updates, re-renders the target file, and
+  triggers configured `reloadUnits` / `restartUnits`.
+
+## Future CI migration
+
+Once OpenBao is live on `teeny` and `auth/jwt-github` is applied, the existing
+GitHub Actions workflows can drop their static secrets in two follow-up PRs:
+
+### 1. `.github/workflows/deploy.yml`
+
+- Add `id-token: write` to the `deploy` job's `permissions` block (already
+  scoped to `environment: production`, matching the `ci-deploy` role subject
+  format `repo:<owner>@<ownerId>/<repo>@<repoId>:environment:production`).
+- Replace `TAILSCALE_AUTHKEY` in `tailscale/github-action` with Tailscale
+  federated OIDC identity (`oauth-client-id` / `audience` configured for
+  `tag:ci`).
+- **Ordering invariant**: The Tailscale join step **must** succeed before
+  contacting OpenBao, because OpenBao is tailnet-only.
+- Authenticate to OpenBao via `auth/jwt-github` (role `production`) to fetch
+  deploy credentials from `kv/data/ci/production/*` (or sign short-lived SSH
+  user certificates with OpenBao's SSH secrets engine), then retire
+  `DEPLOY_SSH_KEY`.
+
+### 2. `.github/workflows/tofu-plan.yml` and `.github/workflows/tofu-apply.yml`
+
+- Keep AWS OIDC (`NixConfigTofuPlan` / `NixConfigTofuApply`) for the S3 state
+  bucket.
+- Add a Tailscale OIDC join step (`tag:ci`) before reading secrets from OpenBao.
+- Authenticate to OpenBao via `auth/jwt-github` using the `cloudflare-plan` /
+  `cloudflare-apply` roles (matching the exact owner/repo ID subject format
+  verified in [`terranix/aws-state.nix`](../terranix/aws-state.nix)).
+- Read `CLOUDFLARE_API_TOKEN` from `kv/data/ci/<env>/*` into the OpenTofu step
+  environment, then remove the static `CLOUDFLARE_API_TOKEN` GitHub secret.
+- Optionally narrow the `paths:` filter on `tofu-plan.yml` and `tofu-apply.yml`
+  from `terranix/**` to `terranix/cloudflare.nix`, `terranix/waybook.nix`, and
+  `terranix/waybook-circuit-breaker.py` if OpenBao-only Terranix edits create
+  noisy Cloudflare plans.
