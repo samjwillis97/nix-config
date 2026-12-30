@@ -63,10 +63,12 @@ import {
 import {
   POI_CATEGORIES,
   POI_DENSITY_LABELS,
+  allPoiCategories,
   applyPoiStyleToMap,
   extractClickedBasemapPoi,
   interactiveBasemapPoiLayers,
   loadPoiPreferences,
+  poiCategoryIconPrimitives,
   resolveEffectivePoiCategories,
   resolveSmartPoiContext,
   savePoiPreferences,
@@ -3492,9 +3494,11 @@ export const StreetMap = Html.component({
       return $.set(next);
     },
     SetPoiCategories: ($, { categories }) => {
+      const hasAnyEnabled = POI_CATEGORIES.some((meta) => categories[meta.id]);
       const next = {
         ...$.model,
         poiMode: "custom" as const,
+        poiDensity: hasAnyEnabled && $.model.poiDensity === 0 ? (2 as const) : $.model.poiDensity,
         poiCategories: categories,
       };
       savePoiPreferences({
@@ -3664,6 +3668,12 @@ export const StreetMap = Html.component({
       },
       smartPoiContext,
     );
+    const allCategoriesSelected =
+      model.poiDensity > 0 &&
+      POI_CATEGORIES.every((category) => effectivePoiCategories[category.id]);
+    const anyCategorySelected =
+      model.poiDensity > 0 &&
+      POI_CATEGORIES.some((category) => effectivePoiCategories[category.id]);
     const poiCard = model.poiPanelOpen
       ? h.div
           .class("street-map__poi-card")
@@ -3689,7 +3699,7 @@ export const StreetMap = Html.component({
                     mode: model.poiMode === "smart" ? "custom" : "smart",
                   }),
                 )
-                .children(model.poiMode === "smart" ? "✦ Auto" : "Auto"),
+                .children("Auto"),
             ),
             h.p
               .class("street-poi__hint")
@@ -3717,6 +3727,34 @@ export const StreetMap = Html.component({
                   ),
                 ),
             ),
+            h.div.class("street-poi__cats-head").children(
+              h.span.class("street-poi__slider-title").children("Categories"),
+              h.div.class("street-poi__bulk").children(
+                h.button
+                  .key("poi-cat-all")
+                  .attr("type", "button")
+                  .class("street-poi__bulk-btn")
+                  .attr("aria-label", "Show all place categories")
+                  .attr("disabled", allCategoriesSelected ? "" : undefined)
+                  .on(
+                    "click",
+                    StreetMapMessage.SetPoiCategories({ categories: allPoiCategories(true) }),
+                  )
+                  .children("All"),
+                h.span.class("street-poi__bulk-sep").attr("aria-hidden", "true").children("·"),
+                h.button
+                  .key("poi-cat-clear")
+                  .attr("type", "button")
+                  .class("street-poi__bulk-btn")
+                  .attr("aria-label", "Clear all place categories")
+                  .attr("disabled", !anyCategorySelected ? "" : undefined)
+                  .on(
+                    "click",
+                    StreetMapMessage.SetPoiCategories({ categories: allPoiCategories(false) }),
+                  )
+                  .children("Clear"),
+              ),
+            ),
             h.div
               .class("street-poi__cats", model.poiDensity === 0 && "is-muted")
               .attrs({ role: "group", "aria-label": "Place categories" })
@@ -3725,7 +3763,7 @@ export const StreetMap = Html.component({
                   const active = model.poiDensity > 0 && effectivePoiCategories[category.id];
                   const nextCategories = {
                     ...effectivePoiCategories,
-                    [category.id]: !effectivePoiCategories[category.id],
+                    [category.id]: !active,
                   };
                   return h.button
                     .key(`poi-cat-${category.id}`)
@@ -3739,8 +3777,12 @@ export const StreetMap = Html.component({
                     })
                     .on("click", StreetMapMessage.SetPoiCategories({ categories: nextCategories }))
                     .children(
-                      h.span.class("street-poi__dot").attr("aria-hidden", "true").children(""),
-                      h.span.children(category.shortLabel),
+                      renderMonoIcon(
+                        poiCategoryIconPrimitives(category.id),
+                        "13",
+                        "street-poi__icon",
+                      ),
+                      h.span.class("street-poi__cat-label").children(category.shortLabel),
                     );
                 }),
               ),
