@@ -217,6 +217,12 @@ let
 
   jwtRefreshEnabled = cfg.auth.method == "jwt" && cfg.auth.jwt.tokenUrl != null;
 
+  localServerAfter = lib.optionals (config.my.openbao.server.enable or false) [
+    "openbao.service"
+    "openbao-tailscale-serve.service"
+    "ts-whois-jwt.service"
+  ];
+
   jwtRefreshScript = pkgs.writeShellScript "openbao-agent-jwt-refresh" ''
         set -euo pipefail
         umask 0077
@@ -601,7 +607,7 @@ in
         openbao-agent-jwt-refresh = lib.mkIf jwtRefreshEnabled {
           description = "Refresh OpenBao agent JWT from Tailscale WhoIs issuer";
           wants = [ "network-online.target" ];
-          after = [ "network-online.target" ];
+          after = [ "network-online.target" ] ++ localServerAfter;
           serviceConfig = {
             Type = "oneshot";
             ExecStart = jwtRefreshScript;
@@ -650,7 +656,8 @@ in
           after = [
             "network-online.target"
           ]
-          ++ lib.optional jwtRefreshEnabled "openbao-agent-jwt-refresh.service";
+          ++ lib.optional jwtRefreshEnabled "openbao-agent-jwt-refresh.service"
+          ++ localServerAfter;
 
           # Never hit start-limit-hit during boot or deploy when OpenBao is
           # temporarily sealed or unreachable; deploy-rs rolls back on failed units.
