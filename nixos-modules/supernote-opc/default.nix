@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
@@ -170,13 +171,69 @@ in
   config = lib.mkIf config.my.supernoteOpc.enable (
     let
       cfg = config.my.supernoteOpc;
+      openbaoSecrets = lib.attrByPath [ "my" "openbao" "agent" "secrets" ] { } config;
+      sopsSecrets = config.sops.secrets or { };
+      hasSecret = name: builtins.hasAttr name openbaoSecrets || builtins.hasAttr name sopsSecrets;
+      isOpenbaoSecret = name: builtins.hasAttr name openbaoSecrets;
+      hasOpenbaoAgentOption = options ? my && options.my ? openbao && options.my.openbao ? agent;
+
+      openbaoSecretExpr =
+        name:
+        let
+          secret = openbaoSecrets.${name};
+          cleanPath = lib.removePrefix "/" (lib.removeSuffix "/" secret.secretPath);
+          fullPath =
+            if secret.kvVersion == 2 then
+              "${secret.mount}/data/${cleanPath}"
+            else
+              "${secret.mount}/${cleanPath}";
+          pathExpr = builtins.toJSON fullPath;
+          keyExpr = builtins.toJSON secret.key;
+        in
+        if secret.kvVersion == 2 then
+          "{{ with secret ${pathExpr} }}{{ index .Data.data ${keyExpr} }}{{ end }}"
+        else
+          "{{ with secret ${pathExpr} }}{{ index .Data ${keyExpr} }}{{ end }}";
+
+      openbaoSecretJsonExpr =
+        name:
+        let
+          secret = openbaoSecrets.${name};
+          cleanPath = lib.removePrefix "/" (lib.removeSuffix "/" secret.secretPath);
+          fullPath =
+            if secret.kvVersion == 2 then
+              "${secret.mount}/data/${cleanPath}"
+            else
+              "${secret.mount}/${cleanPath}";
+          pathExpr = builtins.toJSON fullPath;
+          keyExpr = builtins.toJSON secret.key;
+        in
+        if secret.kvVersion == 2 then
+          "{{ with secret ${pathExpr} }}{{ index .Data.data ${keyExpr} | toJSON }}{{ end }}"
+        else
+          "{{ with secret ${pathExpr} }}{{ index .Data ${keyExpr} | toJSON }}{{ end }}";
+
+      useOpenbaoAdmin = isOpenbaoSecret cfg.secrets.adminPassword;
+      useOpenbaoGemini = cfg.ai.gemini.enable && isOpenbaoSecret cfg.ai.gemini.secret;
+      useOpenbaoWebhook = cfg.webhooks.enable && isOpenbaoSecret cfg.webhooks.secret;
+
       # /run/supernote-opc is the container unit's RuntimeDirectory, so every
       # stop/start (including every deploy switch) wipes it while sops only
       # re-renders when its manifest changes. Render the environment to a
       # sibling directory that no unit owns instead. sops-nix creates the
       # parent directory when it renders templates, so no tmpfiles rule is
-      # needed.
-      secretEnvironmentFile = "/run/supernote-opc-register/environment";
+      # needed. When backed by OpenBao, openbao-agent renders it under
+      # /run/openbao-secrets.
+      secretEnvironmentFile =
+        if useOpenbaoAdmin then
+          config.my.openbao.agent.templates."supernote-opc-environment".path
+        else
+          "/run/supernote-opc-register/environment";
+      aiEnvironmentFile =
+        if useOpenbaoGemini then
+          config.my.openbao.agent.templates."supernote-opc-ai-environment".path
+        else
+          config.sops.templates."supernote-opc-ai-environment".path;
       markerFile = "${cfg.dataDir}/.admin-registered";
       # The server configuration shared by both deployment modes. It never
       # contains a secret: webhook secrets have no environment-variable
@@ -207,6 +264,7 @@ in
       // lib.optionalAttrs (cfg.mcpDomain != null) {
         mcp_base_url = "https://${cfg.mcpDomain}";
       };
+      webhookSecretSentinel = "__OPENBAO_WEBHOOK_SECRET_SENTINEL__";
       webhookConfig = lib.optionalAttrs cfg.webhooks.enable {
         webhooks = {
           enabled = true;
@@ -214,17 +272,27 @@ in
             {
               inherit (cfg.webhooks) url events;
               user = cfg.adminEmail;
-              secret = config.sops.placeholder.${cfg.webhooks.secret};
+              secret =
+                if useOpenbaoWebhook then webhookSecretSentinel else config.sops.placeholder.${cfg.webhooks.secret};
             }
           ];
         };
       };
       configFile = pkgs.writeText "supernote-opc-config.yaml" (lib.generators.toYAML { } baseConfig);
-      # sops-nix renders templates under /run/secrets/rendered, which no unit
-      # owns, so the file survives container restarts (unlike the unit's
-      # RuntimeDirectory). Changing the rendered content restarts the container
-      # so the server reloads it.
-      webhookConfigFile = config.sops.templates."supernote-opc-config".path;
+      openbaoWebhookConfigContent =
+        builtins.replaceStrings
+          [ (builtins.toJSON webhookSecretSentinel) ]
+          [ (openbaoSecretJsonExpr cfg.webhooks.secret) ]
+          (lib.generators.toYAML { } (baseConfig // webhookConfig));
+      # sops-nix renders templates under /run/secrets/rendered (and openbao-agent
+      # under /run/openbao-secrets), neither owned by the container unit, so the
+      # file survives container restarts (unlike the unit's RuntimeDirectory).
+      # Changing the rendered content restarts the container so the server reloads it.
+      webhookConfigFile =
+        if useOpenbaoWebhook then
+          config.my.openbao.agent.templates."supernote-opc-config".path
+        else
+          config.sops.templates."supernote-opc-config".path;
       configSource = if cfg.webhooks.enable then webhookConfigFile else configFile;
       bootstrapScript =
         pkgs.writeShellScript "supernote-opc-register" ''
@@ -302,31 +370,57 @@ in
           upstream = "http://127.0.0.1:${toString cfg.mcpPort}";
           websockets = true;
         };
+      }
+      // lib.optionalAttrs hasOpenbaoAgentOption {
+        openbao.agent.templates = {
+          "supernote-opc-ai-environment" = lib.mkIf useOpenbaoGemini {
+            mode = "0400";
+            content = ''
+              SUPERNOTE_GEMINI_API_KEY=${openbaoSecretExpr cfg.ai.gemini.secret}
+            '';
+            restartUnits = [ "supernote-opc.service" ];
+          };
+
+          "supernote-opc-config" = lib.mkIf useOpenbaoWebhook {
+            mode = "0640";
+            owner = "1000";
+            group = "1000";
+            content = openbaoWebhookConfigContent;
+            restartUnits = [ "supernote-opc.service" ];
+          };
+
+          "supernote-opc-environment" = lib.mkIf useOpenbaoAdmin {
+            mode = "0400";
+            content = ''
+              ADMIN_EMAIL=${cfg.adminEmail}
+              ADMIN_USER_NAME=${lib.head (lib.splitString "@" cfg.adminEmail)}
+              ADMIN_PASSWORD=${openbaoSecretExpr cfg.secrets.adminPassword}
+            '';
+          };
+        };
       };
 
       assertions = [
         {
-          assertion = builtins.hasAttr cfg.secrets.adminPassword config.sops.secrets;
+          assertion = hasSecret cfg.secrets.adminPassword;
           message =
-            "my.supernoteOpc.secrets.adminPassword must reference a declared sops.secrets"
-            + " entry. The key \"${cfg.secrets.adminPassword}\" is not declared: import"
-            + " the secret module that declares it in the host's imports list (for"
-            + " teeny: secretModules.supernote-opc), and make sure its secrets.yaml"
-            + " is tracked by Git.";
+            "my.supernoteOpc.secrets.adminPassword must reference a declared"
+            + " my.openbao.agent.secrets or sops.secrets entry. The key"
+            + " \"${cfg.secrets.adminPassword}\" is not declared.";
         }
         {
-          assertion = !cfg.ai.gemini.enable || builtins.hasAttr cfg.ai.gemini.secret config.sops.secrets;
+          assertion = !cfg.ai.gemini.enable || hasSecret cfg.ai.gemini.secret;
           message =
-            "my.supernoteOpc.ai.gemini.secret must reference a declared sops.secrets entry. The key"
-            + " \"${cfg.ai.gemini.secret}\" is not declared: add it to secrets/supernote-opc/secrets.yaml"
-            + " (nix develop -c sops secrets/supernote-opc/secrets.yaml).";
+            "my.supernoteOpc.ai.gemini.secret must reference a declared"
+            + " my.openbao.agent.secrets or sops.secrets entry. The key"
+            + " \"${cfg.ai.gemini.secret}\" is not declared.";
         }
         {
-          assertion = !cfg.webhooks.enable || builtins.hasAttr cfg.webhooks.secret config.sops.secrets;
+          assertion = !cfg.webhooks.enable || hasSecret cfg.webhooks.secret;
           message =
-            "my.supernoteOpc.webhooks.secret must reference a declared sops.secrets entry. The key"
-            + " \"${cfg.webhooks.secret}\" is not declared: add it to secrets/supernote-opc/secrets.yaml"
-            + " (nix develop -c sops secrets/supernote-opc/secrets.yaml).";
+            "my.supernoteOpc.webhooks.secret must reference a declared"
+            + " my.openbao.agent.secrets or sops.secrets entry. The key"
+            + " \"${cfg.webhooks.secret}\" is not declared.";
         }
         {
           assertion = !cfg.webhooks.enable || cfg.webhooks.url != "";
@@ -354,7 +448,7 @@ in
       # no unit owns, so these survive container restarts. Changing a key
       # restarts the container so the server picks it up.
       sops.templates = {
-        "supernote-opc-ai-environment" = lib.mkIf cfg.ai.gemini.enable {
+        "supernote-opc-ai-environment" = lib.mkIf (cfg.ai.gemini.enable && !useOpenbaoGemini) {
           mode = "0400";
           content = ''
             SUPERNOTE_GEMINI_API_KEY=${config.sops.placeholder.${cfg.ai.gemini.secret}}
@@ -365,7 +459,7 @@ in
         # Webhook endpoint secrets have no environment-variable equivalent, so
         # the whole config is rendered from SOPS at activation. The file is
         # readable only by the container user, which owns dataDir (uid/gid 1000).
-        "supernote-opc-config" = lib.mkIf cfg.webhooks.enable {
+        "supernote-opc-config" = lib.mkIf (cfg.webhooks.enable && !useOpenbaoWebhook) {
           mode = "0640";
           uid = 1000;
           gid = 1000;
@@ -373,7 +467,7 @@ in
           restartUnits = [ "supernote-opc.service" ];
         };
 
-        "supernote-opc-environment" = {
+        "supernote-opc-environment" = lib.mkIf (!useOpenbaoAdmin) {
           path = secretEnvironmentFile;
           mode = "0400";
           content = ''
@@ -442,9 +536,7 @@ in
         # The image only exists locally, so never look for it in a registry.
         pull = "never";
         serviceName = "supernote-opc";
-        environmentFiles =
-          lib.optional cfg.ai.gemini.enable
-            config.sops.templates."supernote-opc-ai-environment".path;
+        environmentFiles = lib.optional cfg.ai.gemini.enable aiEnvironmentFile;
         # Loopback-only mappings; the ingress module is the public boundary.
         ports = [
           "127.0.0.1:${toString cfg.httpPort}:8080"

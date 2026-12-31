@@ -15,8 +15,8 @@ let
   # reachable) before syncing instead.
   waitArrsReady = pkgs.writeShellScript "recyclarr-wait-for-arrs" ''
     set -eu
-    sonarr_key="$(<"$CREDENTIALS_DIRECTORY/2__run_secrets_sonarr_api-key")"
-    radarr_key="$(<"$CREDENTIALS_DIRECTORY/1__run_secrets_radarr_api-key")"
+    sonarr_key="$(<"$CREDENTIALS_DIRECTORY/2__run_openbao-secrets_sonarr_api-key")"
+    radarr_key="$(<"$CREDENTIALS_DIRECTORY/1__run_openbao-secrets_radarr_api-key")"
     attempts=40
     until
       ${lib.getExe pkgs.curl} -fsS -H "X-Api-Key: $sonarr_key" http://127.0.0.1:8989/api/v3/system/status >/dev/null &&
@@ -52,11 +52,6 @@ in
   imports = [
     ./hardware-configuration.nix
     secretModules.tailscale
-    secretModules.cloudflared
-    secretModules.media
-    secretModules.amp
-    secretModules.supernote-opc
-    secretModules.supernote-bridge
   ];
 
   config = {
@@ -140,8 +135,8 @@ in
         runner = {
           enable = true;
           desktop.enable = true;
-          apiKeyFile = config.sops.secrets."amp-api-key".path;
-          githubTokenFile = config.sops.secrets."amp-github-token".path;
+          apiKeyFile = config.my.openbao.agent.secrets."amp-api-key".path;
+          githubTokenFile = config.my.openbao.agent.secrets."amp-github-token".path;
         };
       };
 
@@ -221,8 +216,8 @@ in
 
         jellyfin = {
           enable = true;
-          apiKeyFile = config.sops.secrets."jellyfin/api-key".path;
-          adminPasswordFile = config.sops.secrets."jellyfin/admin-password".path;
+          apiKeyFile = config.my.openbao.agent.secrets."jellyfin/api-key".path;
+          adminPasswordFile = config.my.openbao.agent.secrets."jellyfin/admin-password".path;
           openFirewall = true;
           ingress.enable = true;
           # A merge should not restart the media stack while someone is
@@ -235,19 +230,19 @@ in
               (name: _value: {
                 name = builtins.elemAt (builtins.match "jellyfin/users/(.*)/password" name) 0;
                 value = {
-                  password = config.sops.secrets.${name}.path;
+                  password = config.my.openbao.agent.secrets.${name}.path;
                 };
               })
               (
                 lib.filterAttrs (
                   _name: _value: builtins.match "jellyfin/users/(.*)/password" _name != null
-                ) config.sops.secrets
+                ) config.my.openbao.agent.secrets
               );
 
           xtream = {
-            baseUrlFile = config.sops.secrets."xtream/base-url".path;
-            usernameFile = config.sops.secrets."xtream/username".path;
-            passwordFile = config.sops.secrets."xtream/password".path;
+            baseUrlFile = config.my.openbao.agent.secrets."xtream/base-url".path;
+            usernameFile = config.my.openbao.agent.secrets."xtream/username".path;
+            passwordFile = config.my.openbao.agent.secrets."xtream/password".path;
 
             channels = {
               "234" = [
@@ -297,11 +292,11 @@ in
 
         arr = {
           enable = true;
-          radarr.apiKeyFile = config.sops.secrets."radarr/api-key".path;
-          sonarr.apiKeyFile = config.sops.secrets."sonarr/api-key".path;
-          prowlarr.apiKeyFile = config.sops.secrets."prowlarr/api-key".path;
-          seerr.apiKeyFile = config.sops.secrets."seerr/api-key".path;
-          adminPasswordFile = config.sops.secrets."arr/admin-password".path;
+          radarr.apiKeyFile = config.my.openbao.agent.secrets."radarr/api-key".path;
+          sonarr.apiKeyFile = config.my.openbao.agent.secrets."sonarr/api-key".path;
+          prowlarr.apiKeyFile = config.my.openbao.agent.secrets."prowlarr/api-key".path;
+          seerr.apiKeyFile = config.my.openbao.agent.secrets."seerr/api-key".path;
+          adminPasswordFile = config.my.openbao.agent.secrets."arr/admin-password".path;
           # Seerr is the user-facing request UI. The admin UIs are exposed
           # directly on the LAN for configuration, but not through the
           # Cloudflare ingress.
@@ -311,7 +306,7 @@ in
 
         decypharr = {
           enable = true;
-          apiTokenFile = config.sops.secrets."decypharr/api-token".path;
+          apiTokenFile = config.my.openbao.agent.secrets."decypharr/api-token".path;
           # The web interface can delete downloads. Expose it on the LAN for
           # configuration, but not through the Cloudflare ingress.
           ingress.enable = false;
@@ -323,8 +318,8 @@ in
             host = "news.newshosting.com";
             backbone = "omicron";
             maxConnections = 20;
-            usernameFile = config.sops.secrets."newshosting/username".path;
-            passwordFile = config.sops.secrets."newshosting/password".path;
+            usernameFile = config.my.openbao.agent.secrets."newshosting/username".path;
+            passwordFile = config.my.openbao.agent.secrets."newshosting/password".path;
           };
         };
 
@@ -341,7 +336,7 @@ in
         enable = true;
         connector = {
           enable = true;
-          tokenFile = config.sops.secrets."cloudflared-token".path;
+          tokenFile = config.my.openbao.agent.secrets."cloudflared-token".path;
         };
       };
 
@@ -356,6 +351,32 @@ in
           enable = true;
           address = "https://teeny.tailfba7c.ts.net";
           auth.jwt.tokenUrl = "https://ts-whois-jwt.tailfba7c.ts.net/token?format=raw&aud=openbao";
+          beforeUnits = [
+            "decypharr.service"
+            "jellyfin.service"
+            "jellyfin-api-key.service"
+            "jellyfin-livetv.service"
+            "jellyfin-setup-wizard.service"
+            "jellyfin-users.service"
+            "prowlarr.service"
+            "prowlarr-applications.service"
+            "prowlarr-indexers.service"
+            "prowlarr-setup.service"
+            "radarr.service"
+            "radarr-setup.service"
+            "recyclarr.service"
+            "seerr.service"
+            "seerr-env.service"
+            "seerr-jellyfin.service"
+            "seerr-radarr.service"
+            "seerr-setup.service"
+            "seerr-sonarr.service"
+            "seerr-users.service"
+            "sonarr.service"
+            "sonarr-setup.service"
+            "supernote-opc.service"
+            "supernote-opc-register.service"
+          ];
           secrets = {
             "media-backup/b2-account-id" = {
               secretPath = "shared/media-backup/b2";
@@ -368,6 +389,137 @@ in
             "media-backup/restic-password" = {
               secretPath = "shared/media-backup/restic";
               key = "password";
+            };
+            "cloudflared-token" = {
+              secretPath = "hosts/teeny/cloudflared";
+              key = "token";
+              restartUnits = [ "cloudflared-tunnel.service" ];
+            };
+            "amp-api-key" = {
+              secretPath = "hosts/teeny/amp";
+              key = "api-key";
+              restartUnits = [ "amp-runner.service" ];
+            };
+            "amp-github-token" = {
+              secretPath = "hosts/teeny/amp";
+              key = "github-token";
+              restartUnits = [ "amp-runner.service" ];
+            };
+            "supernote-opc/admin-password" = {
+              secretPath = "shared/supernote-opc/app";
+              key = "admin-password";
+            };
+            "supernote-opc/gemini-api-key" = {
+              secretPath = "shared/supernote-opc/app";
+              key = "gemini-api-key";
+              restartUnits = [ "supernote-opc.service" ];
+            };
+            "supernote-opc/webhook-secret" = {
+              secretPath = "shared/supernote-opc/app";
+              key = "webhook-secret";
+              restartUnits = [
+                "supernote-opc.service"
+                "supernote-bridge.service"
+              ];
+            };
+            "supernote-bridge/opc-api-key" = {
+              secretPath = "shared/supernote-bridge/app";
+              key = "opc-api-key";
+              restartUnits = [ "supernote-bridge.service" ];
+            };
+            "supernote-bridge/llm-api-key" = {
+              secretPath = "shared/supernote-bridge/app";
+              key = "llm-api-key";
+              restartUnits = [ "supernote-bridge.service" ];
+            };
+            "supernote-bridge/caldav-password" = {
+              secretPath = "shared/supernote-bridge/app";
+              key = "caldav-password";
+              restartUnits = [ "supernote-bridge.service" ];
+            };
+            "supernote-bridge/api-device-token" = {
+              secretPath = "shared/supernote-bridge/app";
+              key = "api-device-token";
+              restartUnits = [ "supernote-bridge.service" ];
+            };
+            "supernote-bridge/api-agent-token" = {
+              secretPath = "shared/supernote-bridge/app";
+              key = "api-agent-token";
+              restartUnits = [ "supernote-bridge.service" ];
+            };
+            "supernote-bridge/webhook-amp-url" = {
+              secretPath = "shared/supernote-bridge/app";
+              key = "webhook-amp-url";
+              restartUnits = [ "supernote-bridge.service" ];
+            };
+            "supernote-bridge/webhook-amp-secret" = {
+              secretPath = "shared/supernote-bridge/app";
+              key = "webhook-amp-secret";
+              restartUnits = [ "supernote-bridge.service" ];
+            };
+            "jellyfin/api-key" = {
+              secretPath = "shared/media/jellyfin";
+              key = "api-key";
+            };
+            "jellyfin/admin-password" = {
+              secretPath = "shared/media/jellyfin";
+              key = "admin-password";
+            };
+            "jellyfin/users/sam/password" = {
+              secretPath = "shared/media/jellyfin";
+              key = "user-sam-password";
+            };
+            "xtream/base-url" = {
+              secretPath = "shared/media/xtream";
+              key = "base-url";
+            };
+            "xtream/username" = {
+              secretPath = "shared/media/xtream";
+              key = "username";
+            };
+            "xtream/password" = {
+              secretPath = "shared/media/xtream";
+              key = "password";
+            };
+            "arr/admin-password" = {
+              secretPath = "shared/media/arr";
+              key = "admin-password";
+            };
+            "radarr/api-key" = {
+              secretPath = "shared/media/arr";
+              key = "radarr-api-key";
+            };
+            "sonarr/api-key" = {
+              secretPath = "shared/media/arr";
+              key = "sonarr-api-key";
+            };
+            "prowlarr/api-key" = {
+              secretPath = "shared/media/arr";
+              key = "prowlarr-api-key";
+            };
+            "seerr/api-key" = {
+              secretPath = "shared/media/arr";
+              key = "seerr-api-key";
+            };
+            "usenet-indexer/base-url" = {
+              secretPath = "shared/media/usenet-indexer";
+              key = "base-url";
+            };
+            "usenet-indexer/api-key" = {
+              secretPath = "shared/media/usenet-indexer";
+              key = "api-key";
+            };
+            "newshosting/username" = {
+              secretPath = "shared/media/newshosting";
+              key = "username";
+            };
+            "newshosting/password" = {
+              secretPath = "shared/media/newshosting";
+              key = "password";
+            };
+            "decypharr/api-token" = {
+              secretPath = "shared/media/decypharr";
+              key = "api-token";
             };
           };
         };
@@ -458,8 +610,8 @@ in
         {
           name = "Usenet Indexer";
           schemaName = "Generic Newznab";
-          baseUrl._secret = config.sops.secrets."usenet-indexer/base-url".path;
-          apiKey._secret = config.sops.secrets."usenet-indexer/api-key".path;
+          baseUrl._secret = config.my.openbao.agent.secrets."usenet-indexer/base-url".path;
+          apiKey._secret = config.my.openbao.agent.secrets."usenet-indexer/api-key".path;
         }
       ];
     };

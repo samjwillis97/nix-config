@@ -215,6 +215,52 @@ let
 
   agentConfigFile = settingsFormat.generate "openbao-agent.json" agentSettings;
 
+  allRenderedPaths =
+    map (s: s.path) (lib.attrValues cfg.secrets) ++ map (t: t.path) (lib.attrValues cfg.templates);
+
+  allBeforeUnits = lib.unique (
+    cfg.beforeUnits
+    ++ lib.concatMap (s: s.restartUnits ++ s.reloadUnits) (lib.attrValues cfg.secrets)
+    ++ lib.concatMap (t: t.restartUnits ++ t.reloadUnits) (lib.attrValues cfg.templates)
+  );
+
+  waitForSecretsEnabled = cfg.waitForSecretsTimeoutSeconds > 0 && allRenderedPaths != [ ];
+
+  waitForSecretsScript = pkgs.writeShellScript "openbao-agent-wait-for-secrets" ''
+    set -euo pipefail
+
+    timeout_seconds=${lib.escapeShellArg (toString cfg.waitForSecretsTimeoutSeconds)}
+    max_attempts=$((timeout_seconds * 2))
+    attempt=0
+    paths=(
+      ${lib.concatMapStringsSep "\n      " lib.escapeShellArg allRenderedPaths}
+    )
+
+    while true; do
+      missing=()
+      for p in "''${paths[@]}"; do
+        if [ ! -s "$p" ]; then
+          missing+=("$p")
+        fi
+      done
+
+      if [ "''${#missing[@]}" -eq 0 ]; then
+        exit 0
+      fi
+
+      attempt=$((attempt + 1))
+      if [ "$attempt" -ge "$max_attempts" ]; then
+        # Never exit non-zero: deploy-rs rolls back on failing units, and
+        # OpenBao may be sealed or unreachable during boot or deploy.
+        printf 'WARN: openbao-agent timed out after %ss waiting for secrets: %s\n' \
+          "$timeout_seconds" "''${missing[*]}" >&2
+        exit 0
+      fi
+
+      ${lib.getExe' pkgs.coreutils "sleep"} 0.5
+    done
+  '';
+
   jwtRefreshEnabled = cfg.auth.method == "jwt" && cfg.auth.jwt.tokenUrl != null;
 
   localServerAfter = lib.optionals (config.my.openbao.server.enable or false) [
@@ -442,6 +488,28 @@ in
       description = "Delay before restarting openbao-agent after an unexpected exit.";
     };
 
+    waitForSecretsTimeoutSeconds = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 20;
+      description = ''
+        Maximum time in seconds for ExecStartPost to poll (every 0.5s) until all
+        declared secrets and templates exist and are non-empty. On timeout, a
+        warning is logged to stderr and the script exits 0 so boot and deploy-rs
+        never roll back when OpenBao is sealed or unreachable. Set to 0 to
+        disable the wait.
+      '';
+    };
+
+    beforeUnits = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Additional systemd units ordered after openbao-agent.service (merged
+        with every unit referenced in secrets/templates restartUnits and
+        reloadUnits).
+      '';
+    };
+
     tokenSinkPath = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -658,6 +726,7 @@ in
           ]
           ++ lib.optional jwtRefreshEnabled "openbao-agent-jwt-refresh.service"
           ++ localServerAfter;
+          before = allBeforeUnits;
 
           # Never hit start-limit-hit during boot or deploy when OpenBao is
           # temporarily sealed or unreachable; deploy-rs rolls back on failed units.
@@ -680,8 +749,12 @@ in
               "-config"
               (toString agentConfigFile)
             ];
+            ExecStartPost = lib.mkIf waitForSecretsEnabled waitForSecretsScript;
             ExecReload = "${lib.getExe' pkgs.coreutils "kill"} -SIGHUP $MAINPID";
             KillSignal = "SIGINT";
+            TimeoutStartSec = lib.mkIf waitForSecretsEnabled "${
+              toString (cfg.waitForSecretsTimeoutSeconds + 30)
+            }s";
             TimeoutStopSec = "30s";
             Restart = "on-failure";
             RestartSec = cfg.restartSec;
