@@ -54,7 +54,6 @@ in
     secretModules.tailscale
     secretModules.cloudflared
     secretModules.media
-    secretModules.media-backup
     secretModules.amp
     secretModules.supernote-opc
     secretModules.supernote-bridge
@@ -332,9 +331,9 @@ in
         backup = {
           enable = true;
           repository = "b2:swillis-media-backups:teeny";
-          b2AccountIdFile = config.sops.secrets."b2/account-id".path;
-          b2AccountKeyFile = config.sops.secrets."b2/application-key".path;
-          passwordFile = config.sops.secrets."restic/password".path;
+          b2AccountIdFile = config.my.openbao.agent.secrets."media-backup/b2-account-id".path;
+          b2AccountKeyFile = config.my.openbao.agent.secrets."media-backup/b2-application-key".path;
+          passwordFile = config.my.openbao.agent.secrets."media-backup/restic-password".path;
         };
       };
 
@@ -352,25 +351,47 @@ in
         authKeyFile = config.sops.secrets."tailscale-auth-key".path;
       };
 
-      openbao.server = {
-        enable = true;
-        apiAddress = "https://teeny.tailfba7c.ts.net";
-        seal = {
-          type = "awskms";
-          awskms = {
-            region = "ap-southeast-2";
-            kmsKeyId = "alias/openbao-teeny-unseal";
-            sharedCredentialsFile = "/var/lib/openbao-bootstrap/aws-credentials";
+      openbao = {
+        agent = {
+          enable = true;
+          address = "https://teeny.tailfba7c.ts.net";
+          auth.jwt.tokenUrl = "https://ts-whois-jwt.tailfba7c.ts.net/token?format=raw&aud=openbao";
+          secrets = {
+            "media-backup/b2-account-id" = {
+              secretPath = "shared/media-backup/b2";
+              key = "account-id";
+            };
+            "media-backup/b2-application-key" = {
+              secretPath = "shared/media-backup/b2";
+              key = "application-key";
+            };
+            "media-backup/restic-password" = {
+              secretPath = "shared/media-backup/restic";
+              key = "password";
+            };
           };
         };
-        tailscaleServe = {
+
+        server = {
           enable = true;
-          httpsPort = 443;
+          apiAddress = "https://teeny.tailfba7c.ts.net";
+          seal = {
+            type = "awskms";
+            awskms = {
+              region = "ap-southeast-2";
+              kmsKeyId = "alias/openbao-teeny-unseal";
+              sharedCredentialsFile = "/var/lib/openbao-bootstrap/aws-credentials";
+            };
+          };
+          tailscaleServe = {
+            enable = true;
+            httpsPort = 443;
+          };
+          # Both tsnet nodes now use persisted state in /var/lib/ts-whois-jwt
+          # and /var/lib/tsidp; the one-time bootstrap auth keys are consumed.
+          whoisJwt.enable = true;
+          tsidp.enable = true;
         };
-        # Both tsnet nodes now use persisted state in /var/lib/ts-whois-jwt
-        # and /var/lib/tsidp; the one-time bootstrap auth keys are consumed.
-        whoisJwt.enable = true;
-        tsidp.enable = true;
       };
 
       deploy-rs = {
