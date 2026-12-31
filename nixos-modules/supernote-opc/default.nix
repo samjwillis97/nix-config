@@ -8,10 +8,8 @@
 # Supernote Open Private Cloud pilot (https://github.com/allenporter/supernote).
 #
 # This module runs the community Python/SQLite implementation of the Supernote
-# Private Cloud protocol alongside the vendor stack, so the vendor stack can
-# stay deployed untouched as the rollback. It follows the same shape as
-# nixos-modules/supernote/default.nix: an opt-in option set, a loopback-only
-# container mapping, an optional ingress route, and a SOPS-backed one-shot that
+# Private Cloud protocol as an opt-in option set with a loopback-only
+# container mapping, optional ingress routes, and a SOPS-backed one-shot that
 # registers the first (admin) account.
 
 let
@@ -25,10 +23,8 @@ in
 {
   options.my.supernoteOpc = {
     enable = lib.mkEnableOption ''
-      the Supernote Open Private Cloud pilot server. This is the community
-      Python/SQLite implementation of the Supernote private cloud protocol,
-      deployed for evaluation alongside the vendor containers
-      (nixos-modules/supernote) with its own data directory and ports.
+      the Supernote Open Private Cloud server. This is the community
+      Python/SQLite implementation of the Supernote private cloud protocol.
     '';
 
     ingress.enable = lib.mkEnableOption "Open Private Cloud ingress route";

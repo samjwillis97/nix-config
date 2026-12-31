@@ -270,7 +270,7 @@ let
         secretPath = lib.mkOption {
           type = lib.types.str;
           description = "Secret path inside the KV mount (without leading data/ for KV v2).";
-          example = "hosts/teeny/supernote";
+          example = "hosts/teeny/supernote-opc";
         };
 
         key = lib.mkOption {

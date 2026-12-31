@@ -157,28 +157,20 @@ jobs:
         env:
           DEPLOY_HOST: ${{ matrix.name }}
         run: echo "Skipping deployment because ${DEPLOY_HOST} is unreachable"
-      # Retained in PR #198 only until teeny and personal-desktop deploy
-      # my.tailscale.ssh.enable = true from this PR; removed in PR #199.
+      # Tailscale SSH authenticates the remote host and the `deploy` user over
+      # WireGuard peer identity, so neither static SSH host keys nor a private
+      # key file are used here.
       - name: Configure SSH
         if: steps.tailscale.outcome == 'success'
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
-          test -n "$SSH_PRIVATE_KEY"
-
           install -d -m 0700 "$HOME/.ssh"
-          install -m 0600 /dev/null "$HOME/.ssh/id_ed25519"
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/id_ed25519"
-          install -m 0600 .github/ssh_known_hosts "$HOME/.ssh/known_hosts"
 
           cat > "$HOME/.ssh/config" <<'EOF'
           Host *
             BatchMode yes
-            IdentitiesOnly yes
-            IdentityFile ~/.ssh/id_ed25519
-            StrictHostKeyChecking yes
-            UserKnownHostsFile ~/.ssh/known_hosts
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
           EOF
           chmod 0600 "$HOME/.ssh/config"
       # This runs last, immediately before the deploy, because playback that

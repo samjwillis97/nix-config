@@ -55,7 +55,6 @@ in
     secretModules.cloudflared
     secretModules.media
     secretModules.media-backup
-    secretModules.supernote
     secretModules.amp
     secretModules.supernote-opc
     secretModules.supernote-bridge
@@ -174,20 +173,8 @@ in
         ];
       };
 
-      supernote = {
-        enable = true;
-        ingress.enable = true;
-        epubCss.enable = true;
-        secrets = {
-          mysqlRootPassword = "supernote/mysql-root-password";
-          mysqlPassword = "supernote/mysql-password";
-          redisPassword = "supernote/redis-password";
-        };
-      };
-
-      # Open Private Cloud pilot (nixos-modules/supernote-opc). Runs alongside
-      # the vendor Supernote stack above, which stays deployed untouched as
-      # the rollback; the tablet and the Amp MCP are live on it.
+      # Open Private Cloud (nixos-modules/supernote-opc) — the live Supernote
+      # server and Amp MCP endpoint.
       supernoteOpc = {
         enable = true;
         ingress.enable = true;
@@ -372,8 +359,6 @@ in
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA2FeFN6YQEUr22lJCeuQHcDawLuAPnoizlZLJOwhch4 sam@williscloud.org"
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJYyMM/qTTLsXdPvvfkhdufg9gLYOI2y8d1oDpAgI0ft samjwillis97@gmail.com"
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK+XxL2uM1FT0dR3T5cOJxJd+9luPMctdZd+O2LlJsRk sam@Sams-MacBook-Air.local"
-          # Deploy RS
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJZUYj/cMiEqPoxH7Uut5VS9Phl2dtCWMOxKf8YyCuY/ sam@williscloud.org"
         ];
       };
     };

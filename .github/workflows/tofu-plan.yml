@@ -9,17 +9,17 @@ name: OpenTofu plan (Cloudflare)
 #     the generated workdir reads and locks the remote state.
 #   - The OpenTofu wrapper in flake.nix skips sops when CLOUDFLARE_API_TOKEN is
 #     already exported, because CI holds no age identity.
-#   - The GitHub environment `cloudflare-plan` exists with no required
-#     reviewer, a secret `CLOUDFLARE_API_TOKEN`, and a variable
+#   - The GitHub environment `cloudflare-plan` exists with a required
+#     reviewer, a read-only secret `CLOUDFLARE_API_TOKEN`, and a variable
 #     `AWS_TOFU_ROLE_ARN` naming the NixConfigTofuPlan role.
 #   - The AWS account behind that role holds the state bucket created by the
 #     `aws-state` Terranix configuration, and the account already has the
 #     GitHub OIDC provider that aws-tf created.
 #
-# Known accepted tradeoff: the tunnel-token data source in
-# terranix/cloudflare.nix needs a write-scoped Cloudflare token even to plan.
-# The hardening follow-up is to drop that data source and its output and give
-# this environment a read-only token.
+# The tunnel-token data source and output have been removed from
+# terranix/cloudflare.nix, so plans never fetch connector tokens or write them
+# to state, and `cloudflare-plan` no longer requires a write-scoped Cloudflare
+# API token (it can be downgraded to read-only).
 #
 # The first run requires the bootstrap and state migration described in
 # terranix/README.md, otherwise `tofu init` finds an empty bucket and plans
@@ -71,8 +71,8 @@ jobs:
     # would have to. The cloudflare provider publishes linux/arm64 builds.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    # Holds the Cloudflare token and the AWS role variable. Reviewer gates do
-    # not belong on a plan environment; the apply environment carries one.
+    # Holds the read-only Cloudflare token and the AWS role variable. Both
+    # `cloudflare-plan` and `cloudflare-apply` enforce a required reviewer gate.
     environment: cloudflare-plan
     permissions:
       contents: read

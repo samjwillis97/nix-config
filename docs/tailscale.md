@@ -6,8 +6,8 @@
 This document covers the declarative OpenTofu/Terranix Tailscale stack in
 [`terranix/tailscale.nix`](../terranix/tailscale.nix), safe migration without
 locking yourself out, GitHub Actions OIDC Workload Identity Federation, and
-moving [`deploy.yml`](../.github/workflows/deploy.yml) off static
-`TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` secrets onto Tailscale SSH.
+running [`deploy.yml`](../.github/workflows/deploy.yml) with Tailscale OIDC and
+Tailscale SSH (zero static Tailscale or SSH secrets).
 
 > [!WARNING]
 > All four NixOS hosts currently default to
@@ -17,8 +17,9 @@ moving [`deploy.yml`](../.github/workflows/deploy.yml) off static
 > `my.tailscale.trustedInterface = false` on each host, **the Tailscale policy
 > file is the sole network boundary** for `teeny:18090` (`supernote-bridge`
 > webhook) and `personal-desktop:4096` (`opencode-server`). AdGuard Home Web UI
-> (`3001`) and legacy Supernote (`18072`, `19072`, `19443`) are now bound to
-> `127.0.0.1` on `teeny` and omitted from the tailnet grants.
+> (`3001`) is bound to `127.0.0.1` on `teeny` and omitted from the tailnet
+> grants; removed legacy Supernote ports (`18072`, `19072`, `19443`) remain
+> denied by ACL test as defense-in-depth.
 
 ## Design summary
 
@@ -69,9 +70,13 @@ the deny-by-default ACLs:
 - `tag:openbao` and `tag:openbao-whois` on `tcp:443`.
 
 Tailscale SSH allows `tag:workstation` sources to connect to `tag:server` and
-`tag:staging` **only** as `sam` (`settings.adminSshUsers`) with `action =
-"accept"` (tags cannot use `check` mode), while denying `deploy` and `root`.
-This keeps `ssh sam@teeny` working once `tailscaled --ssh` intercepts port 22 on
+`tag:staging` as `sam` (`settings.adminSshUsers`) and `deploy` (for manual
+`deploy-rs`, e.g. `deploy .#teeny` and `deploy .#staging-vm`) with `action =
+"accept"` (tags cannot use `check` mode), while denying `root`. `group:admin`
+devices (e.g. `sams-macbook-air`) are likewise permitted `sam` and `deploy` on
+`tag:server`, `tag:workstation`, and `tag:staging` with `action = "check"`
+(`checkPeriod = "12h"`), while denying `root`. This keeps `ssh sam@teeny` and
+manual `deploy-rs` working once `tailscaled --ssh` intercepts port 22 on
 `tailscale0`. Automated coding agents on `personal-desktop`
 (`amp-runner.service` and `opencode-server.service`) remain isolated from all
 tailnet hosts at the kernel cgroup level by
@@ -111,9 +116,8 @@ PR #197 added three declarative options on `my.tailscale`:
    policy switches from default allow-all to tag-scoped `grants`.
 3. **Clean up stale CI nodes & key**: before the first apply, delete stale
    non-ephemeral `github-ip-*` / `github-runner-*` nodes tagged `tag:nix-config`
-   in the Tailscale Admin Console and revoke the old non-ephemeral
-   `TAILSCALE_AUTHKEY`, so `deploy.yml` switches cleanly to an ephemeral
-   `tag:ci-deploy` key or Tailscale OIDC.
+   in the Tailscale Admin Console and revoke the old non-ephemeral auth key so
+   only ephemeral `tag:ci-deploy` OIDC runners join the tailnet.
 4. **Provision `tailscale` S3 state roles from `terranix/aws-state.nix`**:
    `aws-state.nix` defines `NixConfigTailscaleTofuPlan` and
    `NixConfigTailscaleTofuApply` scoped exclusively to
@@ -132,7 +136,9 @@ refuses to replace a non-default live policy until you import it into state.
 2. **Provide credentials via environment variables** (never hardcode them):
    - Recommended: OAuth client created in Admin Console -> Settings -> Trust
      credentials with scopes `policy_file`, `dns`, `feature_settings`,
-     `devices:core:read`, `devices:posture_attributes:read`:
+     `networking_settings` (**Networking Settings** `Write`, needed for
+     `https_enabled` on `tailscale_tailnet_settings`), `devices:core:read`,
+     `devices:posture_attributes:read`:
      ```console
      export TAILSCALE_OAUTH_CLIENT_ID="..."
      export TAILSCALE_OAUTH_CLIENT_SECRET="..."
@@ -209,10 +215,15 @@ GitHub OIDC trust credentials declaratively.
      - Tags: `tag:ci-deploy`
    - **`tofu-tailscale-plan.yml` (`tailscale-plan`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`
-     - Scopes: `policy_file:read`, `dns:read`, `feature_settings:read`
+     - Scopes: `policy_file:read`, `dns:read`, `feature_settings:read`,
+       `networking_settings:read` (**Feature Settings** `Read` and
+       **Networking Settings** `Read` — needed for `https_enabled` on
+       `tailscale_tailnet_settings`)
    - **`tofu-tailscale-apply.yml` (`tailscale-apply`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`
-     - Scopes: `policy_file`, `dns`, `feature_settings`
+     - Scopes: `policy_file`, `dns`, `feature_settings`, `networking_settings`
+       (**Feature Settings** `Write` and **Networking Settings** `Write` —
+       needed for `https_enabled` on `tailscale_tailnet_settings`)
 3. Copy each generated **Client ID** and **Audience** into the corresponding
    GitHub Environment variables:
    - `production` (`deploy.yml`): `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`
@@ -234,10 +245,14 @@ via GitHub OIDC — zero static GitHub secrets are required:
    Identities (`https://token.actions.githubusercontent.com`):
    - **Plan**: `sub` =
      `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`,
-     read-only scopes (`policy_file:read`, `dns:read`, `feature_settings:read`).
+     read-only scopes (`policy_file:read`, `dns:read`, `feature_settings:read`,
+     `networking_settings:read` — **Networking Settings** `Read`, needed for
+     `https_enabled` on `tailscale_tailnet_settings`).
    - **Apply**: `sub` =
      `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`,
-     write scopes (`policy_file`, `dns`, `feature_settings`).
+     write scopes (`policy_file`, `dns`, `feature_settings`,
+     `networking_settings` — **Networking Settings** `Write`, needed for
+     `https_enabled` on `tailscale_tailnet_settings`).
 3. **Create the GitHub environments**: under Settings -> Environments, create:
    - `tailscale-plan`: allow PR branches, optional reviewer.
    - `tailscale-apply`: **Required reviewer**, `main` branch only.
@@ -260,28 +275,38 @@ Once your operator/CI credential has trust-credential write scope, set
 `enableFederatedIdentities = true` in `extraArgs.tailscaleSettings`, apply, and
 read the `github_*_client_id` / `github_*_audience` outputs.
 
-## Switching `deploy.yml` to OIDC + Tailscale SSH
+## `deploy.yml` OIDC + Tailscale SSH configuration
 
-`deploy.yml` uses Tailscale OIDC (`TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`,
-`tags: tag:ci-deploy`), and both `teeny` and `personal-desktop` enable
-`my.tailscale.ssh.enable = true`. Replacing static `TAILSCALE_AUTHKEY` and
-`DEPLOY_SSH_KEY` is staged across two PRs to avoid a chicken-and-egg deploy
-deadlock:
+`deploy.yml` authenticates exclusively via Tailscale OIDC (`TS_OAUTH_CLIENT_ID`,
+`TS_AUDIENCE`, `tags: tag:ci-deploy`) and Tailscale SSH as the `deploy` user
+(zero static Tailscale or SSH secrets):
 
-1. **PR #198 (this branch) — OIDC + host Tailscale SSH**:
-   - Enables `my.tailscale.ssh.enable = true;` on `teeny` and
-     `personal-desktop`. (Also set `my.tailscale.tags` — `[ "tag:server" ]` on
-     `teeny`, adding `"tag:openbao"` when OpenBao runs via `tailscale serve`;
-     `[ "tag:workstation" "tag:deploy-target" ]` on `personal-desktop` — and
-     set `my.tailscale.trustedInterface = false;` once ACLs and per-service
-     firewall rules are verified.)
-   - Adds `tag:workstation` -> `["tag:server", "tag:staging"]` Tailscale SSH
-     (`action = "accept"`, `users = settings.adminSshUsers`) so operator SSH
-     keeps working when `tailscaled --ssh` intercepts port 22 on `tailscale0`.
+1. **Host configuration**: `teeny` and `personal-desktop` enable
+   `my.tailscale.ssh.enable = true;`. Also set `my.tailscale.tags` —
+   `[ "tag:server" ]` on `teeny` (adding `"tag:openbao"` when OpenBao runs via
+   `tailscale serve`) and `[ "tag:workstation" "tag:deploy-target" ]` on
+   `personal-desktop` — and set `my.tailscale.trustedInterface = false;` once
+   ACLs and per-service firewall rules are verified.
+2. **Policy rules**:
+   - `group:admin` is granted `tcp:22` and Tailscale SSH (`action = "check"`,
+     `checkPeriod = "12h"`, `users = operatorSshUsers`, i.e.
+     `settings.adminSshUsers ++ [ "deploy" ]`) to `tag:server`,
+     `tag:workstation`, and `tag:staging` (denying `root`) so untagged operator
+     devices (e.g. `sams-macbook-air`) can SSH and run manual `deploy-rs` after
+     a Tailscale SSH check.
+   - `tag:ci-deploy` is granted `tcp:22` and Tailscale SSH (`action = "accept"`,
+     `users = [ "deploy" ]`) to `tag:server` and `tag:deploy-target` only.
+   - `tag:workstation` is granted Tailscale SSH (`action = "accept"`,
+     `users = operatorSshUsers`, i.e. `settings.adminSshUsers ++ [ "deploy" ]`)
+     to `tag:server` and `tag:staging` (denying `root`) so operator SSH and
+     manual `deploy-rs` (`deploy .#teeny`, `deploy .#staging-vm`) keep working
+     when `tailscaled --ssh` intercepts port 22 on `tailscale0`.
+3. **Workflow configuration (`.github/workflows/deploy.yml`)**:
    - Grants `permissions: { contents: read, id-token: write }` on the `deploy`
-     job, validates `vars.TS_OAUTH_CLIENT_ID` and `vars.TS_AUDIENCE`, and
-     switches `tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888`
-     (`v4.1.3`) to:
+     job and validates `vars.TS_OAUTH_CLIENT_ID` and `vars.TS_AUDIENCE`.
+   - Connects with
+     `tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888`
+     (`v4.1.3`):
      ```yaml
      - id: tailscale
        name: Connect to Tailscale
@@ -293,15 +318,13 @@ deadlock:
          tags: tag:ci-deploy
          ping: ${{ matrix.name }}
      ```
-   - Keeps `Configure SSH` (`secrets.DEPLOY_SSH_KEY` and
-     `.github/ssh_known_hosts`) temporarily so the bootstrap deploy can roll out
-     `my.tailscale.ssh.enable = true` to both hosts.
-2. **PR #199 (stacked) — remove static `DEPLOY_SSH_KEY`**:
-   - Once ACL rules are live (confirm `tag:ci-deploy` can connect to
-     `tag:server:22` and `tag:deploy-target:22` as `deploy`, and is denied from
-     `tag:staging`, `tag:workstation`, and `root`) and both hosts have deployed
-     PR #198, PR #199 removes `DEPLOY_SSH_KEY`, `.github/ssh_known_hosts`, and
-     the CI key from `authorizedKeys` on `teeny` and `personal-desktop`.
-   - After a manual `workflow_dispatch` deploy succeeds, delete
-     `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` from the `production` GitHub
-     environment.
+   - Writes a minimal `~/.ssh/config` (`BatchMode yes`,
+     `StrictHostKeyChecking no`, `UserKnownHostsFile /dev/null`) because
+     WireGuard peer identity + Tailscale SSH authenticate the host and
+     `deploy` user without static host keys or private keys.
+4. **Post-deploy cleanup**:
+   - Confirm `tag:ci-deploy` can connect to `tag:server:22` and
+     `tag:deploy-target:22` as `deploy`, and is denied from `tag:staging`,
+     `tag:workstation`, and `root`.
+   - Once a manual `workflow_dispatch` deploy succeeds, delete any retired
+     static auth/SSH secrets from the `production` GitHub environment.

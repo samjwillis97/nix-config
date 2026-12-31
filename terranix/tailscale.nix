@@ -89,6 +89,11 @@ let
 
   deployTargets = [ "tag:server" ] ++ lib.optional settings.enableDeployTargetTag "tag:deploy-target";
 
+  # Local OS accounts permitted for human operators (group:admin) and
+  # workstations (tag:workstation): interactive login users plus `deploy` for
+  # manual `deploy-rs` (`ssh_user = "deploy"`). Never use autogroup:nonroot.
+  operatorSshUsers = settings.adminSshUsers ++ [ "deploy" ];
+
   # Operator, media, and SSH ports on teeny (tag:server) reachable from both
   # group:admin (untagged operator devices) and tag:workstation
   # (personal-desktop / wsl-personal). AdGuard Home Web UI (3001), legacy
@@ -113,8 +118,8 @@ let
   # `networking.firewall.trustedInterfaces`), making these ACLs the sole network
   # boundary for teeny:18090 (supernote-bridge webhook) and
   # personal-desktop:4096 (opencode-server) until `trustedInterface = false` is
-  # enabled. AdGuard Home UI (3001) and legacy Supernote (18072/19072/19443)
-  # are bound to 127.0.0.1 on teeny and omitted below.
+  # enabled. AdGuard Home UI (3001) is bound to 127.0.0.1 on teeny and omitted
+  # below; removed legacy Supernote ports (18072/19072/19443) remain denied.
   tailnetPolicy = {
     groups = {
       "group:admin" = settings.adminUsers;
@@ -151,9 +156,10 @@ let
 
     grants = [
       # Human admins -> teeny (tag:server) services and DNS.
-      # AdGuard Home Web UI (3001) and legacy Supernote (18072/19072/19443) are
-      # bound to 127.0.0.1 on teeny and intentionally omitted here, as is
-      # tcp:18090 (supernote-bridge webhook, Podman gateway 10.88.0.1 only).
+      # AdGuard Home Web UI (3001) is bound to 127.0.0.1 on teeny and
+      # intentionally omitted here (along with removed legacy Supernote ports
+      # 18072/19072/19443, and tcp:18090 for the supernote-bridge webhook, which
+      # accepts Podman gateway 10.88.0.1 only).
       {
         src = [ "group:admin" ];
         dst = [ "tag:server" ];
@@ -164,11 +170,11 @@ let
       }
 
       # Workstations (personal-desktop, wsl-personal) -> teeny (tag:server)
-      # operator, media, and SSH ports. Tailscale SSH accepts `sam` (see ssh
-      # rules below) so `ssh sam@teeny` keeps working when `tailscaled --ssh`
-      # intercepts port 22 on `tailscale0`. Agent services (amp, opencode) on
-      # personal-desktop remain isolated from the tailnet at the kernel cgroup
-      # level via IPAddressDeny.
+      # operator, media, and SSH ports. Tailscale SSH accepts `sam` and `deploy`
+      # (see ssh rules below) so `ssh sam@teeny` and manual `deploy-rs` keep
+      # working when `tailscaled --ssh` intercepts port 22 on `tailscale0`. Agent
+      # services (amp, opencode) on personal-desktop remain isolated from the
+      # tailnet at the kernel cgroup level via IPAddressDeny.
       {
         src = [ "tag:workstation" ];
         dst = [ "tag:server" ];
@@ -202,7 +208,7 @@ let
       }
 
       # Human admins and workstations -> staging VMs (SSH only).
-      # Workstations are permitted Tailscale SSH as operator user(s) below.
+      # Workstations are permitted Tailscale SSH as operator user(s) and `deploy` below.
       {
         src = [
           "group:admin"
@@ -296,6 +302,7 @@ let
     # above for any session to connect.
     ssh = [
       # Human operators: require interactive re-authentication check every 12h.
+      # Permits `deploy` in addition to `adminSshUsers` for manual `deploy-rs`.
       # Change action to "accept" only if you intentionally waive check mode.
       {
         action = "check";
@@ -306,7 +313,7 @@ let
           "tag:workstation"
           "tag:staging"
         ];
-        users = settings.adminSshUsers;
+        users = operatorSshUsers;
       }
 
       # Ephemeral CI deploy runners: passwordless Tailscale SSH as the `deploy`
@@ -319,9 +326,10 @@ let
       }
 
       # Workstations (personal-desktop, wsl-personal): allow Tailscale SSH as
-      # operator user(s) to servers and staging VMs so `ssh sam@teeny` keeps
-      # working once `tailscaled --ssh` intercepts port 22 on `tailscale0`.
-      # Tags cannot use "check".
+      # operator user(s) and `deploy` to servers and staging VMs so
+      # `ssh sam@teeny` and manual `deploy-rs` (`deploy .#teeny`,
+      # `deploy .#staging-vm`) keep working once `tailscaled --ssh` intercepts
+      # port 22 on `tailscale0`. Tags cannot use "check".
       {
         action = "accept";
         src = [ "tag:workstation" ];
@@ -329,7 +337,7 @@ let
           "tag:server"
           "tag:staging"
         ];
-        users = settings.adminSshUsers;
+        users = operatorSshUsers;
       }
     ];
 
@@ -550,7 +558,8 @@ let
           "tag:workstation"
           "tag:staging"
         ];
-        check = settings.adminSshUsers;
+        check = operatorSshUsers;
+        deny = [ "root" ];
       }
       {
         src = "tag:ci-deploy";
@@ -593,11 +602,8 @@ let
           "tag:server"
           "tag:staging"
         ];
-        accept = settings.adminSshUsers;
-        deny = [
-          "deploy"
-          "root"
-        ];
+        accept = operatorSshUsers;
+        deny = [ "root" ];
       }
       {
         src = "tag:staging";
@@ -627,10 +633,7 @@ let
       {
         src = primaryAdmin;
         dst = [ "tag:homeassistant" ];
-        deny = settings.adminSshUsers ++ [
-          "deploy"
-          "root"
-        ];
+        deny = operatorSshUsers ++ [ "root" ];
       }
     ];
   }

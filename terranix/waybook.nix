@@ -21,9 +21,10 @@ let
 
   # Only WebSocket, blind-mailbox, remote MCP/OAuth, and Amazon Location proxy
   # paths invoke Worker code. Every other request stays on the free, unmetered
-  # static-assets path. When enableRelay is true, configure Cloudflare WAF
-  # rate-limiting rules on /ws/* for per-IP abuse protection in addition to the
-  # Durable Object's per-room/per-socket caps.
+  # static-assets path. When enableRelayWorker is true, WAF rate limiting for
+  # the public Worker routes is declared below via
+  # `cloudflare_ruleset.waybook_rate_limit` for per-IP abuse protection in
+  # addition to the Durable Object's per-room/per-socket caps.
   relayRoutes = [
     "/ws/*"
     "/api/relay/*"
@@ -35,6 +36,24 @@ let
     "/oauth/*"
     "/.well-known/*"
   ];
+
+  # Cloudflare Free plan WAF rate-limiting expression matching Waybook's public
+  # Worker routes on waybook.williscloud.org (keeps /.well-known/* unthrottled
+  # for OAuth/MCP discovery).
+  rateLimitExpression =
+    let
+      pathClauses = [
+        ''starts_with(http.request.uri.path, "/ws/")''
+        ''starts_with(http.request.uri.path, "/api/relay/")''
+        ''starts_with(http.request.uri.path, "/api/location/")''
+        ''starts_with(http.request.uri.path, "/api/maps/")''
+        ''starts_with(http.request.uri.path, "/api/places/")''
+        ''http.request.uri.path eq "/mcp"''
+        ''starts_with(http.request.uri.path, "/mcp/")''
+        ''starts_with(http.request.uri.path, "/oauth/")''
+      ];
+    in
+    ''(http.host eq "${waybook.hostname}" and (${lib.concatStringsSep " or " pathClauses}))'';
 
   # The relay source is bundled to one ESM file named index.js, so the
   # main_module name stays stable regardless of the source layout.
@@ -163,6 +182,39 @@ in
       zone_id = cloudflareSettings.zoneId;
       inherit (waybook) hostname;
       service = lib.tf.ref "cloudflare_workers_script.waybook.script_name";
+    };
+  }
+  // lib.optionalAttrs enableRelayWorker {
+    # Zone-level WAF HTTP rate limiting rule for Waybook's public Worker routes.
+    # Cloudflare Free plan constraints: 1 rule max, period = 10,
+    # mitigation_timeout = 10, characteristics limited to cf.colo.id + ip.src,
+    # and requests_to_origin omitted (excluding cached assets is Enterprise-only).
+    cloudflare_ruleset.waybook_rate_limit = {
+      zone_id = cloudflareSettings.zoneId;
+      name = "default";
+      description = "Zone HTTP rate limiting ruleset (Waybook Worker routes)";
+      kind = "zone";
+      phase = "http_ratelimit";
+
+      rules = [
+        {
+          ref = "waybook_worker_routes_rate_limit";
+          description = "Rate limit Waybook public Worker routes per IP";
+          expression = rateLimitExpression;
+          action = "block";
+          enabled = true;
+
+          ratelimit = {
+            characteristics = [
+              "cf.colo.id"
+              "ip.src"
+            ];
+            period = 10;
+            requests_per_period = 60;
+            mitigation_timeout = 10;
+          };
+        }
+      ];
     };
   };
 }

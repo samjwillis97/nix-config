@@ -8,8 +8,10 @@ The flake registers Terranix configurations in [`flake.nix`](../flake.nix),
 including:
 
 - `terranix.terranixConfigurations.cloudflare` imports
-  [`cloudflare.nix`](cloudflare.nix) and renders the Cloudflare tunnels, DNS
-  records and Workers script. Its state lives in a shared S3 bucket.
+  [`cloudflare.nix`](cloudflare.nix) and [`waybook.nix`](waybook.nix) and
+  renders the Cloudflare tunnels, DNS records, zone TLS/HTTPS settings,
+  Workers scripts, and Waybook WAF rate-limiting ruleset. Its state lives in a
+  shared S3 bucket.
 - `terranix.terranixConfigurations.aws-state` imports
   [`aws-state.nix`](aws-state.nix) and renders the S3 state bucket and the
   GitHub OIDC roles that CI assumes (`NixConfigTofuPlan`, `NixConfigTofuApply`,
@@ -163,8 +165,10 @@ environment variables. None of the CI roles (`NixConfigTofu*`,
 `aws-state/terraform.tfstate` or `openbao/terraform.tfstate`, and each stack's
 roles can read only its own state key(s).
 
-The `cloudflare` state contains the tunnel-token data source results, and the
-`aws-openbao-kms` and `aws-waybook-location` states record the
+The `cloudflare` state no longer stores `cloudflared` tunnel connector tokens
+(the token data source and output were removed so plans stay read-only and
+connector tokens never land in S3 state). The `aws-openbao-kms` and
+`aws-waybook-location` states still record the
 `aws_iam_access_key.openbao_unseal` and `waybook_location` IAM access key
 secrets, so those state objects are themselves infrastructure-sensitive
 material. A `sensitive` output still may be present in state. Keeping
@@ -204,12 +208,13 @@ A merge therefore always shows the exact diff it applies in the job log.
 
 The `cloudflare-apply`, `aws-apply`, and `tailscale-apply` environments each
 have a required reviewer and a deployment branch policy limited to `main`, so a
-merge alone does not apply; the operator approves the deployment. The `aws-plan`
-environment **also requires a reviewer** (`SEC-04`) because it grants
-`s3:GetObject` on AWS state files containing plaintext IAM access keys — unlike
-`aws-apply`, it allows PR branches so approved PR revisions can be planned. The
-`cloudflare-plan` environment has no reviewer, because a plan changes nothing;
-`tailscale-plan` allows PR branches and may optionally require a reviewer.
+merge alone does not apply; the operator approves the deployment. Both
+`aws-plan` and `cloudflare-plan` **also require a reviewer**: `aws-plan`
+(`SEC-04`) because it grants `s3:GetObject` on AWS state files containing
+plaintext IAM access keys, and `cloudflare-plan` as a defense-in-depth gate
+before CI runs with the Cloudflare plan token; `tailscale-plan` allows PR
+branches and may optionally require a reviewer. Unlike the apply environments,
+the plan environments allow PR branches so approved PR revisions can be planned.
 
 - `cloudflare-plan` and `cloudflare-apply` hold a secret `CLOUDFLARE_API_TOKEN`
   and a variable `AWS_TOFU_ROLE_ARN` (`NixConfigTofuPlan` /
@@ -398,11 +403,13 @@ and renders the JSON without decrypting anything.
 
 The bootstrap dependency is intentionally one-way:
 
-1. The API token allows OpenTofu to create or update the tunnel resources and
-   DNS records.
-2. The apply obtains the sensitive `cloudflare_tunnel_tokens` output.
-3. An operator encrypts each connector token into the appropriate host secret.
-4. A NixOS deployment activates the connector service.
+1. The API token allows OpenTofu to create or update the tunnel resources, DNS
+   records, zone TLS/HTTPS settings, Workers scripts, and WAF rate-limiting
+   ruleset.
+2. An operator retrieves each tunnel's connector token out-of-band from the
+   Cloudflare Zero Trust dashboard (or API) and encrypts it into the
+   appropriate host secret.
+3. A NixOS deployment activates the connector service.
 
 The OpenTofu wrapper does not write a token into SOPS automatically, and a
 NixOS activation does not create a Cloudflare tunnel. Keep those operations
@@ -475,7 +482,8 @@ AWS account and the GitHub repository.
 
 3. **Configure the GitHub repository.** Create six environments under
    Settings > Environments:
-   - `cloudflare-plan`: no required reviewer.
+   - `cloudflare-plan`: required reviewer, allowing PR branches (not restricted
+     to `main`).
    - `cloudflare-apply`: required reviewer, with deployment branches limited to
      `main`.
    - `aws-plan`: **required reviewer** (`SEC-04`: state files contain IAM
@@ -503,17 +511,27 @@ AWS account and the GitHub repository.
    require approval for workflows from outside collaborators. Without those, a
    push could reach the apply environments unreviewed.
 
-4. **Give the CI token the right Cloudflare permissions.** The workflows use
-   their own token, not the SOPS one, so scope it to what the module manages.
+4. **Give the CI tokens the right Cloudflare permissions.** The workflows use
+   their own tokens, not the SOPS one, so scope them to what the modules manage.
    The dashboard labels the write level `Edit`; the same permission group is
    named `Write` in the API, and Cloudflare's
    [permissions reference](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
-   lists both names:
-   - Account: Cloudflare Tunnel Edit (`Write`), Workers Scripts Edit.
-   - Zone: DNS Edit (`DNS Write`), Workers Routes Edit (`Write`).
+   lists both names.
 
-   Zone resources are the repository's zone only. A token that cannot read
-   these resources fails in the first plan, not in the apply.
+   For `cloudflare-apply`:
+   - Account: Cloudflare Tunnel Edit (`Write`), Workers Scripts Edit (`Write`).
+   - Zone: DNS Edit (`DNS Write`), Workers Routes Edit (`Write`), Zone Settings
+     Edit (`Write`, for `cloudflare_zone_setting`), Zone WAF Edit (`Write`, for
+     `cloudflare_ruleset` `http_ratelimit`).
+
+   For `cloudflare-plan` (read-only — no write scope is required now that the
+   tunnel-token data source has been removed):
+   - Account: Cloudflare Tunnel Read, Workers Scripts Read.
+   - Zone: Zone Read, DNS Read, Workers Routes Read, Zone Settings Read, Zone
+     WAF Read.
+
+   Zone resources are scoped to the repository's zone only. A token that cannot
+   read these resources fails in the first plan, not in the apply.
 
 5. **Bootstrap zero-secret Tailscale OpenTofu CI.** Perform these four steps
    once (see [docs/tailscale.md](../docs/tailscale.md) for the full runbook):
@@ -523,9 +541,14 @@ AWS account and the GitHub repository.
       two GitHub OIDC Federated Identities (`https://token.actions.githubusercontent.com`):
       - Plan: `sub` = `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`,
         read-only scopes (`policy_file:read`, `dns:read`,
-        `feature_settings:read`).
+        `feature_settings:read`, `networking_settings:read` — **Feature
+        Settings** `Read` and **Networking Settings** `Read`, needed for
+        `https_enabled` on `tailscale_tailnet_settings`).
       - Apply: `sub` = `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`,
-        write scopes (`policy_file`, `dns`, `feature_settings`).
+        write scopes (`policy_file`, `dns`, `feature_settings`,
+        `networking_settings` — **Feature Settings** `Write` and **Networking
+        Settings** `Write`, needed for `https_enabled` on
+        `tailscale_tailnet_settings`).
    3. Create the `tailscale-plan` (allowing PR branches, optional reviewer) and
       `tailscale-apply` (**Required reviewer**, `main` branch only) GitHub
       environments, setting the 3 **Environment Variables** (zero secrets!) on
@@ -537,22 +560,18 @@ AWS account and the GitHub repository.
 
 ## Security notes
 
-- The plan job runs code from the pull request it plans, with a token that can
-  write the zone and the account's Workers and tunnels. That is accepted for a
-  solo-maintained repository: only branches in this repository can reach the
-  plan environment, fork pull requests get no secrets and no OIDC token, and no
-  workflow uses `pull_request_target`.
-- The state object contains the tunnel-token data source results, so read
-  access to the bucket is equivalent to read access to every connector token.
-  The bucket is a secret: versioned, encrypted, public access blocked, and
-  reachable only through the CI roles and the operator's own credentials.
-- OpenTofu redacts values it knows to be sensitive when a plan is rendered, so
-  the plan comment does not print the tunnel tokens. It does print resource
-  addresses and attribute names, which is intentional.
-- The remaining hardening step is to drop the tunnel-token data source and the
-  `cloudflare_tunnel_tokens` output, and give the plan environment a read-only
-  token instead of a write-scoped one. Until then, a plan needs write scope
-  because that data source is a write-class API call.
+- `cloudflare-plan` requires a reviewer gate **and** only needs a read-only
+  Cloudflare API token (the `data.cloudflare_zero_trust_tunnel_cloudflared_token`
+  data source and `output.cloudflare_tunnel_tokens` were removed). Only branches
+  in this repository can reach the plan environment, fork pull requests get no
+  secrets and no OIDC token, and no workflow uses `pull_request_target`.
+- The Cloudflare state object no longer holds `cloudflared` tunnel connector
+  tokens. Still treat the state bucket as sensitive: versioned, encrypted,
+  public access blocked, and reachable only through the CI roles and the
+  operator's own credentials.
+- If a connector token was previously recorded in an older S3 state version
+  before the data source was removed, rotate that tunnel's token after
+  applying the removal.
 - Break-glass: `nix run --impure .#cloudflare.apply` still works from a
   workstation with AWS credentials and the age identity, and it takes the same
   S3 lock as CI. Export `NVIM_WEB_DEMO_REPO_HISTORY` first, as below.
@@ -566,8 +585,9 @@ AWS account and the GitHub repository.
 Cloudflare settings are defined in the `cloudflare` entry in
 [`flake.nix`](../flake.nix):
 
-- `accountId` is used by each Cloudflare tunnel and tunnel-token data source.
-- `zoneId` is used by each generated DNS record.
+- `accountId` is used by each Cloudflare tunnel and Workers script.
+- `zoneId` is used by each generated DNS record, Workers custom domain,
+  `cloudflare_zone_setting`, and the Waybook rate-limiting ruleset.
 - `zoneName` is appended to every route subdomain to form its public hostname.
 
 `stateSettings` supplies the `terraform.backend.s3` block: bucket, region and
@@ -581,8 +601,30 @@ host:
 - One `cloudflare_zero_trust_tunnel_cloudflared_config.host` configuration
   containing the tunnel ingress rules.
 - One `cloudflare_dns_record.route` record for each host/route pair.
-- One `data.cloudflare_zero_trust_tunnel_cloudflared_token.host` data source
-  and the sensitive `cloudflare_tunnel_tokens` output map.
+
+It also declares four zone-level TLS/HTTPS baseline resources via provider v5's
+granular `cloudflare_zone_setting` resource (requiring Zone Settings
+Read/Edit):
+
+- `ssl = "strict"`
+- `always_use_https = "on"`
+- `min_tls_version = "1.2"`
+- `automatic_https_rewrites = "on"`
+
+If the first apply reports a conflict for an existing setting, import it with
+`tofu import cloudflare_zone_setting.<name> "<zone_id>/<setting_id>"`.
+
+In addition, [`waybook.nix`](waybook.nix) declares
+`cloudflare_ruleset.waybook_rate_limit` (`kind = "zone"`,
+`phase = "http_ratelimit"`, gated on `enableRelayWorker`) to rate-limit
+Waybook's public Worker routes on `waybook.williscloud.org` (`/ws/`,
+`/api/relay/`, `/api/location/`, `/api/maps/`, `/api/places/`, `/mcp`, `/mcp/`,
+and `/oauth/`) at 60 requests per 10s per IP (`action = "block"`,
+`mitigation_timeout = 10`, `characteristics = ["cf.colo.id", "ip.src"]`,
+`requests_to_origin` omitted to stay within Cloudflare Free plan limits). This
+ruleset requires Zone WAF Read/Edit; if an `http_ratelimit` entrypoint ruleset
+already exists on the zone, import it with
+`tofu import cloudflare_ruleset.waybook_rate_limit "<zone_id>/<ruleset_id>"`.
 
 The tunnel's ingress configuration is managed by the generated Cloudflare
 configuration resource (`config_src = "cloudflare"`); the NixOS connector
@@ -780,43 +822,32 @@ Use this order when onboarding:
    names appear without printing any secret.
 3. Run a Terranix plan, review tunnel, ingress, and DNS changes, then apply
    the infrastructure.
-4. Retrieve the resulting tunnel token through the wrapper and place it in
-   the host-specific encrypted SOPS file.
+4. Retrieve the resulting tunnel connector token out-of-band from the
+   Cloudflare Zero Trust dashboard (or API) and place it in the host-specific
+   encrypted SOPS file.
 5. Build and deploy the NixOS configuration using the repository's normal
    deployment procedure, then verify the connector service and origin without
    displaying the token.
 
 ## Provisioning connector tokens safely
 
-The output is a map keyed by selected host name. It is marked sensitive, but
-requesting it in JSON or raw form intentionally reveals a credential to the
-operator. Retrieve only the one host needed and keep the temporary file
-private. The generated cloudflare shell does not add `jq`; provide it
-separately (for example with `nix shell nixpkgs#jq`) before running this
-pipeline. `init` and the output read the S3 state, so the shell also needs AWS
-credentials that can write the state object. The retrieval commands are:
+The Terranix stack intentionally does **not** fetch or export tunnel connector
+tokens, so `cloudflare/terraform.tfstate` never holds them and CI plans can run
+with a read-only Cloudflare token. When onboarding a new tunnel or rotating a
+connector token, retrieve the token directly from the Cloudflare Zero Trust
+dashboard (Networks > Tunnels > select the tunnel > copy token) or via an
+operator-scoped API call into a private temporary file:
 
 ```console
-nix develop .#cloudflare
-init
-
 host_name='HOST_NAME_FROM_CLOUDFLARE_HOSTS'
-umask 077
-token_file="$(mktemp)"
-trap 'rm -f "$token_file"' EXIT
-set -o pipefail
-tofu output -json cloudflare_tunnel_tokens |
-  jq -er --arg host "$host_name" '.[$host]' > "$token_file"
-
 sops edit "secrets/cloudflared/${host_name}.yaml"
 ```
 
-In the SOPS editor, set the `cloudflared-token` YAML key from the protected
-temporary file, save, and close. Do not use `cat`, `echo`, debug tracing, or
-logs that expose the token. The trap removes the temporary file when the shell
-exits; remove it explicitly before sharing or closing the terminal if the
-workflow ends early. If the host's SOPS creation rule or encrypted file does
-not exist, establish that access boundary first using the
+In the SOPS editor, set the `cloudflared-token` YAML key, save, and close. Do
+not use `cat`, `echo`, debug tracing, or logs that expose the token. If you
+stage the token in a temporary file, create it under `umask 077` and remove it
+with a `trap`. If the host's SOPS creation rule or encrypted file does not
+exist, establish that access boundary first using the
 [Secrets guide](../secrets/README.md).
 
 On the NixOS side, [`nixos-modules/cloudflared.nix`](../nixos-modules/cloudflared.nix)
@@ -881,9 +912,11 @@ as described in [AWS state stack](#aws-state-stack).
 - [`flake-module.nix`](../flake-module.nix): NixOS configuration discovery
   and the `cloudflareHosts` export.
 - [`cloudflare.nix`](cloudflare.nix): the S3 backend, generated tunnels,
-  ingress, DNS, migration addresses, data sources, outputs, and the run
-  planner's and the Neovim web demo's static-assets scripts and custom
+  ingress, DNS, migration addresses, zone TLS/HTTPS baseline settings, and the
+  run planner's and the Neovim web demo's static-assets scripts and custom
   domains.
+- [`waybook.nix`](waybook.nix): Waybook's Workers static-assets/relay script,
+  custom domain, and Free-plan WAF HTTP rate-limiting ruleset.
 - [`aws-state.nix`](aws-state.nix): the state bucket and the six GitHub OIDC
   roles with their trust and permission policies.
 - [`tailscale.nix`](tailscale.nix): the S3 backend, declarative Tailscale ACL
