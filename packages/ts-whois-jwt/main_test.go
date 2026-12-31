@@ -16,10 +16,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 )
 
@@ -258,6 +260,7 @@ func TestTaggedAndUserNodeClaims(t *testing.T) {
 			return who, nil
 		},
 		Issuer:          "https://ts-whois-jwt.tail1234.ts.net",
+		TailnetSuffix:   "tail1234.ts.net",
 		DefaultAudience: "openbao",
 		TTL:             60 * time.Second,
 		Now:             func() time.Time { return now },
@@ -280,6 +283,9 @@ func TestTaggedAndUserNodeClaims(t *testing.T) {
 	if rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("expected Cache-Control: no-store, got %q", rec.Header().Get("Cache-Control"))
 	}
+	if rec.Header().Get("Pragma") != "no-cache" {
+		t.Fatalf("expected Pragma: no-cache, got %q", rec.Header().Get("Pragma"))
+	}
 	var resp TokenResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal TokenResponse: %v", err)
@@ -291,8 +297,11 @@ func TestTaggedAndUserNodeClaims(t *testing.T) {
 	if claims.Iss != "https://ts-whois-jwt.tail1234.ts.net" {
 		t.Fatalf("iss = %q", claims.Iss)
 	}
-	if claims.Sub != "teeny" || claims.TailscaleNodeName != "teeny.tail1234.ts.net" || claims.TailscaleNodeID != "nTeenY123" {
+	if claims.Sub != "teeny" || claims.TailscaleNodeName != "teeny.tail1234.ts.net" || claims.TailscaleNodeID != "nTeenY123" || claims.TailscaleTailnet != "tail1234.ts.net" {
 		t.Fatalf("unexpected node claims: %+v", claims)
+	}
+	if raw["tailscale_tailnet"] != "tail1234.ts.net" {
+		t.Fatalf("raw tailscale_tailnet = %#v, want tail1234.ts.net", raw["tailscale_tailnet"])
 	}
 	if !reflect.DeepEqual(claims.TailscaleTags, []string{"tag:openbao", "tag:server"}) {
 		t.Fatalf("tags = %v", claims.TailscaleTags)
@@ -345,9 +354,17 @@ func TestRejectedPeersAndTamperedSignature(t *testing.T) {
 		{name: "whois error", err: errors.New("not a tailnet IP")},
 		{name: "nil response", who: nil},
 		{name: "nil node", who: &apitype.WhoIsResponse{}},
-		{name: "expired node", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 1, Name: "old.ts.net.", Expired: true}}},
+		{name: "expired node", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 1, Name: "old.tail1234.ts.net.", Expired: true}}},
 		{name: "empty name", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 1}}},
-		{name: "empty id", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{Name: "noid.ts.net."}}},
+		{name: "empty name with computed name", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 1, ComputedName: "teeny.tail1234.ts.net"}}},
+		{name: "empty id", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{Name: "noid.tail1234.ts.net."}}},
+		{name: "cross-tailnet spoofing", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 2, StableID: "nSpoof", Name: "teeny.attacker-tailnet.ts.net."}}},
+		{name: "sub-dot spoofing", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 3, StableID: "nSubDot", Name: "evil.teeny.tail1234.ts.net."}}},
+		{name: "suffix lookalike", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 4, StableID: "nLookalike", Name: "teeny.eviltail1234.ts.net."}}},
+		{name: "bare tailnet suffix", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 5, StableID: "nBare", Name: "tail1234.ts.net."}}},
+		{name: "empty host label", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 6, StableID: "nDot", Name: ".tail1234.ts.net."}}},
+		{name: "shared-in node", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 7, StableID: "nShared", Name: "teeny.tail1234.ts.net.", Sharer: 999}}},
+		{name: "wireguard-only node", who: &apitype.WhoIsResponse{Node: &tailcfg.Node{ID: 8, StableID: "nWG", Name: "teeny.tail1234.ts.net.", IsWireGuardOnly: true}}},
 	}
 
 	for _, tc := range cases {
@@ -357,7 +374,8 @@ func TestRejectedPeersAndTamperedSignature(t *testing.T) {
 				WhoIs: func(_ context.Context, _ string) (*apitype.WhoIsResponse, error) {
 					return tc.who, tc.err
 				},
-				Issuer: "https://ts-whois-jwt.tail1234.ts.net",
+				Issuer:        "https://ts-whois-jwt.tail1234.ts.net",
+				TailnetSuffix: "tail1234.ts.net",
 			})
 			if err != nil {
 				t.Fatalf("NewIssuerServer() error = %v", err)
@@ -397,6 +415,7 @@ func TestAudienceEnforcement(t *testing.T) {
 			}, nil
 		},
 		Issuer:           "https://ts-whois-jwt.tail1234.ts.net",
+		TailnetSuffix:    "tail1234.ts.net",
 		DefaultAudience:  "openbao",
 		AllowedAudiences: []string{"openbao", "staging-api"},
 		TTL:              30 * time.Second,
@@ -599,5 +618,374 @@ func TestConfigAndAuthKey(t *testing.T) {
 	gotEnv, err := readAuthKey("")
 	if err != nil || gotEnv != "tskey-env-fallback" {
 		t.Fatalf("readAuthKey(env) = %q, %v", gotEnv, err)
+	}
+}
+
+func TestTailnetSuffixNormalizationAndDerivation(t *testing.T) {
+	cases := []struct {
+		name   string
+		status *ipnstate.Status
+		want   string
+	}{
+		{name: "nil status", status: nil, want: ""},
+		{
+			name: "prefers CurrentTailnet.MagicDNSSuffix",
+			status: &ipnstate.Status{
+				CurrentTailnet: &ipnstate.TailnetStatus{MagicDNSSuffix: " .Tail1234.TS.Net. "},
+				Self:           &ipnstate.PeerStatus{DNSName: "ts-whois-jwt.other.ts.net."},
+			},
+			want: "tail1234.ts.net",
+		},
+		{
+			name: "falls back to Self.DNSName suffix",
+			status: &ipnstate.Status{
+				Self: &ipnstate.PeerStatus{DNSName: "ts-whois-jwt.Tail5678.TS.Net."},
+			},
+			want: "tail5678.ts.net",
+		},
+		{
+			name: "single label Self.DNSName yields empty",
+			status: &ipnstate.Status{
+				Self: &ipnstate.PeerStatus{DNSName: "standalone."},
+			},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deriveTailnetSuffix(tc.status); got != tc.want {
+				t.Fatalf("deriveTailnetSuffix() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	signer, _ := newTestSigner(t, 5*time.Minute)
+	srv, err := NewIssuerServer(IssuerConfig{
+		Signer: signer,
+		WhoIs: func(_ context.Context, _ string) (*apitype.WhoIsResponse, error) {
+			return &apitype.WhoIsResponse{
+				Node: &tailcfg.Node{ID: 1, StableID: "nMixed", Name: "Teeny.TAIL1234.TS.NET."},
+			}, nil
+		},
+		Issuer: "https://ts-whois-jwt.tail1234.ts.net",
+	})
+	if err != nil {
+		t.Fatalf("NewIssuerServer() error = %v", err)
+	}
+
+	// Fails closed with 503 until tailnet suffix is set.
+	uninitRec := httptest.NewRecorder()
+	srv.TSNetHandler().ServeHTTP(uninitRec, httptest.NewRequest(http.MethodGet, "/token", nil))
+	if uninitRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("uninitialized tailnet status = %d, want 503", uninitRec.Code)
+	}
+
+	srv.SetTailnetSuffix(" .TAIL1234.TS.NET. ")
+	rec := httptest.NewRecorder()
+	srv.TSNetHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/token", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid mixed-case node status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp TokenResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	_, claims := verifyJWTWithJWKS(t, resp.Token, fetchJWKS(t, srv.TSNetHandler()))
+	if claims.Sub != "teeny" || claims.TailscaleNodeName != "teeny.tail1234.ts.net" || claims.TailscaleTailnet != "tail1234.ts.net" {
+		t.Fatalf("unexpected normalized claims: %+v", claims)
+	}
+}
+
+func TestOversizedTokenBodiesRejected(t *testing.T) {
+	signer, _ := newTestSigner(t, 5*time.Minute)
+	srv, err := NewIssuerServer(IssuerConfig{
+		Signer: signer,
+		WhoIs: func(_ context.Context, _ string) (*apitype.WhoIsResponse, error) {
+			return &apitype.WhoIsResponse{
+				Node: &tailcfg.Node{ID: 1, StableID: "n1", Name: "teeny.tail1234.ts.net."},
+			}, nil
+		},
+		Issuer:        "https://ts-whois-jwt.tail1234.ts.net",
+		TailnetSuffix: "tail1234.ts.net",
+	})
+	if err != nil {
+		t.Fatalf("NewIssuerServer() error = %v", err)
+	}
+	h := srv.TSNetHandler()
+
+	bigForm := "pad=" + strings.Repeat("a", maxTokenBodyBytes+100) + "&aud=openbao"
+	formReq := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(bigForm))
+	formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	formRec := httptest.NewRecorder()
+	h.ServeHTTP(formRec, formReq)
+	if formRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized form body status = %d, want 413; body = %s", formRec.Code, formRec.Body.String())
+	}
+
+	bigJSON := `{"pad":"` + strings.Repeat("a", maxTokenBodyBytes+100) + `","aud":"openbao"}`
+	jsonReq := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(bigJSON))
+	jsonReq.Header.Set("Content-Type", "application/json")
+	jsonRec := httptest.NewRecorder()
+	h.ServeHTTP(jsonRec, jsonReq)
+	if jsonRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized JSON body status = %d, want 413; body = %s", jsonRec.Code, jsonRec.Body.String())
+	}
+}
+
+func TestPerNodeRateLimiting(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	signer, _ := newTestSigner(t, 5*time.Minute)
+	srv, err := NewIssuerServer(IssuerConfig{
+		Signer: signer,
+		WhoIs: func(_ context.Context, remoteAddr string) (*apitype.WhoIsResponse, error) {
+			if strings.HasPrefix(remoteAddr, "100.64.0.2:") {
+				return &apitype.WhoIsResponse{
+					Node: &tailcfg.Node{ID: 2, StableID: "nNode2", Name: "other.tail1234.ts.net."},
+				}, nil
+			}
+			return &apitype.WhoIsResponse{
+				Node: &tailcfg.Node{ID: 1, StableID: "nNode1", Name: "teeny.tail1234.ts.net."},
+			}, nil
+		},
+		Issuer:        "https://ts-whois-jwt.tail1234.ts.net",
+		TailnetSuffix: "tail1234.ts.net",
+		Now:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewIssuerServer() error = %v", err)
+	}
+	h := srv.TSNetHandler()
+
+	// Default burst (5) succeeds for nNode1.
+	for i := range defaultRateBurst {
+		req := httptest.NewRequest(http.MethodGet, "/token", nil)
+		req.RemoteAddr = "100.64.0.1:4000"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d status = %d, want 200; body = %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 6th immediate request for nNode1 is rate limited with 429 + Retry-After: 1.
+	req6 := httptest.NewRequest(http.MethodGet, "/token", nil)
+	req6.RemoteAddr = "100.64.0.1:4000"
+	rec6 := httptest.NewRecorder()
+	h.ServeHTTP(rec6, req6)
+	if rec6.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th request status = %d, want 429; body = %s", rec6.Code, rec6.Body.String())
+	}
+	if rec6.Header().Get("Retry-After") != "1" {
+		t.Fatalf("Retry-After = %q, want 1", rec6.Header().Get("Retry-After"))
+	}
+
+	// A different nodeID still has its own bucket.
+	reqOther := httptest.NewRequest(http.MethodGet, "/token", nil)
+	reqOther.RemoteAddr = "100.64.0.2:4000"
+	recOther := httptest.NewRecorder()
+	h.ServeHTTP(recOther, reqOther)
+	if recOther.Code != http.StatusOK {
+		t.Fatalf("other node status = %d, want 200", recOther.Code)
+	}
+
+	// After 1 second, one token refills for nNode1.
+	now = now.Add(time.Second)
+	reqRefill := httptest.NewRequest(http.MethodGet, "/token", nil)
+	reqRefill.RemoteAddr = "100.64.0.1:4000"
+	recRefill := httptest.NewRecorder()
+	h.ServeHTTP(recRefill, reqRefill)
+	if recRefill.Code != http.StatusOK {
+		t.Fatalf("refilled request status = %d, want 200", recRefill.Code)
+	}
+
+	// Stale entries are pruned after TTL.
+	now = now.Add(rateEntryTTL + ratePruneInterval)
+	reqPrune := httptest.NewRequest(http.MethodGet, "/token", nil)
+	reqPrune.RemoteAddr = "100.64.0.1:4000"
+	recPrune := httptest.NewRecorder()
+	h.ServeHTTP(recPrune, reqPrune)
+	if recPrune.Code != http.StatusOK {
+		t.Fatalf("post-prune request status = %d, want 200", recPrune.Code)
+	}
+	srv.limiter.mu.Lock()
+	_, hasOther := srv.limiter.buckets["nNode2"]
+	srv.limiter.mu.Unlock()
+	if hasOther {
+		t.Fatal("expected stale bucket nNode2 to be pruned")
+	}
+}
+
+func TestSignerSymlinkAndPermissionRejection(t *testing.T) {
+	dir := t.TempDir()
+	realKey := filepath.Join(dir, "real-key.pem")
+	signer, err := LoadOrCreateSigner(realKey, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSigner() error = %v", err)
+	}
+
+	// Symlink for signing-key.pem must be rejected.
+	keyLink := filepath.Join(dir, "key-link.pem")
+	if err := os.Symlink(realKey, keyLink); err != nil {
+		t.Fatalf("symlink key: %v", err)
+	}
+	if _, err := LoadOrCreateSigner(keyLink, 5*time.Minute); err == nil {
+		t.Fatal("expected error when signing key path is a symlink")
+	}
+
+	// Symlink for previous-jwks.json must be rejected.
+	prevDir := t.TempDir()
+	prevKey := filepath.Join(prevDir, "signing-key.pem")
+	if _, err := LoadOrCreateSigner(prevKey, 5*time.Minute); err != nil {
+		t.Fatalf("LoadOrCreateSigner(prevKey) error = %v", err)
+	}
+	realPrev := filepath.Join(dir, "real-previous-jwks.json")
+	if err := os.WriteFile(realPrev, []byte("[]\n"), 0o600); err != nil {
+		t.Fatalf("write real prev: %v", err)
+	}
+	prevLink := filepath.Join(prevDir, "previous-jwks.json")
+	if err := os.Symlink(realPrev, prevLink); err != nil {
+		t.Fatalf("symlink prev: %v", err)
+	}
+	if _, err := LoadOrCreateSigner(prevKey, 5*time.Minute); err == nil {
+		t.Fatal("expected error when previous-jwks.json is a symlink")
+	}
+
+	// Overly permissive previous-jwks.json must be rejected.
+	if err := os.Remove(prevLink); err != nil {
+		t.Fatalf("remove prev link: %v", err)
+	}
+	if err := os.WriteFile(prevLink, []byte("[]\n"), 0o644); err != nil {
+		t.Fatalf("write permissive prev: %v", err)
+	}
+	if _, err := LoadOrCreateSigner(prevKey, 5*time.Minute); err == nil {
+		t.Fatal("expected error when previous-jwks.json has mode 0644")
+	}
+
+	_ = signer
+}
+
+func TestSignerRotationOrderingAndAtomicity(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+
+	// 1. If persisting previous-jwks.json fails first, signing-key.pem and
+	//    in-memory state must remain untouched.
+	signer1, keyFile1 := newTestSigner(t, 5*time.Minute)
+	oldKID1 := signer1.ActiveKID()
+	prevFile1 := filepath.Join(filepath.Dir(keyFile1), "previous-jwks.json")
+	if err := os.Mkdir(prevFile1, 0o700); err != nil {
+		t.Fatalf("mkdir prevFile1: %v", err)
+	}
+	if _, _, err := signer1.Rotate(now); err == nil {
+		t.Fatal("expected Rotate() to fail when previous-jwks.json cannot be replaced")
+	}
+	if signer1.ActiveKID() != oldKID1 {
+		t.Fatalf("in-memory kid changed on failed rotation: got %q, want %q", signer1.ActiveKID(), oldKID1)
+	}
+	onDisk1, err := loadPrivateKey(keyFile1)
+	if err != nil {
+		t.Fatalf("loadPrivateKey() after failed prev write: %v", err)
+	}
+	onDiskJWK1, err := jwkFromPublicKey(&onDisk1.PublicKey)
+	if err != nil {
+		t.Fatalf("jwkFromPublicKey: %v", err)
+	}
+	if onDiskJWK1.Kid != oldKID1 {
+		t.Fatalf("signing-key.pem changed even though previous-jwks.json write failed: got %q, want %q", onDiskJWK1.Kid, oldKID1)
+	}
+
+	// 2. If replacing signing-key.pem fails AFTER previous-jwks.json succeeds,
+	//    previous-jwks.json already records oldKID (proving write ordering) and
+	//    in-memory state does not diverge.
+	signer2, keyFile2 := newTestSigner(t, 5*time.Minute)
+	oldKID2 := signer2.ActiveKID()
+	prevFile2 := filepath.Join(filepath.Dir(keyFile2), "previous-jwks.json")
+	if err := os.Remove(keyFile2); err != nil {
+		t.Fatalf("remove keyFile2: %v", err)
+	}
+	if err := os.Mkdir(keyFile2, 0o700); err != nil {
+		t.Fatalf("mkdir keyFile2: %v", err)
+	}
+	if _, _, err := signer2.Rotate(now); err == nil {
+		t.Fatal("expected Rotate() to fail when signing-key.pem cannot be replaced")
+	}
+	if signer2.ActiveKID() != oldKID2 {
+		t.Fatalf("in-memory kid diverged on failed key write: got %q, want %q", signer2.ActiveKID(), oldKID2)
+	}
+	retained, err := loadPreviousJWKs(prevFile2, now)
+	if err != nil {
+		t.Fatalf("loadPreviousJWKs() error = %v", err)
+	}
+	if len(retained) != 1 || retained[0].JWK.Kid != oldKID2 {
+		t.Fatalf("expected previous-jwks.json to record oldKID %q before key replacement, got %+v", oldKID2, retained)
+	}
+
+	// 3. Concurrent Rotate/Sign/JWKS calls stay consistent without races.
+	signer3, _ := newTestSigner(t, 5*time.Minute)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				if _, _, err := signer3.Rotate(now); err != nil {
+					t.Errorf("concurrent Rotate() error = %v", err)
+				}
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				tok, _, err := signer3.Sign(Claims{Iss: "https://x", Sub: "teeny", Aud: "openbao"})
+				if err != nil {
+					t.Errorf("concurrent Sign() error = %v", err)
+					continue
+				}
+				verifyJWTWithJWKS(t, tok, signer3.JWKS(now))
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestLoopbackListenValidation(t *testing.T) {
+	valid := []string{
+		"127.0.0.1:8205",
+		"127.0.0.2:9000",
+		"[::1]:8205",
+		"localhost:8205",
+	}
+	for _, addr := range valid {
+		if err := validateLoopbackListen(addr); err != nil {
+			t.Errorf("validateLoopbackListen(%q) unexpected error: %v", addr, err)
+		}
+	}
+
+	invalid := []string{
+		"0.0.0.0:8205",
+		":8205",
+		"[::]:8205",
+		"100.64.0.1:8205",
+		"192.168.1.10:8205",
+		"example.com:8205",
+		"127.0.0.1",
+		"localhost:",
+	}
+	for _, addr := range invalid {
+		if err := validateLoopbackListen(addr); err == nil {
+			t.Errorf("validateLoopbackListen(%q) expected error, got nil", addr)
+		}
+		if _, err := parseConfig([]string{"-jwks-listen", addr}); err == nil {
+			t.Errorf("parseConfig(-jwks-listen %q) expected error, got nil", addr)
+		}
+	}
+
+	t.Setenv("TS_WHOIS_JWT_TAILNET_SUFFIX", " .Tail9999.TS.Net. ")
+	cfg, err := parseConfig(nil)
+	if err != nil {
+		t.Fatalf("parseConfig() error = %v", err)
+	}
+	if cfg.tailnetSuffix != "tail9999.ts.net" {
+		t.Fatalf("tailnetSuffix = %q, want tail9999.ts.net", cfg.tailnetSuffix)
 	}
 }

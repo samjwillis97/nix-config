@@ -11,9 +11,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -114,6 +116,9 @@ func (s *Signer) ActiveKID() string {
 // Rotate generates and persists a new signing key while keeping the previous
 // public JWK available until now + gracePeriod.
 func (s *Signer) Rotate(now time.Time) (oldKID, newKID string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	newKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return "", "", fmt.Errorf("generate rotated P-256 key: %w", err)
@@ -123,13 +128,6 @@ func (s *Signer) Rotate(now time.Time) (oldKID, newKID string, err error) {
 		return "", "", err
 	}
 
-	if err := savePrivateKey(s.keyFile, newKey); err != nil {
-		return "", "", err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	oldKID = s.jwk.Kid
 	updated := prunePrevious(s.previous, now)
 	updated = append([]retainedJWK{{
@@ -137,7 +135,12 @@ func (s *Signer) Rotate(now time.Time) (oldKID, newKID string, err error) {
 		ExpiresAt: now.UTC().Add(s.gracePeriod),
 	}}, updated...)
 
+	// Persist previous-jwks.json BEFORE replacing signing-key.pem so a crash
+	// between writes never drops the outgoing public key.
 	if err := savePreviousJWKs(s.prevFile, updated); err != nil {
+		return "", "", err
+	}
+	if err := savePrivateKey(s.keyFile, newKey); err != nil {
 		return "", "", err
 	}
 
@@ -236,18 +239,34 @@ func jwkFromPublicKey(pub *ecdsa.PublicKey) (JWK, error) {
 	}, nil
 }
 
-func loadPrivateKey(path string) (*ecdsa.PrivateKey, error) {
-	info, err := os.Stat(path)
+func readPrivateRegularFile(path, label string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
-	if mode := info.Mode().Perm(); mode&0o077 != 0 {
-		return nil, fmt.Errorf("signing key %s has overly permissive mode %04o; expected 0600", path, mode)
-	}
+	defer func() { _ = f.Close() }()
 
-	data, err := os.ReadFile(path)
+	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read signing key %s: %w", path, err)
+		return nil, fmt.Errorf("stat %s %s: %w", label, path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s %s must be a regular file", label, path)
+	}
+	if mode := info.Mode().Perm(); mode&0o077 != 0 {
+		return nil, fmt.Errorf("%s %s has overly permissive mode %04o; expected 0600", label, path, mode)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read %s %s: %w", label, path, err)
+	}
+	return data, nil
+}
+
+func loadPrivateKey(path string) (*ecdsa.PrivateKey, error) {
+	data, err := readPrivateRegularFile(path, "signing key")
+	if err != nil {
+		return nil, err
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
@@ -290,7 +309,7 @@ func savePrivateKey(path string, key *ecdsa.PrivateKey) error {
 }
 
 func loadPreviousJWKs(path string, now time.Time) ([]retainedJWK, error) {
-	data, err := os.ReadFile(path)
+	data, err := readPrivateRegularFile(path, "previous JWKs")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -355,5 +374,18 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("rename %s to %s: %w", tmpName, path, err)
 	}
 	cleanup = false
+
+	dirFile, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open directory %s for sync: %w", dir, err)
+	}
+	syncErr := dirFile.Sync()
+	closeErr := dirFile.Close()
+	if syncErr != nil {
+		return fmt.Errorf("sync directory %s: %w", dir, syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close directory %s: %w", dir, closeErr)
+	}
 	return nil
 }

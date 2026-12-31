@@ -34,6 +34,7 @@ type Claims struct {
 	Jti               string   `json:"jti"`
 	TailscaleNodeName string   `json:"tailscale_node_name"`
 	TailscaleNodeID   string   `json:"tailscale_node_id"`
+	TailscaleTailnet  string   `json:"tailscale_tailnet"`
 	TailscaleTags     []string `json:"tailscale_tags"`
 	TailscaleUser     string   `json:"tailscale_user,omitempty"`
 	TailscaleIP       string   `json:"tailscale_ip,omitempty"`
@@ -70,9 +71,91 @@ var supportedClaims = []string{
 	"jti",
 	"tailscale_node_name",
 	"tailscale_node_id",
+	"tailscale_tailnet",
 	"tailscale_tags",
 	"tailscale_user",
 	"tailscale_ip",
+}
+
+const (
+	maxTokenBodyBytes = 4096
+	defaultRateLimit  = 1.0
+	defaultRateBurst  = 5
+	rateEntryTTL      = 10 * time.Minute
+	ratePruneInterval = time.Minute
+)
+
+type rateBucket struct {
+	tokens     float64
+	lastRefill time.Time
+	lastSeen   time.Time
+}
+
+type nodeRateLimiter struct {
+	mu        sync.Mutex
+	rate      float64
+	burst     float64
+	ttl       time.Duration
+	pruneInt  time.Duration
+	lastPrune time.Time
+	buckets   map[string]*rateBucket
+}
+
+func newNodeRateLimiter(rate float64, burst int) *nodeRateLimiter {
+	if rate <= 0 {
+		rate = defaultRateLimit
+	}
+	if burst <= 0 {
+		burst = defaultRateBurst
+	}
+	return &nodeRateLimiter{
+		rate:     rate,
+		burst:    float64(burst),
+		ttl:      rateEntryTTL,
+		pruneInt: ratePruneInterval,
+		buckets:  make(map[string]*rateBucket),
+	}
+}
+
+func (l *nodeRateLimiter) allow(nodeID string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.lastPrune.IsZero() {
+		l.lastPrune = now
+	} else if now.Sub(l.lastPrune) >= l.pruneInt {
+		for id, b := range l.buckets {
+			if now.Sub(b.lastSeen) >= l.ttl {
+				delete(l.buckets, id)
+			}
+		}
+		l.lastPrune = now
+	}
+
+	b, ok := l.buckets[nodeID]
+	if !ok {
+		l.buckets[nodeID] = &rateBucket{
+			tokens:     l.burst - 1,
+			lastRefill: now,
+			lastSeen:   now,
+		}
+		return true
+	}
+
+	b.lastSeen = now
+	if elapsed := now.Sub(b.lastRefill).Seconds(); elapsed > 0 {
+		b.tokens = min(l.burst, b.tokens+elapsed*l.rate)
+		b.lastRefill = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+func normalizeTailnetSuffix(s string) string {
+	return strings.Trim(strings.ToLower(strings.TrimSpace(s)), ".")
 }
 
 // IssuerConfig configures an IssuerServer.
@@ -80,9 +163,12 @@ type IssuerConfig struct {
 	Signer           *Signer
 	WhoIs            WhoIsFunc
 	Issuer           string
+	TailnetSuffix    string
 	DefaultAudience  string
 	AllowedAudiences []string
 	TTL              time.Duration
+	RateLimit        float64
+	RateBurst        int
 	Logger           *slog.Logger
 	Now              func() time.Time
 }
@@ -90,15 +176,17 @@ type IssuerConfig struct {
 // IssuerServer implements the HTTP handlers for JWKS/OIDC discovery and
 // Tailscale WhoIs token issuance.
 type IssuerServer struct {
-	signer      *Signer
-	whoIs       WhoIsFunc
-	issuerMu    sync.RWMutex
-	issuer      string
-	defaultAud  string
-	allowedAuds map[string]struct{}
-	ttl         time.Duration
-	logger      *slog.Logger
-	now         func() time.Time
+	signer        *Signer
+	whoIs         WhoIsFunc
+	issuerMu      sync.RWMutex
+	issuer        string
+	tailnetSuffix string
+	defaultAud    string
+	allowedAuds   map[string]struct{}
+	ttl           time.Duration
+	limiter       *nodeRateLimiter
+	logger        *slog.Logger
+	now           func() time.Time
 }
 
 // NewIssuerServer validates cfg and constructs an IssuerServer.
@@ -146,14 +234,16 @@ func NewIssuerServer(cfg IssuerConfig) (*IssuerServer, error) {
 	}
 
 	return &IssuerServer{
-		signer:      cfg.Signer,
-		whoIs:       cfg.WhoIs,
-		issuer:      strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/"),
-		defaultAud:  defaultAud,
-		allowedAuds: allowed,
-		ttl:         ttl,
-		logger:      logger,
-		now:         nowFn,
+		signer:        cfg.Signer,
+		whoIs:         cfg.WhoIs,
+		issuer:        strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/"),
+		tailnetSuffix: normalizeTailnetSuffix(cfg.TailnetSuffix),
+		defaultAud:    defaultAud,
+		allowedAuds:   allowed,
+		ttl:           ttl,
+		limiter:       newNodeRateLimiter(cfg.RateLimit, cfg.RateBurst),
+		logger:        logger,
+		now:           nowFn,
 	}, nil
 }
 
@@ -169,6 +259,20 @@ func (s *IssuerServer) Issuer() string {
 	s.issuerMu.RLock()
 	defer s.issuerMu.RUnlock()
 	return s.issuer
+}
+
+// SetTailnetSuffix sets the expected MagicDNS tailnet suffix after tsnet comes up.
+func (s *IssuerServer) SetTailnetSuffix(suffix string) {
+	s.issuerMu.Lock()
+	defer s.issuerMu.Unlock()
+	s.tailnetSuffix = normalizeTailnetSuffix(suffix)
+}
+
+// TailnetSuffix returns the configured MagicDNS tailnet suffix.
+func (s *IssuerServer) TailnetSuffix() string {
+	s.issuerMu.RLock()
+	defer s.issuerMu.RUnlock()
+	return s.tailnetSuffix
 }
 
 // JWKSHandler returns the handler intended for the loopback listener.
@@ -247,6 +351,7 @@ func (s *IssuerServer) makeDiscoveryHandler(overrideJWKSURI string) http.Handler
 
 func (s *IssuerServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		writeMethodNotAllowed(w, "GET, POST")
 		return
@@ -257,14 +362,19 @@ func (s *IssuerServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "issuer is not yet initialized")
 		return
 	}
+	tailnetSuffix := s.TailnetSuffix()
+	if tailnetSuffix == "" {
+		writeJSONError(w, http.StatusServiceUnavailable, "tailnet suffix is not yet initialized")
+		return
+	}
 	if s.whoIs == nil {
 		writeJSONError(w, http.StatusInternalServerError, "WhoIs verifier is not configured")
 		return
 	}
 
-	aud, err := s.parseAudience(r)
+	aud, statusCode, err := s.parseAudience(w, r)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeJSONError(w, statusCode, err.Error())
 		return
 	}
 
@@ -275,10 +385,18 @@ func (s *IssuerServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	peer, err := extractPeerIdentity(who, r.RemoteAddr)
+	peer, err := extractPeerIdentity(who, r.RemoteAddr, tailnetSuffix)
 	if err != nil {
 		s.logger.Warn("rejected token request: invalid peer identity", "remote_addr", r.RemoteAddr, "error", err)
 		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+
+	now := s.now().UTC()
+	if !s.limiter.allow(peer.nodeID, now) {
+		s.logger.Warn("rejected token request: rate limited", "node_id", peer.nodeID, "node_name", peer.nodeName)
+		w.Header().Set("Retry-After", "1")
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 
@@ -289,7 +407,6 @@ func (s *IssuerServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := s.now().UTC()
 	exp := now.Add(s.ttl)
 	claims := Claims{
 		Iss:               issuer,
@@ -301,6 +418,7 @@ func (s *IssuerServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		Jti:               jti,
 		TailscaleNodeName: peer.nodeName,
 		TailscaleNodeID:   peer.nodeID,
+		TailscaleTailnet:  peer.tailnet,
 		TailscaleTags:     peer.tags,
 		TailscaleUser:     peer.user,
 		TailscaleIP:       peer.ip,
@@ -320,6 +438,7 @@ func (s *IssuerServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		"jti", jti,
 		"node_name", peer.nodeName,
 		"node_id", peer.nodeID,
+		"tailnet", peer.tailnet,
 		"tags", peer.tags,
 		"user", peer.user,
 		"ip", peer.ip,
@@ -343,7 +462,7 @@ func (s *IssuerServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *IssuerServer) parseAudience(r *http.Request) (string, error) {
+func (s *IssuerServer) parseAudience(w http.ResponseWriter, r *http.Request) (string, int, error) {
 	q := r.URL.Query()
 	aud := strings.TrimSpace(q.Get("aud"))
 	if aud == "" {
@@ -353,21 +472,31 @@ func (s *IssuerServer) parseAudience(r *http.Request) (string, error) {
 	if aud == "" && r.Method == http.MethodPost && r.Body != nil {
 		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 		if strings.HasPrefix(ct, "application/json") {
+			r.Body = http.MaxBytesReader(w, r.Body, maxTokenBodyBytes)
 			var body struct {
 				Aud      string `json:"aud"`
 				Audience string `json:"audience"`
 			}
-			dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
+			dec := json.NewDecoder(r.Body)
 			if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-				return "", fmt.Errorf("invalid JSON request body: %w", err)
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(err, &maxBytesErr) {
+					return "", http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d bytes", maxTokenBodyBytes)
+				}
+				return "", http.StatusBadRequest, fmt.Errorf("invalid JSON request body: %w", err)
 			}
 			aud = strings.TrimSpace(body.Aud)
 			if aud == "" {
 				aud = strings.TrimSpace(body.Audience)
 			}
 		} else if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+			r.Body = http.MaxBytesReader(w, r.Body, maxTokenBodyBytes)
 			if err := r.ParseForm(); err != nil {
-				return "", fmt.Errorf("invalid form body: %w", err)
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(err, &maxBytesErr) {
+					return "", http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d bytes", maxTokenBodyBytes)
+				}
+				return "", http.StatusBadRequest, fmt.Errorf("invalid form body: %w", err)
 			}
 			aud = strings.TrimSpace(r.FormValue("aud"))
 			if aud == "" {
@@ -380,21 +509,22 @@ func (s *IssuerServer) parseAudience(r *http.Request) (string, error) {
 		aud = s.defaultAud
 	}
 	if _, ok := s.allowedAuds[aud]; !ok {
-		return "", fmt.Errorf("audience %q is not allowed", aud)
+		return "", http.StatusBadRequest, fmt.Errorf("audience %q is not allowed", aud)
 	}
-	return aud, nil
+	return aud, 0, nil
 }
 
 type peerIdentity struct {
 	sub      string
 	nodeName string
 	nodeID   string
+	tailnet  string
 	tags     []string
 	user     string
 	ip       string
 }
 
-func extractPeerIdentity(who *apitype.WhoIsResponse, remoteAddr string) (peerIdentity, error) {
+func extractPeerIdentity(who *apitype.WhoIsResponse, remoteAddr, tailnetSuffix string) (peerIdentity, error) {
 	if who == nil || who.Node == nil {
 		return peerIdentity{}, errors.New("missing tailscale node identity")
 	}
@@ -402,21 +532,31 @@ func extractPeerIdentity(who *apitype.WhoIsResponse, remoteAddr string) (peerIde
 	if node.Expired {
 		return peerIdentity{}, errors.New("tailscale node key is expired")
 	}
-
-	nodeName := strings.TrimSuffix(strings.TrimSpace(node.Name), ".")
-	if nodeName == "" {
-		nodeName = strings.TrimSuffix(strings.TrimSpace(node.ComputedName), ".")
+	if node.Sharer != 0 {
+		return peerIdentity{}, errors.New("shared-in tailscale nodes are not permitted")
 	}
+	if node.IsWireGuardOnly {
+		return peerIdentity{}, errors.New("wireguard-only peers are not permitted")
+	}
+
+	tailnet := normalizeTailnetSuffix(tailnetSuffix)
+	if tailnet == "" {
+		return peerIdentity{}, errors.New("tailnet suffix is not configured")
+	}
+
+	// Never fall back to mutable ComputedName for authorization.
+	nodeName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(node.Name)), ".")
 	if nodeName == "" {
 		return peerIdentity{}, errors.New("tailscale node has empty name")
 	}
 
-	sub := nodeName
-	if idx := strings.IndexByte(nodeName, '.'); idx > 0 {
-		sub = nodeName[:idx]
+	wantSuffix := "." + tailnet
+	if !strings.HasSuffix(nodeName, wantSuffix) {
+		return peerIdentity{}, fmt.Errorf("tailscale node %q does not belong to tailnet %q", nodeName, tailnet)
 	}
-	if sub == "" {
-		return peerIdentity{}, errors.New("tailscale node has empty hostname")
+	sub := strings.TrimSuffix(nodeName, wantSuffix)
+	if sub == "" || strings.ContainsRune(sub, '.') || strings.ContainsAny(sub, " \t\r\n") {
+		return peerIdentity{}, fmt.Errorf("tailscale node %q has invalid hostname label for tailnet %q", nodeName, tailnet)
 	}
 
 	nodeID := string(node.StableID)
@@ -455,6 +595,7 @@ func extractPeerIdentity(who *apitype.WhoIsResponse, remoteAddr string) (peerIde
 		sub:      sub,
 		nodeName: nodeName,
 		nodeID:   nodeID,
+		tailnet:  tailnet,
 		tags:     tags,
 		user:     user,
 		ip:       ip,
