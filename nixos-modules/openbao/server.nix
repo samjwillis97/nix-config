@@ -596,7 +596,10 @@ in
           delaycompress = true;
           missingok = true;
           notifempty = true;
-          create = "0600 openbao openbao";
+          # services.openbao uses DynamicUser = true so no static openbao user exists;
+          # rely on OpenBao reopening/recreating audit.log (mode 0600) on SIGHUP.
+          nocreate = true;
+          su = "root root";
           postrotate = "${pkgs.systemd}/bin/systemctl kill -s HUP --kill-who=main openbao.service || true";
         };
 
