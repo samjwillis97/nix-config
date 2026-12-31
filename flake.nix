@@ -612,8 +612,8 @@
                   whoisJwtIssuer = "https://ts-whois-jwt.tailfba7c.ts.net";
                   openbaoUiUrl = "https://teeny.tailfba7c.ts.net";
                   operatorUsers = [ "samjwillis97@github" ];
-                  # Enable once tsidp is running on teeny and an OIDC client is registered:
-                  # tsidpUrl = "https://idp.tailfba7c.ts.net";
+                  tsidpUrl = "https://idp.tailfba7c.ts.net";
+                  tsidpClientId = "78ef12841547f3d29d01cddf10ad068a";
                 };
               };
 
