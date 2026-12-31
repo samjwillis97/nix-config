@@ -312,6 +312,8 @@
               applyEnvironment = "cloudflare-apply";
               awsPlanEnvironment = "aws-plan";
               awsApplyEnvironment = "aws-apply";
+              tailscalePlanEnvironment = "tailscale-plan";
+              tailscaleApplyEnvironment = "tailscale-apply";
             };
         in
         {

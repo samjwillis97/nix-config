@@ -27,7 +27,7 @@ moving [`deploy.yml`](../.github/workflows/deploy.yml) off static
 | `tailscale_acl.main`           | Modern `grants` (no `autogroup:member -> *:*`), `tagOwners`, `ssh`, `tests`, and `sshTests`. `overwrite_existing_content = false` prevents blind clobbers. |
 | `tailscale_dns_preferences`    | Enables MagicDNS without touching custom nameservers/split DNS (preserves AdGuard Home on `teeny` at `100.121.18.32`).                                     |
 | `tailscale_tailnet_settings`   | Enables `https_enabled = true` (needed for `tailscale serve` / `tsnet` TLS) and exposes optional flags (`devices_approval_on`, `route_selection`, etc.).   |
-| `tailscale_federated_identity` | Opt-in (`enableFederatedIdentities = false` by default) GitHub OIDC credentials for `deploy.yml` and future `tofu-tailscale-*.yml` workflows.              |
+| `tailscale_federated_identity` | Opt-in (`enableFederatedIdentities = false` by default) GitHub OIDC credentials for `deploy.yml` and `tofu-tailscale-*.yml` workflows.                     |
 
 ### Tag assignments
 
@@ -107,10 +107,12 @@ PR #197 added three declarative options on `my.tailscale`:
    in the Tailscale Admin Console and revoke the old non-ephemeral
    `TAILSCALE_AUTHKEY`, so `deploy.yml` switches cleanly to an ephemeral
    `tag:ci-deploy` key or Tailscale OIDC.
-4. **Add `tailscale` S3 state policy in `terranix/aws-state.nix`** (separate
-   PR): before running this stack from GitHub Actions, create
-   `NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply` scoped to
-   `tailscale/terraform.tfstate` and `tailscale/terraform.tfstate.tflock`.
+4. **Provision `tailscale` S3 state roles from `terranix/aws-state.nix`**:
+   `aws-state.nix` defines `NixConfigTailscaleTofuPlan` and
+   `NixConfigTailscaleTofuApply` scoped exclusively to
+   `tailscale/terraform.tfstate` (and `tailscale/terraform.tfstate.tflock` on
+   apply). Run `nix run .#aws-state.apply` with AWS admin credentials before
+   running `tofu-tailscale-plan.yml` or `tofu-tailscale-apply.yml`.
 
 ## Safe migration & import (no lockouts)
 
@@ -198,14 +200,52 @@ GitHub OIDC trust credentials declaratively.
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:production`
      - Scopes: `auth_keys`
      - Tags: `tag:ci-deploy`
-   - **Future `tofu-tailscale-plan.yml` (`tailscale-plan`)**:
+   - **`tofu-tailscale-plan.yml` (`tailscale-plan`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`
-     - Scopes: `policy_file:read`, `dns:read`, `devices:core:read`, `devices:posture_attributes:read`, `feature_settings:read`
-   - **Future `tofu-tailscale-apply.yml` (`tailscale-apply`)**:
+     - Scopes: `policy_file:read`, `dns:read`, `feature_settings:read`
+   - **`tofu-tailscale-apply.yml` (`tailscale-apply`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`
-     - Scopes: `policy_file`, `dns`, `feature_settings`, `devices:core:read`, `devices:posture_attributes:read`
+     - Scopes: `policy_file`, `dns`, `feature_settings`
 3. Copy each generated **Client ID** and **Audience** into the corresponding
-   GitHub Environment variables (`TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`).
+   GitHub Environment variables:
+   - `production` (`deploy.yml`): `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`
+   - `tailscale-plan` and `tailscale-apply` (`tofu-tailscale-*.yml`):
+     `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OIDC_AUDIENCE` (alongside
+     `AWS_TOFU_ROLE_ARN`)
+
+### Zero-secret CI bootstrap (`tofu-tailscale-plan.yml` / `tofu-tailscale-apply.yml`)
+
+Both Tailscale OpenTofu workflows authenticate to AWS and Tailscale exclusively
+via GitHub OIDC — zero static GitHub secrets are required:
+
+1. **Provision the AWS S3 state OIDC roles**: run `nix run .#aws-state.apply`
+   (with AWS admin credentials) to create `NixConfigTailscaleTofuPlan` and
+   `NixConfigTailscaleTofuApply`, and note the `tailscale_tofu_plan_role_arn`
+   and `tailscale_tofu_apply_role_arn` outputs.
+2. **Create Tailscale Federated Identities**: in Tailscale Admin Console ->
+   **Settings -> Trust credentials**, create two GitHub OIDC Federated
+   Identities (`https://token.actions.githubusercontent.com`):
+   - **Plan**: `sub` =
+     `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`,
+     read-only scopes (`policy_file:read`, `dns:read`, `feature_settings:read`).
+   - **Apply**: `sub` =
+     `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`,
+     write scopes (`policy_file`, `dns`, `feature_settings`).
+3. **Create the GitHub environments**: under Settings -> Environments, create:
+   - `tailscale-plan`: allow PR branches, optional reviewer.
+   - `tailscale-apply`: **Required reviewer**, `main` branch only.
+
+   Set these 3 **Environment Variables** (zero secrets!) on each environment:
+   - `AWS_TOFU_ROLE_ARN` (`tailscale_tofu_plan_role_arn` /
+     `tailscale_tofu_apply_role_arn`)
+   - `TAILSCALE_OAUTH_CLIENT_ID`
+   - `TAILSCALE_OIDC_AUDIENCE`
+
+4. **Populate initial S3 state**: run the one-time local `tofu import` for
+   `tailscale_acl.main`, `tailscale_dns_preferences.main`, and
+   `tailscale_tailnet_settings.main` (see
+   [Safe migration & import](#safe-migration--import-no-lockouts)) so
+   `tailscale/terraform.tfstate` is populated in S3 before CI applies.
 
 ### Option B: Manage declaratively via OpenTofu
 

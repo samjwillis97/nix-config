@@ -10,6 +10,7 @@ let
     cloudflareKey
     openbaoKmsKey
     region
+    tailscaleKey
     waybookLocationKey
     ;
 
@@ -28,6 +29,8 @@ let
   applySubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.applyEnvironment}";
   awsPlanSubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.awsPlanEnvironment}";
   awsApplySubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.awsApplyEnvironment}";
+  tailscalePlanSubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.tailscalePlanEnvironment}";
+  tailscaleApplySubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.tailscaleApplyEnvironment}";
 
   # Role and inline-policy names are stable so the operator and the workflows
   # can refer to them without reading state.
@@ -35,6 +38,8 @@ let
   applyRoleName = "NixConfigTofuApply";
   awsPlanRoleName = "NixConfigAwsTofuPlan";
   awsApplyRoleName = "NixConfigAwsTofuApply";
+  tailscalePlanRoleName = "NixConfigTailscaleTofuPlan";
+  tailscaleApplyRoleName = "NixConfigTailscaleTofuApply";
   inlinePolicyName = "state-access";
   awsResourcesPolicyName = "aws-stacks-access";
   tokenSessionSeconds = 3600;
@@ -48,6 +53,8 @@ let
   openbaoKmsLockArn = "${openbaoKmsStateArn}.tflock";
   waybookLocationStateArn = "${bucketArn}/${waybookLocationKey}";
   waybookLocationLockArn = "${waybookLocationStateArn}.tflock";
+  tailscaleStateArn = "${bucketArn}/${tailscaleKey}";
+  tailscaleLockArn = "${tailscaleStateArn}.tflock";
 
   # Resource ARNs managed by terranix/aws-openbao-kms.nix and
   # terranix/aws-waybook-location.nix. Keep these aligned with the resource
@@ -91,8 +98,9 @@ in
 
     # The state bucket is already bootstrapped. aws-state stores its own state
     # at aws-state/terraform.tfstate in that bucket using operator admin
-    # credentials; NONE of the CI roles (NixConfigTofu*, NixConfigAwsTofu*)
-    # have access to aws-state/terraform.tfstate. For a day-0 bootstrap on a
+    # credentials; NONE of the CI roles (NixConfigTofu*, NixConfigAwsTofu*,
+    # NixConfigTailscaleTofu*) have access to aws-state/terraform.tfstate. For a
+    # day-0 bootstrap on a
     # brand-new AWS account where the bucket does not yet exist, temporarily
     # comment out this backend block, apply to create the bucket, then restore
     # it and run `nix run .#aws-state.init -- -migrate-state`.
@@ -793,6 +801,137 @@ in
         ];
       };
 
+      # Trust policy of the Tailscale plan role: only the tailscale-plan
+      # environment of this repository may assume it through the GitHub OIDC
+      # provider.
+      tailscale_plan_trust = {
+        statement = [
+          {
+            sid = "GitHubTailscalePlanEnvironment";
+            effect = "Allow";
+            actions = [ "sts:AssumeRoleWithWebIdentity" ];
+
+            principals = [
+              {
+                type = "Federated";
+                identifiers = [ (lib.tf.ref "data.aws_iam_openid_connect_provider.github.arn") ];
+              }
+            ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:aud";
+                values = [ githubOidcAudience ];
+              }
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:sub";
+                values = [ tailscalePlanSubject ];
+              }
+            ];
+          }
+        ];
+      };
+
+      # Trust policy of the Tailscale apply role: only the tailscale-apply
+      # environment of this repository may assume it through the GitHub OIDC
+      # provider.
+      tailscale_apply_trust = {
+        statement = [
+          {
+            sid = "GitHubTailscaleApplyEnvironment";
+            effect = "Allow";
+            actions = [ "sts:AssumeRoleWithWebIdentity" ];
+
+            principals = [
+              {
+                type = "Federated";
+                identifiers = [ (lib.tf.ref "data.aws_iam_openid_connect_provider.github.arn") ];
+              }
+            ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:aud";
+                values = [ githubOidcAudience ];
+              }
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:sub";
+                values = [ tailscaleApplySubject ];
+              }
+            ];
+          }
+        ];
+      };
+
+      # Tailscale plan permissions: read the Tailscale state object and list
+      # the bucket, nothing else.
+      tailscale_plan_permissions = {
+        statement = [
+          {
+            sid = "ReadTailscaleState";
+            effect = "Allow";
+            actions = [ "s3:GetObject" ];
+            resources = [ tailscaleStateArn ];
+          }
+          {
+            sid = "ListStateBucket";
+            effect = "Allow";
+            actions = [ "s3:ListBucket" ];
+            resources = [ bucketArn ];
+          }
+          {
+            sid = "IdentifyCredentials";
+            effect = "Allow";
+            actions = [ "sts:GetCallerIdentity" ];
+            resources = [ "*" ];
+          }
+        ];
+      };
+
+      # Tailscale apply permissions: read, write, and delete the Tailscale
+      # state object and its native OpenTofu lockfile sibling.
+      tailscale_apply_permissions = {
+        statement = [
+          {
+            sid = "ReadTailscaleState";
+            effect = "Allow";
+            actions = [ "s3:GetObject" ];
+            resources = [
+              tailscaleStateArn
+              tailscaleLockArn
+            ];
+          }
+          {
+            sid = "WriteTailscaleState";
+            effect = "Allow";
+            actions = [
+              "s3:PutObject"
+              "s3:DeleteObject"
+            ];
+            resources = [
+              tailscaleStateArn
+              tailscaleLockArn
+            ];
+          }
+          {
+            sid = "ListStateBucket";
+            effect = "Allow";
+            actions = [ "s3:ListBucket" ];
+            resources = [ bucketArn ];
+          }
+          {
+            sid = "IdentifyCredentials";
+            effect = "Allow";
+            actions = [ "sts:GetCallerIdentity" ];
+            resources = [ "*" ];
+          }
+        ];
+      };
+
       # Permissions Boundary for openbao-teeny-unseal (SEC-03, SEC-08): caps
       # effective permissions to Encrypt/Decrypt/DescribeKey on KMS keys tagged
       # ManagedBy = "nix-config".
@@ -1046,6 +1185,18 @@ in
         assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.aws_apply_trust.json";
         max_session_duration = tokenSessionSeconds;
       };
+
+      tailscale_plan = {
+        name = tailscalePlanRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_plan_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
+
+      tailscale_apply = {
+        name = tailscaleApplyRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_apply_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
     };
 
     aws_iam_role_policy = {
@@ -1084,12 +1235,24 @@ in
         role = lib.tf.ref "aws_iam_role.aws_apply.id";
         policy = lib.tf.ref "data.aws_iam_policy_document.aws_apply_resource_permissions.json";
       };
+
+      tailscale_plan = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.tailscale_plan.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_plan_permissions.json";
+      };
+
+      tailscale_apply = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.tailscale_apply.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_apply_permissions.json";
+      };
     };
   };
 
   # The operator copies these ARNs into the GitHub environment variables
-  # AWS_TOFU_ROLE_ARN (cloudflare-plan/apply and aws-plan/apply) and records the
-  # bucket name in the flake constants.
+  # AWS_TOFU_ROLE_ARN (cloudflare-plan/apply, aws-plan/apply, and
+  # tailscale-plan/apply) and records the bucket name in the flake constants.
   output = {
     tofu_plan_role_arn = {
       value = lib.tf.ref "aws_iam_role.plan.arn";
@@ -1105,6 +1268,14 @@ in
 
     aws_tofu_apply_role_arn = {
       value = lib.tf.ref "aws_iam_role.aws_apply.arn";
+    };
+
+    tailscale_tofu_plan_role_arn = {
+      value = lib.tf.ref "aws_iam_role.tailscale_plan.arn";
+    };
+
+    tailscale_tofu_apply_role_arn = {
+      value = lib.tf.ref "aws_iam_role.tailscale_apply.arn";
     };
 
     tofu_state_bucket = {

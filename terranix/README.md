@@ -13,9 +13,10 @@ including:
 - `terranix.terranixConfigurations.aws-state` imports
   [`aws-state.nix`](aws-state.nix) and renders the S3 state bucket and the
   GitHub OIDC roles that CI assumes (`NixConfigTofuPlan`, `NixConfigTofuApply`,
-  `NixConfigAwsTofuPlan`, and `NixConfigAwsTofuApply`). Its own state lives in
-  that bucket (`aws-state/terraform.tfstate`) with no CI role access, and it is
-  applied by an operator with AWS admin credentials.
+  `NixConfigAwsTofuPlan`, `NixConfigAwsTofuApply`,
+  `NixConfigTailscaleTofuPlan`, and `NixConfigTailscaleTofuApply`). Its own
+  state lives in that bucket (`aws-state/terraform.tfstate`) with no CI role
+  access, and it is applied by an operator with AWS admin credentials.
 - `terranix.terranixConfigurations.aws-openbao-kms` and
   `terranix.terranixConfigurations.aws-waybook-location` import
   [`aws-openbao-kms.nix`](aws-openbao-kms.nix) and
@@ -32,16 +33,18 @@ including:
   [`tailscale.nix`](tailscale.nix) for the declarative Tailscale ACL policy
   (`grants`, `ssh`, `tests`, `sshTests`), MagicDNS preference, tailnet
   settings, and optional GitHub OIDC federated identities. Its state lives at
-  `tailscale/terraform.tfstate` in the shared S3 bucket with no CI role access
-  (operator-applied). See the [Tailscale runbook](../docs/tailscale.md).
+  `tailscale/terraform.tfstate` in the shared S3 bucket, and CI plans/applies
+  it via the `tailscale-plan` and `tailscale-apply` GitHub environments using
+  zero static secrets. See the [Tailscale runbook](../docs/tailscale.md).
 
 All configurations receive the same non-secret `stateSettings` attrset through
 `extraArgs`: the AWS account and region, the state bucket name and per-stack
 keys (`awsStateKey`, `cloudflareKey`, `openbaoKmsKey`, `openbaoKey`,
 `waybookLocationKey`, `tailscaleKey`), the GitHub repository, and the
 environment names (`cloudflare-plan`, `cloudflare-apply`, `aws-plan`,
-`aws-apply`). The Cloudflare account and zone identifiers are configuration
-values as well, not secrets; the values intentionally are not repeated here.
+`aws-apply`, `tailscale-plan`, `tailscale-apply`). The Cloudflare account and
+zone identifiers are configuration values as well, not secrets; the values
+intentionally are not repeated here.
 
 ## Discover the generated interface
 
@@ -144,20 +147,21 @@ lives in the versioned, encrypted, public-access-blocked bucket created by
 `aws-state`, with native S3 lockfiles (`use_lockfile = true`; no DynamoDB
 table):
 
-| Stack                  | S3 state key                         | Who has IAM access                                          |
-| ---------------------- | ------------------------------------ | ----------------------------------------------------------- |
-| `aws-state`            | `aws-state/terraform.tfstate`        | Operator AWS admin credentials only (no CI role access)     |
-| `openbao`              | `openbao/terraform.tfstate`          | Operator AWS credentials only (no CI role access)           |
-| `tailscale`            | `tailscale/terraform.tfstate`        | Operator AWS credentials only (no CI role access)           |
-| `cloudflare`           | `cloudflare/terraform.tfstate`       | `NixConfigTofuPlan` / `NixConfigTofuApply` and operator     |
-| `aws-openbao-kms`      | `openbao-kms/terraform.tfstate`      | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator |
-| `aws-waybook-location` | `waybook-location/terraform.tfstate` | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator |
+| Stack                  | S3 state key                         | Who has IAM access                                                      |
+| ---------------------- | ------------------------------------ | ----------------------------------------------------------------------- |
+| `aws-state`            | `aws-state/terraform.tfstate`        | Operator AWS admin credentials only (no CI role access)                 |
+| `openbao`              | `openbao/terraform.tfstate`          | Operator AWS credentials only (no CI role access)                       |
+| `tailscale`            | `tailscale/terraform.tfstate`        | `NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply` / operator |
+| `cloudflare`           | `cloudflare/terraform.tfstate`       | `NixConfigTofuPlan` / `NixConfigTofuApply` and operator                 |
+| `aws-openbao-kms`      | `openbao-kms/terraform.tfstate`      | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator             |
+| `aws-waybook-location` | `waybook-location/terraform.tfstate` | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator             |
 
 AWS credentials come from the ambient environment: the CI roles assume
 themselves through GitHub OIDC, and an operator uses an AWS profile or
 environment variables. None of the CI roles (`NixConfigTofu*`,
-`NixConfigAwsTofu*`) grant access to `aws-state/terraform.tfstate`,
-`openbao/terraform.tfstate`, or `tailscale/terraform.tfstate`.
+`NixConfigAwsTofu*`, `NixConfigTailscaleTofu*`) grant access to
+`aws-state/terraform.tfstate` or `openbao/terraform.tfstate`, and each stack's
+roles can read only its own state key(s).
 
 The `cloudflare` state contains the tunnel-token data source results, and the
 `aws-openbao-kms` and `aws-waybook-location` states record the
@@ -175,15 +179,17 @@ required reviewer** so unreviewed PR head code can never assume
 
 ## Remote state and CI
 
-Four workflows drive these configurations against the shared S3 state bucket
-(two for Cloudflare and two for AWS):
+Six workflows drive these configurations against the shared S3 state bucket
+(two for Cloudflare, two for AWS, and two for Tailscale):
 
-| Workflow                                               | Trigger                                                               | Command and role                                                                                                                                                                                                   |
-| ------------------------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Plan](../.github/workflows/tofu-plan.yml)             | Pull request touching Cloudflare Terranix, host, module or flake      | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                |
-| [Apply](../.github/workflows/tofu-apply.yml)           | Push to main, or a manual dispatch                                    | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment. |
-| [Plan (AWS)](../.github/workflows/tofu-aws-plan.yml)   | Pull request touching AWS Terranix or flake files                     | Matrix over `aws-openbao-kms` and `aws-waybook-location`: `init` then `plan -input=false -lock=false -no-color`, assuming `NixConfigAwsTofuPlan` through the `aws-plan` environment.                               |
-| [Apply (AWS)](../.github/workflows/tofu-aws-apply.yml) | Push to main touching AWS Terranix or flake files, or manual dispatch | `init` then `apply -input=false -auto-approve -no-color` for `aws-openbao-kms` and/or `aws-waybook-location`, assuming `NixConfigAwsTofuApply` through the `aws-apply` environment.                                |
+| Workflow                                                           | Trigger                                                                           | Command and role                                                                                                                                                                                                            |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Plan](../.github/workflows/tofu-plan.yml)                         | Pull request touching Cloudflare Terranix, host, module or flake                  | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                         |
+| [Apply](../.github/workflows/tofu-apply.yml)                       | Push to main, or a manual dispatch                                                | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment.          |
+| [Plan (AWS)](../.github/workflows/tofu-aws-plan.yml)               | Pull request touching AWS Terranix or flake files                                 | Matrix over `aws-openbao-kms` and `aws-waybook-location`: `init` then `plan -input=false -lock=false -no-color`, assuming `NixConfigAwsTofuPlan` through the `aws-plan` environment.                                        |
+| [Apply (AWS)](../.github/workflows/tofu-aws-apply.yml)             | Push to main touching AWS Terranix or flake files, or manual dispatch             | `init` then `apply -input=false -auto-approve -no-color` for `aws-openbao-kms` and/or `aws-waybook-location`, assuming `NixConfigAwsTofuApply` through the `aws-apply` environment.                                         |
+| [Plan (Tailscale)](../.github/workflows/tofu-tailscale-plan.yml)   | Pull request touching `terranix/tailscale.nix` or flake files                     | `nix run .#tailscale.init -- -input=false -no-color` then `nix run .#tailscale.plan -- -input=false -lock=false -no-color`, assuming `NixConfigTailscaleTofuPlan` via `tailscale-plan` with GitHub OIDC for Tailscale.      |
+| [Apply (Tailscale)](../.github/workflows/tofu-tailscale-apply.yml) | Push to main touching `terranix/tailscale.nix` or flake files, or manual dispatch | `nix run .#tailscale.init -- -input=false -no-color` then `nix run .#tailscale.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTailscaleTofuApply` via `tailscale-apply` with GitHub OIDC for Tailscale. |
 
 The plan roles may read and list the state bucket (and, for `NixConfigAwsTofuPlan`,
 read-only AWS refresh APIs) but not write to it, so the plans pass `-lock=false`
@@ -196,13 +202,14 @@ plan. A saved plan goes stale as soon as main moves, and plan files can contain
 sensitive values, so no plan artifact crosses from one workflow to the other.
 A merge therefore always shows the exact diff it applies in the job log.
 
-The `cloudflare-apply` and `aws-apply` environments each have a required
-reviewer and a deployment branch policy limited to `main`, so a merge alone does
-not apply; the operator approves the deployment. The `aws-plan` environment
-**also requires a reviewer** (`SEC-04`) because it grants `s3:GetObject` on AWS
-state files containing plaintext IAM access keys — unlike `aws-apply`, it allows
-PR branches so approved PR revisions can be planned. The `cloudflare-plan`
-environment has no reviewer, because a plan changes nothing.
+The `cloudflare-apply`, `aws-apply`, and `tailscale-apply` environments each
+have a required reviewer and a deployment branch policy limited to `main`, so a
+merge alone does not apply; the operator approves the deployment. The `aws-plan`
+environment **also requires a reviewer** (`SEC-04`) because it grants
+`s3:GetObject` on AWS state files containing plaintext IAM access keys — unlike
+`aws-apply`, it allows PR branches so approved PR revisions can be planned. The
+`cloudflare-plan` environment has no reviewer, because a plan changes nothing;
+`tailscale-plan` allows PR branches and may optionally require a reviewer.
 
 - `cloudflare-plan` and `cloudflare-apply` hold a secret `CLOUDFLARE_API_TOKEN`
   and a variable `AWS_TOFU_ROLE_ARN` (`NixConfigTofuPlan` /
@@ -210,6 +217,13 @@ environment has no reviewer, because a plan changes nothing.
 - `aws-plan` and `aws-apply` hold only the variable `AWS_TOFU_ROLE_ARN`
   (`NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply`) — no static secrets or
   SOPS keys are needed.
+- `tailscale-plan` and `tailscale-apply` hold only three **Environment
+  Variables** (zero static secrets): `AWS_TOFU_ROLE_ARN`
+  (`NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply`),
+  `TAILSCALE_OAUTH_CLIENT_ID`, and `TAILSCALE_OIDC_AUDIENCE`. The workflows mint
+  a short-lived GitHub OIDC JWT directly inside the OpenTofu step and pass it via
+  `TAILSCALE_IDENTITY_TOKEN` in-process only (never persisted to `$GITHUB_ENV`
+  or artifacts).
 
 Fork pull requests are skipped. They receive no secrets and no OIDC token, so
 neither environment can be assumed from an untrusted revision.
@@ -244,10 +258,16 @@ the CI runs depend on. It creates:
   on both `openbao-teeny-unseal` and `waybook-location-proxy` with `SEC-04`
   mitigated by a required reviewer on `aws-plan`, and `kms:ScheduleKeyDeletion`
   intentionally omitted because the OpenBao CMK has `prevent_destroy = true`).
-- Eight outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
-  `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`, `tofu_state_bucket`,
-  `openbao_unseal_boundary_arn`, `waybook_location_boundary_arn`, and
-  `waybook_circuit_breaker_boundary_arn`.
+- Two Tailscale CI IAM roles, `NixConfigTailscaleTofuPlan` and
+  `NixConfigTailscaleTofuApply`, each trusted for `sts:AssumeRoleWithWebIdentity`
+  from `tailscale-plan` or `tailscale-apply`, plus the inline `state-access`
+  policy scoped exclusively to `tailscale/terraform.tfstate` (and its `.tflock`
+  sibling on apply), bucket listing, and `sts:GetCallerIdentity`.
+- Ten outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
+  `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`,
+  `tailscale_tofu_plan_role_arn`, `tailscale_tofu_apply_role_arn`,
+  `tofu_state_bucket`, `openbao_unseal_boundary_arn`,
+  `waybook_location_boundary_arn`, and `waybook_circuit_breaker_boundary_arn`.
 
 The roles trust the account's existing GitHub OIDC provider, which the separate
 `aws-tf` repository creates. The module reads that provider with a
@@ -267,7 +287,8 @@ sibling, and the bucket listing.
 The state bucket is already bootstrapped, and `aws-state` stores its own state
 at `aws-state/terraform.tfstate` in that bucket (encrypted, versioned, and
 locked with `use_lockfile = true`). None of the CI roles (`NixConfigTofu*`,
-`NixConfigAwsTofu*`) grant access to `aws-state/terraform.tfstate`; only
+`NixConfigAwsTofu*`, `NixConfigTailscaleTofu*`) grant access to
+`aws-state/terraform.tfstate`; only
 operator AWS admin credentials can read or write it.
 
 If you are migrating from an earlier local `.terranix/aws-state/terraform.tfstate`,
@@ -315,6 +336,10 @@ tofu import aws_iam_role_policy.aws_plan_state NixConfigAwsTofuPlan:state-access
 tofu import aws_iam_role_policy.aws_plan_resources NixConfigAwsTofuPlan:aws-stacks-access
 tofu import aws_iam_role_policy.aws_apply_state NixConfigAwsTofuApply:state-access
 tofu import aws_iam_role_policy.aws_apply_resources NixConfigAwsTofuApply:aws-stacks-access
+tofu import aws_iam_role.tailscale_plan NixConfigTailscaleTofuPlan
+tofu import aws_iam_role.tailscale_apply NixConfigTailscaleTofuApply
+tofu import aws_iam_role_policy.tailscale_plan NixConfigTailscaleTofuPlan:state-access
+tofu import aws_iam_role_policy.tailscale_apply NixConfigTailscaleTofuApply:state-access
 
 plan
 ```
@@ -415,13 +440,14 @@ AWS account and the GitHub repository.
    first.
 
    Copy the `tofu_plan_role_arn`, `tofu_apply_role_arn`,
-   `aws_tofu_plan_role_arn`, and `aws_tofu_apply_role_arn` outputs; step 3
-   needs all four.
+   `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`,
+   `tailscale_tofu_plan_role_arn`, and `tailscale_tofu_apply_role_arn` outputs;
+   step 3 needs all six.
 
-   If `aws-state` was already applied earlier (for Cloudflare only), re-run
-   `nix run .#aws-state.apply -- -input=false` once with AWS admin credentials
-   to provision the new `NixConfigAwsTofuPlan` and `NixConfigAwsTofuApply`
-   roles without touching the existing Cloudflare roles.
+   If `aws-state` was already applied earlier (for Cloudflare and/or AWS only),
+   re-run `nix run .#aws-state.apply -- -input=false` once with AWS admin
+   credentials to provision the new `NixConfigTailscaleTofuPlan` and
+   `NixConfigTailscaleTofuApply` roles without touching the existing roles.
 
 2. **Migrate the Cloudflare state.** The Cloudflare stack previously kept local
    state in `.terranix/cloudflare`. The S3 backend now supersedes it, so copy
@@ -447,7 +473,7 @@ AWS account and the GitHub repository.
    be empty. A non-empty plan means the migration did not carry the state and
    must be investigated before anything else.
 
-3. **Configure the GitHub repository.** Create four environments under
+3. **Configure the GitHub repository.** Create six environments under
    Settings > Environments:
    - `cloudflare-plan`: no required reviewer.
    - `cloudflare-apply`: required reviewer, with deployment branches limited to
@@ -456,13 +482,21 @@ AWS account and the GitHub repository.
      access keys), allowing PR branches (not restricted to `main`).
    - `aws-apply`: required reviewer, with deployment branches limited to
      `main`.
+   - `tailscale-plan`: allowing PR branches (not restricted to `main`), optional
+     reviewer.
+   - `tailscale-apply`: **required reviewer**, with deployment branches limited
+     to `main`.
 
    In `cloudflare-plan` and `cloudflare-apply`, add a secret
    `CLOUDFLARE_API_TOKEN` and a variable `AWS_TOFU_ROLE_ARN`
    (`NixConfigTofuPlan` / `NixConfigTofuApply`). In `aws-plan` and `aws-apply`,
    add the variable `AWS_TOFU_ROLE_ARN` (`NixConfigAwsTofuPlan` /
-   `NixConfigAwsTofuApply`); no static secrets are required. A role trusted for
-   one environment cannot be assumed from any other.
+   `NixConfigAwsTofuApply`); no static secrets are required. In `tailscale-plan`
+   and `tailscale-apply`, add only the three variables `AWS_TOFU_ROLE_ARN`
+   (`NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply`),
+   `TAILSCALE_OAUTH_CLIENT_ID`, and `TAILSCALE_OIDC_AUDIENCE` (zero static
+   secrets). A role trusted for one environment cannot be assumed from any
+   other.
 
    Then protect `main` with a branch ruleset that requires pull requests and the
    `Plan cloudflare` status check, and set Settings > Actions > General to
@@ -480,6 +514,26 @@ AWS account and the GitHub repository.
 
    Zone resources are the repository's zone only. A token that cannot read
    these resources fails in the first plan, not in the apply.
+
+5. **Bootstrap zero-secret Tailscale OpenTofu CI.** Perform these four steps
+   once (see [docs/tailscale.md](../docs/tailscale.md) for the full runbook):
+   1. Run `nix run .#aws-state.apply` (with AWS admin credentials) to create
+      `NixConfigTailscaleTofuPlan` and `NixConfigTailscaleTofuApply`.
+   2. In Tailscale Admin Console -> **Settings -> Trust credentials**, create
+      two GitHub OIDC Federated Identities (`https://token.actions.githubusercontent.com`):
+      - Plan: `sub` = `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`,
+        read-only scopes (`policy_file:read`, `dns:read`,
+        `feature_settings:read`).
+      - Apply: `sub` = `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`,
+        write scopes (`policy_file`, `dns`, `feature_settings`).
+   3. Create the `tailscale-plan` (allowing PR branches, optional reviewer) and
+      `tailscale-apply` (**Required reviewer**, `main` branch only) GitHub
+      environments, setting the 3 **Environment Variables** (zero secrets!) on
+      each: `AWS_TOFU_ROLE_ARN`, `TAILSCALE_OAUTH_CLIENT_ID`, and
+      `TAILSCALE_OIDC_AUDIENCE`.
+   4. Run the one-time local `tofu import` (`tailscale_acl.main`,
+      `tailscale_dns_preferences.main`, `tailscale_tailnet_settings.main`) so
+      `tailscale/terraform.tfstate` is populated in S3 before CI applies.
 
 ## Security notes
 
@@ -830,8 +884,11 @@ as described in [AWS state stack](#aws-state-stack).
   ingress, DNS, migration addresses, data sources, outputs, and the run
   planner's and the Neovim web demo's static-assets scripts and custom
   domains.
-- [`aws-state.nix`](aws-state.nix): the state bucket and the four GitHub OIDC
+- [`aws-state.nix`](aws-state.nix): the state bucket and the six GitHub OIDC
   roles with their trust and permission policies.
+- [`tailscale.nix`](tailscale.nix): the S3 backend, declarative Tailscale ACL
+  policy (`grants`, `ssh`, `tests`, `sshTests`), MagicDNS preference, tailnet
+  settings, and optional GitHub OIDC federated identities.
 - [`.github/workflows/tofu-plan.yml`](../.github/workflows/tofu-plan.yml):
   pull request plan, artifact upload and sticky plan comment for Cloudflare.
 - [`.github/workflows/tofu-apply.yml`](../.github/workflows/tofu-apply.yml):
@@ -840,6 +897,12 @@ as described in [AWS state stack](#aws-state-stack).
   pull request plan, artifact upload and sticky plan comment for AWS.
 - [`.github/workflows/tofu-aws-apply.yml`](../.github/workflows/tofu-aws-apply.yml):
   reviewed apply on merge to `main` (or manual dispatch) for AWS.
+- [`.github/workflows/tofu-tailscale-plan.yml`](../.github/workflows/tofu-tailscale-plan.yml):
+  pull request plan, artifact upload and sticky plan comment for Tailscale
+  (zero static secrets; GitHub OIDC for AWS and Tailscale).
+- [`.github/workflows/tofu-tailscale-apply.yml`](../.github/workflows/tofu-tailscale-apply.yml):
+  reviewed apply on merge to `main` (or manual dispatch) for Tailscale (zero
+  static secrets; GitHub OIDC for AWS and Tailscale).
 - [`nixos-modules/ingress.nix`](../nixos-modules/ingress.nix): route schema,
   nginx loopback listener, and upstream/root assertion.
 - [`nixos-modules/cloudflared.nix`](../nixos-modules/cloudflared.nix):
