@@ -51,13 +51,13 @@ flowchart LR
   Bao -->|"Encrypt / Decrypt\nDEK"| AWS
 ```
 
-| Component                  | Responsibility                                                                                                                                                                                                                | Exposure                                                                                                                        |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| **OpenBao server**         | Integrated Raft storage (`/var/lib/openbao`), KV v2 at `kv/`, file audit log, Web UI enabled, auto-unseal via `seal "awskms"`.                                                                                                | Loopback `127.0.0.1:8200`; `tailscale serve` HTTPS only.                                                                        |
-| **`ts-whois-jwt`**         | `tsnet` service (`packages/ts-whois-jwt`) verifying peers via Tailscale WhoIs and minting ES256 JWTs (60s TTL; `sub`, `aud`, `tailscale_node_name`, `tailscale_node_id`, `tailscale_tags`, `tailscale_user`, `tailscale_ip`). | `/token` (`?format=raw`, `?aud=`) on `tsnet` only; OIDC/JWKS/`/healthz` on `127.0.0.1:8205` (`/token` returns 404 on loopback). |
-| **`tsidp`**                | Tailscale-backed OIDC provider for human operator login (`bao login -method=oidc` and Web UI).                                                                                                                                | Tailnet-only HTTPS via Tailscale.                                                                                               |
-| **AWS KMS (`awskms`)**     | Symmetric `ENCRYPT_DECRYPT` key with automatic annual rotation, `deletion_window_in_days = 30`, `prevent_destroy = true`, and a least-privilege IAM user.                                                                     | AWS API (`ap-southeast-2`) from `teeny` outbound HTTPS.                                                                         |
-| **GitHub Actions (`jwt`)** | `auth/jwt-github` trusting `https://token.actions.githubusercontent.com`, pinned to owner/repo IDs and GitHub environment (matching `terranix/aws-state.nix`).                                                                | Reached over Tailscale after the runner joins the tailnet.                                                                      |
+| Component                  | Responsibility                                                                                                                                                                                                                                     | Exposure                                                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **OpenBao server**         | Integrated Raft storage (`/var/lib/openbao`), KV v2 at `kv/`, file audit log, Web UI enabled, auto-unseal via `seal "awskms"`.                                                                                                                     | Loopback `127.0.0.1:8200`; `tailscale serve` HTTPS only.                                                                        |
+| **`ts-whois-jwt`**         | `tsnet` service (`packages/ts-whois-jwt`) verifying peers via Tailscale WhoIs and minting ES256 JWTs (60s TTL; `sub`, `aud`, `tailscale_node_name`, `tailscale_node_id`, `tailscale_tailnet`, `tailscale_tags`, `tailscale_user`, `tailscale_ip`). | `/token` (`?format=raw`, `?aud=`) on `tsnet` only; OIDC/JWKS/`/healthz` on `127.0.0.1:8205` (`/token` returns 404 on loopback). |
+| **`tsidp`**                | Tailscale-backed OIDC provider for human operator login (`bao login -method=oidc` and Web UI).                                                                                                                                                     | Tailnet-only HTTPS via Tailscale.                                                                                               |
+| **AWS KMS (`awskms`)**     | Symmetric `ENCRYPT_DECRYPT` key with automatic annual rotation, `deletion_window_in_days = 30`, `prevent_destroy = true`, and a least-privilege IAM user.                                                                                          | AWS API (`ap-southeast-2`) from `teeny` outbound HTTPS.                                                                         |
+| **GitHub Actions (`jwt`)** | `auth/jwt-github` trusting `https://token.actions.githubusercontent.com`, pinned to owner/repo IDs and GitHub environment (matching `terranix/aws-state.nix`).                                                                                     | Reached over Tailscale after the runner joins the tailnet.                                                                      |
 
 Key security properties:
 
@@ -251,9 +251,9 @@ recipient rules and verification.
 In a follow-up PR, configure `my.openbao.server` in
 [`nixos-hosts/teeny/default.nix`](../nixos-hosts/teeny/default.nix) with:
 
-- `seal.type = "awskms"`, `region`, `kmsKeyId`, and
-  `credentialsEnvironmentFile` / `sharedCredentialsFile` (`LoadCredential` +
-  `AWS_SHARED_CREDENTIALS_FILE`) pointing at the SOPS secret path.
+- `seal.type = "awskms"`, `region`, `kmsKeyId`, and `sharedCredentialsFile`
+  (`LoadCredential` + `AWS_SHARED_CREDENTIALS_FILE`; preferred over deprecated
+  `credentialsEnvironmentFile`) pointing at the SOPS secret path.
 - `auditLog.enable = true` (default) to configure the declarative file audit
   device at `/var/log/openbao/audit.log`.
 - `tailscaleServe.enable = true`.
