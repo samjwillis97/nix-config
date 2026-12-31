@@ -10,10 +10,6 @@ For the browser-controlled coding-agent runner on `teeny`, see the
 [Amp runbook](amp.md). The runner is separately gated from the package-only Amp
 option and shares a Nix daemon, credentials, and network with its threads.
 
-For the self-hosted Buildkite CI agents on `teeny`, see the
-[Buildkite agent runbook](buildkite.md). The agents use a SOPS-backed token and
-run directly on the host with the same shared Nix daemon.
-
 For the `teeny`-only log store and read-only probe PoC, see the
 [observability runbook](observability.md). It covers VictoriaLogs, the
 read-only MCP server, the `probe` broker, the automatic triage dispatcher, and

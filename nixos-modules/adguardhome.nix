@@ -25,8 +25,7 @@ in
       type = lib.types.port;
       default = 3001;
       description = ''
-        Port for the web UI. It is not opened in the firewall, so it is only
-        reachable from trusted interfaces such as `tailscale0`.
+        Port for the web UI, bound to `127.0.0.1` only.
       '';
     };
   };
@@ -34,6 +33,7 @@ in
   config = lib.mkIf cfg.enable {
     services.adguardhome = {
       enable = true;
+      host = "127.0.0.1";
       port = cfg.webPort;
 
       # Settings are re-applied on every start, so the web UI is for

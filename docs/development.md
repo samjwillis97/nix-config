@@ -236,10 +236,6 @@ write access to that cache and is a credential, not a cache name. Cachix skips
 paths already on `cache.nixos.org`, so the cache holds this repository's packages
 and generated system paths rather than a second copy of nixpkgs.
 
-`teeny` also runs self-hosted Buildkite agents for pipelines outside these
-workflows; see [Buildkite agents](buildkite.md). They are separate from the
-generated GitHub Actions matrices and do not change the workflows above.
-
 ## Before proposing a change
 
 - Confirm which hosts/users inherit the changed module, including disabled
