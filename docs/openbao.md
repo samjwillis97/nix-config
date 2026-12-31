@@ -176,8 +176,9 @@ nix run .#aws-state.apply -- -input=false
 ```
 
 Copy the `aws_tofu_plan_role_arn` and `aws_tofu_apply_role_arn` outputs into
-the `AWS_TOFU_ROLE_ARN` variable on the GitHub `aws-plan` (no required reviewer)
-and `aws-apply` (required reviewer, `main` branch policy) environments.
+the `AWS_TOFU_ROLE_ARN` variable on the GitHub `aws-plan` (**required reviewer**
+for `SEC-04`, allowing PR branches) and `aws-apply` (required reviewer, `main`
+branch policy) environments.
 
 Then let GitHub Actions plan and apply `aws-openbao-kms` (via
 [`.github/workflows/tofu-aws-plan.yml`](../.github/workflows/tofu-aws-plan.yml)
@@ -202,20 +203,29 @@ nix run .#aws-openbao-kms.plan -- -lock=false -no-color
 ```
 
 Record the `kms_key_id`, `kms_key_arn`, `kms_key_alias`
-(`alias/openbao-teeny-unseal`), `iam_user_name` (`openbao-teeny-unseal`), and
-`region` outputs.
+(`alias/openbao-teeny-unseal`), `iam_user_name` (`openbao-teeny-unseal`),
+`region`, and sensitive `openbao_aws_access_key_id` /
+`openbao_aws_secret_access_key` outputs.
 
 The IAM user is capped by the `NixConfigOpenBaoUnsealBoundary` Permissions
 Boundary (managed by `aws-state.nix`, `SEC-03`) and scoped solely to
 `kms:Encrypt`, `kms:Decrypt`, and `kms:DescribeKey` on the single unseal key
 ARN (tagged `ManagedBy = "nix-config"` for `SEC-08`).
 
-**No IAM access key is managed by OpenTofu (`SEC-04`)**, so no KMS decrypt
-secret key ever enters the shared S3 state bucket. Create the access key once
-out-of-band directly into SOPS (`secrets/openbao/teeny.yaml`) and 1Password:
+`aws_iam_access_key.openbao_unseal` is managed by OpenTofu so the full KMS +
+IAM user + access key lifecycle lives in Terranix. Because the secret key is
+stored in the shared S3 state bucket (`openbao-kms/terraform.tfstate`), **the
+`aws-plan` GitHub environment must configure a required reviewer (`SEC-04`)**
+so unreviewed PR code can never assume `NixConfigAwsTofuPlan` or read state.
+Read the generated credentials via `tofu output -raw` directly into SOPS
+(`secrets/openbao/teeny.yaml`) and 1Password (never print them in logs or
+commit plaintext):
 
 ```console
-aws iam create-access-key --user-name openbao-teeny-unseal
+nix develop .#aws-openbao-kms
+init
+tofu output -raw openbao_aws_access_key_id
+tofu output -raw openbao_aws_secret_access_key
 ```
 
 ### 2. Add the bootstrap SOPS secret for `teeny`
@@ -230,9 +240,10 @@ sops filestatus secrets/openbao/teeny.yaml
 sops decrypt secrets/openbao/teeny.yaml >/dev/null
 ```
 
-Store the out-of-band KMS credentials in `secrets/openbao/teeny.yaml` as an AWS
-shared credentials file (loaded via systemd `LoadCredential` and
-`AWS_SHARED_CREDENTIALS_FILE`, keeping secrets out of the process environment):
+Store the KMS credentials read from `tofu output -raw` in
+`secrets/openbao/teeny.yaml` as an AWS shared credentials file (loaded via
+systemd `LoadCredential` and `AWS_SHARED_CREDENTIALS_FILE`, keeping secrets
+out of the process environment):
 
 ```ini
 [default]

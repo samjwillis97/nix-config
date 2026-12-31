@@ -147,16 +147,18 @@ The configurations differ in where their state lives:
   backed up like a secret; [AWS state stack](#aws-state-stack) covers recovery.
 
 The `cloudflare` state contains the tunnel-token data source results, and the
-`waybook-location` state records the `waybook_location` IAM access key secret,
-so those state objects are themselves infrastructure-sensitive material. A
-`sensitive` output still may be present in state. `openbao-teeny-unseal` access
-keys are **not** managed by OpenTofu (`SEC-04`): they are created once
-out-of-band via `aws iam create-access-key --user-name openbao-teeny-unseal`
-directly into SOPS (`secrets/openbao/teeny.yaml`) as a shared credentials file
-loaded via `LoadCredential` / `AWS_SHARED_CREDENTIALS_FILE`, so no KMS decrypt
-key ever enters S3 state. As an optional future step, Waybook's access key can
-be rotated out of state the same way (or a required reviewer can be added to
-the `aws-plan` environment).
+`aws-openbao-kms` and `aws-waybook-location` states record the
+`aws_iam_access_key.openbao_unseal` and `waybook_location` IAM access key
+secrets, so those state objects are themselves infrastructure-sensitive
+material. A `sensitive` output still may be present in state. Keeping
+`aws_iam_access_key.openbao_unseal` in Terranix keeps the entire KMS, IAM user,
+and access key lifecycle declarative (operators read the keys via
+`tofu output -raw openbao_aws_access_key_id` and
+`tofu output -raw openbao_aws_secret_access_key` into SOPS
+`sharedCredentialsFile` for `LoadCredential` / `AWS_SHARED_CREDENTIALS_FILE`).
+To mitigate `SEC-04`, the `aws-plan` GitHub environment **must configure a
+required reviewer** so unreviewed PR head code can never assume
+`NixConfigAwsTofuPlan` or read those S3 state objects.
 
 ## Remote state and CI
 
@@ -183,8 +185,11 @@ A merge therefore always shows the exact diff it applies in the job log.
 
 The `cloudflare-apply` and `aws-apply` environments each have a required
 reviewer and a deployment branch policy limited to `main`, so a merge alone does
-not apply; the operator approves the deployment. The `cloudflare-plan` and
-`aws-plan` environments have no reviewer, because a plan changes nothing.
+not apply; the operator approves the deployment. The `aws-plan` environment
+**also requires a reviewer** (`SEC-04`) because it grants `s3:GetObject` on AWS
+state files containing plaintext IAM access keys — unlike `aws-apply`, it allows
+PR branches so approved PR revisions can be planned. The `cloudflare-plan`
+environment has no reviewer, because a plan changes nothing.
 
 - `cloudflare-plan` and `cloudflare-apply` hold a secret `CLOUDFLARE_API_TOKEN`
   and a variable `AWS_TOFU_ROLE_ARN` (`NixConfigTofuPlan` /
@@ -222,8 +227,9 @@ the CI runs depend on. It creates:
   `openbao-kms/terraform.tfstate` and `waybook-location/terraform.tfstate`) and
   `aws-stacks-access` (read-only refresh permissions on plan; scoped
   read/write/delete permissions on apply, with KMS mutations gated by
-  `ManagedBy = "nix-config"` tags per `SEC-08`, `openbao-teeny-unseal` access
-  key mutations omitted per `SEC-04`, and `kms:ScheduleKeyDeletion`
+  `ManagedBy = "nix-config"` tags per `SEC-08`, access key lifecycle allowed
+  on both `openbao-teeny-unseal` and `waybook-location-proxy` with `SEC-04`
+  mitigated by a required reviewer on `aws-plan`, and `kms:ScheduleKeyDeletion`
   intentionally omitted because the OpenBao CMK has `prevent_destroy = true`).
 - Eight outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
   `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`, `tofu_state_bucket`,
@@ -404,7 +410,8 @@ AWS account and the GitHub repository.
    - `cloudflare-plan`: no required reviewer.
    - `cloudflare-apply`: required reviewer, with deployment branches limited to
      `main`.
-   - `aws-plan`: no required reviewer.
+   - `aws-plan`: **required reviewer** (`SEC-04`: state files contain IAM
+     access keys), allowing PR branches (not restricted to `main`).
    - `aws-apply`: required reviewer, with deployment branches limited to
      `main`.
 

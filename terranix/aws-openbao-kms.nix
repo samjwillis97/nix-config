@@ -24,6 +24,9 @@ in
   # private, versioned, native .tflock locking). Plan and apply run via GitHub
   # Actions using the aws-plan and aws-apply environments after aws-state
   # provisions the NixConfigAwsTofuPlan and NixConfigAwsTofuApply OIDC roles.
+  # Because aws_iam_access_key.openbao_unseal stores its secret in S3 state,
+  # the `aws-plan` GitHub environment MUST configure a required reviewer so
+  # unreviewed PR code cannot assume NixConfigAwsTofuPlan or read state.
   terraform.backend.s3 = {
     inherit (stateSettings) bucket region;
     key = stateSettings.openbaoKmsKey;
@@ -95,16 +98,19 @@ in
       policy = lib.tf.ref "data.aws_iam_policy_document.openbao_unseal.json";
     };
 
-    # Do NOT manage aws_iam_access_key.openbao_unseal in OpenTofu (SEC-04):
-    # storing a KMS decrypt secret key in the shared S3 state bucket exposes it
-    # to every reader of state (including aws-plan). Instead, the operator
-    # creates the access key once out-of-band:
+    # Mirrors terranix/aws-waybook-location.nix: OpenTofu manages the IAM access
+    # key lifecycle and exposes it via sensitive outputs so the operator can
+    # read it via `tofu output -raw` into teeny's SOPS sharedCredentialsFile
+    # (secrets/openbao/teeny.yaml, loaded via systemd LoadCredential).
     #
-    #   aws iam create-access-key --user-name openbao-teeny-unseal
-    #
-    # and stores it directly in SOPS (secrets/openbao/teeny.yaml) as an AWS
-    # shared credentials file loaded via systemd LoadCredential and
-    # AWS_SHARED_CREDENTIALS_FILE, so no KMS decrypt key ever enters S3 state.
+    # SEC-04 note: the secret access key is stored in plaintext inside the
+    # shared S3 state bucket (SSE-AES256, private, versioned). Treat the state
+    # object as secret material, and MUST configure a required reviewer on the
+    # `aws-plan` GitHub environment so unreviewed PR code cannot assume
+    # NixConfigAwsTofuPlan and read state via s3:GetObject.
+    aws_iam_access_key.openbao_unseal = {
+      user = lib.tf.ref "aws_iam_user.openbao_unseal.name";
+    };
   };
 
   output = {
@@ -126,6 +132,16 @@ in
 
     region = {
       value = region;
+    };
+
+    openbao_aws_access_key_id = {
+      sensitive = true;
+      value = lib.tf.ref "aws_iam_access_key.openbao_unseal.id";
+    };
+
+    openbao_aws_secret_access_key = {
+      sensitive = true;
+      value = lib.tf.ref "aws_iam_access_key.openbao_unseal.secret";
     };
   };
 }

@@ -233,6 +233,10 @@ in
 
       # Trust policy of the AWS plan role: only the aws-plan environment of
       # this repository may assume it through the GitHub OIDC provider.
+      # SEC-04: the `aws-plan` GitHub environment MUST configure a required
+      # reviewer so unreviewed PR head code cannot assume NixConfigAwsTofuPlan
+      # and read plaintext IAM secret keys from openbao-kms/terraform.tfstate
+      # and waybook-location/terraform.tfstate.
       aws_plan_trust = {
         statement = [
           {
@@ -297,6 +301,10 @@ in
 
       # AWS plan state permissions: read both AWS stack state objects and list
       # the bucket, nothing else.
+      # SEC-04: both state files contain plaintext IAM access key secrets
+      # (openbao-kms/terraform.tfstate and waybook-location/terraform.tfstate),
+      # so the `aws-plan` GitHub environment MUST configure a required reviewer
+      # to prevent unreviewed PR head code from obtaining s3:GetObject access.
       aws_plan_state_permissions = {
         statement = [
           {
@@ -479,11 +487,10 @@ in
       #   iam:DeleteRolePermissionsBoundary are intentionally omitted.
       # - KMS mutation actions are restricted by ManagedBy = "nix-config" tags
       #   (SEC-08); kms:ScheduleKeyDeletion is omitted (prevent_destroy = true).
-      # - openbao-teeny-unseal access keys are created out-of-band (SEC-04), so
-      #   iam:CreateAccessKey / iam:DeleteAccessKey / iam:UpdateAccessKey are
-      #   scoped solely to waybook-location-proxy. Optional future hardening:
-      #   rotate Waybook's key out of state and remove aws_iam_access_key there
-      #   (or require a reviewer on the `aws-plan` GitHub environment).
+      # - Both openbao-teeny-unseal and waybook-location-proxy access keys are
+      #   managed in Terranix (SEC-04 mitigated by requiring a reviewer on the
+      #   `aws-plan` GitHub environment so unreviewed PR code cannot assume
+      #   NixConfigAwsTofuPlan and read IAM secret keys from S3 state).
       aws_apply_resource_permissions = {
         statement = [
           {
@@ -587,11 +594,14 @@ in
             ];
           }
           {
-            # Access key mutation actions are omitted for openbao-teeny-unseal
-            # (SEC-04); iam:DeleteUserPermissionsBoundary is omitted (SEC-03).
+            # iam:DeleteUserPermissionsBoundary is omitted (SEC-03). Access key
+            # secrets written to S3 state by both stacks are gated by requiring
+            # a reviewer on the `aws-plan` GitHub environment (SEC-04).
             sid = "ManageIamUsers";
             effect = "Allow";
             actions = [
+              "iam:CreateAccessKey"
+              "iam:DeleteAccessKey"
               "iam:DeleteUser"
               "iam:DeleteUserPolicy"
               "iam:GetUser"
@@ -602,24 +612,13 @@ in
               "iam:PutUserPolicy"
               "iam:TagUser"
               "iam:UntagUser"
+              "iam:UpdateAccessKey"
               "iam:UpdateUser"
             ];
             resources = [
               openbaoIamUserArn
               waybookIamUserArn
             ];
-          }
-          {
-            # Waybook's access key remains managed by OpenTofu so the live
-            # proxy keeps working; rotate out-of-band as an optional future step.
-            sid = "ManageWaybookAccessKeys";
-            effect = "Allow";
-            actions = [
-              "iam:CreateAccessKey"
-              "iam:DeleteAccessKey"
-              "iam:UpdateAccessKey"
-            ];
-            resources = [ waybookIamUserArn ];
           }
           {
             sid = "BoundOpenBaoUser";

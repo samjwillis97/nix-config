@@ -11,8 +11,11 @@ name: OpenTofu plan (AWS)
 #     workdir reads the remote state.
 #   - Neither stack needs Cloudflare tokens or SOPS secrets; only AWS OIDC
 #     credentials are required.
-#   - The GitHub environment `aws-plan` exists with no required reviewer and a
-#     variable `AWS_TOFU_ROLE_ARN` naming the NixConfigAwsTofuPlan role.
+#   - The GitHub environment `aws-plan` exists with a REQUIRED REVIEWER (SEC-04:
+#     prevents unreviewed PR commits from executing with s3:GetObject on AWS
+#     state files containing plaintext IAM access keys) and a variable
+#     `AWS_TOFU_ROLE_ARN` naming the NixConfigAwsTofuPlan role. Unlike
+#     `aws-apply` (restricted to `main`), `aws-plan` allows PR branches.
 #   - The AWS account behind that role holds the state bucket and OIDC role
 #     created by `nix run .#aws-state.apply`, and already has the GitHub OIDC
 #     provider that aws-tf created.
@@ -54,8 +57,9 @@ jobs:
           - aws-waybook-location
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Holds the AWS_TOFU_ROLE_ARN variable. Reviewer gates do not belong on a
-    # plan environment; the apply environment carries one.
+    # Holds the AWS_TOFU_ROLE_ARN variable. MUST configure a required reviewer
+    # (SEC-04): unreviewed PR commits must not execute with s3:GetObject on AWS
+    # state files containing plaintext IAM access keys.
     environment: aws-plan
     permissions:
       contents: read
@@ -81,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$AWS_TOFU_ROLE_ARN" ]; then
-            echo "::error::AWS_TOFU_ROLE_ARN is not set in the 'aws-plan' GitHub environment. Run 'nix run .#aws-state.apply' to provision NixConfigAwsTofuPlan, then set AWS_TOFU_ROLE_ARN in Settings -> Environments -> aws-plan. See terranix/README.md for setup steps."
+            echo "::error::AWS_TOFU_ROLE_ARN is not set in the 'aws-plan' GitHub environment. Run 'nix run .#aws-state.apply' to provision NixConfigAwsTofuPlan, then configure a required reviewer (SEC-04: state contains IAM access keys) and set AWS_TOFU_ROLE_ARN in Settings -> Environments -> aws-plan. See terranix/README.md for setup steps."
             exit 1
           fi
       # The plan role may read the target state objects, list the state bucket,
