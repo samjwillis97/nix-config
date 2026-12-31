@@ -113,7 +113,6 @@ let
 
   hosts = {
     teeny = [
-      "supernote"
       "supernote-opc"
       "supernote-bridge"
       "media"

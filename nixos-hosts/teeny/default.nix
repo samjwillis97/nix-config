@@ -55,7 +55,6 @@ in
     secretModules.cloudflared
     secretModules.media
     secretModules.media-backup
-    secretModules.supernote
     secretModules.amp
     secretModules.supernote-opc
     secretModules.supernote-bridge
@@ -174,20 +173,8 @@ in
         ];
       };
 
-      supernote = {
-        enable = true;
-        ingress.enable = true;
-        epubCss.enable = true;
-        secrets = {
-          mysqlRootPassword = "supernote/mysql-root-password";
-          mysqlPassword = "supernote/mysql-password";
-          redisPassword = "supernote/redis-password";
-        };
-      };
-
-      # Open Private Cloud pilot (nixos-modules/supernote-opc). Runs alongside
-      # the vendor Supernote stack above, which stays deployed untouched as
-      # the rollback; the tablet and the Amp MCP are live on it.
+      # Open Private Cloud (nixos-modules/supernote-opc) — the live Supernote
+      # server and Amp MCP endpoint.
       supernoteOpc = {
         enable = true;
         ingress.enable = true;

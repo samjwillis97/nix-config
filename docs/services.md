@@ -30,7 +30,7 @@ contents:
 ```sh
 host_name="${NIXOS_HOST:?set NIXOS_HOST to a nixosConfigurations key}"
 
-nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernote"
+nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernoteOpc"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.supernoteBridge"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.ingress"
 nix eval --json ".#nixosConfigurations.${host_name}.config.my.cloudflared"
@@ -38,11 +38,11 @@ nix eval --json ".#nixosConfigurations.${host_name}.config.virtualisation.oci-co
 nix eval --json ".#nixosConfigurations.${host_name}.config.virtualisation.oci-containers.containers"
 ```
 
-Use the evaluated `dataDir`, `databaseInitScript`, `databaseUser`,
-`networkName`, `httpPort`, HTTPS settings, and secret _names_ when planning a
-Supernote operation. The container and systemd names come from the effective
-OCI container declarations and generated units. Confirm the runtime and names
-on the machine before using `systemctl` or the container CLI:
+Use the evaluated `dataDir`, `httpPort`, `mcpPort`, `domain`, `mcpDomain`, and
+secret _names_ when planning a Supernote operation. The container and systemd
+names come from the effective OCI container declarations and generated units.
+Confirm the runtime and names on the machine before using `systemctl` or the
+container CLI:
 
 ```sh
 systemctl list-unit-files --type=service
@@ -52,166 +52,14 @@ Never print or put secret values in a Nix expression, shell history, or a
 maintenance transcript. The [secrets guide](../secrets/README.md) explains
 SOPS identities, runtime secret paths, rekeying, and machine bootstrap.
 
-## Supernote private cloud
+## Supernote Open Private Cloud
 
-The implementation is [`nixos-modules/supernote/default.nix`](../nixos-modules/supernote/default.nix).
-Enabling `my.supernote` also enables the repository's container support and
-defines a private container network, MariaDB, Redis, a note-conversion
-container, and the application container. The application depends on the
-other three containers. Persistent bind mounts are all below `my.supernote.dataDir`;
-the module creates separate areas for MariaDB, Redis, application data, and
-Supernote working data (`sndata`, including recycle, conversion, log, and
-certificate directories).
-
-The host configuration must import a Supernote secret module and map
-`my.supernote.secrets.mysqlRootPassword`, `mysqlPassword`, and `redisPassword`
-to names declared in `config.sops.secrets`. The module asserts that all three
-names exist. At activation, sops-nix renders the values into a protected
-runtime environment file and changes to that template restart the Supernote
-containers. This is why the values belong in SOPS rather than in Nix source or
-an image environment committed to the store.
-
-### Bootstrap is not migration
-
-For a first deployment, `databaseInitScript` defaults to the bundled
-[`supernotedb.sql`](../nixos-modules/supernote/supernotedb.sql). The host file is
-mounted read-only at the fixed path
-`/docker-entrypoint-initdb.d/supernotedb.sql` inside the MariaDB container. The
-MariaDB image consumes that directory only while initializing an empty bound
-data directory. Rebuilding the NixOS system, recreating a container, or
-restarting the application does **not** cause the script to be replayed against
-an already initialized database.
-
-The checked-in SQL is a bootstrap/schema snapshot. It creates tables and seed
-rows, but it also contains cleanup and schema-changing statements, including
-`TRUNCATE`, `DELETE`, and `ALTER TABLE`. It is therefore not a general-purpose
-migration runner and is not a backup. In particular:
-
-- Do not remove or rename the MariaDB data directory just to force initialization.
-- Do not import the bootstrap file into a live database without a verified,
-  restorable backup, a maintenance window, and a deliberate review of the SQL.
-- Do not assume that an application image upgrade automatically migrates the
-  database. No repository-owned Supernote migration or restore automation is
-  declared here; follow the application/vendor procedure for an upgrade and
-  record the result.
-- Treat the database, Redis state, application data, and note files as one
-  recovery set unless the vendor documents a safe way to rebuild one component.
-
-When an existing deployment is missing a schema or a deliberate repair requires
-reapplying the checked-in SQL, first stop writes and make an independent backup.
-Use values from the effective configuration rather than assuming the example's
-runtime, names, or database name:
-
-```sh
-container_runtime="${CONTAINER_RUNTIME:?set to the configured OCI runtime}"
-database_container="${SUPERNOTE_DATABASE_CONTAINER:?set to the effective MariaDB container name}"
-database_name="${SUPERNOTE_DATABASE_NAME:?set to the effective database name}"
-database_init_path="${SUPERNOTE_DATABASE_INIT_PATH:-/docker-entrypoint-initdb.d/supernotedb.sql}"
-service_unit="${SUPERNOTE_SERVICE_UNIT:?set to the generated Supernote application service unit}"
-
-sudo systemctl stop "$service_unit"
-sudo "$container_runtime" exec "$database_container" sh -c \
-  'mariadb -uroot -p"$MYSQL_ROOT_PASSWORD" "$1" < "$2"' \
-  sh "$database_name" "$database_init_path"
-sudo systemctl start "$service_unit"
-```
-
-The password expansion in the command occurs inside the database container,
-where the module's secret environment is available; it is not read from the
-host shell. The path supplied as `database_init_path` is the path _inside_ the
-container. If a custom `databaseInitScript` is configured, the module still
-mounts it at that in-container path. Verify service logs and application
-behavior after the operation; a successful SQL command alone does not prove
-that existing application data is consistent.
-
-This preserves the existing module contract, but `-p"$MYSQL_ROOT_PASSWORD"`
-expands the password in the MariaDB client process arguments inside the
-container while the command runs. Perform the repair only on a trusted host;
-if an approved MariaDB client credential-file mechanism is available, prefer it
-over exposing a password in process listings. Never put the actual password in
-the host command line or shell history.
-
-### Data and backup boundaries
-
-`my.supernote.dataDir` is the storage boundary to preserve across a rebuild or
-host replacement. The module bind-mounts the application state below that
-option and creates the working directories below; the certificate directory can
-be overridden, and direct certificate/key files can be mounted instead:
-
-The important paths (shown as text, not commands) are:
-
-- `${data_dir}/mariadb`
-- `${data_dir}/redis`
-- `${data_dir}/supernote_data`
-- `${data_dir}/sndata/recycle`
-- `${data_dir}/sndata/convert`
-- `${data_dir}/sndata/logs/app`
-- `${data_dir}/sndata/logs/cloud`
-- `${data_dir}/sndata/logs/web`
-- `${data_dir}/sndata/cert` (the default `certificateDirectory`)
-
-Backing up the whole data directory is less error-prone than selecting one
-subdirectory. A filesystem copy of a live MariaDB directory is not automatically
-a consistent database backup; use a MariaDB-consistent dump or snapshot
-procedure, and coordinate it with application writes. Preserve the Redis data
-and application/note bind mounts as well unless a tested vendor recovery plan
-says they can be rebuilt. Preserve certificates and keys separately when they
-are supplied through SOPS or another path rather than the data directory.
-
-The repository does not schedule, upload, verify, or restore these backups.
-Before deleting a data directory, changing database images, changing the
-Supernote schema, or replacing a machine, confirm that a backup can be read and
-that the required SOPS identities and secret files are also recoverable. A
-copy of `supernotedb.sql` can recreate the baseline schema; it cannot recreate
-users, note metadata, files, Redis state, credentials, or other live data.
-
-If custom Supernote HTTPS is enabled, `https.domain` requires a certificate and
-key. The module accepts either a certificate/key pair supplied as SOPS-decrypted
-files or a certificate directory containing the configured certificate and key
-names; setting only one of the pair is rejected. The local ingress route uses
-the configured HTTP origin, so enabling the container's separate HTTPS mapping
-does not by itself create a public route.
-
-### EPUB CSS injection in the INBOX
-
-With `my.supernote.epubCss.enable`, a timer runs
-[`supernote-epub-css`](../packages/supernote-epub-css/default.nix) every
-`epubCss.interval` (default `2min`) over
-`${dataDir}/supernote_data/*/Supernote/INBOX/*.epub`. Each EPUB gets
-`epubCss.css` (default `html, body { font-size: 16pt; }`) added as a
-stylesheet referenced from every content document, with a manifest entry in
-the OPF. A marker member inside the archive (`META-INF/supernote-css-auto`)
-makes reruns idempotent; each write is a temporary file plus an atomic
-rename, and a zip that is still being written by the sync service is simply
-retried on the next run.
-
-Rewriting an EPUB alone is not enough for the change to reach devices: the
-service tracks every file's md5 and size in the `f_user_file` table, and
-device synchronisation compares against those values. The tool therefore
-also updates the matching row, matching the row by the content hash it read
-before rewriting so duplicate file names stay unambiguous, using the
-database credentials from the SOPS environment file mounted read-only into
-the MariaDB container. The password is expanded by the container's shell and
-never appears in a host process argument. A missing or ambiguous row is
-logged as a warning in the journal and retried on later runs; rewrites that
-happened while the database was unreachable are repaired the same way.
-
-Test the behaviour without touching the live tree by running the package
-with `--dry-run`; the package's own tests run as
-`supernote-epub-css.tests`.
-
-## Supernote Open Private Cloud pilot
-
-The pilot module is
+The module is
 [`nixos-modules/supernote-opc/default.nix`](../nixos-modules/supernote-opc/default.nix).
 It runs the community
 [Open Private Cloud for Supernote](https://github.com/allenporter/supernote)
-server, a Python/asyncio and SQLite implementation of the same private cloud
-protocol, as a single container. It exists for evaluation against the vendor
-stack above: the two run in parallel with separate data directories and ports,
-and the vendor stack stays deployed untouched as the rollback. Do not enable
-both modules for the same device's sync traffic at the same time; the device
-points at exactly one server (Settings → Sync → Private Cloud).
+server, a Python/asyncio and SQLite implementation of the Supernote private
+cloud protocol, as a single container.
 
 The module is opt-in through `my.supernoteOpc`. The container maps HTTP to a
 loopback host port (`httpPort`, default `19081`) and, with `mcp.enable`, the
@@ -321,31 +169,22 @@ the same value. Generate one value with `openssl rand -hex 32` and put it in
 at that same SOPS secret. Do not configure a second, different value on either
 side.
 
-### Pilot procedure
+### Initial setup
 
-Run these in order and stop at the first surprise; the vendor stack keeps
-serving until the device is repointed:
+Run these in order when bringing up a new host:
 
 1. Create `secrets/supernote-opc/secrets.yaml` with the
-   `supernote-opc/admin-password` key (`sops` on a machine whose identity is
+   `supernote-opc/admin-password`, `supernote-opc/gemini-api-key`, and
+   `supernote-opc/webhook-secret` keys (`sops` on a machine whose identity is
    in the file's creation rule).
-2. Review and apply the ingress route through the Terranix Cloudflare change
-   (the tunnel hostname follows the route, so the DNS record and tunnel
+2. Review and apply the ingress routes through the Terranix Cloudflare change
+   (the tunnel hostnames follow the routes, so the DNS records and tunnel
    ingress are part of that plan).
 3. Enable the module on the host, deploy, then verify: the web UI loads over
    the ingress domain, the admin account registered, and a test notebook
    round-trips.
-4. Point the device at the new server and confirm a real sync. Until that
-   sync is confirmed, the device is still on the vendor stack.
-5. When the pilot is accepted, stop the vendor containers on a later change
-   and archive their data directory. When it is rejected, delete the pilot's
-   data directory and the route, and leave the vendor stack as it was.
-
-Seeding matters before step 4: the device only re-uploads what it holds
-locally, so files that exist only in the vendor cloud (agent-pushed EPUBs,
-recycle-bin items) need to be uploaded to the pilot server first, and the
-device should complete a full sync on the vendor stack before being
-repointed.
+4. Point the device at the server (Settings → Sync → Private Cloud) and
+   confirm a real sync.
 
 ## Supernote bridge
 
@@ -846,12 +685,11 @@ pass `listenPort` through to it, so changing the NixOS listener alone can
 disconnect the Tunnel. Treat a non-default listener as a paired NixOS/Terranix
 change and inspect both generated configurations before applying it.
 
-The Supernote module adds an upstream route to its configured HTTP origin and
-adds the vendor-specific Nginx settings: a large request-body limit, buffering,
-long timeouts, forwarded headers, and a dedicated `/socket.io/` upgrade
-location. Automatic synchronization may expose another fixed container mapping,
-but the module does not add that mapping as a second Cloudflare route. Keep the
-route behavior in the module source rather than copying listener values into
+The Supernote Open Private Cloud module adds ingress routes with WebSocket
+proxying for the sync server (`supernote-opc`, keeping the Socket.IO connection
+alive) and, when MCP is enabled with `mcpDomain`, for the MCP endpoint
+(`supernote-opc-mcp`, keeping SSE connection upgrades alive). Keep the route
+behavior in the module source rather than copying listener values into
 runbooks.
 
 Actual and Jellyfin routes opt into WebSocket proxying in their respective
@@ -1331,7 +1169,7 @@ VM.
 
 ## Source map
 
-- [Supernote module](../nixos-modules/supernote/default.nix) and [bundled SQL](../nixos-modules/supernote/supernotedb.sql)
+- [Supernote Open Private Cloud module](../nixos-modules/supernote-opc/default.nix) and [OPC secrets](../secrets/supernote-opc/default.nix)
 - [Supernote bridge module](../nixos-modules/supernote-bridge/default.nix) and [bridge secrets](../secrets/supernote-bridge/default.nix)
 - [Local ingress](../nixos-modules/ingress.nix) and [Cloudflared connector](../nixos-modules/cloudflared.nix)
 - [Actual wrapper](../nixos-modules/actual.nix)

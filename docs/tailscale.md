@@ -17,8 +17,9 @@ moving [`deploy.yml`](../.github/workflows/deploy.yml) off static
 > `my.tailscale.trustedInterface = false` on each host, **the Tailscale policy
 > file is the sole network boundary** for `teeny:18090` (`supernote-bridge`
 > webhook) and `personal-desktop:4096` (`opencode-server`). AdGuard Home Web UI
-> (`3001`) and legacy Supernote (`18072`, `19072`, `19443`) are now bound to
-> `127.0.0.1` on `teeny` and omitted from the tailnet grants.
+> (`3001`) is bound to `127.0.0.1` on `teeny` and omitted from the tailnet
+> grants; removed legacy Supernote ports (`18072`, `19072`, `19443`) remain
+> denied by ACL test as defense-in-depth.
 
 ## Design summary
 

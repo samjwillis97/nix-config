@@ -113,8 +113,8 @@ let
   # `networking.firewall.trustedInterfaces`), making these ACLs the sole network
   # boundary for teeny:18090 (supernote-bridge webhook) and
   # personal-desktop:4096 (opencode-server) until `trustedInterface = false` is
-  # enabled. AdGuard Home UI (3001) and legacy Supernote (18072/19072/19443)
-  # are bound to 127.0.0.1 on teeny and omitted below.
+  # enabled. AdGuard Home UI (3001) is bound to 127.0.0.1 on teeny and omitted
+  # below; removed legacy Supernote ports (18072/19072/19443) remain denied.
   tailnetPolicy = {
     groups = {
       "group:admin" = settings.adminUsers;
@@ -151,9 +151,10 @@ let
 
     grants = [
       # Human admins -> teeny (tag:server) services and DNS.
-      # AdGuard Home Web UI (3001) and legacy Supernote (18072/19072/19443) are
-      # bound to 127.0.0.1 on teeny and intentionally omitted here, as is
-      # tcp:18090 (supernote-bridge webhook, Podman gateway 10.88.0.1 only).
+      # AdGuard Home Web UI (3001) is bound to 127.0.0.1 on teeny and
+      # intentionally omitted here (along with removed legacy Supernote ports
+      # 18072/19072/19443, and tcp:18090 for the supernote-bridge webhook, which
+      # accepts Podman gateway 10.88.0.1 only).
       {
         src = [ "group:admin" ];
         dst = [ "tag:server" ];

@@ -17,12 +17,6 @@ creation_rules:
           - *sam-wsl-personal
           - *samuelwillis-work-mac
           - *staging-vm
-  - path_regex: ^secrets/supernote/secrets\.yaml$
-    key_groups:
-      - age:
-          - *sam
-          - *sam-wsl-personal
-          - *teeny
   - path_regex: ^secrets/supernote-opc/secrets\.yaml$
     key_groups:
       - age:
