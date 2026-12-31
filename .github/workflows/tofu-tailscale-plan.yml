@@ -1,0 +1,228 @@
+name: OpenTofu plan (Tailscale)
+
+# Plans the Tailscale Terranix configuration against the remote S3 state and
+# posts the result as one sticky pull request comment. Nothing is applied here;
+# .github/workflows/tofu-tailscale-apply.yml applies the same configuration on
+# merge.
+#
+# Both AWS and Tailscale authenticate purely via GitHub Actions OIDC — zero
+# static secrets are stored in GitHub:
+#   - AWS S3 backend access assumes `NixConfigTailscaleTofuPlan` via
+#     `aws-actions/configure-aws-credentials`.
+#   - The `tailscale/tailscale` provider (`~> 0.30`) authenticates with a
+#     short-lived GitHub OIDC JWT minted in-memory inside the Plan step and
+#     exported via `TAILSCALE_IDENTITY_TOKEN` alongside
+#     `TAILSCALE_OAUTH_CLIENT_ID`. The JWT is never written to `$GITHUB_ENV` or
+#     an artifact.
+#
+# The workflow assumes:
+#   - terranix/tailscale.nix renders the shared S3 backend block pointing at
+#     `tailscale/terraform.tfstate`, so `tofu init` reads the remote state.
+#   - The GitHub environment `tailscale-plan` exists (allowing PR branches;
+#     optional required reviewer) with three environment variables (no secrets):
+#     `AWS_TOFU_ROLE_ARN`, `TAILSCALE_OAUTH_CLIENT_ID`, and
+#     `TAILSCALE_OIDC_AUDIENCE`. See docs/tailscale.md and terranix/README.md.
+#
+# Fork pull requests are skipped: they receive no OIDC token and no environment
+# variables.
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - terranix/tailscale.nix
+      - flake.nix
+      - flake.lock
+      - flake-module.nix
+      - .github/workflows/tofu-tailscale-plan.yml
+
+permissions:
+  contents: read
+
+# A new push supersedes the previous plan for the same pull request. The plan
+# runs with -lock=false, so cancelling here cannot strand the state lock.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan tailscale
+    # Fork pull requests get no OIDC token and no environment variables.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Holds AWS_TOFU_ROLE_ARN, TAILSCALE_OAUTH_CLIENT_ID, and
+    # TAILSCALE_OIDC_AUDIENCE (all plain environment variables, zero secrets).
+    environment: tailscale-plan
+    permissions:
+      contents: read
+      id-token: write # required for AWS and Tailscale OIDC federation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Plan the pull request revision, not the merge commit.
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxhtH4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          skipPush: true
+      - name: Check OIDC environment variables
+        env:
+          AWS_TOFU_ROLE_ARN: ${{ vars.AWS_TOFU_ROLE_ARN }}
+          TAILSCALE_OAUTH_CLIENT_ID: ${{ vars.TAILSCALE_OAUTH_CLIENT_ID }}
+          TAILSCALE_OIDC_AUDIENCE: ${{ vars.TAILSCALE_OIDC_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$AWS_TOFU_ROLE_ARN" ] || missing+=("AWS_TOFU_ROLE_ARN")
+          [ -n "$TAILSCALE_OAUTH_CLIENT_ID" ] || missing+=("TAILSCALE_OAUTH_CLIENT_ID")
+          [ -n "$TAILSCALE_OIDC_AUDIENCE" ] || missing+=("TAILSCALE_OIDC_AUDIENCE")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing environment variable(s) in the 'tailscale-plan' GitHub environment: ${missing[*]}. Configure AWS_TOFU_ROLE_ARN (NixConfigTailscaleTofuPlan), TAILSCALE_OAUTH_CLIENT_ID, and TAILSCALE_OIDC_AUDIENCE in Settings -> Environments -> tailscale-plan (zero secrets required). See docs/tailscale.md and terranix/README.md."
+            exit 1
+          fi
+      # The plan role may only read tailscale/terraform.tfstate, list the state
+      # bucket, and call sts:GetCallerIdentity.
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_TOFU_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: tofu-plan-tailscale
+      # A separate init step keeps backend and provider failures out of the
+      # plan output, so the comment shows plan differences and not download
+      # noise.
+      - name: Initialise the state backend
+        env:
+          TF_INPUT: "0"
+        run: |
+          set -euo pipefail
+          nix run .#tailscale.init -- -input=false -no-color
+      - id: plan
+        name: Plan
+        env:
+          TAILSCALE_OAUTH_CLIENT_ID: ${{ vars.TAILSCALE_OAUTH_CLIENT_ID }}
+          TAILSCALE_OIDC_AUDIENCE: ${{ vars.TAILSCALE_OIDC_AUDIENCE }}
+          # The implicit init inside the generated plan script must never prompt.
+          TF_INPUT: "0"
+        # Mint the short-lived Tailscale OIDC JWT inside this exact process and
+        # never write it to $GITHUB_ENV or an artifact. Capture the output with
+        # the real exit code so the comment job still gets the text on failure.
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::GitHub OIDC token endpoint environment variables are missing. Ensure this job grants 'id-token: write'."
+            exit 1
+          fi
+
+          encoded_aud="$(printf '%s' "$TAILSCALE_OIDC_AUDIENCE" | jq -sRr @uri)"
+          sep='&'
+          case "$ACTIONS_ID_TOKEN_REQUEST_URL" in
+            *\?*) ;;
+            *) sep='?' ;;
+          esac
+          oidc_url="${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${encoded_aud}"
+
+          jwt="$(
+            curl --fail --silent --show-error \
+              -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+              "$oidc_url" | jq -er '.value | strings | select(length > 0)'
+          )"
+          echo "::add-mask::$jwt"
+          export TAILSCALE_IDENTITY_TOKEN="$jwt"
+
+          plan_file="$RUNNER_TEMP/tofu-plan-tailscale.txt"
+          exit_file="$RUNNER_TEMP/tofu-plan-tailscale.exit"
+
+          set +e
+          nix run .#tailscale.plan -- -input=false -lock=false -no-color 2>&1 | tee "$plan_file"
+          status=${PIPESTATUS[0]}
+          set -e
+
+          printf '%s\n' "$status" > "$exit_file"
+          exit "$status"
+      - name: Save plan output
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tofu-plan-tailscale
+          path: |
+            ${{ runner.temp }}/tofu-plan-tailscale.txt
+            ${{ runner.temp }}/tofu-plan-tailscale.exit
+          if-no-files-found: ignore
+          retention-days: 1
+
+  comment:
+    name: Comment plan
+    needs: plan
+    # Runs whatever the plan outcome was, so a failed plan still gets a
+    # comment. The fork guard keeps untrusted pull requests out.
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No environment here: this job needs the pull request token only, never an
+    # AWS or Tailscale OIDC identity.
+    permissions:
+      contents: read
+      pull-requests: write # required to write the sticky plan comment
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tofu-plan-tailscale
+          path: plan
+          if-no-artifact-found: ignore
+      - id: assemble
+        name: Assemble comment body
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/tofu-plan-tailscale-comment.md"
+          plan="plan/tofu-plan-tailscale.txt"
+          exit_file="plan/tofu-plan-tailscale.exit"
+          # GitHub rejects a comment body over 65536 characters. Reserve room
+          # for the wrapper text and truncate the plan well below the cap.
+          plan_byte_limit=55000
+          # The plan is fenced with four backticks and any run of four or more
+          # backticks in the plan text is collapsed, so plan content cannot
+          # close the fence and inject markup.
+          fence_break_run='`{4,}'
+
+          stack_status="no plan output"
+          if [ -f "$exit_file" ]; then
+            exit_code="$(tr -d '[:space:]' < "$exit_file")"
+            if [ "$exit_code" = "0" ]; then
+              stack_status="success"
+            else
+              stack_status="failure (exit ${exit_code})"
+            fi
+          fi
+
+          {
+            printf '### OpenTofu plan: **tailscale**\n\n'
+            printf 'Overall result: **%s** (%s)\n\n' "$PLAN_RESULT" "$stack_status"
+            if [ -s "$plan" ]; then
+              printf '<details><summary>Plan output</summary>\n\n````text\n'
+              head -c "$plan_byte_limit" "$plan" | sed -E "s/${fence_break_run}/\`\`\`/g"
+              if [ "$(wc -c < "$plan")" -gt "$plan_byte_limit" ]; then
+                printf '\n\n_[Output truncated at %s bytes.]_\n' "$plan_byte_limit"
+              fi
+              printf '\n````\n</details>\n'
+            else
+              printf '_No plan output was produced._\n'
+            fi
+          } > "$body"
+
+          printf 'body=%s\n' "$body" >> "$GITHUB_OUTPUT"
+      - name: Update plan comment
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        with:
+          header: tofu-plan-tailscale
+          path: ${{ steps.assemble.outputs.body }}
+          skip_unchanged: true
