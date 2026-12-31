@@ -334,12 +334,17 @@ Bootstrap checklist:
 2. Provision runtime secret identities and encrypted-file recipients using the
    [secret guide](../secrets/README.md). Copying a closure does not provision
    private age keys.
-3. Verify connectivity and the SSH host key through a trusted channel. For CI,
-   update [`.github/ssh_known_hosts`](../.github/ssh_known_hosts) after verification;
-   do not disable strict host-key checking to make deployment pass.
-4. For CI, configure the secrets, private-network access and environment
-   protections described in [development](development.md#continuous-integration).
-   The workflow's network join requires the target already be reachable there.
+3. Verify connectivity through a trusted channel. For CI, Tailscale SSH
+   authenticates the target host and `deploy` user over WireGuard peer identity
+   (`my.tailscale.ssh.enable = true` on `teeny` and `personal-desktop`), so no
+   static SSH host-key list is maintained. For manual OpenSSH connections,
+   verify the host key before accepting it rather than disabling strict
+   host-key checking.
+4. For CI, configure the Tailscale OIDC environment variables
+   (`TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`), ACL grants, and environment
+   protections described in [development](development.md#continuous-integration)
+   and [Tailscale](tailscale.md). The workflow's network join requires the
+   target already be reachable there.
 5. Build the target, compare closures, and deploy deliberately:
 
 ```sh

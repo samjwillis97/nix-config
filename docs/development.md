@@ -219,13 +219,11 @@ under someone; a manual dispatch with the `force` input bypasses the probe. CI
 additionally requires the `production` environment's Tailscale OIDC variables
 (`TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE`, scoped to `tag:ci-deploy`) and
 appropriate repository/environment permissions. Both `teeny` and
-`personal-desktop` enable `my.tailscale.ssh.enable = true`; the static
-`DEPLOY_SSH_KEY` secret and
-[`.github/ssh_known_hosts`](../.github/ssh_known_hosts) remain temporarily for
-bootstrap until PR #199 cuts over to Tailscale SSH. Those variable and secret
-names are the workflow API, not literal credentials.
-[Operations](operations.md#remote-deployment) covers bootstrap and the
-root-equivalent trust granted to the deployment account.
+`personal-desktop` enable `my.tailscale.ssh.enable = true`, so CI connects via
+Tailscale SSH as `deploy` over WireGuard peer identity without static SSH keys
+or a `known_hosts` file. Those variable names are the workflow API, not literal
+credentials. [Operations](operations.md#remote-deployment) covers bootstrap and
+the root-equivalent trust granted to the deployment account.
 
 Infrastructure CI is separate from the checks above and from the deployment
 workflow. The OpenTofu workflows read and write the state bucket, Cloudflare
