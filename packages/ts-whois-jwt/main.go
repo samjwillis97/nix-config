@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
@@ -29,6 +31,7 @@ type config struct {
 	tsnetListen      string
 	useTLS           bool
 	issuer           string
+	tailnetSuffix    string
 	defaultAudience  string
 	allowedAudiences []string
 	ttl              time.Duration
@@ -51,6 +54,7 @@ func parseConfig(args []string) (config, error) {
 		return config{}, err
 	}
 	defaultIssuer := os.Getenv("TS_WHOIS_JWT_ISSUER")
+	defaultTailnetSuffix := os.Getenv("TS_WHOIS_JWT_TAILNET_SUFFIX")
 	defaultAud := envOrDefault("TS_WHOIS_JWT_DEFAULT_AUDIENCE", "openbao")
 	defaultAllowedAuds := os.Getenv("TS_WHOIS_JWT_ALLOWED_AUDIENCES")
 	defaultTTL, err := envDurationOrDefault("TS_WHOIS_JWT_TTL", 60*time.Second)
@@ -75,6 +79,7 @@ func parseConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.tsnetListen, "tsnet-listen", defaultTSNetListen, "Listen address on tsnet (default: :443 with TLS, :80 without, env: TS_WHOIS_JWT_TSNET_LISTEN)")
 	fs.BoolVar(&cfg.useTLS, "use-tls", defaultUseTLS, "Serve HTTPS on tsnet using Tailscale certificates (env: TS_WHOIS_JWT_USE_TLS)")
 	fs.StringVar(&cfg.issuer, "issuer", defaultIssuer, "JWT iss claim URL (default: auto-derived from tsnet DNS name, env: TS_WHOIS_JWT_ISSUER)")
+	fs.StringVar(&cfg.tailnetSuffix, "tailnet-suffix", defaultTailnetSuffix, "Expected MagicDNS tailnet suffix (default: auto-derived from tsnet status, env: TS_WHOIS_JWT_TAILNET_SUFFIX)")
 	fs.StringVar(&cfg.defaultAudience, "default-audience", defaultAud, "Default JWT aud claim (env: TS_WHOIS_JWT_DEFAULT_AUDIENCE)")
 	fs.StringVar(&allowedAudsCSV, "allowed-audiences", defaultAllowedAuds, "Comma-separated allowlist of JWT audiences (default: default-audience, env: TS_WHOIS_JWT_ALLOWED_AUDIENCES)")
 	fs.DurationVar(&cfg.ttl, "ttl", defaultTTL, "Issued JWT lifetime between 1s and 1h (env: TS_WHOIS_JWT_TTL)")
@@ -85,6 +90,10 @@ func parseConfig(args []string) (config, error) {
 		return config{}, err
 	}
 
+	if err := validateLoopbackListen(cfg.jwksListen); err != nil {
+		return config{}, err
+	}
+	cfg.tailnetSuffix = normalizeTailnetSuffix(cfg.tailnetSuffix)
 	if cfg.keyFile == "" {
 		cfg.keyFile = filepath.Join(cfg.stateDir, "signing-key.pem")
 	}
@@ -106,6 +115,45 @@ func parseConfig(args []string) (config, error) {
 		cfg.jwksURI = fmt.Sprintf("http://%s/.well-known/jwks.json", cfg.jwksListen)
 	}
 	return cfg, nil
+}
+
+func validateLoopbackListen(addr string) error {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return fmt.Errorf("invalid jwks-listen address %q: %w", addr, err)
+	}
+	if port == "" {
+		return fmt.Errorf("jwks-listen address %q must include a port", addr)
+	}
+	if host == "" {
+		return fmt.Errorf("jwks-listen address %q must specify a loopback host, not wildcard", addr)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.IsLoopback() {
+		return fmt.Errorf("jwks-listen host %q must be a loopback address (e.g. 127.0.0.1, ::1, or localhost)", host)
+	}
+	return nil
+}
+
+func deriveTailnetSuffix(status *ipnstate.Status) string {
+	if status == nil {
+		return ""
+	}
+	if status.CurrentTailnet != nil {
+		if suffix := normalizeTailnetSuffix(status.CurrentTailnet.MagicDNSSuffix); suffix != "" {
+			return suffix
+		}
+	}
+	if status.Self != nil {
+		dnsName := normalizeTailnetSuffix(status.Self.DNSName)
+		if _, rest, ok := strings.Cut(dnsName, "."); ok && rest != "" {
+			return rest
+		}
+	}
+	return ""
 }
 
 func envOrDefault(key, fallback string) string {
@@ -233,6 +281,7 @@ func run(args []string) error {
 		Signer:           signer,
 		WhoIs:            lc.WhoIs,
 		Issuer:           cfg.issuer,
+		TailnetSuffix:    cfg.tailnetSuffix,
 		DefaultAudience:  cfg.defaultAudience,
 		AllowedAudiences: cfg.allowedAudiences,
 		TTL:              cfg.ttl,
@@ -310,7 +359,19 @@ func run(args []string) error {
 		}
 		issuerSrv.SetIssuer(derived)
 	}
-	logger.Info("tsnet online", "dns_name", strings.TrimSuffix(status.Self.DNSName, "."), "issuer", issuerSrv.Issuer())
+	if issuerSrv.TailnetSuffix() == "" {
+		suffix := deriveTailnetSuffix(status)
+		if suffix == "" {
+			_ = jwksHTTP.Close()
+			return errors.New("tsnet came up with empty tailnet DNS suffix; set --tailnet-suffix explicitly")
+		}
+		issuerSrv.SetTailnetSuffix(suffix)
+	}
+	logger.Info("tsnet online",
+		"dns_name", strings.TrimSuffix(status.Self.DNSName, "."),
+		"tailnet_suffix", issuerSrv.TailnetSuffix(),
+		"issuer", issuerSrv.Issuer(),
+	)
 
 	var tsLn net.Listener
 	if cfg.useTLS {
