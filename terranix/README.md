@@ -147,10 +147,16 @@ The configurations differ in where their state lives:
   backed up like a secret; [AWS state stack](#aws-state-stack) covers recovery.
 
 The `cloudflare` state contains the tunnel-token data source results, and the
-AWS stack states record IAM access key secrets (`openbao_unseal` and
-`waybook_location`), so those state objects are themselves
-infrastructure-sensitive material. A `sensitive` output still may be present in
-state.
+`waybook-location` state records the `waybook_location` IAM access key secret,
+so those state objects are themselves infrastructure-sensitive material. A
+`sensitive` output still may be present in state. `openbao-teeny-unseal` access
+keys are **not** managed by OpenTofu (`SEC-04`): they are created once
+out-of-band via `aws iam create-access-key --user-name openbao-teeny-unseal`
+directly into SOPS (`secrets/openbao/teeny.yaml`) as a shared credentials file
+loaded via `LoadCredential` / `AWS_SHARED_CREDENTIALS_FILE`, so no KMS decrypt
+key ever enters S3 state. As an optional future step, Waybook's access key can
+be rotated out of state the same way (or a required reviewer can be added to
+the `aws-plan` environment).
 
 ## Remote state and CI
 
@@ -167,8 +173,8 @@ Four workflows drive these configurations against the shared S3 state bucket
 The plan roles may read and list the state bucket (and, for `NixConfigAwsTofuPlan`,
 read-only AWS refresh APIs) but not write to it, so the plans pass `-lock=false`
 and never contend for the lock with an apply. Plan results are uploaded as
-artifacts and posted as sticky pull request comments; a failed plan still
-produces that comment.
+short-lived artifacts (`retention-days: 1`) and posted as sticky pull request
+comments; a failed plan still produces that comment.
 
 An apply re-plans the merged revision instead of consuming the pull request
 plan. A saved plan goes stale as soon as main moves, and plan files can contain
@@ -203,15 +209,26 @@ the CI runs depend on. It creates:
   each trusted for `sts:AssumeRoleWithWebIdentity` from `cloudflare-plan` or
   `cloudflare-apply`, plus the inline `state-access` policy scoped to
   `cloudflare/terraform.tfstate`, its lock sibling, and the bucket listing.
+- Three managed IAM **Permissions Boundary** policies (`SEC-03`):
+  `NixConfigOpenBaoUnsealBoundary`, `NixConfigWaybookLocationBoundary`, and
+  `NixConfigWaybookCircuitBreakerBoundary`. `NixConfigAwsTofuApply` is
+  restricted via `iam:PermissionsBoundary` conditions on
+  `iam:CreateUser`/`PutUserPermissionsBoundary` and
+  `iam:CreateRole`/`PutRolePermissionsBoundary`, and cannot delete permissions
+  boundaries.
 - Two AWS CI IAM roles, `NixConfigAwsTofuPlan` and `NixConfigAwsTofuApply`,
   each trusted for `sts:AssumeRoleWithWebIdentity` from `aws-plan` or
   `aws-apply`, plus inline `state-access` (scoped to
   `openbao-kms/terraform.tfstate` and `waybook-location/terraform.tfstate`) and
   `aws-stacks-access` (read-only refresh permissions on plan; scoped
-  read/write/delete permissions on apply, with `kms:ScheduleKeyDeletion`
+  read/write/delete permissions on apply, with KMS mutations gated by
+  `ManagedBy = "nix-config"` tags per `SEC-08`, `openbao-teeny-unseal` access
+  key mutations omitted per `SEC-04`, and `kms:ScheduleKeyDeletion`
   intentionally omitted because the OpenBao CMK has `prevent_destroy = true`).
-- Five outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
-  `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`, and `tofu_state_bucket`.
+- Eight outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
+  `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`, `tofu_state_bucket`,
+  `openbao_unseal_boundary_arn`, `waybook_location_boundary_arn`, and
+  `waybook_circuit_breaker_boundary_arn`.
 
 The roles trust the account's existing GitHub OIDC provider, which the separate
 `aws-tf` repository creates. The module reads that provider with a
@@ -251,6 +268,9 @@ tofu import aws_iam_role_policy.plan NixConfigTofuPlan:state-access
 tofu import aws_iam_role_policy.apply NixConfigTofuApply:state-access
 tofu import aws_iam_role.aws_plan NixConfigAwsTofuPlan
 tofu import aws_iam_role.aws_apply NixConfigAwsTofuApply
+tofu import aws_iam_policy.openbao_unseal_boundary arn:aws:iam::<account-id>:policy/NixConfigOpenBaoUnsealBoundary
+tofu import aws_iam_policy.waybook_location_boundary arn:aws:iam::<account-id>:policy/NixConfigWaybookLocationBoundary
+tofu import aws_iam_policy.waybook_circuit_breaker_boundary arn:aws:iam::<account-id>:policy/NixConfigWaybookCircuitBreakerBoundary
 tofu import aws_iam_role_policy.aws_plan_state NixConfigAwsTofuPlan:state-access
 tofu import aws_iam_role_policy.aws_plan_resources NixConfigAwsTofuPlan:aws-stacks-access
 tofu import aws_iam_role_policy.aws_apply_state NixConfigAwsTofuApply:state-access

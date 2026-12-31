@@ -19,6 +19,10 @@ let
   emergencyDenyPolicyName = "waybook-location-circuit-breaker-deny";
   circuitBreakerName = "waybook-location-circuit-breaker";
 
+  # Deterministic IAM Permissions Boundary ARNs managed by terranix/aws-state.nix.
+  waybookLocationBoundaryArn = "arn:aws:iam::${stateSettings.accountId}:policy/NixConfigWaybookLocationBoundary";
+  waybookCircuitBreakerBoundaryArn = "arn:aws:iam::${stateSettings.accountId}:policy/NixConfigWaybookCircuitBreakerBoundary";
+
   geoMapsProviderArn = "arn:aws:geo-maps:${region}::provider/default";
   geoPlacesProviderArn = "arn:aws:geo-places:${region}::provider/default";
 in
@@ -97,7 +101,9 @@ in
             "logs:CreateLogStream"
             "logs:PutLogEvents"
           ];
-          resources = [ "arn:aws:logs:${region}:*:log-group:/aws/lambda/${circuitBreakerName}:*" ];
+          resources = [
+            "arn:aws:logs:${region}:${stateSettings.accountId}:log-group:/aws/lambda/${circuitBreakerName}:*"
+          ];
         }
       ];
     };
@@ -106,6 +112,7 @@ in
   resource = {
     aws_iam_user.waybook_location = {
       name = iamUserName;
+      permissions_boundary = waybookLocationBoundaryArn;
     };
 
     aws_iam_user_policy.waybook_location = {
@@ -114,6 +121,10 @@ in
       policy = lib.tf.ref "data.aws_iam_policy_document.waybook_location.json";
     };
 
+    # Kept in state to avoid disrupting the live Waybook proxy. As an optional
+    # future hardening step (SEC-04), rotate this key out-of-band via
+    # `aws iam create-access-key` and remove this resource (or add a required
+    # reviewer to the `aws-plan` environment). See terranix/README.md.
     aws_iam_access_key.waybook_location = {
       user = lib.tf.ref "aws_iam_user.waybook_location.name";
     };
@@ -125,6 +136,7 @@ in
     aws_iam_role.circuit_breaker = {
       name = circuitBreakerName;
       assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.circuit_breaker_trust.json";
+      permissions_boundary = waybookCircuitBreakerBoundaryArn;
     };
 
     aws_iam_role_policy.circuit_breaker = {

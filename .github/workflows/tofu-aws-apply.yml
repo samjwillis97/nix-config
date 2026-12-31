@@ -62,6 +62,7 @@ concurrency:
 jobs:
   apply:
     name: Apply AWS
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     # Deployment history and the reviewer gate live here. The plan environment
     # is separate and holds no reviewer.
     environment: aws-apply

@@ -62,6 +62,20 @@ let
   waybookTopicArn = "arn:aws:sns:${region}:${accountId}:waybook-location-circuit-breaker";
   waybookAlarmArn = "arn:aws:cloudwatch:${region}:${accountId}:alarm:waybook-location-circuit-breaker-call-spike";
   waybookBudgetArn = "arn:aws:budgets::${accountId}:budget/waybook-amazon-location-monthly";
+  waybookLogsArn = "arn:aws:logs:${region}:${accountId}:log-group:/aws/lambda/waybook-location-circuit-breaker:*";
+  # Must stay aligned with locationSettings.region in flake.nix.
+  geoMapsProviderArn = "arn:aws:geo-maps:${region}::provider/default";
+  geoPlacesProviderArn = "arn:aws:geo-places:${region}::provider/default";
+
+  # Managed IAM Permissions Boundaries (SEC-03). Names are deterministic so
+  # aws-openbao-kms.nix and aws-waybook-location.nix can reference their ARNs
+  # without reading aws-state's local state.
+  openbaoUnsealBoundaryName = "NixConfigOpenBaoUnsealBoundary";
+  waybookLocationBoundaryName = "NixConfigWaybookLocationBoundary";
+  waybookCircuitBreakerBoundaryName = "NixConfigWaybookCircuitBreakerBoundary";
+  openbaoUnsealBoundaryArn = "arn:aws:iam::${accountId}:policy/${openbaoUnsealBoundaryName}";
+  waybookLocationBoundaryArn = "arn:aws:iam::${accountId}:policy/${waybookLocationBoundaryName}";
+  waybookCircuitBreakerBoundaryArn = "arn:aws:iam::${accountId}:policy/${waybookCircuitBreakerBoundaryName}";
 
   # Retention for superseded state versions and unfinished multipart uploads.
   noncurrentVersionRetentionDays = 90;
@@ -458,15 +472,60 @@ in
       # AWS apply resource permissions: scoped read/write/delete permissions for
       # every resource managed by terranix/aws-openbao-kms.nix and
       # terranix/aws-waybook-location.nix.
+      #
+      # Security notes:
+      # - Permissions Boundaries (SEC-03) cap every IAM user/role created or
+      #   bounded by this role; iam:DeleteUserPermissionsBoundary and
+      #   iam:DeleteRolePermissionsBoundary are intentionally omitted.
+      # - KMS mutation actions are restricted by ManagedBy = "nix-config" tags
+      #   (SEC-08); kms:ScheduleKeyDeletion is omitted (prevent_destroy = true).
+      # - openbao-teeny-unseal access keys are created out-of-band (SEC-04), so
+      #   iam:CreateAccessKey / iam:DeleteAccessKey / iam:UpdateAccessKey are
+      #   scoped solely to waybook-location-proxy. Optional future hardening:
+      #   rotate Waybook's key out of state and remove aws_iam_access_key there
+      #   (or require a reviewer on the `aws-plan` GitHub environment).
       aws_apply_resource_permissions = {
         statement = [
           {
             # kms:CreateKey requires Resource "*" in AWS IAM because no key ARN
-            # exists until creation completes.
+            # exists until creation completes. Enforce ManagedBy tag at creation
+            # time so ManageKmsKey can only ever touch nix-config-owned keys.
             sid = "CreateKmsKey";
             effect = "Allow";
             actions = [ "kms:CreateKey" ];
             resources = [ "*" ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:RequestTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+            ];
+          }
+          {
+            # AWS evaluates kms:TagResource against "*" when tags are supplied
+            # in kms:CreateKey; restrict allowed keys and require ManagedBy.
+            sid = "TagNewKmsKey";
+            effect = "Allow";
+            actions = [ "kms:TagResource" ];
+            resources = [ "*" ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:RequestTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+              {
+                test = "ForAllValues:StringEquals";
+                variable = "aws:TagKeys";
+                values = [
+                  "ManagedBy"
+                  "Stack"
+                ];
+              }
+            ];
           }
           {
             # kms:ListAliases does not support resource-level ARNs in AWS IAM.
@@ -476,26 +535,41 @@ in
             resources = [ "*" ];
           }
           {
+            sid = "ReadKmsKey";
+            effect = "Allow";
+            actions = [
+              "kms:DescribeKey"
+              "kms:GetKeyPolicy"
+              "kms:GetKeyRotationStatus"
+              "kms:ListResourceTags"
+            ];
+            resources = [ kmsKeyPatternArn ];
+          }
+          {
             # kms:ScheduleKeyDeletion is intentionally omitted: the OpenBao
             # unseal CMK has lifecycle.prevent_destroy = true, so key deletion
             # remains operator break-glass only.
             sid = "ManageKmsKey";
             effect = "Allow";
             actions = [
-              "kms:DescribeKey"
               "kms:DisableKey"
               "kms:DisableKeyRotation"
               "kms:EnableKey"
               "kms:EnableKeyRotation"
-              "kms:GetKeyPolicy"
-              "kms:GetKeyRotationStatus"
-              "kms:ListResourceTags"
               "kms:PutKeyPolicy"
               "kms:TagResource"
               "kms:UntagResource"
               "kms:UpdateKeyDescription"
             ];
             resources = [ kmsKeyPatternArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:ResourceTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+            ];
           }
           {
             # AWS KMS evaluates CreateAlias/UpdateAlias against both the alias
@@ -513,12 +587,11 @@ in
             ];
           }
           {
+            # Access key mutation actions are omitted for openbao-teeny-unseal
+            # (SEC-04); iam:DeleteUserPermissionsBoundary is omitted (SEC-03).
             sid = "ManageIamUsers";
             effect = "Allow";
             actions = [
-              "iam:CreateAccessKey"
-              "iam:CreateUser"
-              "iam:DeleteAccessKey"
               "iam:DeleteUser"
               "iam:DeleteUserPolicy"
               "iam:GetUser"
@@ -529,7 +602,6 @@ in
               "iam:PutUserPolicy"
               "iam:TagUser"
               "iam:UntagUser"
-              "iam:UpdateAccessKey"
               "iam:UpdateUser"
             ];
             resources = [
@@ -538,10 +610,56 @@ in
             ];
           }
           {
+            # Waybook's access key remains managed by OpenTofu so the live
+            # proxy keeps working; rotate out-of-band as an optional future step.
+            sid = "ManageWaybookAccessKeys";
+            effect = "Allow";
+            actions = [
+              "iam:CreateAccessKey"
+              "iam:DeleteAccessKey"
+              "iam:UpdateAccessKey"
+            ];
+            resources = [ waybookIamUserArn ];
+          }
+          {
+            sid = "BoundOpenBaoUser";
+            effect = "Allow";
+            actions = [
+              "iam:CreateUser"
+              "iam:PutUserPermissionsBoundary"
+            ];
+            resources = [ openbaoIamUserArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "iam:PermissionsBoundary";
+                values = [ openbaoUnsealBoundaryArn ];
+              }
+            ];
+          }
+          {
+            sid = "BoundWaybookUser";
+            effect = "Allow";
+            actions = [
+              "iam:CreateUser"
+              "iam:PutUserPermissionsBoundary"
+            ];
+            resources = [ waybookIamUserArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "iam:PermissionsBoundary";
+                values = [ waybookLocationBoundaryArn ];
+              }
+            ];
+          }
+          {
+            # iam:DeleteRolePermissionsBoundary is intentionally omitted (SEC-03).
             sid = "ManageCircuitBreakerRole";
             effect = "Allow";
             actions = [
-              "iam:CreateRole"
               "iam:DeleteRole"
               "iam:DeleteRolePolicy"
               "iam:GetRole"
@@ -557,6 +675,23 @@ in
               "iam:UpdateRole"
             ];
             resources = [ waybookRoleArn ];
+          }
+          {
+            sid = "BoundCircuitBreakerRole";
+            effect = "Allow";
+            actions = [
+              "iam:CreateRole"
+              "iam:PutRolePermissionsBoundary"
+            ];
+            resources = [ waybookRoleArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "iam:PermissionsBoundary";
+                values = [ waybookCircuitBreakerBoundaryArn ];
+              }
+            ];
           }
           {
             sid = "PassCircuitBreakerRoleToLambda";
@@ -639,6 +774,83 @@ in
               "budgets:ViewBudget"
             ];
             resources = [ waybookBudgetArn ];
+          }
+        ];
+      };
+
+      # Permissions Boundary for openbao-teeny-unseal (SEC-03, SEC-08): caps
+      # effective permissions to Encrypt/Decrypt/DescribeKey on KMS keys tagged
+      # ManagedBy = "nix-config".
+      openbao_unseal_boundary = {
+        statement = [
+          {
+            sid = "OpenBaoKmsAutoUnsealBoundary";
+            effect = "Allow";
+            actions = [
+              "kms:Encrypt"
+              "kms:Decrypt"
+              "kms:DescribeKey"
+            ];
+            resources = [ kmsKeyPatternArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:ResourceTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+            ];
+          }
+        ];
+      };
+
+      # Permissions Boundary for waybook-location-proxy (SEC-03): mirrors the
+      # exact Amazon Location v2 actions in terranix/aws-waybook-location.nix.
+      waybook_location_boundary = {
+        statement = [
+          {
+            sid = "WaybookGeoMapsBoundary";
+            effect = "Allow";
+            actions = [
+              "geo-maps:GetStyleDescriptor"
+              "geo-maps:GetTile"
+              "geo-maps:GetGlyphs"
+              "geo-maps:GetSprites"
+            ];
+            resources = [ geoMapsProviderArn ];
+          }
+          {
+            sid = "WaybookGeoPlacesBoundary";
+            effect = "Allow";
+            actions = [
+              "geo-places:SearchText"
+              "geo-places:GetPlace"
+            ];
+            resources = [ geoPlacesProviderArn ];
+          }
+        ];
+      };
+
+      # Permissions Boundary for the waybook-location-circuit-breaker role
+      # (SEC-03, SEC-20): caps effective permissions to applying the emergency
+      # deny policy on waybook-location-proxy and writing its Lambda logs.
+      waybook_circuit_breaker_boundary = {
+        statement = [
+          {
+            sid = "AttachEmergencyDenyBoundary";
+            effect = "Allow";
+            actions = [ "iam:PutUserPolicy" ];
+            resources = [ waybookIamUserArn ];
+          }
+          {
+            sid = "WriteLambdaLogsBoundary";
+            effect = "Allow";
+            actions = [
+              "logs:CreateLogGroup"
+              "logs:CreateLogStream"
+              "logs:PutLogEvents"
+            ];
+            resources = [ waybookLogsArn ];
           }
         ];
       };
@@ -775,6 +987,26 @@ in
       depends_on = [ "aws_s3_bucket_public_access_block.state" ];
     };
 
+    aws_iam_policy = {
+      openbao_unseal_boundary = {
+        name = openbaoUnsealBoundaryName;
+        description = "Permissions boundary capping openbao-teeny-unseal to nix-config KMS auto-unseal actions.";
+        policy = lib.tf.ref "data.aws_iam_policy_document.openbao_unseal_boundary.json";
+      };
+
+      waybook_location_boundary = {
+        name = waybookLocationBoundaryName;
+        description = "Permissions boundary capping waybook-location-proxy to pinned Amazon Location v2 actions.";
+        policy = lib.tf.ref "data.aws_iam_policy_document.waybook_location_boundary.json";
+      };
+
+      waybook_circuit_breaker_boundary = {
+        name = waybookCircuitBreakerBoundaryName;
+        description = "Permissions boundary capping waybook-location-circuit-breaker to PutUserPolicy and its log group.";
+        policy = lib.tf.ref "data.aws_iam_policy_document.waybook_circuit_breaker_boundary.json";
+      };
+    };
+
     aws_iam_role = {
       plan = {
         name = planRoleName;
@@ -862,6 +1094,18 @@ in
 
     tofu_state_bucket = {
       value = lib.tf.ref "aws_s3_bucket.state.bucket";
+    };
+
+    openbao_unseal_boundary_arn = {
+      value = lib.tf.ref "aws_iam_policy.openbao_unseal_boundary.arn";
+    };
+
+    waybook_location_boundary_arn = {
+      value = lib.tf.ref "aws_iam_policy.waybook_location_boundary.arn";
+    };
+
+    waybook_circuit_breaker_boundary_arn = {
+      value = lib.tf.ref "aws_iam_policy.waybook_circuit_breaker_boundary.arn";
     };
   };
 }
