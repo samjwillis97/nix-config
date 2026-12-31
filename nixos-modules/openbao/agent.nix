@@ -17,6 +17,18 @@ let
 
   sanitizeName = name: builtins.replaceStrings [ "/" " " ":" ] [ "__" "_" "_" ] name;
 
+  isSafeEntryName =
+    name:
+    !(lib.hasPrefix "/" name)
+    && !(lib.hasInfix ".." name)
+    && builtins.match "[^[:space:][:cntrl:]]+" name != null;
+
+  isUnderOpenbaoAgentRun =
+    p:
+    lib.hasPrefix "/run/openbao-agent/" p
+    && !(lib.hasInfix ".." p)
+    && builtins.match "[^[:space:][:cntrl:]]+" p != null;
+
   secretTemplate =
     secret:
     let
@@ -26,12 +38,13 @@ let
           "${secret.mount}/data/${cleanPath}"
         else
           "${secret.mount}/${cleanPath}";
+      pathExpr = builtins.toJSON fullPath;
       keyExpr = builtins.toJSON secret.key;
     in
     if secret.kvVersion == 2 then
-      ''{{ with secret "${fullPath}" }}{{ index .Data.data ${keyExpr} }}{{ end }}''
+      "{{ with secret ${pathExpr} }}{{ index .Data.data ${keyExpr} }}{{ end }}"
     else
-      ''{{ with secret "${fullPath}" }}{{ index .Data ${keyExpr} }}{{ end }}'';
+      "{{ with secret ${pathExpr} }}{{ index .Data ${keyExpr} }}{{ end }}";
 
   mkApplyScript =
     {
@@ -51,7 +64,7 @@ let
       staging=${lib.escapeShellArg stagingPath}
       dest=${lib.escapeShellArg destPath}
       dest_dir="$(${lib.getExe' pkgs.coreutils "dirname"} "$dest")"
-      ${lib.getExe' pkgs.coreutils "install"} -d -m 0755 "$dest_dir"
+      ${lib.getExe' pkgs.coreutils "install"} -d -o root -g root -m 0751 "$dest_dir"
 
       tmp="$(${lib.getExe' pkgs.coreutils "mktemp"} "$dest_dir/.openbao-tmp.XXXXXX")"
       trap '${lib.getExe' pkgs.coreutils "rm"} -f "$tmp"' EXIT
@@ -65,10 +78,12 @@ let
       trap - EXIT
 
       ${lib.concatMapStringsSep "\n" (unit: ''
-        ${lib.getExe' pkgs.systemd "systemctl"} --no-block try-reload-or-restart ${lib.escapeShellArg unit} || true
+        ${lib.getExe' pkgs.systemd "systemctl"} --no-block try-reload-or-restart ${lib.escapeShellArg unit} \
+          || echo "warning: failed to reload ${lib.escapeShellArg unit}" >&2
       '') reloadUnits}
       ${lib.concatMapStringsSep "\n" (unit: ''
-        ${lib.getExe' pkgs.systemd "systemctl"} --no-block try-restart ${lib.escapeShellArg unit} || true
+        ${lib.getExe' pkgs.systemd "systemctl"} --no-block try-restart ${lib.escapeShellArg unit} \
+          || echo "warning: failed to restart ${lib.escapeShellArg unit}" >&2
       '') restartUnits}
     '';
 
@@ -203,31 +218,34 @@ let
   jwtRefreshEnabled = cfg.auth.method == "jwt" && cfg.auth.jwt.tokenUrl != null;
 
   jwtRefreshScript = pkgs.writeShellScript "openbao-agent-jwt-refresh" ''
-    set -euo pipefail
-    umask 0077
+        set -euo pipefail
+        umask 0077
 
-    url=${lib.escapeShellArg (toString cfg.auth.jwt.tokenUrl)}
-    dest=${lib.escapeShellArg cfg.auth.jwt.tokenFile}
-    dest_dir="$(${lib.getExe' pkgs.coreutils "dirname"} "$dest")"
-    ${lib.getExe' pkgs.coreutils "install"} -d -m 0700 "$dest_dir"
+        url=${lib.escapeShellArg (toString cfg.auth.jwt.tokenUrl)}
+        dest=${lib.escapeShellArg cfg.auth.jwt.tokenFile}
+        dest_dir="$(${lib.getExe' pkgs.coreutils "dirname"} "$dest")"
+        ${lib.getExe' pkgs.coreutils "install"} -d -m 0700 "$dest_dir"
 
-    tmp="$(${lib.getExe' pkgs.coreutils "mktemp"} "$dest_dir/.jwt-tmp.XXXXXX")"
-    trap '${lib.getExe' pkgs.coreutils "rm"} -f "$tmp"' EXIT
+        tmp="$(${lib.getExe' pkgs.coreutils "mktemp"} "$dest_dir/.jwt-tmp.XXXXXX")"
+        trap '${lib.getExe' pkgs.coreutils "rm"} -f "$tmp"' EXIT
 
-    if ${lib.getExe pkgs.curl} \
-      --fail \
-      --silent \
-      --show-error \
-      --max-time ${lib.escapeShellArg (toString cfg.auth.jwt.requestTimeoutSeconds)} \
-      "$url" > "$tmp" && [ -s "$tmp" ]; then
-      ${lib.getExe' pkgs.coreutils "chmod"} 0400 "$tmp"
-      ${lib.getExe' pkgs.coreutils "mv"} -f "$tmp" "$dest"
-      trap - EXIT
-    else
-      # Do not exit non-zero: deploy-rs rolls back on failing units, and
-      # OpenBao / ts-whois-jwt may be momentarily unavailable at boot/deploy.
-      printf 'WARN: openbao-agent failed to refresh JWT from %s\n' "$url" >&2
-    fi
+        if ${lib.getExe pkgs.curl} \
+          --fail \
+          --silent \
+          --show-error \
+          --max-filesize 65536 \
+    ${
+      lib.optionalString (!cfg.auth.jwt.allowInsecureHttp) "      --proto '=https' \\\n"
+    }      --max-time ${lib.escapeShellArg (toString cfg.auth.jwt.requestTimeoutSeconds)} \
+          "$url" > "$tmp" && [ -s "$tmp" ]; then
+          ${lib.getExe' pkgs.coreutils "chmod"} 0400 "$tmp"
+          ${lib.getExe' pkgs.coreutils "mv"} -f "$tmp" "$dest"
+          trap - EXIT
+        else
+          # Do not exit non-zero: deploy-rs rolls back on failing units, and
+          # OpenBao / ts-whois-jwt may be momentarily unavailable at boot/deploy.
+          printf 'WARN: openbao-agent failed to refresh JWT from %s\n' "$url" >&2
+        fi
   '';
 
   secretSubmodule = lib.types.submodule (
@@ -476,6 +494,15 @@ in
           description = "HTTP timeout in seconds when fetching a JWT from tokenUrl.";
         };
 
+        allowInsecureHttp = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Allow non-HTTPS auth.jwt.tokenUrl values (for local VM testing only).
+            Keep false in production so curl enforces --proto '=https'.
+          '';
+        };
+
         removeJwtAfterReading = lib.mkOption {
           type = lib.types.bool;
           default = false;
@@ -529,11 +556,34 @@ in
           || (cfg.auth.approle.roleIdFile != null && cfg.auth.approle.secretIdFile != null);
         message = "my.openbao.agent.auth.approle.roleIdFile and secretIdFile are required when auth.method is \"approle\".";
       }
+      {
+        assertion = lib.all isSafeEntryName (builtins.attrNames cfg.secrets);
+        message = "my.openbao.agent.secrets.<name> entries must not contain \"..\", leading \"/\", or whitespace/control characters.";
+      }
+      {
+        assertion = lib.all isSafeEntryName (builtins.attrNames cfg.templates);
+        message = "my.openbao.agent.templates.<name> entries must not contain \"..\", leading \"/\", or whitespace/control characters.";
+      }
+      {
+        assertion = cfg.auth.method != "jwt" || isUnderOpenbaoAgentRun cfg.auth.jwt.tokenFile;
+        message = "my.openbao.agent.auth.jwt.tokenFile must live beneath /run/openbao-agent/ without path traversal.";
+      }
+      {
+        assertion = cfg.tokenSinkPath == null || isUnderOpenbaoAgentRun cfg.tokenSinkPath;
+        message = "my.openbao.agent.tokenSinkPath must live beneath /run/openbao-agent/ without path traversal.";
+      }
+      {
+        assertion =
+          !jwtRefreshEnabled
+          || cfg.auth.jwt.allowInsecureHttp
+          || lib.hasPrefix "https://" (toString cfg.auth.jwt.tokenUrl);
+        message = "my.openbao.agent.auth.jwt.tokenUrl must use https:// unless my.openbao.agent.auth.jwt.allowInsecureHttp = true.";
+      }
     ];
 
     systemd = {
       tmpfiles.rules = [
-        "d ${cfg.secretsDir} 0755 root root - -"
+        "d ${cfg.secretsDir} 0751 root root - -"
         "d /run/openbao-agent 0700 root root - -"
         "d /run/openbao-agent/rendered 0700 root root - -"
       ];
@@ -559,14 +609,18 @@ in
             RuntimeDirectoryMode = "0700";
             RuntimeDirectoryPreserve = "yes";
 
+            DeviceAllow = "";
+            DevicePolicy = "closed";
             NoNewPrivileges = true;
             PrivateDevices = true;
             PrivateTmp = true;
+            ProcSubset = "pid";
             ProtectControlGroups = true;
             ProtectHome = true;
             ProtectKernelLogs = true;
             ProtectKernelModules = true;
             ProtectKernelTunables = true;
+            ProtectProc = "invisible";
             ProtectSystem = "strict";
             ReadWritePaths = [
               "/run/openbao-agent"
@@ -581,6 +635,7 @@ in
             RestrictRealtime = true;
             RestrictSUIDSGID = true;
             SystemCallArchitectures = "native";
+            SystemCallFilter = [ "@system-service" ];
             UMask = "0077";
           };
         };
@@ -635,16 +690,20 @@ in
               "CAP_DAC_OVERRIDE"
               "CAP_FOWNER"
             ];
+            DeviceAllow = "";
+            DevicePolicy = "closed";
             LockPersonality = true;
             NoNewPrivileges = true;
             PrivateDevices = true;
             PrivateTmp = true;
+            ProcSubset = "pid";
             ProtectClock = true;
             ProtectControlGroups = true;
             ProtectHome = true;
             ProtectKernelLogs = true;
             ProtectKernelModules = true;
             ProtectKernelTunables = true;
+            ProtectProc = "invisible";
             ProtectSystem = "strict";
             ReadWritePaths = [
               cfg.secretsDir
@@ -659,6 +718,7 @@ in
             RestrictRealtime = true;
             RestrictSUIDSGID = true;
             SystemCallArchitectures = "native";
+            SystemCallFilter = [ "@system-service" ];
             UMask = "0077";
           };
         };

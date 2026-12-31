@@ -75,6 +75,7 @@ let
       description = "Declarative file audit device";
       options = {
         file_path = cfg.auditLog.path;
+        mode = "0600";
       };
     };
   };
@@ -85,6 +86,9 @@ let
     lib.optionals (!cfg.tls.disable) [
       "tls.crt:${toString cfg.tls.certFile}"
       "tls.key:${toString cfg.tls.keyFile}"
+    ]
+    ++ lib.optionals (cfg.seal.type == "awskms" && cfg.seal.awskms.sharedCredentialsFile != null) [
+      "aws-credentials:${toString cfg.seal.awskms.sharedCredentialsFile}"
     ]
     ++ lib.optionals (cfg.seal.type == "static") [
       "static-unseal-key:${toString cfg.seal.static.currentKeyFile}"
@@ -279,13 +283,27 @@ in
           description = "Optional custom KMS API endpoint URL (for VPC endpoints or local testing).";
         };
 
+        sharedCredentialsFile = lib.mkOption {
+          type = lib.types.nullOr pathOrStr;
+          default = null;
+          description = ''
+            Runtime path to an AWS shared credentials file loaded via systemd
+            LoadCredential and exposed through AWS_SHARED_CREDENTIALS_FILE so
+            AWS keys never appear in /proc/<pid>/environ. Preferred over
+            credentialsEnvironmentFile.
+          '';
+          example = "/run/secrets/openbao-aws-credentials";
+        };
+
         credentialsEnvironmentFile = lib.mkOption {
           type = lib.types.nullOr pathOrStr;
           default = null;
           description = ''
+            Deprecated: prefer sharedCredentialsFile so AWS keys are loaded via
+            systemd LoadCredential instead of /proc/<pid>/environ.
             Runtime systemd EnvironmentFile supplying AWS_ACCESS_KEY_ID,
             AWS_SECRET_ACCESS_KEY, and optionally AWS_SESSION_TOKEN or AWS_REGION.
-            Never stored in the Nix store.
+            Never stored in the Nix store. Ignored when sharedCredentialsFile is set.
           '';
           example = "/run/secrets/openbao-kms-env";
         };
@@ -376,9 +394,15 @@ in
         description = "Expose tsidp via Tailscale Funnel (keep false for tailnet-only human login).";
       };
 
+      allowPublicFunnel = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Explicit opt-in required when setting enableFunnel = true.";
+      };
+
       enableSts = lib.mkOption {
         type = lib.types.bool;
-        default = true;
+        default = false;
         description = "Enable RFC 8693 OAuth token exchange in tsidp.";
       };
 
@@ -542,7 +566,20 @@ in
             assertion = !whoisJwtCfg.enable || whoisJwtCfg.package != null;
             message = "my.openbao.server.whoisJwt.package must be set when whoisJwt.enable is true.";
           }
+          {
+            assertion = !cfg.tsidp.enable || !cfg.tsidp.enableFunnel || cfg.tsidp.allowPublicFunnel;
+            message = "my.openbao.server.tsidp.enableFunnel requires explicit opt-in via my.openbao.server.tsidp.allowPublicFunnel = true.";
+          }
         ];
+
+        warnings =
+          lib.optional
+            (
+              cfg.seal.type == "awskms"
+              && cfg.seal.awskms.credentialsEnvironmentFile != null
+              && cfg.seal.awskms.sharedCredentialsFile == null
+            )
+            "my.openbao.server.seal.awskms.credentialsEnvironmentFile is deprecated; prefer sharedCredentialsFile so AWS keys never appear in /proc/<pid>/environ.";
 
         services.openbao = {
           enable = true;
@@ -550,16 +587,58 @@ in
           settings = mergedSettings;
         };
 
+        services.logrotate.settings.openbao = lib.mkIf cfg.auditLog.enable {
+          files = "/var/log/openbao/*.log";
+          frequency = "daily";
+          maxsize = "50M";
+          rotate = 14;
+          compress = true;
+          delaycompress = true;
+          missingok = true;
+          notifempty = true;
+          create = "0600 openbao openbao";
+          postrotate = "${pkgs.systemd}/bin/systemctl kill -s HUP --kill-who=main openbao.service || true";
+        };
+
         systemd.services.openbao = {
           serviceConfig = {
+            AmbientCapabilities = "";
+            CapabilityBoundingSet = "";
             DevicePolicy = "closed";
+            LockPersonality = true;
+            MemorySwapMax = 0;
             NoNewPrivileges = true;
             PrivateDevices = true;
             PrivateTmp = true;
+            ProcSubset = "pid";
+            ProtectClock = true;
+            ProtectControlGroups = true;
+            ProtectHome = true;
+            ProtectHostname = true;
+            ProtectKernelLogs = true;
+            ProtectKernelModules = true;
+            ProtectKernelTunables = true;
+            ProtectProc = "invisible";
             ProtectSystem = "strict";
+            RestrictAddressFamilies = [
+              "AF_INET"
+              "AF_INET6"
+              "AF_UNIX"
+            ];
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
             RestrictSUIDSGID = true;
+            StateDirectoryMode = "0700";
+            SystemCallArchitectures = "native";
+            SystemCallFilter = [ "@system-service" ];
+            UMask = "0077";
+            Environment = lib.mkIf (
+              cfg.seal.type == "awskms" && cfg.seal.awskms.sharedCredentialsFile != null
+            ) [ "AWS_SHARED_CREDENTIALS_FILE=%d/aws-credentials" ];
             EnvironmentFile = lib.mkIf (
-              cfg.seal.type == "awskms" && cfg.seal.awskms.credentialsEnvironmentFile != null
+              cfg.seal.type == "awskms"
+              && cfg.seal.awskms.sharedCredentialsFile == null
+              && cfg.seal.awskms.credentialsEnvironmentFile != null
             ) [ (toString cfg.seal.awskms.credentialsEnvironmentFile) ];
             LoadCredential = lib.mkIf (openbaoCredentials != [ ]) openbaoCredentials;
             LogsDirectory = lib.mkIf cfg.auditLog.enable "openbao";
@@ -591,6 +670,7 @@ in
               "--https=${toString cfg.tailscaleServe.httpsPort}"
               cfg.tailscaleServe.target
             ];
+            ExecStop = "-${lib.getExe config.services.tailscale.package} serve --https=${toString cfg.tailscaleServe.httpsPort} off";
           };
         };
       })
