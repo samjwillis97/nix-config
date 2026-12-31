@@ -28,14 +28,20 @@ including:
   configuration. Its state lives in the shared S3 bucket
   (`openbao/terraform.tfstate`) by default with no CI role access
   (operator-applied). See the [OpenBao runbook](../docs/openbao.md).
+- `terranix.terranixConfigurations.tailscale` imports
+  [`tailscale.nix`](tailscale.nix) for the declarative Tailscale ACL policy
+  (`grants`, `ssh`, `tests`, `sshTests`), MagicDNS preference, tailnet
+  settings, and optional GitHub OIDC federated identities. Its state lives at
+  `tailscale/terraform.tfstate` in the shared S3 bucket with no CI role access
+  (operator-applied). See the [Tailscale runbook](../docs/tailscale.md).
 
 All configurations receive the same non-secret `stateSettings` attrset through
 `extraArgs`: the AWS account and region, the state bucket name and per-stack
 keys (`awsStateKey`, `cloudflareKey`, `openbaoKmsKey`, `openbaoKey`,
-`waybookLocationKey`), the GitHub repository, and the environment names
-(`cloudflare-plan`, `cloudflare-apply`, `aws-plan`, `aws-apply`). The Cloudflare
-account and zone identifiers are configuration values as well, not secrets; the
-values intentionally are not repeated here.
+`waybookLocationKey`, `tailscaleKey`), the GitHub repository, and the
+environment names (`cloudflare-plan`, `cloudflare-apply`, `aws-plan`,
+`aws-apply`). The Cloudflare account and zone identifiers are configuration
+values as well, not secrets; the values intentionally are not repeated here.
 
 ## Discover the generated interface
 
@@ -52,8 +58,8 @@ nix eval --json ".#devShells.${system}" --apply builtins.attrNames
 ```
 
 For this repository, the Terranix names shown by those commands are
-`cloudflare`, `aws-state`, `aws-openbao-kms`, `aws-waybook-location`, and
-`openbao`. Each is exposed as:
+`cloudflare`, `aws-state`, `aws-openbao-kms`, `aws-waybook-location`,
+`openbao`, and `tailscale`. Each is exposed as:
 
 - `packages.<system>.<name>`: the default **apply** script, with `init`,
   `plan`, `apply`, and `destroy` scripts available as package passthru
@@ -133,7 +139,7 @@ Each generated script also symlinks the immutable Terranix JSON result to
 `<workdir>/config.tf.json` before invoking the wrapper. Both workdirs are
 ignored by Git.
 
-All five Terranix stacks declare the same S3 backend, so every state object
+All six Terranix stacks declare the same S3 backend, so every state object
 lives in the versioned, encrypted, public-access-blocked bucket created by
 `aws-state`, with native S3 lockfiles (`use_lockfile = true`; no DynamoDB
 table):
@@ -142,6 +148,7 @@ table):
 | ---------------------- | ------------------------------------ | ----------------------------------------------------------- |
 | `aws-state`            | `aws-state/terraform.tfstate`        | Operator AWS admin credentials only (no CI role access)     |
 | `openbao`              | `openbao/terraform.tfstate`          | Operator AWS credentials only (no CI role access)           |
+| `tailscale`            | `tailscale/terraform.tfstate`        | Operator AWS credentials only (no CI role access)           |
 | `cloudflare`           | `cloudflare/terraform.tfstate`       | `NixConfigTofuPlan` / `NixConfigTofuApply` and operator     |
 | `aws-openbao-kms`      | `openbao-kms/terraform.tfstate`      | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator |
 | `aws-waybook-location` | `waybook-location/terraform.tfstate` | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator |
@@ -149,8 +156,8 @@ table):
 AWS credentials come from the ambient environment: the CI roles assume
 themselves through GitHub OIDC, and an operator uses an AWS profile or
 environment variables. None of the CI roles (`NixConfigTofu*`,
-`NixConfigAwsTofu*`) grant access to `aws-state/terraform.tfstate` or
-`openbao/terraform.tfstate`.
+`NixConfigAwsTofu*`) grant access to `aws-state/terraform.tfstate`,
+`openbao/terraform.tfstate`, or `tailscale/terraform.tfstate`.
 
 The `cloudflare` state contains the tunnel-token data source results, and the
 `aws-openbao-kms` and `aws-waybook-location` states record the

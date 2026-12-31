@@ -1,0 +1,219 @@
+# Tailscale declarative policy & federation runbook
+
+[Project overview](../README.md) · [Terranix](../terranix/README.md) ·
+[OpenBao runbook](openbao.md) · [Services](services.md)
+
+This document covers the declarative OpenTofu/Terranix Tailscale stack in
+[`terranix/tailscale.nix`](../terranix/tailscale.nix), safe migration without
+locking yourself out, GitHub Actions OIDC Workload Identity Federation, and
+moving [`deploy.yml`](../.github/workflows/deploy.yml) off static
+`TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` secrets onto Tailscale SSH.
+
+> [!WARNING]
+> All four NixOS hosts currently default to
+> `my.tailscale.trustedInterface = true`
+> ([`nixos-modules/tailscale.nix`](../nixos-modules/tailscale.nix)), which puts
+> `tailscale0` in `networking.firewall.trustedInterfaces`. Until you set
+> `my.tailscale.trustedInterface = false` on each host, **the Tailscale policy
+> file is the sole network boundary** for `teeny:18090` (`supernote-bridge`
+> webhook) and `personal-desktop:4096` (`opencode-server`). AdGuard Home Web UI
+> (`3001`) and legacy Supernote (`18072`, `19072`, `19443`) are now bound to
+> `127.0.0.1` on `teeny` and omitted from the tailnet grants.
+
+## Design summary
+
+| Resource / Section             | Purpose                                                                                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tailscale_acl.main`           | Modern `grants` (no `autogroup:member -> *:*`), `tagOwners`, `ssh`, `tests`, and `sshTests`. `overwrite_existing_content = false` prevents blind clobbers. |
+| `tailscale_dns_preferences`    | Enables MagicDNS without touching custom nameservers/split DNS (preserves AdGuard Home on `teeny` at `100.121.18.32`).                                     |
+| `tailscale_tailnet_settings`   | Enables `https_enabled = true` (needed for `tailscale serve` / `tsnet` TLS) and exposes optional flags (`devices_approval_on`, `route_selection`, etc.).   |
+| `tailscale_federated_identity` | Opt-in (`enableFederatedIdentities = false` by default) GitHub OIDC credentials for `deploy.yml` and future `tofu-tailscale-*.yml` workflows.              |
+
+### Tag assignments
+
+Apply these tags to nodes in the Tailscale Admin Console **before** enforcing
+the deny-by-default ACLs:
+
+| Node / Identity                  | Tags to assign                         | Notes                                                                                  |
+| -------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
+| `teeny` (`100.121.18.32`)        | `tag:server` (+ `tag:openbao`)\*       | \*Add `tag:openbao` when OpenBao runs via `tailscale serve` on `teeny`'s own node.     |
+| `ts-whois-jwt` (planned `tsnet`) | `tag:openbao-whois`                    | Dedicated `tsnet` identity for WhoIs JWT attestation (`:443`).                         |
+| `tsidp` (planned `tsnet`)        | `tag:idp`                              | Dedicated `tsnet` identity for human OIDC login (`:443`, `enableFunnel = false`).      |
+| `personal-desktop`               | `tag:workstation`, `tag:deploy-target` | `githubActions.enable = true, auto = false, remoteBuild = true`.                       |
+| `wsl-personal`                   | `tag:workstation`                      | `githubActions.enable = false`; intentionally excluded from `tag:deploy-target`.       |
+| `staging-vm`                     | `tag:staging`                          | Isolated from `teeny` media/admin/webhook ports and from `personal-desktop:4096`.      |
+| `personal` (macOS)               | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                |
+| `deploy.yml` CI runner           | `tag:ci-deploy`                        | Ephemeral OIDC runner; `tag:openbao:443` + Tailscale SSH (`deploy`) to deploy targets. |
+| `tofu-*.yml` CI runners          | `tag:ci-tofu`                          | Ephemeral; `tag:openbao:443` only (no SSH, no host services).                          |
+| GitHub Actions build runners     | `tag:ci-build`                         | Ephemeral (e.g. `nvim-web-demo`); `tag:openbao:443` only (no SSH, no host services).   |
+| `tofu-tailscale-*.yml`           | `tag:ci-tailscale`                     | Control-plane OIDC identity only; zero data-plane grants.                              |
+
+### NixOS module options (`nixos-modules/tailscale.nix`)
+
+PR #197 added three declarative options on `my.tailscale`:
+
+| Option                          | Default | Effect                                                                                                                                     |
+| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `my.tailscale.ssh.enable`       | `false` | Appends `"--ssh"` to `services.tailscale.extraSetFlags`, enabling Tailscale SSH on the node.                                               |
+| `my.tailscale.tags`             | `[ ]`   | Appends `"--advertise-tags=<csv>"` to `services.tailscale.extraUpFlags` so nodes advertise their ACL tags on enrollment.                   |
+| `my.tailscale.trustedInterface` | `true`  | Controls whether `tailscale0` is added to `networking.firewall.trustedInterfaces`. Set `false` once ACLs and host firewall rules are live. |
+
+> [!NOTE]
+> No host currently enables `my.tailscale.exitNode.enable` (when enabled,
+> `nixos-modules/tailscale.nix` sets
+> `services.tailscale.useRoutingFeatures = "server"`). `autoApprovers.exitNode`
+> is omitted until an exit node is configured; pass
+> `tailscaleSettings.exitNodeAutoApprovers` when needed.
+
+### Open items before first apply
+
+1. **`adminUsers` configured**: `terranix/tailscale.nix` sets `adminUsers` to
+   `[ "samjwillis97@github" ]` (confirmed Tailscale login). Override via
+   `extraArgs.tailscaleSettings.adminUsers` in `flake.nix` if additional admins
+   are added.
+2. **Tag existing nodes first**: Advertise the matching tags via
+   `my.tailscale.tags` (or assign them in the Tailscale Admin Console) before
+   applying. Untagged servers lose `group:admin` and CI reachability once the
+   policy switches from default allow-all to tag-scoped `grants`.
+3. **Add `tailscale` S3 state policy in `terranix/aws-state.nix`** (separate
+   PR): before running this stack from GitHub Actions, create
+   `NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply` scoped to
+   `tailscale/terraform.tfstate` and `tailscale/terraform.tfstate.tflock`.
+
+## Safe migration & import (no lockouts)
+
+`tailscale_acl.main` sets `overwrite_existing_content = false`, so OpenTofu
+refuses to replace a non-default live policy until you import it into state.
+
+1. **Export a backup** of the current policy from the Tailscale Admin Console
+   (Access controls -> JSON editor) and keep it locally in case you need to
+   revert immediately.
+2. **Provide credentials via environment variables** (never hardcode them):
+   - Recommended: OAuth client created in Admin Console -> Settings -> Trust
+     credentials with scopes `policy_file`, `dns`, `feature_settings`,
+     `devices:core:read`, `devices:posture_attributes:read`:
+     ```console
+     export TAILSCALE_OAUTH_CLIENT_ID="..."
+     export TAILSCALE_OAUTH_CLIENT_SECRET="..."
+     ```
+   - Or short-lived bootstrap API key:
+     ```console
+     export TAILSCALE_API_KEY="..."
+     ```
+   - Export AWS credentials able to read/write the shared S3 state bucket
+     (`stateSettings.bucket`).
+3. **Import existing singleton resources**:
+
+   ```console
+   nix develop .#tailscale
+   init
+
+   tofu import tailscale_acl.main acl
+   tofu import tailscale_dns_preferences.main dns_preferences
+   tofu import tailscale_tailnet_settings.main tailnet_settings
+
+   plan
+   ```
+
+4. **Inspect the full diff** carefully before applying:
+   - Verify your operator email is in `group:admin`.
+   - Verify every host has its matching tag(s) assigned in the Admin Console.
+   - Confirm Tailscale's API validated all `tests` and `sshTests` during `plan`.
+5. **Apply from a break-glass-capable session** (LAN/console access available):
+   ```console
+   tofu apply
+   ```
+6. **Lock console edits (optional)**: once CI applies this stack cleanly, set
+   `aclsExternallyManaged = true` in `extraArgs.tailscaleSettings` so manual
+   Admin Console edits cannot drift from Git.
+
+## Testing ACL changes safely
+
+`terranix/tailscale.nix` embeds both network-layer **`tests`** (using explicit
+`proto = "tcp"` / `"udp"`) and **`sshTests`** directly in the policy file. The
+Tailscale API executes every assertion during `tofu plan` — if a grant
+accidentally widens access (for example, letting `tag:staging` hit `teeny:7878`
+or `tag:ci-tofu` reach SSH) or breaks an operator allow, the plan fails before
+anything changes.
+
+Inspect the rendered policy JSON and assertions locally without credentials:
+
+```console
+nix build --no-link --print-out-paths .#tailscale.config | xargs jq -r '.resource.tailscale_acl.main.acl' | jq .
+```
+
+To check that `tests` and `sshTests` both assert positive and negative rules:
+
+```console
+nix build --no-link --print-out-paths .#tailscale.config \
+  | xargs jq -r '.resource.tailscale_acl.main.acl' \
+  | jq '{grants: (.grants | length), ssh: (.ssh | length), tests: (.tests | length), sshTests: (.sshTests | length)}'
+```
+
+## GitHub OIDC Federated Identity setup
+
+`tailscale_federated_identity` (in `tailscale/tailscale` `~> 0.30`) can manage
+GitHub OIDC trust credentials declaratively.
+
+### Option A: Bootstrap via Admin Console (recommended first)
+
+1. Open **Tailscale Admin Console -> Settings -> Trust credentials -> Add
+   credential -> Federated identity**.
+2. Create credentials matching GitHub's numeric-ID subject format (verified in
+   `terranix/aws-state.nix`):
+   - **Issuer**: `https://token.actions.githubusercontent.com`
+   - **`deploy.yml` (`production`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:production`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-deploy`
+   - **Future `tofu-tailscale-plan.yml` (`tailscale-plan`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`
+     - Scopes: `policy_file:read`, `dns:read`, `devices:core:read`, `devices:posture_attributes:read`, `feature_settings:read`
+   - **Future `tofu-tailscale-apply.yml` (`tailscale-apply`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`
+     - Scopes: `policy_file`, `dns`, `feature_settings`, `devices:core:read`, `devices:posture_attributes:read`
+3. Copy each generated **Client ID** and **Audience** into the corresponding
+   GitHub Environment variables (`TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`).
+
+### Option B: Manage declaratively via OpenTofu
+
+Once your operator/CI credential has trust-credential write scope, set
+`enableFederatedIdentities = true` in `extraArgs.tailscaleSettings`, apply, and
+read the `github_*_client_id` / `github_*_audience` outputs.
+
+## Switching `deploy.yml` to OIDC + Tailscale SSH
+
+Replacing static `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` removes long-lived
+secrets from the `production` GitHub Environment:
+
+1. **Enable Tailscale SSH and tags on deployable hosts** (`teeny`,
+   `personal-desktop`):
+   Set `my.tailscale.ssh.enable = true;` and `my.tailscale.tags` (`[ "tag:server" ]`
+   on `teeny`, adding `"tag:openbao"` when OpenBao runs via `tailscale serve`;
+   `[ "tag:workstation" "tag:deploy-target" ]` on `personal-desktop`).
+   Once ACLs and per-service firewall rules are verified, set
+   `my.tailscale.trustedInterface = false;`.
+2. **Verify ACL rules are live**: confirm `tag:ci-deploy` can connect to
+   `tag:server:22` and `tag:deploy-target:22` as `deploy`, and `tag:ci-deploy`
+   is denied from `tag:staging`, `tag:workstation`, and `root`.
+3. **Update `.github/workflows/deploy.yml`**:
+   - Add `permissions: { contents: read, id-token: write }` on the `deploy` job.
+   - Replace `authkey: ${{ secrets.TAILSCALE_AUTHKEY }}` with:
+     ```yaml
+     - id: tailscale
+       name: Connect to Tailscale
+       continue-on-error: true
+       uses: tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888 # v4.1.3
+       with:
+         oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+         audience: ${{ vars.TS_AUDIENCE }}
+         tags: tag:ci-deploy
+         ping: ${{ matrix.name }}
+     ```
+   - Remove the `Configure SSH` step that writes `secrets.DEPLOY_SSH_KEY` and
+     `.github/ssh_known_hosts` (Tailscale SSH authenticates the `deploy` user
+     over WireGuard peer identity).
+   - Once a manual `workflow_dispatch` deploy succeeds, delete
+     `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` from the `production` environment
+     and rotate/remove the old static key from `authorizedKeys` on
+     `staging-vm` and `wsl-personal`.
