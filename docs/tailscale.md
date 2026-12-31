@@ -70,9 +70,13 @@ the deny-by-default ACLs:
 - `tag:openbao` and `tag:openbao-whois` on `tcp:443`.
 
 Tailscale SSH allows `tag:workstation` sources to connect to `tag:server` and
-`tag:staging` **only** as `sam` (`settings.adminSshUsers`) with `action =
-"accept"` (tags cannot use `check` mode), while denying `deploy` and `root`.
-This keeps `ssh sam@teeny` working once `tailscaled --ssh` intercepts port 22 on
+`tag:staging` as `sam` (`settings.adminSshUsers`) and `deploy` (for manual
+`deploy-rs`, e.g. `deploy .#teeny` and `deploy .#staging-vm`) with `action =
+"accept"` (tags cannot use `check` mode), while denying `root`. `group:admin`
+devices (e.g. `sams-macbook-air`) are likewise permitted `sam` and `deploy` on
+`tag:server`, `tag:workstation`, and `tag:staging` with `action = "check"`
+(`checkPeriod = "12h"`), while denying `root`. This keeps `ssh sam@teeny` and
+manual `deploy-rs` working once `tailscaled --ssh` intercepts port 22 on
 `tailscale0`. Automated coding agents on `personal-desktop`
 (`amp-runner.service` and `opencode-server.service`) remain isolated from all
 tailnet hosts at the kernel cgroup level by
@@ -284,12 +288,19 @@ read the `github_*_client_id` / `github_*_audience` outputs.
    `personal-desktop` — and set `my.tailscale.trustedInterface = false;` once
    ACLs and per-service firewall rules are verified.
 2. **Policy rules**:
+   - `group:admin` is granted `tcp:22` and Tailscale SSH (`action = "check"`,
+     `checkPeriod = "12h"`, `users = operatorSshUsers`, i.e.
+     `settings.adminSshUsers ++ [ "deploy" ]`) to `tag:server`,
+     `tag:workstation`, and `tag:staging` (denying `root`) so untagged operator
+     devices (e.g. `sams-macbook-air`) can SSH and run manual `deploy-rs` after
+     a Tailscale SSH check.
    - `tag:ci-deploy` is granted `tcp:22` and Tailscale SSH (`action = "accept"`,
      `users = [ "deploy" ]`) to `tag:server` and `tag:deploy-target` only.
    - `tag:workstation` is granted Tailscale SSH (`action = "accept"`,
-     `users = settings.adminSshUsers`) to `tag:server` and `tag:staging` so
-     operator SSH keeps working when `tailscaled --ssh` intercepts port 22 on
-     `tailscale0`.
+     `users = operatorSshUsers`, i.e. `settings.adminSshUsers ++ [ "deploy" ]`)
+     to `tag:server` and `tag:staging` (denying `root`) so operator SSH and
+     manual `deploy-rs` (`deploy .#teeny`, `deploy .#staging-vm`) keep working
+     when `tailscaled --ssh` intercepts port 22 on `tailscale0`.
 3. **Workflow configuration (`.github/workflows/deploy.yml`)**:
    - Grants `permissions: { contents: read, id-token: write }` on the `deploy`
      job and validates `vars.TS_OAUTH_CLIENT_ID` and `vars.TS_AUDIENCE`.
