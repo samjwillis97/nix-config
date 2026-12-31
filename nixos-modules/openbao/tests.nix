@@ -390,6 +390,8 @@ pkgs.testers.runNixOSTest {
       environment.etc."openbao-https-refresh-script".source =
         agentHttpsRefreshConfig.systemd.services.openbao-agent-jwt-refresh.serviceConfig.ExecStart;
 
+      services.logrotate.enable = true;
+
       my.openbao.server = {
         enable = true;
         seal.type = "shamir";
@@ -527,8 +529,10 @@ pkgs.testers.runNixOSTest {
 
           # Verify logrotate configuration for audit log (SEC-14).
           machine.succeed("grep -q '/var/log/openbao/\\*.log' ${nodes.machine.services.logrotate.configFile}")
-          machine.succeed("grep -q 'create 0600 openbao openbao' ${nodes.machine.services.logrotate.configFile}")
+          machine.succeed("grep -q 'nocreate' ${nodes.machine.services.logrotate.configFile}")
+          machine.succeed("grep -q 'su root root' ${nodes.machine.services.logrotate.configFile}")
           machine.succeed("grep -q 'maxsize 50M' ${nodes.machine.services.logrotate.configFile}")
+          machine.succeed("systemctl start logrotate-checkconf.service")
 
       with subtest("Verify mock OIDC discovery and JWKS endpoints"):
           disc = json.loads(machine.succeed("curl --fail --silent http://127.0.0.1:8205/.well-known/openid-configuration"))
@@ -576,6 +580,21 @@ pkgs.testers.runNixOSTest {
           })
           machine.succeed(f"echo '{role_cfg}' | bao write auth/jwt/role/test-host -")
           machine.succeed("bao kv put kv/hosts/test/app api-key=initial-secret-value")
+
+      with subtest("Verify logrotate service and real audit log rotation"):
+          machine.succeed("systemctl start logrotate.service")
+          before_inode = machine.succeed("stat -c '%i' /var/log/openbao/audit.log").strip()
+          machine.succeed("${pkgs.logrotate}/bin/logrotate -f -s /var/lib/logrotate.status ${nodes.machine.services.logrotate.configFile}")
+          machine.wait_until_succeeds("test -s /var/log/openbao/audit.log.1", timeout=15)
+          machine.succeed("bao status")
+          machine.succeed("bao kv put kv/hosts/test/rotate-check ok=true")
+          machine.wait_until_succeeds("test -s /var/log/openbao/audit.log", timeout=15)
+          after_inode = machine.succeed("stat -c '%i' /var/log/openbao/audit.log").strip()
+          rotated_inode = machine.succeed("stat -c '%i' /var/log/openbao/audit.log.1").strip()
+          assert rotated_inode == before_inode, f"rotated inode {rotated_inode} != {before_inode}"
+          assert after_inode != before_inode, f"audit.log inode did not change after rotation: {after_inode}"
+          assert machine.succeed("stat -c '%a' /var/log/openbao/audit.log").strip() == "600"
+          machine.succeed("grep -q 'rotate-check' /var/log/openbao/audit.log")
 
       with subtest("Trigger JWT refresh and verify initial rendered secret and template"):
           machine.succeed("systemctl start openbao-agent-jwt-refresh.service")
