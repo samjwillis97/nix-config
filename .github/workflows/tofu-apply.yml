@@ -33,7 +33,8 @@ on:
     # main's history as of the apply; a merge that skips the apply shows up in
     # the demo with the next one.
     paths:
-      - terranix/**
+      - terranix/cloudflare.nix
+      - terranix/waybook.nix
       - packages/design-system/**
       - packages/neovim/**
       - packages/run-planner/**

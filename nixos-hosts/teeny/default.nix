@@ -57,7 +57,6 @@ in
     secretModules.media-backup
     secretModules.supernote
     secretModules.amp
-    secretModules.buildkite
     secretModules.supernote-opc
     secretModules.supernote-bridge
   ];
@@ -173,15 +172,6 @@ in
           "192.168.4.97"
           "100.121.18.32"
         ];
-      };
-
-      buildkite = {
-        enable = true;
-        tokenFile = config.sops.secrets."buildkite-agent-token".path;
-        agents.teeny.tags = {
-          queue = "linux-selfhosted";
-          host = "teeny";
-        };
       };
 
       supernote = {

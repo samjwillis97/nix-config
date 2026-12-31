@@ -1,0 +1,626 @@
+{ pkgs, ... }:
+let
+  system = pkgs.stdenv.hostPlatform.system;
+
+  # Evaluate the module in a throwaway NixOS configuration to assert that
+  # invalid combinations fail assertions without breaking evaluation of the
+  # test itself.
+  evalOpenbao =
+    module:
+    (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+      inherit system;
+      modules = [
+        ./default.nix
+        module
+      ];
+    }).config;
+
+  failedAssertions =
+    module:
+    builtins.length (builtins.filter (assertion: !assertion.assertion) (evalOpenbao module).assertions);
+
+  disabledConfig = evalOpenbao { };
+  baselineFailures = failedAssertions { };
+  awskmsValidFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal = {
+        type = "awskms";
+        awskms = {
+          region = "us-east-1";
+          kmsKeyId = "alias/openbao-test-unseal";
+          sharedCredentialsFile = "/run/secrets/openbao-aws-credentials";
+        };
+      };
+    };
+  };
+  awskmsSharedCredsConfig = evalOpenbao {
+    my.openbao.server = {
+      enable = true;
+      seal = {
+        type = "awskms";
+        awskms = {
+          region = "us-east-1";
+          kmsKeyId = "alias/openbao-test-unseal";
+          sharedCredentialsFile = "/run/secrets/openbao-aws-credentials";
+          credentialsEnvironmentFile = "/run/secrets/openbao-kms-env";
+        };
+      };
+    };
+  };
+  awskmsLegacyEnvFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal = {
+        type = "awskms";
+        awskms = {
+          region = "us-east-1";
+          kmsKeyId = "alias/openbao-test-unseal";
+          credentialsEnvironmentFile = "/run/secrets/openbao-kms-env";
+        };
+      };
+    };
+  };
+  awskmsMissingFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "awskms";
+    };
+  };
+  tsidpDefaultConfig = evalOpenbao {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      tsidp.enable = true;
+    };
+  };
+  tsidpFunnelBlockedFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      tsidp = {
+        enable = true;
+        enableFunnel = true;
+      };
+    };
+  };
+  tsidpFunnelAllowedFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      tsidp = {
+        enable = true;
+        enableFunnel = true;
+        allowPublicFunnel = true;
+      };
+    };
+  };
+  tailscaleServeConfig = evalOpenbao {
+    services.tailscale.enable = true;
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      tailscaleServe.enable = true;
+    };
+  };
+  badSecretTraversalFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      secrets."../escape" = {
+        secretPath = "hosts/test/foo";
+        key = "value";
+      };
+    };
+  };
+  badSecretAbsFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      secrets."/abs" = {
+        secretPath = "hosts/test/foo";
+        key = "value";
+      };
+    };
+  };
+  badSecretWhitespaceFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      secrets."bad name" = {
+        secretPath = "hosts/test/foo";
+        key = "value";
+      };
+    };
+  };
+  badTemplateTraversalFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      templates."../escape.env" = {
+        content = "FOO=BAR\n";
+      };
+    };
+  };
+  badTokenFileFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      auth.jwt.tokenFile = "/tmp/jwt";
+    };
+  };
+  badTokenSinkFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      tokenSinkPath = "/tmp/token-sink";
+    };
+  };
+  badTokenUrlHttpFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      auth.jwt.tokenUrl = "http://127.0.0.1:8205/token";
+    };
+  };
+  agentHttpsRefreshConfig = evalOpenbao {
+    my.openbao.agent = {
+      enable = true;
+      auth.jwt.tokenUrl = "https://ts-whois-jwt.example.ts.net/token";
+    };
+  };
+  whoisJwtMissingPkgFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      whoisJwt.enable = true;
+    };
+  };
+  tailscaleServeWithoutTailscaleFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      tailscaleServe.enable = true;
+    };
+  };
+  approleMissingFilesFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      auth.method = "approle";
+    };
+  };
+  staticSealMissingKeyFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "static";
+    };
+  };
+  agentSecretPath =
+    (evalOpenbao {
+      my.openbao.agent = {
+        enable = true;
+        secrets."foo" = {
+          secretPath = "hosts/test/foo";
+          key = "value";
+        };
+        templates."bar.env" = {
+          content = "FOO=BAR\n";
+        };
+      };
+    }).my.openbao.agent;
+
+  # Tiny stdlib-only Python mock OIDC/JWKS server using openssl to generate a
+  # P-256 keypair and mint signed ES256 JWTs matching ts-whois-jwt.
+  mockOidcServer = pkgs.writeScript "mock-oidc-server" ''
+    #!${pkgs.python3}/bin/python3
+    import base64
+    import json
+    import os
+    import subprocess
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    KEY_PATH = "/run/mock-oidc/private.pem"
+    TOKEN_OUT = "/run/mock-oidc/test.jwt"
+    ISSUER = "http://127.0.0.1:8205"
+    PORT = 8205
+    KID = "mock-key-1"
+
+    os.makedirs("/run/mock-oidc", exist_ok=True)
+    if not os.path.exists(KEY_PATH):
+        subprocess.check_call([
+            "${pkgs.openssl}/bin/openssl", "ecparam", "-name", "prime256v1",
+            "-genkey", "-noout", "-out", KEY_PATH
+        ])
+
+    def b64url(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+    def der_to_raw_es256(der: bytes) -> bytes:
+        # ASN.1 DER: 0x30 <len> 0x02 <r_len> <r> 0x02 <s_len> <s>
+        assert der[0] == 0x30
+        idx = 2
+        if der[1] & 0x80:
+            idx = 2 + (der[1] & 0x7F)
+        assert der[idx] == 0x02
+        r_len = der[idx + 1]
+        r = der[idx + 2 : idx + 2 + r_len]
+        idx = idx + 2 + r_len
+        assert der[idx] == 0x02
+        s_len = der[idx + 1]
+        s = der[idx + 2 : idx + 2 + s_len]
+        r_int = int.from_bytes(r, "big")
+        s_int = int.from_bytes(s, "big")
+        return r_int.to_bytes(32, "big") + s_int.to_bytes(32, "big")
+
+    # Extract uncompressed P-256 EC point (0x04 || x || y) from SubjectPublicKeyInfo DER.
+    spki_der = subprocess.check_output([
+        "${pkgs.openssl}/bin/openssl", "ec", "-in", KEY_PATH, "-pubout", "-outform", "DER"
+    ])
+    assert len(spki_der) >= 65 and spki_der[-65] == 0x04
+    x_bytes = spki_der[-64:-32]
+    y_bytes = spki_der[-32:]
+
+    jwks_payload = json.dumps({
+        "keys": [{
+            "kty": "EC",
+            "crv": "P-256",
+            "kid": KID,
+            "use": "sig",
+            "alg": "ES256",
+            "x": b64url(x_bytes),
+            "y": b64url(y_bytes),
+        }]
+    }).encode("utf-8")
+
+    discovery_payload = json.dumps({
+        "issuer": ISSUER,
+        "jwks_uri": f"{ISSUER}/.well-known/jwks.json",
+        "response_types_supported": ["id_token"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["ES256"],
+    }).encode("utf-8")
+
+    def mint_jwt(sub="test-host", aud="openbao", ttl=3600):
+        now = int(time.time())
+        header = {"alg": "ES256", "typ": "JWT", "kid": KID}
+        claims = {
+            "iss": ISSUER,
+            "sub": sub,
+            "aud": aud,
+            "iat": now,
+            "nbf": now - 5,
+            "exp": now + ttl,
+        }
+        signing_input = f"{b64url(json.dumps(header).encode())}.{b64url(json.dumps(claims).encode())}"
+        der_sig = subprocess.check_output(
+            ["${pkgs.openssl}/bin/openssl", "dgst", "-sha256", "-sign", KEY_PATH],
+            input=signing_input.encode("ascii"),
+        )
+        raw_sig = der_to_raw_es256(der_sig)
+        return f"{signing_input}.{b64url(raw_sig)}"
+
+    # Write a ready-to-use JWT to disk as well as serving /token dynamically.
+    with open(TOKEN_OUT, "w", encoding="utf-8") as fh:
+        fh.write(mint_jwt())
+    os.chmod(TOKEN_OUT, 0o400)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/.well-known/openid-configuration":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(discovery_payload)
+            elif self.path == "/.well-known/jwks.json":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(jwks_payload)
+            elif self.path == "/token":
+                token = mint_jwt().encode("ascii")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(token)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+  '';
+in
+# Disabled module must not create any services.
+assert !(disabledConfig.systemd.services ? openbao);
+assert !(disabledConfig.systemd.services ? openbao-agent);
+assert !(disabledConfig.systemd.services ? openbao-tailscale-serve);
+assert !(disabledConfig.systemd.services ? ts-whois-jwt);
+assert !(disabledConfig.systemd.services ? tsidp);
+# Production AWS KMS config evaluates cleanly with zero failed assertions.
+assert awskmsValidFailures == baselineFailures;
+assert awskmsLegacyEnvFailures == baselineFailures;
+assert builtins.elem "aws-credentials:/run/secrets/openbao-aws-credentials"
+  awskmsSharedCredsConfig.systemd.services.openbao.serviceConfig.LoadCredential;
+assert builtins.elem "AWS_SHARED_CREDENTIALS_FILE=%d/aws-credentials"
+  awskmsSharedCredsConfig.systemd.services.openbao.serviceConfig.Environment;
+assert
+  !(awskmsSharedCredsConfig.systemd.services.openbao.serviceConfig ? EnvironmentFile)
+  || awskmsSharedCredsConfig.systemd.services.openbao.serviceConfig.EnvironmentFile == [ ];
+# tsidp defaults to enableSts = false and gates enableFunnel behind allowPublicFunnel.
+assert !tsidpDefaultConfig.my.openbao.server.tsidp.enableSts;
+assert tsidpFunnelBlockedFailures == baselineFailures + 1;
+assert tsidpFunnelAllowedFailures == baselineFailures;
+# tailscaleServe configures ExecStop cleanup.
+assert
+  builtins.match ".*serve --https=443 off" tailscaleServeConfig.systemd.services.openbao-tailscale-serve.serviceConfig.ExecStop
+  != null;
+# Invalid configurations must each trip assertions.
+assert awskmsMissingFailures == baselineFailures + 1;
+assert whoisJwtMissingPkgFailures == baselineFailures + 1;
+assert tailscaleServeWithoutTailscaleFailures == baselineFailures + 1;
+assert approleMissingFilesFailures == baselineFailures + 1;
+assert staticSealMissingKeyFailures == baselineFailures + 1;
+assert badSecretTraversalFailures == baselineFailures + 1;
+assert badSecretAbsFailures == baselineFailures + 1;
+assert badSecretWhitespaceFailures == baselineFailures + 1;
+assert badTemplateTraversalFailures == baselineFailures + 1;
+assert badTokenFileFailures == baselineFailures + 1;
+assert badTokenSinkFailures == baselineFailures + 1;
+assert badTokenUrlHttpFailures == baselineFailures + 1;
+# Computed output paths mirror sops-nix conventions.
+assert agentSecretPath.secrets."foo".path == "/run/openbao-secrets/foo";
+assert agentSecretPath.templates."bar.env".path == "/run/openbao-secrets/bar.env";
+pkgs.testers.runNixOSTest {
+  name = "openbao";
+
+  nodes.machine =
+    { config, pkgs, ... }:
+    {
+      imports = [ ./default.nix ];
+
+      users.groups.secretgroup = { };
+      users.users.secretuser = {
+        isSystemUser = true;
+        group = "secretgroup";
+      };
+
+      environment.variables = {
+        BAO_ADDR = "http://127.0.0.1:8200";
+        BAO_FORMAT = "json";
+      };
+
+      # Expose the default (allowInsecureHttp = false) refresh script for
+      # pure, IFD-free verification inside the VM test.
+      environment.etc."openbao-https-refresh-script".source =
+        agentHttpsRefreshConfig.systemd.services.openbao-agent-jwt-refresh.serviceConfig.ExecStart;
+
+      my.openbao.server = {
+        enable = true;
+        seal.type = "shamir";
+        listenAddress = "127.0.0.1:8200";
+        auditLog.enable = true;
+      };
+
+      my.openbao.agent = {
+        enable = true;
+        address = "http://127.0.0.1:8200";
+        staticSecretRenderInterval = "2s";
+        auth = {
+          method = "jwt";
+          jwt = {
+            role = "test-host";
+            tokenFile = "/run/openbao-agent/jwt";
+            tokenUrl = "http://127.0.0.1:8205/token";
+            allowInsecureHttp = true;
+            refreshInterval = "15s";
+            removeJwtAfterReading = false;
+          };
+        };
+        secrets."app-password" = {
+          mount = "kv";
+          secretPath = "hosts/test/app";
+          key = "api-key";
+          owner = "secretuser";
+          group = "secretgroup";
+          mode = "0440";
+          reloadUnits = [ "test-consumer.service" ];
+          restartUnits = [ "test-restart.service" ];
+        };
+        templates."app.env" = {
+          content = ''
+            APP_TOKEN={{ with secret "kv/data/hosts/test/app" }}{{ index .Data.data "api-key" }}{{ end }}
+          '';
+          owner = "root";
+          group = "root";
+          mode = "0400";
+          reloadUnits = [ "test-consumer.service" ];
+        };
+      };
+
+      systemd.services = {
+        mock-oidc = {
+          description = "Mock OIDC and JWKS server for OpenBao JWT auth test";
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "simple";
+            ExecStart = mockOidcServer;
+            RuntimeDirectory = "mock-oidc";
+            RuntimeDirectoryMode = "0700";
+          };
+        };
+
+        test-consumer = {
+          description = "Dummy service verifying reloadUnits trigger";
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "simple";
+            ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+            ExecReload = pkgs.writeShellScript "test-consumer-reload" ''
+              ${pkgs.coreutils}/bin/date +%s%N >> /run/test-consumer-reloads
+              if [ -r ${config.my.openbao.agent.secrets."app-password".path} ]; then
+                ${pkgs.coreutils}/bin/cat ${
+                  config.my.openbao.agent.secrets."app-password".path
+                } > /run/test-consumer-seen
+              fi
+            '';
+          };
+        };
+
+        test-restart = {
+          description = "Dummy service verifying restartUnits trigger";
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "simple";
+            ExecStart = pkgs.writeShellScript "test-restart-run" ''
+              printf '%s\n' "$$" > /run/test-restart-pid
+              exec ${pkgs.coreutils}/bin/sleep infinity
+            '';
+          };
+        };
+      };
+
+      assertions = [
+        {
+          assertion =
+            config.my.openbao.agent.secrets."app-password".path == "/run/openbao-secrets/app-password";
+          message = "Computed secret path must be /run/openbao-secrets/<name>.";
+        }
+        {
+          assertion = config.my.openbao.agent.templates."app.env".path == "/run/openbao-secrets/app.env";
+          message = "Computed template path must be /run/openbao-secrets/<name>.";
+        }
+      ];
+    };
+
+  testScript =
+    { nodes, ... }:
+    ''
+      import json
+
+      machine.start()
+
+      with subtest("Deploy/boot safety: agent starts non-blockingly before OpenBao is initialized"):
+          machine.wait_for_unit("openbao.service")
+          machine.wait_for_open_port(8200)
+          machine.wait_for_unit("mock-oidc.service")
+          machine.wait_for_open_port(8205)
+          machine.wait_for_unit("test-consumer.service")
+          machine.wait_for_unit("test-restart.service")
+          machine.wait_for_unit("openbao-agent.service")
+          machine.wait_for_unit("multi-user.target")
+          machine.succeed("test $(systemctl show -p ProtectSystem --value openbao-agent.service) = strict")
+          machine.succeed("test $(systemctl show -p NoNewPrivileges --value openbao-agent.service) = yes")
+          machine.succeed("test $(systemctl show -p Restart --value openbao-agent.service) = on-failure")
+          machine.succeed("test $(systemctl show -p StartLimitIntervalUSec --value openbao-agent.service) = 0")
+          machine.succeed("test $(systemctl show -p DevicePolicy --value openbao-agent.service) = closed")
+          machine.succeed("test $(systemctl show -p ProtectProc --value openbao-agent.service) = invisible")
+          machine.succeed("test $(systemctl show -p ProcSubset --value openbao-agent.service) = pid")
+          machine.succeed("systemctl cat openbao-agent.service | grep -q '^SystemCallFilter=@system-service'")
+
+          # Verify openbao.service hardening (SEC-06).
+          machine.succeed("test $(systemctl show -p MemorySwapMax --value openbao.service) = 0")
+          machine.succeed("test -z \"$(systemctl show -p CapabilityBoundingSet --value openbao.service)\"")
+          machine.succeed("test -z \"$(systemctl show -p AmbientCapabilities --value openbao.service)\"")
+          machine.succeed("test $(systemctl show -p ProtectProc --value openbao.service) = invisible")
+          machine.succeed("test $(systemctl show -p ProcSubset --value openbao.service) = pid")
+          machine.succeed("test $(systemctl show -p RestrictNamespaces --value openbao.service) = yes")
+          machine.succeed("test $(systemctl show -p RestrictRealtime --value openbao.service) = yes")
+          machine.succeed("test $(systemctl show -p SystemCallArchitectures --value openbao.service) = native")
+          machine.succeed("systemctl cat openbao.service | grep -q '^SystemCallFilter=@system-service'")
+          machine.succeed("test $(stat -c '%a' /run/openbao-secrets) = 751")
+
+          # Verify logrotate configuration for audit log (SEC-14).
+          machine.succeed("grep -q '/var/log/openbao/\\*.log' ${nodes.machine.services.logrotate.configFile}")
+          machine.succeed("grep -q 'create 0600 openbao openbao' ${nodes.machine.services.logrotate.configFile}")
+          machine.succeed("grep -q 'maxsize 50M' ${nodes.machine.services.logrotate.configFile}")
+
+      with subtest("Verify mock OIDC discovery and JWKS endpoints"):
+          disc = json.loads(machine.succeed("curl --fail --silent http://127.0.0.1:8205/.well-known/openid-configuration"))
+          assert disc["issuer"] == "http://127.0.0.1:8205", disc
+          jwks = json.loads(machine.succeed("curl --fail --silent http://127.0.0.1:8205/.well-known/jwks.json"))
+          assert len(jwks["keys"]) == 1 and jwks["keys"][0]["alg"] == "ES256", jwks
+          assert jwks["keys"][0]["kty"] == "EC" and jwks["keys"][0]["crv"] == "P-256", jwks
+
+      with subtest("Initialize, unseal, and configure OpenBao"):
+          init_output = json.loads(machine.succeed("bao operator init"))
+          for key in init_output["unseal_keys_b64"][:init_output["unseal_threshold"]]:
+              machine.succeed(f"bao operator unseal {key}")
+          machine.succeed(f"bao login {init_output['root_token']}")
+
+          # Verify declarative file audit device is active, writing, and mode 0600.
+          machine.succeed("test -s /var/log/openbao/audit.log")
+          assert machine.succeed("stat -c '%a' /var/log/openbao/audit.log").strip() == "600"
+
+          machine.succeed("bao secrets enable -path=kv kv-v2")
+          machine.succeed("bao auth enable jwt")
+          jwt_cfg = json.dumps({
+              "jwks_url": "http://127.0.0.1:8205/.well-known/jwks.json",
+              "bound_issuer": "http://127.0.0.1:8205",
+              "jwt_supported_algs": ["ES256"],
+          })
+          machine.succeed(f"echo '{jwt_cfg}' | bao write auth/jwt/config -")
+          machine.succeed(
+              'printf \'path "kv/data/hosts/test/*" { capabilities = ["read"] }\\n\' '
+              '| bao policy write test-host-policy -'
+          )
+          role_cfg = json.dumps({
+              "role_type": "jwt",
+              "bound_audiences": ["openbao"],
+              "bound_claims": {"sub": "test-host"},
+              "user_claim": "sub",
+              "token_policies": ["test-host-policy"],
+              "token_ttl": "5m",
+          })
+          machine.succeed(f"echo '{role_cfg}' | bao write auth/jwt/role/test-host -")
+          machine.succeed("bao kv put kv/hosts/test/app api-key=initial-secret-value")
+
+      with subtest("Trigger JWT refresh and verify initial rendered secret and template"):
+          machine.succeed("systemctl start openbao-agent-jwt-refresh.service")
+          machine.succeed("test $(systemctl show -p DevicePolicy --value openbao-agent-jwt-refresh.service) = closed")
+          machine.succeed("test $(systemctl show -p ProtectProc --value openbao-agent-jwt-refresh.service) = invisible")
+          machine.succeed("test $(systemctl show -p ProcSubset --value openbao-agent-jwt-refresh.service) = pid")
+          machine.succeed("systemctl cat openbao-agent-jwt-refresh.service | grep -q '^SystemCallFilter=@system-service'")
+          machine.succeed('grep -qF -- "--proto \'=https\'" /etc/openbao-https-refresh-script')
+          machine.succeed('grep -qF -- "--max-filesize 65536" /etc/openbao-https-refresh-script')
+          machine.succeed("test -s /run/openbao-agent/jwt")
+          machine.wait_until_succeeds("test -s /run/openbao-secrets/app-password", timeout=60)
+          machine.wait_until_succeeds("test -s /run/openbao-secrets/app.env", timeout=60)
+
+          secret_val = machine.succeed("cat /run/openbao-secrets/app-password")
+          assert secret_val == "initial-secret-value", repr(secret_val)
+          stat_secret = machine.succeed("stat -c '%U:%G:%a' /run/openbao-secrets/app-password").strip()
+          assert stat_secret == "secretuser:secretgroup:440", stat_secret
+
+          tpl_val = machine.succeed("cat /run/openbao-secrets/app.env").strip()
+          assert tpl_val == "APP_TOKEN=initial-secret-value", repr(tpl_val)
+          stat_tpl = machine.succeed("stat -c '%U:%G:%a' /run/openbao-secrets/app.env").strip()
+          assert stat_tpl == "root:root:400", stat_tpl
+
+          # Ensure initial apply triggered reload and recorded initial PID.
+          machine.wait_until_succeeds("test -s /run/test-consumer-seen", timeout=30)
+          seen_initial = machine.succeed("cat /run/test-consumer-seen").strip()
+          assert seen_initial == "initial-secret-value", repr(seen_initial)
+
+      with subtest("Verify secret rotation updates files and triggers reloadUnits and restartUnits"):
+          reloads_before = int(machine.succeed("wc -l < /run/test-consumer-reloads").strip())
+          pid_before = machine.succeed("cat /run/test-restart-pid").strip()
+
+          machine.succeed("bao kv put kv/hosts/test/app api-key=rotated-secret-value")
+          machine.wait_until_succeeds(
+              "test \"$(cat /run/openbao-secrets/app-password)\" = rotated-secret-value",
+              timeout=60,
+          )
+          machine.wait_until_succeeds(
+              "test \"$(cat /run/openbao-secrets/app.env)\" = APP_TOKEN=rotated-secret-value",
+              timeout=60,
+          )
+          machine.wait_until_succeeds(
+              f"test \"$(wc -l < /run/test-consumer-reloads)\" -gt {reloads_before}",
+              timeout=30,
+          )
+          machine.wait_until_succeeds(
+              "test \"$(cat /run/test-consumer-seen)\" = rotated-secret-value",
+              timeout=30,
+          )
+          machine.wait_until_succeeds(
+              f"test \"$(cat /run/test-restart-pid)\" != '{pid_before}'",
+              timeout=30,
+          )
+    '';
+}

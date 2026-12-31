@@ -1,10 +1,33 @@
 { lib, config, ... }:
+let
+  cfg = config.my.tailscale;
+in
 {
   options.my.tailscale = {
     enable = lib.mkEnableOption "Enable tailscale VPN";
 
     exitNode = {
       enable = lib.mkEnableOption "Enable exit node functionality";
+    };
+
+    ssh = {
+      enable = lib.mkEnableOption "Enable Tailscale SSH";
+    };
+
+    tags = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Tailscale ACL tags to advertise on enrollment (for example [ \"tag:server\" ]).";
+      example = [ "tag:server" ];
+    };
+
+    trustedInterface = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Trust `tailscale0` in the host firewall. Defaults to true until
+        Tailscale ACLs enforce per-service access across the tailnet.
+      '';
     };
 
     authKeyFile = lib.mkOption {
@@ -19,12 +42,16 @@
     };
   };
 
-  config = lib.mkIf config.my.tailscale.enable (
+  config = lib.mkIf cfg.enable (
     lib.mkMerge [
       {
         services.tailscale = {
           enable = true;
-          authKeyFile = config.my.tailscale.authKeyFile;
+          inherit (cfg) authKeyFile;
+          extraSetFlags = lib.optional cfg.ssh.enable "--ssh";
+          extraUpFlags = lib.optional (cfg.tags != [ ]) (
+            "--advertise-tags=" + lib.concatStringsSep "," cfg.tags
+          );
         };
 
         systemd.services.tailscaled-autoconnect = lib.mkIf (config.sops.secrets != { }) {
@@ -34,15 +61,13 @@
 
         networking.firewall = {
           enable = true;
-          trustedInterfaces = [ "tailscale0" ];
+          trustedInterfaces = lib.optional cfg.trustedInterface "tailscale0";
           allowedUDPPorts = [ config.services.tailscale.port ];
           checkReversePath = "loose";
         };
       }
-      (lib.mkIf config.my.tailscale.exitNode.enable {
-        boot.kernel.sysctl = {
-          "net.ipv6.conf.all.forwarding" = 1;
-        };
+      (lib.mkIf cfg.exitNode.enable {
+        services.tailscale.useRoutingFeatures = "server";
       })
     ]
   );

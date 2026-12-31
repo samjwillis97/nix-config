@@ -37,7 +37,8 @@ on:
     # simply does not plan. The demo ships the repository's git history, so
     # every plan shows its script as an in-place update.
     paths:
-      - terranix/**
+      - terranix/cloudflare.nix
+      - terranix/waybook.nix
       - packages/design-system/**
       - packages/neovim/**
       - packages/run-planner/**
@@ -154,6 +155,7 @@ jobs:
           name: tofu-plan
           path: ${{ runner.temp }}/tofu-plan.txt
           if-no-files-found: ignore
+          retention-days: 1
 
   comment:
     name: Comment plan

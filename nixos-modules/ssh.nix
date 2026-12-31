@@ -2,7 +2,12 @@
 {
   services.openssh = {
     enable = true;
-    settings.PasswordAuthentication = false;
+    settings = {
+      PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
+      PermitRootLogin = "no";
+      AllowTcpForwarding = "local";
+    };
   };
 
   environment.systemPackages = with pkgs; [

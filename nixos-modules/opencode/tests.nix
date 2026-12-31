@@ -6,6 +6,83 @@ let
   # invoked it, which lets the test verify the arguments, the working
   # directory, the credential staging, and the inherited environment without
   # running the real agent.
+  checkNetworkIsolation = pkgs.writeText "opencode-check-network-isolation.py" ''
+    import errno
+    import socket
+
+
+    def check_blocked(host, port, expected_errnos, allow_timeout=False):
+        s = socket.socket()
+        s.settimeout(1)
+        try:
+            s.connect((host, port))
+        except TimeoutError:
+            if not allow_timeout:
+                raise AssertionError(f"{host}:{port} unexpectedly timed out")
+        except OSError as e:
+            assert e.errno in expected_errnos, (
+                f"{host}:{port} raised unexpected errno {e.errno}: {e}"
+            )
+        else:
+            raise AssertionError(f"{host}:{port} unexpectedly succeeded")
+        finally:
+            s.close()
+
+
+    check_blocked("127.0.0.1", 8200, {errno.ECONNREFUSED})
+    # Depending on kernel/BPF path, cgroup IPAddressDeny returns EPERM/EACCES or drops packets (timeout).
+    check_blocked("100.64.0.1", 4096, {errno.EPERM, errno.EACCES}, allow_timeout=True)
+    check_blocked("100.64.0.1", 8200, {errno.EPERM, errno.EACCES}, allow_timeout=True)
+
+    with socket.create_connection(("127.0.0.1", 4096), timeout=2):
+        pass
+  '';
+
+  isolationFixtureServer = pkgs.writeText "opencode-isolation-fixtures.py" ''
+    import socket
+    import threading
+
+
+    def serve(addr, port):
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((addr, port))
+        s.listen(16)
+        while True:
+            c, _ = s.accept()
+            c.close()
+
+
+    for target in [
+        ("127.0.0.1", 8200),
+        ("127.0.0.1", 4096),
+        ("100.64.0.1", 4096),
+        ("100.64.0.1", 8200),
+    ]:
+        threading.Thread(target=serve, args=target, daemon=True).start()
+    threading.Event().wait()
+  '';
+
+  waitIsolationFixtures = pkgs.writeText "opencode-isolation-fixtures-wait.py" ''
+    import socket
+    import time
+
+    for target in [
+        ("127.0.0.1", 8200),
+        ("127.0.0.1", 4096),
+        ("100.64.0.1", 4096),
+        ("100.64.0.1", 8200),
+    ]:
+        for _ in range(100):
+            try:
+                with socket.create_connection(target, timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError(f"fixture listener {target} did not become ready")
+  '';
+
   fakeOpenCode =
     (pkgs.writeShellScriptBin "opencode2" ''
       set -eu
@@ -21,6 +98,34 @@ let
       printf '%s\n' "$@" > "$HOME/opencode-server-arguments"
       printf '%s' "''${OPENCODE_SERVER_PASSWORD:-}" > "$HOME/opencode-server-password-seen"
       env > "$HOME/opencode-server-environment"
+
+      # Verify protected host paths are inaccessible inside the service sandbox.
+      for path in \
+        /run/secrets/opencode-host-readable \
+        /run/secrets.d/opencode-host-readable \
+        /run/openbao-secrets/opencode-host-readable \
+        /run/openbao-agent/opencode-host-readable \
+        /var/lib/sops-nix/opencode-host-readable \
+        /var/lib/deploy/opencode-host-readable \
+        /var/lib/openbao/opencode-host-readable \
+        /var/lib/ts-whois-jwt/opencode-host-readable \
+        /var/log/openbao/opencode-host-readable \
+        /data/opencode-host-readable \
+        /var/lib/supernote/opencode-host-readable \
+        /var/lib/supernote-opc/opencode-host-readable \
+        /var/lib/supernote-bridge/opencode-host-readable \
+        /var/lib/actual/opencode-host-readable \
+        /var/lib/postgresql/opencode-host-readable \
+        /var/lib/jellyfin/opencode-host-readable \
+        /var/lib/decypharr/opencode-host-readable \
+        /var/lib/victorialogs/opencode-host-readable; do
+        test ! -r "$path"
+      done
+
+      # Verify per-UID loopback isolation and cgroup Tailscale egress denial.
+      if [ "''${OPENCODE_TEST_NETWORK_ISOLATION:-0}" = "1" ]; then
+        ${pkgs.python3}/bin/python3 ${checkNetworkIsolation}
+      fi
 
       touch "$HOME/opencode-server-started"
       exec ${pkgs.coreutils}/bin/sleep infinity
@@ -104,13 +209,74 @@ pkgs.testers.runNixOSTest {
 
         systemd.tmpfiles.rules = [
           "d /var/lib/opencode-extra 0700 opencode opencode - -"
+          "d /run/secrets 0755 root root - -"
+          "f /run/secrets/opencode-host-readable 0444 root root - synthetic"
+          "d /run/secrets.d 0755 root root - -"
+          "f /run/secrets.d/opencode-host-readable 0444 root root - synthetic"
+          "d /run/openbao-secrets 0755 root root - -"
+          "f /run/openbao-secrets/opencode-host-readable 0444 root root - synthetic"
+          "d /run/openbao-agent 0755 root root - -"
+          "f /run/openbao-agent/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/sops-nix 0755 root root - -"
+          "f /var/lib/sops-nix/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/deploy 0755 root root - -"
+          "f /var/lib/deploy/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/openbao 0755 root root - -"
+          "f /var/lib/openbao/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/ts-whois-jwt 0755 root root - -"
+          "f /var/lib/ts-whois-jwt/opencode-host-readable 0444 root root - synthetic"
+          "d /var/log/openbao 0755 root root - -"
+          "f /var/log/openbao/opencode-host-readable 0444 root root - synthetic"
+          "d /data 0755 root root - -"
+          "f /data/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/supernote 0755 root root - -"
+          "f /var/lib/supernote/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/supernote-opc 0755 root root - -"
+          "f /var/lib/supernote-opc/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/supernote-bridge 0755 root root - -"
+          "f /var/lib/supernote-bridge/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/actual 0755 root root - -"
+          "f /var/lib/actual/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/postgresql 0755 root root - -"
+          "f /var/lib/postgresql/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/jellyfin 0755 root root - -"
+          "f /var/lib/jellyfin/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/decypharr 0755 root root - -"
+          "f /var/lib/decypharr/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/victorialogs 0755 root root - -"
+          "f /var/lib/victorialogs/opencode-host-readable 0444 root root - synthetic"
         ];
+
+        systemd.services = {
+          opencode-isolation-fixtures = {
+            wantedBy = [ "multi-user.target" ];
+            before = [ "opencode-server.service" ];
+            after = [
+              "network.target"
+              "firewall.service"
+            ];
+            requires = [ "firewall.service" ];
+            serviceConfig = {
+              ExecStart = pkgs.writeShellScript "opencode-isolation-fixtures" ''
+                set -eu
+                ${pkgs.iproute2}/bin/ip addr add 100.64.0.1/32 dev lo 2>/dev/null || true
+                exec ${pkgs.python3}/bin/python3 ${isolationFixtureServer}
+              '';
+              ExecStartPost = "${pkgs.python3}/bin/python3 ${waitIsolationFixtures}";
+            };
+          };
+          opencode-server = {
+            requires = [ "opencode-isolation-fixtures.service" ];
+            after = [ "opencode-isolation-fixtures.service" ];
+          };
+        };
 
         my.opencode = {
           enable = true;
           package = fakeOpenCode;
           servicePort = 61001;
           extraReadWritePaths = [ "/var/lib/opencode-extra" ];
+          extraEnvironment.OPENCODE_TEST_NETWORK_ISOLATION = "1";
         };
 
         assertions = [
@@ -281,6 +447,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl show -p ExecStartPre --value opencode-server.service | grep -F 'opencode-service-port'")
     machine.succeed("test $(systemctl show -p ProtectHome --value opencode-server.service) = yes")
     machine.succeed("test $(systemctl show -p ProtectSystem --value opencode-server.service) = strict")
+    machine.succeed("systemctl show -p IPAddressDeny --value opencode-server.service | grep -F '100.64.0.0/10'")
+    machine.succeed("systemctl show -p IPAddressDeny --value opencode-server.service | grep -F 'fd7a:115c:a1e0::/48'")
+    machine.succeed("${pkgs.python3}/bin/python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 8200), 2).close(); socket.create_connection((\"100.64.0.1\", 4096), 2).close()'")
     machine.succeed("systemctl cat opencode-server.service | grep -F 'ReadWritePaths=/var/lib/opencode'")
     machine.succeed("systemctl cat opencode-server.service | grep -F '/var/lib/opencode-extra'")
     machine.succeed("test $(stat -c %U /var/lib/opencode-extra) = opencode")

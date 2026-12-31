@@ -4,7 +4,14 @@
   ...
 }:
 let
-  inherit (stateSettings) bucket cloudflareKey region;
+  inherit (stateSettings)
+    accountId
+    bucket
+    cloudflareKey
+    openbaoKmsKey
+    region
+    waybookLocationKey
+    ;
 
   # The GitHub OIDC provider is created once per account by the aws-tf
   # repository; this configuration reuses it and never creates a second one.
@@ -19,12 +26,17 @@ let
   repoName = lib.removePrefix "${stateSettings.githubOwner}/" stateSettings.githubRepo;
   planSubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.planEnvironment}";
   applySubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.applyEnvironment}";
+  awsPlanSubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.awsPlanEnvironment}";
+  awsApplySubject = "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${stateSettings.awsApplyEnvironment}";
 
   # Role and inline-policy names are stable so the operator and the workflows
   # can refer to them without reading state.
   planRoleName = "NixConfigTofuPlan";
   applyRoleName = "NixConfigTofuApply";
+  awsPlanRoleName = "NixConfigAwsTofuPlan";
+  awsApplyRoleName = "NixConfigAwsTofuApply";
   inlinePolicyName = "state-access";
+  awsResourcesPolicyName = "aws-stacks-access";
   tokenSessionSeconds = 3600;
 
   # S3 object and bucket ARNs the roles are scoped to.
@@ -32,6 +44,38 @@ let
   bucketObjectsArn = "${bucketArn}/*";
   stateObjectArn = "${bucketArn}/${cloudflareKey}";
   lockObjectArn = "${stateObjectArn}.tflock";
+  openbaoKmsStateArn = "${bucketArn}/${openbaoKmsKey}";
+  openbaoKmsLockArn = "${openbaoKmsStateArn}.tflock";
+  waybookLocationStateArn = "${bucketArn}/${waybookLocationKey}";
+  waybookLocationLockArn = "${waybookLocationStateArn}.tflock";
+
+  # Resource ARNs managed by terranix/aws-openbao-kms.nix and
+  # terranix/aws-waybook-location.nix. Keep these aligned with the resource
+  # names declared in those modules.
+  openbaoIamUserArn = "arn:aws:iam::${accountId}:user/openbao-teeny-unseal";
+  openbaoKmsAliasArn = "arn:aws:kms:${region}:${accountId}:alias/openbao-teeny-unseal";
+  kmsKeyPatternArn = "arn:aws:kms:${region}:${accountId}:key/*";
+
+  waybookIamUserArn = "arn:aws:iam::${accountId}:user/waybook-location-proxy";
+  waybookRoleArn = "arn:aws:iam::${accountId}:role/waybook-location-circuit-breaker";
+  waybookLambdaArn = "arn:aws:lambda:${region}:${accountId}:function:waybook-location-circuit-breaker";
+  waybookTopicArn = "arn:aws:sns:${region}:${accountId}:waybook-location-circuit-breaker";
+  waybookAlarmArn = "arn:aws:cloudwatch:${region}:${accountId}:alarm:waybook-location-circuit-breaker-call-spike";
+  waybookBudgetArn = "arn:aws:budgets::${accountId}:budget/waybook-amazon-location-monthly";
+  waybookLogsArn = "arn:aws:logs:${region}:${accountId}:log-group:/aws/lambda/waybook-location-circuit-breaker:*";
+  # Must stay aligned with locationSettings.region in flake.nix.
+  geoMapsProviderArn = "arn:aws:geo-maps:${region}::provider/default";
+  geoPlacesProviderArn = "arn:aws:geo-places:${region}::provider/default";
+
+  # Managed IAM Permissions Boundaries (SEC-03). Names are deterministic so
+  # aws-openbao-kms.nix and aws-waybook-location.nix can reference their ARNs
+  # without reading aws-state's state.
+  openbaoUnsealBoundaryName = "NixConfigOpenBaoUnsealBoundary";
+  waybookLocationBoundaryName = "NixConfigWaybookLocationBoundary";
+  waybookCircuitBreakerBoundaryName = "NixConfigWaybookCircuitBreakerBoundary";
+  openbaoUnsealBoundaryArn = "arn:aws:iam::${accountId}:policy/${openbaoUnsealBoundaryName}";
+  waybookLocationBoundaryArn = "arn:aws:iam::${accountId}:policy/${waybookLocationBoundaryName}";
+  waybookCircuitBreakerBoundaryArn = "arn:aws:iam::${accountId}:policy/${waybookCircuitBreakerBoundaryName}";
 
   # Retention for superseded state versions and unfinished multipart uploads.
   noncurrentVersionRetentionDays = 90;
@@ -39,9 +83,25 @@ let
   abortIncompleteUploadDays = 1;
 in
 {
-  terraform.required_providers.aws = {
-    source = "hashicorp/aws";
-    version = "~> 5.100";
+  terraform = {
+    required_providers.aws = {
+      source = "hashicorp/aws";
+      version = "~> 5.100";
+    };
+
+    # The state bucket is already bootstrapped. aws-state stores its own state
+    # at aws-state/terraform.tfstate in that bucket using operator admin
+    # credentials; NONE of the CI roles (NixConfigTofu*, NixConfigAwsTofu*)
+    # have access to aws-state/terraform.tfstate. For a day-0 bootstrap on a
+    # brand-new AWS account where the bucket does not yet exist, temporarily
+    # comment out this backend block, apply to create the bucket, then restore
+    # it and run `nix run .#aws-state.init -- -migrate-state`.
+    backend.s3 = {
+      inherit (stateSettings) bucket region;
+      key = stateSettings.awsStateKey;
+      encrypt = true;
+      use_lockfile = true;
+    };
   };
 
   # The operator applies this configuration with admin credentials; pin the
@@ -187,6 +247,629 @@ in
         ];
       };
 
+      # Trust policy of the AWS plan role: only the aws-plan environment of
+      # this repository may assume it through the GitHub OIDC provider.
+      # SEC-04: the `aws-plan` GitHub environment MUST configure a required
+      # reviewer so unreviewed PR head code cannot assume NixConfigAwsTofuPlan
+      # and read plaintext IAM secret keys from openbao-kms/terraform.tfstate
+      # and waybook-location/terraform.tfstate.
+      aws_plan_trust = {
+        statement = [
+          {
+            sid = "GitHubAwsPlanEnvironment";
+            effect = "Allow";
+            actions = [ "sts:AssumeRoleWithWebIdentity" ];
+
+            principals = [
+              {
+                type = "Federated";
+                identifiers = [ (lib.tf.ref "data.aws_iam_openid_connect_provider.github.arn") ];
+              }
+            ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:aud";
+                values = [ githubOidcAudience ];
+              }
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:sub";
+                values = [ awsPlanSubject ];
+              }
+            ];
+          }
+        ];
+      };
+
+      # Trust policy of the AWS apply role: only the aws-apply environment of
+      # this repository may assume it through the GitHub OIDC provider.
+      aws_apply_trust = {
+        statement = [
+          {
+            sid = "GitHubAwsApplyEnvironment";
+            effect = "Allow";
+            actions = [ "sts:AssumeRoleWithWebIdentity" ];
+
+            principals = [
+              {
+                type = "Federated";
+                identifiers = [ (lib.tf.ref "data.aws_iam_openid_connect_provider.github.arn") ];
+              }
+            ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:aud";
+                values = [ githubOidcAudience ];
+              }
+              {
+                test = "StringEquals";
+                variable = "token.actions.githubusercontent.com:sub";
+                values = [ awsApplySubject ];
+              }
+            ];
+          }
+        ];
+      };
+
+      # AWS plan state permissions: read both AWS stack state objects and list
+      # the bucket, nothing else.
+      # SEC-04: both state files contain plaintext IAM access key secrets
+      # (openbao-kms/terraform.tfstate and waybook-location/terraform.tfstate),
+      # so the `aws-plan` GitHub environment MUST configure a required reviewer
+      # to prevent unreviewed PR head code from obtaining s3:GetObject access.
+      aws_plan_state_permissions = {
+        statement = [
+          {
+            sid = "ReadAwsStacksState";
+            effect = "Allow";
+            actions = [ "s3:GetObject" ];
+            resources = [
+              openbaoKmsStateArn
+              waybookLocationStateArn
+            ];
+          }
+          {
+            sid = "ListStateBucket";
+            effect = "Allow";
+            actions = [ "s3:ListBucket" ];
+            resources = [ bucketArn ];
+          }
+          {
+            sid = "IdentifyCredentials";
+            effect = "Allow";
+            actions = [ "sts:GetCallerIdentity" ];
+            resources = [ "*" ];
+          }
+        ];
+      };
+
+      # AWS plan resource permissions: strictly read-only refresh permissions
+      # for every resource in terranix/aws-openbao-kms.nix and
+      # terranix/aws-waybook-location.nix. Zero write or mutate actions.
+      aws_plan_resource_permissions = {
+        statement = [
+          {
+            sid = "ReadKmsKey";
+            effect = "Allow";
+            actions = [
+              "kms:DescribeKey"
+              "kms:GetKeyPolicy"
+              "kms:GetKeyRotationStatus"
+              "kms:ListResourceTags"
+            ];
+            resources = [
+              kmsKeyPatternArn
+              openbaoKmsAliasArn
+            ];
+          }
+          {
+            # kms:ListAliases does not support resource-level ARNs in AWS IAM.
+            sid = "ListKmsAliases";
+            effect = "Allow";
+            actions = [ "kms:ListAliases" ];
+            resources = [ "*" ];
+          }
+          {
+            sid = "ReadManagedIamUsers";
+            effect = "Allow";
+            actions = [
+              "iam:GetUser"
+              "iam:GetUserPolicy"
+              "iam:ListAccessKeys"
+              "iam:ListUserPolicies"
+              "iam:ListUserTags"
+            ];
+            resources = [
+              openbaoIamUserArn
+              waybookIamUserArn
+            ];
+          }
+          {
+            sid = "ReadCircuitBreakerRole";
+            effect = "Allow";
+            actions = [
+              "iam:GetRole"
+              "iam:GetRolePolicy"
+              "iam:ListAttachedRolePolicies"
+              "iam:ListInstanceProfilesForRole"
+              "iam:ListRolePolicies"
+              "iam:ListRoleTags"
+            ];
+            resources = [ waybookRoleArn ];
+          }
+          {
+            sid = "ReadCircuitBreakerLambda";
+            effect = "Allow";
+            actions = [
+              "lambda:GetFunction"
+              "lambda:GetFunctionCodeSigningConfig"
+              "lambda:GetFunctionConfiguration"
+              "lambda:GetPolicy"
+              "lambda:ListTags"
+              "lambda:ListVersionsByFunction"
+            ];
+            resources = [ waybookLambdaArn ];
+          }
+          {
+            sid = "ReadCircuitBreakerTopic";
+            effect = "Allow";
+            actions = [
+              "sns:GetSubscriptionAttributes"
+              "sns:GetTopicAttributes"
+              "sns:ListSubscriptionsByTopic"
+              "sns:ListTagsForResource"
+            ];
+            resources = [
+              waybookTopicArn
+              "${waybookTopicArn}:*"
+            ];
+          }
+          {
+            sid = "ReadWaybookAlarm";
+            effect = "Allow";
+            actions = [
+              "cloudwatch:DescribeAlarms"
+              "cloudwatch:ListTagsForResource"
+            ];
+            resources = [ waybookAlarmArn ];
+          }
+          {
+            sid = "ReadWaybookBudget";
+            effect = "Allow";
+            actions = [
+              "budgets:ListTagsForResource"
+              "budgets:ViewBudget"
+            ];
+            resources = [ waybookBudgetArn ];
+          }
+        ];
+      };
+
+      # AWS apply state permissions: read, write, and delete both AWS stack
+      # state objects and their native OpenTofu lockfile siblings.
+      aws_apply_state_permissions = {
+        statement = [
+          {
+            sid = "ReadAwsStacksState";
+            effect = "Allow";
+            actions = [ "s3:GetObject" ];
+            resources = [
+              openbaoKmsStateArn
+              openbaoKmsLockArn
+              waybookLocationStateArn
+              waybookLocationLockArn
+            ];
+          }
+          {
+            sid = "WriteAwsStacksState";
+            effect = "Allow";
+            actions = [
+              "s3:PutObject"
+              "s3:DeleteObject"
+            ];
+            resources = [
+              openbaoKmsStateArn
+              openbaoKmsLockArn
+              waybookLocationStateArn
+              waybookLocationLockArn
+            ];
+          }
+          {
+            sid = "ListStateBucket";
+            effect = "Allow";
+            actions = [ "s3:ListBucket" ];
+            resources = [ bucketArn ];
+          }
+          {
+            sid = "IdentifyCredentials";
+            effect = "Allow";
+            actions = [ "sts:GetCallerIdentity" ];
+            resources = [ "*" ];
+          }
+        ];
+      };
+
+      # AWS apply resource permissions: scoped read/write/delete permissions for
+      # every resource managed by terranix/aws-openbao-kms.nix and
+      # terranix/aws-waybook-location.nix.
+      #
+      # Security notes:
+      # - Permissions Boundaries (SEC-03) cap every IAM user/role created or
+      #   bounded by this role; iam:DeleteUserPermissionsBoundary and
+      #   iam:DeleteRolePermissionsBoundary are intentionally omitted.
+      # - KMS mutation actions are restricted by ManagedBy = "nix-config" tags
+      #   (SEC-08); kms:ScheduleKeyDeletion is omitted (prevent_destroy = true).
+      # - Both openbao-teeny-unseal and waybook-location-proxy access keys are
+      #   managed in Terranix (SEC-04 mitigated by requiring a reviewer on the
+      #   `aws-plan` GitHub environment so unreviewed PR code cannot assume
+      #   NixConfigAwsTofuPlan and read IAM secret keys from S3 state).
+      aws_apply_resource_permissions = {
+        statement = [
+          {
+            # kms:CreateKey requires Resource "*" in AWS IAM because no key ARN
+            # exists until creation completes. Enforce ManagedBy tag at creation
+            # time so ManageKmsKey can only ever touch nix-config-owned keys.
+            sid = "CreateKmsKey";
+            effect = "Allow";
+            actions = [ "kms:CreateKey" ];
+            resources = [ "*" ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:RequestTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+            ];
+          }
+          {
+            # AWS evaluates kms:TagResource against "*" when tags are supplied
+            # in kms:CreateKey; restrict allowed keys and require ManagedBy.
+            sid = "TagNewKmsKey";
+            effect = "Allow";
+            actions = [ "kms:TagResource" ];
+            resources = [ "*" ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:RequestTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+              {
+                test = "ForAllValues:StringEquals";
+                variable = "aws:TagKeys";
+                values = [
+                  "ManagedBy"
+                  "Stack"
+                ];
+              }
+            ];
+          }
+          {
+            # kms:ListAliases does not support resource-level ARNs in AWS IAM.
+            sid = "ListKmsAliases";
+            effect = "Allow";
+            actions = [ "kms:ListAliases" ];
+            resources = [ "*" ];
+          }
+          {
+            sid = "ReadKmsKey";
+            effect = "Allow";
+            actions = [
+              "kms:DescribeKey"
+              "kms:GetKeyPolicy"
+              "kms:GetKeyRotationStatus"
+              "kms:ListResourceTags"
+            ];
+            resources = [ kmsKeyPatternArn ];
+          }
+          {
+            # kms:ScheduleKeyDeletion is intentionally omitted: the OpenBao
+            # unseal CMK has lifecycle.prevent_destroy = true, so key deletion
+            # remains operator break-glass only.
+            sid = "ManageKmsKey";
+            effect = "Allow";
+            actions = [
+              "kms:DisableKey"
+              "kms:DisableKeyRotation"
+              "kms:EnableKey"
+              "kms:EnableKeyRotation"
+              "kms:PutKeyPolicy"
+              "kms:TagResource"
+              "kms:UntagResource"
+              "kms:UpdateKeyDescription"
+            ];
+            resources = [ kmsKeyPatternArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:ResourceTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+            ];
+          }
+          {
+            # AWS KMS evaluates CreateAlias/UpdateAlias against both the alias
+            # ARN and the target key ARN.
+            sid = "ManageKmsAlias";
+            effect = "Allow";
+            actions = [
+              "kms:CreateAlias"
+              "kms:DeleteAlias"
+              "kms:UpdateAlias"
+            ];
+            resources = [
+              openbaoKmsAliasArn
+              kmsKeyPatternArn
+            ];
+          }
+          {
+            # iam:DeleteUserPermissionsBoundary is omitted (SEC-03). Access key
+            # secrets written to S3 state by both stacks are gated by requiring
+            # a reviewer on the `aws-plan` GitHub environment (SEC-04).
+            sid = "ManageIamUsers";
+            effect = "Allow";
+            actions = [
+              "iam:CreateAccessKey"
+              "iam:DeleteAccessKey"
+              "iam:DeleteUser"
+              "iam:DeleteUserPolicy"
+              "iam:GetUser"
+              "iam:GetUserPolicy"
+              "iam:ListAccessKeys"
+              "iam:ListUserPolicies"
+              "iam:ListUserTags"
+              "iam:PutUserPolicy"
+              "iam:TagUser"
+              "iam:UntagUser"
+              "iam:UpdateAccessKey"
+              "iam:UpdateUser"
+            ];
+            resources = [
+              openbaoIamUserArn
+              waybookIamUserArn
+            ];
+          }
+          {
+            sid = "BoundOpenBaoUser";
+            effect = "Allow";
+            actions = [
+              "iam:CreateUser"
+              "iam:PutUserPermissionsBoundary"
+            ];
+            resources = [ openbaoIamUserArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "iam:PermissionsBoundary";
+                values = [ openbaoUnsealBoundaryArn ];
+              }
+            ];
+          }
+          {
+            sid = "BoundWaybookUser";
+            effect = "Allow";
+            actions = [
+              "iam:CreateUser"
+              "iam:PutUserPermissionsBoundary"
+            ];
+            resources = [ waybookIamUserArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "iam:PermissionsBoundary";
+                values = [ waybookLocationBoundaryArn ];
+              }
+            ];
+          }
+          {
+            # iam:DeleteRolePermissionsBoundary is intentionally omitted (SEC-03).
+            sid = "ManageCircuitBreakerRole";
+            effect = "Allow";
+            actions = [
+              "iam:DeleteRole"
+              "iam:DeleteRolePolicy"
+              "iam:GetRole"
+              "iam:GetRolePolicy"
+              "iam:ListAttachedRolePolicies"
+              "iam:ListInstanceProfilesForRole"
+              "iam:ListRolePolicies"
+              "iam:ListRoleTags"
+              "iam:PutRolePolicy"
+              "iam:TagRole"
+              "iam:UntagRole"
+              "iam:UpdateAssumeRolePolicy"
+              "iam:UpdateRole"
+            ];
+            resources = [ waybookRoleArn ];
+          }
+          {
+            sid = "BoundCircuitBreakerRole";
+            effect = "Allow";
+            actions = [
+              "iam:CreateRole"
+              "iam:PutRolePermissionsBoundary"
+            ];
+            resources = [ waybookRoleArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "iam:PermissionsBoundary";
+                values = [ waybookCircuitBreakerBoundaryArn ];
+              }
+            ];
+          }
+          {
+            sid = "PassCircuitBreakerRoleToLambda";
+            effect = "Allow";
+            actions = [ "iam:PassRole" ];
+            resources = [ waybookRoleArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "iam:PassedToService";
+                values = [ "lambda.amazonaws.com" ];
+              }
+            ];
+          }
+          {
+            sid = "ManageCircuitBreakerLambda";
+            effect = "Allow";
+            actions = [
+              "lambda:AddPermission"
+              "lambda:CreateFunction"
+              "lambda:DeleteFunction"
+              "lambda:GetFunction"
+              "lambda:GetFunctionCodeSigningConfig"
+              "lambda:GetFunctionConfiguration"
+              "lambda:GetPolicy"
+              "lambda:ListTags"
+              "lambda:ListVersionsByFunction"
+              "lambda:RemovePermission"
+              "lambda:TagResource"
+              "lambda:UntagResource"
+              "lambda:UpdateFunctionCode"
+              "lambda:UpdateFunctionConfiguration"
+            ];
+            resources = [ waybookLambdaArn ];
+          }
+          {
+            sid = "ManageCircuitBreakerTopic";
+            effect = "Allow";
+            actions = [
+              "sns:CreateTopic"
+              "sns:DeleteTopic"
+              "sns:GetSubscriptionAttributes"
+              "sns:GetTopicAttributes"
+              "sns:ListSubscriptionsByTopic"
+              "sns:ListTagsForResource"
+              "sns:SetSubscriptionAttributes"
+              "sns:SetTopicAttributes"
+              "sns:Subscribe"
+              "sns:TagResource"
+              "sns:Unsubscribe"
+              "sns:UntagResource"
+            ];
+            resources = [
+              waybookTopicArn
+              "${waybookTopicArn}:*"
+            ];
+          }
+          {
+            sid = "ManageWaybookAlarm";
+            effect = "Allow";
+            actions = [
+              "cloudwatch:DeleteAlarms"
+              "cloudwatch:DescribeAlarms"
+              "cloudwatch:ListTagsForResource"
+              "cloudwatch:PutMetricAlarm"
+              "cloudwatch:TagResource"
+              "cloudwatch:UntagResource"
+            ];
+            resources = [ waybookAlarmArn ];
+          }
+          {
+            sid = "ManageWaybookBudget";
+            effect = "Allow";
+            actions = [
+              "budgets:ListTagsForResource"
+              "budgets:ModifyBudget"
+              "budgets:TagResource"
+              "budgets:UntagResource"
+              "budgets:ViewBudget"
+            ];
+            resources = [ waybookBudgetArn ];
+          }
+        ];
+      };
+
+      # Permissions Boundary for openbao-teeny-unseal (SEC-03, SEC-08): caps
+      # effective permissions to Encrypt/Decrypt/DescribeKey on KMS keys tagged
+      # ManagedBy = "nix-config".
+      openbao_unseal_boundary = {
+        statement = [
+          {
+            sid = "OpenBaoKmsAutoUnsealBoundary";
+            effect = "Allow";
+            actions = [
+              "kms:Encrypt"
+              "kms:Decrypt"
+              "kms:DescribeKey"
+            ];
+            resources = [ kmsKeyPatternArn ];
+
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "aws:ResourceTag/ManagedBy";
+                values = [ "nix-config" ];
+              }
+            ];
+          }
+        ];
+      };
+
+      # Permissions Boundary for waybook-location-proxy (SEC-03): mirrors the
+      # exact Amazon Location v2 actions in terranix/aws-waybook-location.nix.
+      waybook_location_boundary = {
+        statement = [
+          {
+            sid = "WaybookGeoMapsBoundary";
+            effect = "Allow";
+            actions = [
+              "geo-maps:GetStyleDescriptor"
+              "geo-maps:GetTile"
+              "geo-maps:GetGlyphs"
+              "geo-maps:GetSprites"
+            ];
+            resources = [ geoMapsProviderArn ];
+          }
+          {
+            sid = "WaybookGeoPlacesBoundary";
+            effect = "Allow";
+            actions = [
+              "geo-places:SearchText"
+              "geo-places:GetPlace"
+            ];
+            resources = [ geoPlacesProviderArn ];
+          }
+        ];
+      };
+
+      # Permissions Boundary for the waybook-location-circuit-breaker role
+      # (SEC-03, SEC-20): caps effective permissions to applying the emergency
+      # deny policy on waybook-location-proxy and writing its Lambda logs.
+      waybook_circuit_breaker_boundary = {
+        statement = [
+          {
+            sid = "AttachEmergencyDenyBoundary";
+            effect = "Allow";
+            actions = [ "iam:PutUserPolicy" ];
+            resources = [ waybookIamUserArn ];
+          }
+          {
+            sid = "WriteLambdaLogsBoundary";
+            effect = "Allow";
+            actions = [
+              "logs:CreateLogGroup"
+              "logs:CreateLogStream"
+              "logs:PutLogEvents"
+            ];
+            resources = [ waybookLogsArn ];
+          }
+        ];
+      };
+
       # Bucket policy: refuse every request that does not arrive over TLS,
       # which protects state contents and the lockfile from plaintext
       # transport.
@@ -319,33 +1002,94 @@ in
       depends_on = [ "aws_s3_bucket_public_access_block.state" ];
     };
 
-    aws_iam_role.plan = {
-      name = planRoleName;
-      assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.plan_trust.json";
-      max_session_duration = tokenSessionSeconds;
+    aws_iam_policy = {
+      openbao_unseal_boundary = {
+        name = openbaoUnsealBoundaryName;
+        description = "Permissions boundary capping openbao-teeny-unseal to nix-config KMS auto-unseal actions.";
+        policy = lib.tf.ref "data.aws_iam_policy_document.openbao_unseal_boundary.json";
+      };
+
+      waybook_location_boundary = {
+        name = waybookLocationBoundaryName;
+        description = "Permissions boundary capping waybook-location-proxy to pinned Amazon Location v2 actions.";
+        policy = lib.tf.ref "data.aws_iam_policy_document.waybook_location_boundary.json";
+      };
+
+      waybook_circuit_breaker_boundary = {
+        name = waybookCircuitBreakerBoundaryName;
+        description = "Permissions boundary capping waybook-location-circuit-breaker to PutUserPolicy and its log group.";
+        policy = lib.tf.ref "data.aws_iam_policy_document.waybook_circuit_breaker_boundary.json";
+      };
     };
 
-    aws_iam_role.apply = {
-      name = applyRoleName;
-      assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.apply_trust.json";
-      max_session_duration = tokenSessionSeconds;
+    aws_iam_role = {
+      plan = {
+        name = planRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.plan_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
+
+      apply = {
+        name = applyRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.apply_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
+
+      aws_plan = {
+        name = awsPlanRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.aws_plan_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
+
+      aws_apply = {
+        name = awsApplyRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.aws_apply_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
     };
 
-    aws_iam_role_policy.plan = {
-      name = inlinePolicyName;
-      role = lib.tf.ref "aws_iam_role.plan.id";
-      policy = lib.tf.ref "data.aws_iam_policy_document.plan_permissions.json";
-    };
+    aws_iam_role_policy = {
+      plan = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.plan.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.plan_permissions.json";
+      };
 
-    aws_iam_role_policy.apply = {
-      name = inlinePolicyName;
-      role = lib.tf.ref "aws_iam_role.apply.id";
-      policy = lib.tf.ref "data.aws_iam_policy_document.apply_permissions.json";
+      apply = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.apply.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.apply_permissions.json";
+      };
+
+      aws_plan_state = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.aws_plan.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.aws_plan_state_permissions.json";
+      };
+
+      aws_plan_resources = {
+        name = awsResourcesPolicyName;
+        role = lib.tf.ref "aws_iam_role.aws_plan.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.aws_plan_resource_permissions.json";
+      };
+
+      aws_apply_state = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.aws_apply.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.aws_apply_state_permissions.json";
+      };
+
+      aws_apply_resources = {
+        name = awsResourcesPolicyName;
+        role = lib.tf.ref "aws_iam_role.aws_apply.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.aws_apply_resource_permissions.json";
+      };
     };
   };
 
   # The operator copies these ARNs into the GitHub environment variables
-  # AWS_TOFU_ROLE_ARN and records the bucket name in the flake constants.
+  # AWS_TOFU_ROLE_ARN (cloudflare-plan/apply and aws-plan/apply) and records the
+  # bucket name in the flake constants.
   output = {
     tofu_plan_role_arn = {
       value = lib.tf.ref "aws_iam_role.plan.arn";
@@ -355,8 +1099,28 @@ in
       value = lib.tf.ref "aws_iam_role.apply.arn";
     };
 
+    aws_tofu_plan_role_arn = {
+      value = lib.tf.ref "aws_iam_role.aws_plan.arn";
+    };
+
+    aws_tofu_apply_role_arn = {
+      value = lib.tf.ref "aws_iam_role.aws_apply.arn";
+    };
+
     tofu_state_bucket = {
       value = lib.tf.ref "aws_s3_bucket.state.bucket";
+    };
+
+    openbao_unseal_boundary_arn = {
+      value = lib.tf.ref "aws_iam_policy.openbao_unseal_boundary.arn";
+    };
+
+    waybook_location_boundary_arn = {
+      value = lib.tf.ref "aws_iam_policy.waybook_location_boundary.arn";
+    };
+
+    waybook_circuit_breaker_boundary_arn = {
+      value = lib.tf.ref "aws_iam_policy.waybook_circuit_breaker_boundary.arn";
     };
   };
 }

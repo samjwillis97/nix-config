@@ -281,10 +281,11 @@
             includeCmake = false;
           };
 
-          # Remote state settings shared by the aws-state stack that creates the
-          # state bucket and IAM roles, and the cloudflare stack that stores its
-          # state in that bucket. Both Terranix configurations receive this
-          # attrset as the extraArgs argument `stateSettings`.
+          # Remote state settings shared by all Terranix stacks: the aws-state
+          # stack that creates the state bucket and IAM roles, plus cloudflare,
+          # aws-openbao-kms, aws-waybook-location, and openbao. Every Terranix
+          # configuration receives this attrset as the extraArgs argument
+          # `stateSettings`.
           stateSettings =
             let
               # The bucket name is derived so the account id cannot drift from it.
@@ -294,7 +295,11 @@
               accountId = awsAccount;
               region = "ap-southeast-2";
               bucket = "${awsAccount}-nix-config-tofu-state";
+              awsStateKey = "aws-state/terraform.tfstate";
               cloudflareKey = "cloudflare/terraform.tfstate";
+              openbaoKmsKey = "openbao-kms/terraform.tfstate";
+              openbaoKey = "openbao/terraform.tfstate";
+              waybookLocationKey = "waybook-location/terraform.tfstate";
               githubRepo = "samjwillis97/nix-config";
 
               # GitHub's OIDC subject embeds these two IDs since 2026, so the
@@ -304,12 +309,15 @@
               githubRepoId = "1340405325";
               planEnvironment = "cloudflare-plan";
               applyEnvironment = "cloudflare-apply";
+              awsPlanEnvironment = "aws-plan";
+              awsApplyEnvironment = "aws-apply";
             };
         in
         {
           packages = {
             f = pkgs.callPackage ./packages/f { };
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
+            ts-whois-jwt = pkgs.callPackage ./packages/ts-whois-jwt { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
             run-planner = pkgs.callPackage ./packages/run-planner {
@@ -396,6 +404,7 @@
 
           checks = {
             supernote-bridge = config.packages.supernote-bridge;
+            ts-whois-jwt = config.packages.ts-whois-jwt;
             httpcraft = config.packages.httpcraft.tests.smoke;
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;
@@ -412,9 +421,9 @@
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
             amp-runner = import ./nixos-modules/amp/tests.nix { inherit pkgs; };
-            buildkite-agents = import ./nixos-modules/buildkite/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
+            openbao = import ./nixos-modules/openbao/tests.nix { inherit pkgs; };
             supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
             supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix {
               inherit pkgs;
@@ -516,7 +525,9 @@
 
             # The aws-state stack creates the S3 state bucket and the GitHub OIDC
             # roles that CI assumes. It is applied by an operator with AWS admin
-            # credentials and keeps its own state local.
+            # credentials and stores its own state at
+            # aws-state/terraform.tfstate in that bucket (no CI role has access
+            # to it).
             aws-state = {
               modules = [
                 ./terranix/aws-state.nix
@@ -562,6 +573,56 @@
               workdir = ".terranix/aws-waybook-location";
 
               terraformWrapper.package = pkgs.opentofu;
+            };
+
+            # Dedicated AWS KMS auto-unseal key and least-privilege IAM user for
+            # OpenBao on teeny. State lives in the shared S3 bucket; plan/apply
+            # run via GitHub Actions (aws-plan / aws-apply) after aws-state
+            # provisions the OIDC roles.
+            aws-openbao-kms = {
+              modules = [
+                ./terranix/aws-openbao-kms.nix
+              ];
+
+              extraArgs = {
+                inherit stateSettings;
+              };
+
+              workdir = ".terranix/aws-openbao-kms";
+
+              terraformWrapper.package = pkgs.opentofu;
+            };
+
+            # Declarative OpenBao mounts, JWT/OIDC auth backends, roles, and
+            # policies matching .sops.yaml trust boundaries. State lives at
+            # openbao/terraform.tfstate in the shared S3 bucket by default (no
+            # CI role has access to it).
+            openbao = {
+              modules = [
+                ./terranix/openbao.nix
+              ];
+
+              extraArgs = {
+                inherit stateSettings;
+              };
+
+              workdir = ".terranix/openbao";
+
+              terraformWrapper = {
+                package = pkgs.opentofu;
+
+                # hashicorp/vault reads VAULT_* rather than BAO_*. Reuse
+                # BAO_ADDR/BAO_TOKEN when VAULT_* are unset so operators using
+                # `bao login` can run `nix run .#openbao.plan` seamlessly.
+                prefixText = ''
+                  if [[ -z "''${VAULT_ADDR:-}" && -n "''${BAO_ADDR:-}" ]]; then
+                    export VAULT_ADDR="$BAO_ADDR"
+                  fi
+                  if [[ -z "''${VAULT_TOKEN:-}" && -n "''${BAO_TOKEN:-}" ]]; then
+                    export VAULT_TOKEN="$BAO_TOKEN"
+                  fi
+                '';
+              };
             };
           };
 
@@ -625,6 +686,7 @@
                 ++ (with pkgs; [
                   # Secrets
                   age
+                  openbao
                   ssh-to-age
                   sops
 

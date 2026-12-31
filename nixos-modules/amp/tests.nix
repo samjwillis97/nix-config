@@ -4,6 +4,86 @@ let
   syntheticEmptyAmpApiKey = pkgs.writeText "amp-test-empty-api-key" "";
   syntheticGitHubToken = pkgs.writeText "amp-test-github-token" "synthetic-github-access-token\n";
 
+  checkNetworkIsolation = pkgs.writeText "amp-check-network-isolation.py" ''
+    import errno
+    import socket
+
+
+    def check_blocked(host, port, expected_errnos, allow_timeout=False):
+        s = socket.socket()
+        s.settimeout(1)
+        try:
+            s.connect((host, port))
+        except TimeoutError:
+            if not allow_timeout:
+                raise AssertionError(f"{host}:{port} unexpectedly timed out")
+        except OSError as e:
+            assert e.errno in expected_errnos, (
+                f"{host}:{port} raised unexpected errno {e.errno}: {e}"
+            )
+        else:
+            raise AssertionError(f"{host}:{port} unexpectedly succeeded")
+        finally:
+            s.close()
+
+
+    # Blocked sensitive loopback port (iptables REJECT --reject-with tcp-reset).
+    check_blocked("127.0.0.1", 8200, {errno.ECONNREFUSED})
+    # Blocked Tailscale CGNAT address even on an otherwise-allowed port (systemd IPAddressDeny).
+    # Depending on kernel/BPF path, cgroup IPAddressDeny returns EPERM/EACCES or drops packets (timeout).
+    check_blocked("100.64.0.1", 8081, {errno.EPERM, errno.EACCES}, allow_timeout=True)
+    check_blocked("100.64.0.1", 8200, {errno.EPERM, errno.EACCES}, allow_timeout=True)
+
+    # Allowed VictoriaLogs MCP loopback port remains reachable.
+    with socket.create_connection(("127.0.0.1", 8081), timeout=2):
+        pass
+  '';
+
+  isolationFixtureServer = pkgs.writeText "amp-isolation-fixtures.py" ''
+    import socket
+    import threading
+
+
+    def serve(addr, port):
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((addr, port))
+        s.listen(16)
+        while True:
+            c, _ = s.accept()
+            c.close()
+
+
+    for target in [
+        ("127.0.0.1", 8200),
+        ("127.0.0.1", 8081),
+        ("100.64.0.1", 8081),
+        ("100.64.0.1", 8200),
+    ]:
+        threading.Thread(target=serve, args=target, daemon=True).start()
+    threading.Event().wait()
+  '';
+
+  waitIsolationFixtures = pkgs.writeText "amp-isolation-fixtures-wait.py" ''
+    import socket
+    import time
+
+    for target in [
+        ("127.0.0.1", 8200),
+        ("127.0.0.1", 8081),
+        ("100.64.0.1", 8081),
+        ("100.64.0.1", 8200),
+    ]:
+        for _ in range(100):
+            try:
+                with socket.create_connection(target, timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError(f"fixture listener {target} did not become ready")
+  '';
+
   fakeAmp = pkgs.writeShellScriptBin "amp" ''
     set -eu
 
@@ -13,13 +93,23 @@ let
     test -r "$CREDENTIALS_DIRECTORY/github-token"
     test ! -r /run/secrets/amp-api-key
     test ! -r /run/secrets.d/amp-runner-host-readable
+    test ! -r /run/openbao-secrets/amp-runner-host-readable
+    test ! -r /run/openbao-agent/amp-runner-host-readable
     test ! -r /var/lib/sops-nix/amp-runner-host-readable
     test ! -r /var/lib/deploy/amp-runner-host-readable
+    test ! -r /var/lib/openbao/amp-runner-host-readable
+    test ! -r /var/lib/ts-whois-jwt/amp-runner-host-readable
+    test ! -r /var/log/openbao/amp-runner-host-readable
     test ! -r /data/amp-runner-host-readable
     test ! -r /var/lib/supernote/amp-runner-host-readable
+    test ! -r /var/lib/supernote-opc/amp-runner-host-readable
+    test ! -r /var/lib/supernote-bridge/amp-runner-host-readable
     test ! -r /var/lib/actual/amp-runner-host-readable
     test ! -r /var/lib/postgresql/amp-runner-host-readable
     test ! -r /var/lib/jellyfin/amp-runner-host-readable
+    test ! -r /var/lib/decypharr/amp-runner-host-readable
+    test ! -r /var/lib/victorialogs/amp-runner-host-readable
+    ${pkgs.python3}/bin/python3 ${checkNetworkIsolation}
     test -w /tmp
     test ! -w /nix/store
     test "$(git config --global --get user.email)" = "amp-test@example.invalid"
@@ -110,13 +200,54 @@ let
           "f /run/secrets/amp-api-key 0444 root root - synthetic"
           "d /run/secrets.d 0755 root root - -"
           "f /run/secrets.d/amp-runner-host-readable 0444 root root - synthetic"
+          "d /run/openbao-secrets 0755 root root - -"
+          "f /run/openbao-secrets/amp-runner-host-readable 0444 root root - synthetic"
+          "d /run/openbao-agent 0755 root root - -"
+          "f /run/openbao-agent/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/lib/openbao 0755 root root - -"
+          "f /var/lib/openbao/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/lib/ts-whois-jwt 0755 root root - -"
+          "f /var/lib/ts-whois-jwt/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/log/openbao 0755 root root - -"
+          "f /var/log/openbao/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/lib/supernote-opc 0755 root root - -"
+          "f /var/lib/supernote-opc/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/lib/supernote-bridge 0755 root root - -"
+          "f /var/lib/supernote-bridge/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/lib/decypharr 0755 root root - -"
+          "f /var/lib/decypharr/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/lib/victorialogs 0755 root root - -"
+          "f /var/lib/victorialogs/amp-runner-host-readable 0444 root root - synthetic"
         ];
         services = {
           sops-install-secrets.serviceConfig = {
             Type = "oneshot";
             ExecStart = "${pkgs.coreutils}/bin/true";
           };
-          amp-runner.serviceConfig.Restart = pkgs.lib.mkForce restartPolicy;
+          # Dummy listeners so network isolation tests prove live sockets are
+          # blocked for amp while remaining reachable for root.
+          amp-isolation-fixtures = {
+            wantedBy = [ "multi-user.target" ];
+            before = [ "amp-runner.service" ];
+            after = [
+              "network.target"
+              "firewall.service"
+            ];
+            requires = [ "firewall.service" ];
+            serviceConfig = {
+              ExecStart = pkgs.writeShellScript "amp-isolation-fixtures" ''
+                set -eu
+                ${pkgs.iproute2}/bin/ip addr add 100.64.0.1/32 dev lo 2>/dev/null || true
+                exec ${pkgs.python3}/bin/python3 ${isolationFixtureServer}
+              '';
+              ExecStartPost = "${pkgs.python3}/bin/python3 ${waitIsolationFixtures}";
+            };
+          };
+          amp-runner = {
+            requires = [ "amp-isolation-fixtures.service" ];
+            after = [ "amp-isolation-fixtures.service" ];
+            serviceConfig.Restart = pkgs.lib.mkForce restartPolicy;
+          };
         };
       };
       environment.etc = {
@@ -220,6 +351,10 @@ pkgs.testers.runNixOSTest {
         machine.succeed("test -e /var/lib/amp/code/workspace-write-test")
         machine.succeed("test $(systemctl show -p ProtectSystem --value amp-runner.service) = strict")
         machine.succeed("test $(systemctl show -p NoNewPrivileges --value amp-runner.service) = yes")
+        machine.succeed("systemctl show -p IPAddressDeny --value amp-runner.service | grep -F '100.64.0.0/10'")
+        machine.succeed("systemctl show -p IPAddressDeny --value amp-runner.service | grep -F 'fd7a:115c:a1e0::/48'")
+        # Confirm root can reach the fixture listeners while amp cannot.
+        machine.succeed("${pkgs.python3}/bin/python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 8200), 2).close(); socket.create_connection((\"100.64.0.1\", 8081), 2).close()'")
         machine.succeed("! systemctl cat amp-runner.service | grep -F synthetic")
         machine.succeed("! id -nG amp | grep -qw wheel")
         machine.succeed("touch /var/lib/amp/state-persistence-fixture")
