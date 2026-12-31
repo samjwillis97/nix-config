@@ -71,6 +71,19 @@ const STATS_MESSAGE_TYPE = "nwd:stats";
 /** Message type that lists the chunks to download ahead of the guest. */
 const PREFETCH_MESSAGE_TYPE = "nwd:prefetch";
 
+/** Message type that lists the background (warm) chunks to download next. */
+const WARM_PREFETCH_MESSAGE_TYPE = "nwd:warm-prefetch";
+
+/** Message type that cancels a prefetch phase's not-yet-started chunks. */
+const PREFETCH_CANCEL_MESSAGE_TYPE = "nwd:prefetch-cancel";
+
+/** Message type of the reply that tells the page a prefetch phase finished. */
+const PREFETCH_DONE_MESSAGE_TYPE = "nwd:prefetch-done";
+
+/** Prefetch phases, as named in messages and counter fields. */
+const PREFETCH_PHASE_BOOT = "boot";
+const PREFETCH_PHASE_WARM = "warm";
+
 /** Message type that asks a waiting worker to take over immediately. */
 const SKIP_WAITING_MESSAGE_TYPE = "SKIP_WAITING";
 
@@ -83,6 +96,13 @@ const FETCH_CONCURRENCY = 6;
  * those waits; HTTP/2 carries all of them on one connection.
  */
 const PREFETCH_CONCURRENCY = 48;
+
+/**
+ * How many warm downloads may run at once. The guest is already running when
+ * the warm list starts, so it downloads gently in the background and never
+ * competes with the guest's own reads for bandwidth.
+ */
+const WARM_PREFETCH_CONCURRENCY = 16;
 
 /** Network attempts per chunk before giving up (force-cache, then reload). */
 const MAX_CHUNK_ATTEMPTS = 2;
@@ -134,6 +154,17 @@ const counters = {
   chunkCacheHits: 0,
   chunkVerifications: 0,
   manifestFetches: 0,
+  // Per-phase prefetch tallies: requested when a phase starts processing,
+  // then how many of its chunks landed, failed, or were skipped (cancelled
+  // or never started because the phase was cancelled first).
+  bootPrefetchChunks: 0,
+  bootPrefetchedChunks: 0,
+  bootPrefetchFailedChunks: 0,
+  bootPrefetchSkippedChunks: 0,
+  warmPrefetchChunks: 0,
+  warmPrefetchedChunks: 0,
+  warmPrefetchFailedChunks: 0,
+  warmPrefetchSkippedChunks: 0,
 };
 
 /** In-flight and settled manifest loads, keyed by manifest URL. */
@@ -144,6 +175,16 @@ const chunkInflight = new Map();
 
 /** The opened chunk cache, as a promise so concurrent opens share one. */
 let chunkCachePromise = null;
+
+/**
+ * The live prefetch job per phase ({ cancelled, promise } or null). The
+ * warm job waits on the boot job captured here, and a cancel message flips
+ * its job's flag so not-yet-started chunks are skipped instead of fetched.
+ */
+const prefetchJobs = {
+  [PREFETCH_PHASE_BOOT]: null,
+  [PREFETCH_PHASE_WARM]: null,
+};
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -176,8 +217,16 @@ self.addEventListener("message", (event) => {
     return;
   }
 
-  if (event.data?.type === PREFETCH_MESSAGE_TYPE) {
-    event.waitUntil(prefetchChunks(event.data.chunks ?? []));
+  if (
+    event.data?.type === PREFETCH_MESSAGE_TYPE ||
+    event.data?.type === WARM_PREFETCH_MESSAGE_TYPE
+  ) {
+    startPrefetchPhase(event);
+    return;
+  }
+
+  if (event.data?.type === PREFETCH_CANCEL_MESSAGE_TYPE) {
+    cancelPrefetchPhase(event.data.phase);
     return;
   }
 
@@ -494,25 +543,124 @@ async function prefetchChunk(imageUrl, index) {
 }
 
 /**
- * Downloads the chunks the page expects a boot to read, in the given order.
- * Guest reads do not queue behind this: they start their own load, or join
- * the one already in flight. Failures are only logged, because the guest's
- * read of the same chunk retries and reports for real.
+ * Starts one prefetch phase from a page message.
+ *
+ * The boot phase runs at the full prefetch concurrency; the warm phase
+ * waits for the boot job captured at message time, so the two never compete
+ * (the page also only sends warm once the guest runs). When the page lends
+ * a reply port, the worker answers on it once the phase settles: landed,
+ * failed, or skipped chunks are all counted in the stats snapshot either
+ * way, and a failed chunk never rejects the phase.
  */
-async function prefetchChunks(chunks) {
+function startPrefetchPhase(event) {
+  const isWarm = event.data.type === WARM_PREFETCH_MESSAGE_TYPE;
+  const phase = isWarm ? PREFETCH_PHASE_WARM : PREFETCH_PHASE_BOOT;
+
+  const job = { cancelled: false, promise: null };
+  prefetchJobs[phase] = job;
+
+  const waitFor = isWarm
+    ? (prefetchJobs[PREFETCH_PHASE_BOOT]?.promise ?? null)
+    : null;
+  const concurrency = isWarm ? WARM_PREFETCH_CONCURRENCY : PREFETCH_CONCURRENCY;
+
+  const promise = prefetchChunks(event.data.chunks ?? [], {
+    phase,
+    concurrency,
+    waitFor,
+    job,
+  });
+  job.promise = promise;
+
+  const replyPort =
+    event.ports && event.ports.length > 0 ? event.ports[0] : null;
+  const settled = replyPort
+    ? promise.then(() => {
+        replyPort.postMessage({
+          type: PREFETCH_DONE_MESSAGE_TYPE,
+          phase,
+          counters: { ...counters },
+        });
+      })
+    : promise;
+
+  event.waitUntil(settled);
+}
+
+/**
+ * Cancels one prefetch phase: chunks not yet started are skipped, in-flight
+ * loads finish and populate the cache, and the guest's own reads are
+ * unaffected either way. Unknown phases and phases with no live job are
+ * no-ops; the default phase is warm, the only one the page cancels.
+ */
+function cancelPrefetchPhase(phase) {
+  const targetPhase =
+    phase === PREFETCH_PHASE_BOOT ? PREFETCH_PHASE_BOOT : PREFETCH_PHASE_WARM;
+  const job = prefetchJobs[targetPhase];
+
+  if (job) {
+    job.cancelled = true;
+  }
+}
+
+/**
+ * Downloads one phase's chunks in the given order.
+ *
+ * Guest reads do not queue behind this: they start their own load, or join
+ * the one already in flight. Failures are only logged and counted, because
+ * the guest's read of the same chunk retries and reports for real. A phase
+ * cancelled before it starts (still waiting on the boot phase) skips every
+ * chunk without touching the network.
+ */
+async function prefetchChunks(
+  chunks,
+  {
+    phase = PREFETCH_PHASE_BOOT,
+    concurrency = PREFETCH_CONCURRENCY,
+    waitFor = null,
+    job = null,
+  } = {},
+) {
+  // The warm phase never competes with the boot phase for the connection.
+  if (waitFor) {
+    await waitFor.catch(() => {});
+  }
+
+  const requestedField = `${phase}PrefetchChunks`;
+  const prefetchedField = `${phase}PrefetchedChunks`;
+  const failedField = `${phase}PrefetchFailedChunks`;
+
+  if (job?.cancelled) {
+    counters[`${phase}PrefetchSkippedChunks`] += chunks.length;
+    console.warn(
+      `[sw] ${phase} prefetch cancelled before starting; skipped ${chunks.length} chunks`,
+    );
+    return;
+  }
+
+  counters[requestedField] += chunks.length;
   let failed = 0;
 
   await mapWithConcurrency(
     chunks,
     async ({ url, index }) => {
+      // Cancellation is checked per chunk: the queue stops starting new
+      // downloads, while in-flight ones still land in the cache.
+      if (job?.cancelled) {
+        counters[`${phase}PrefetchSkippedChunks`] += 1;
+        return;
+      }
+
       try {
         await prefetchChunk(new URL(url), index);
+        counters[prefetchedField] += 1;
       } catch (err) {
         failed += 1;
+        counters[failedField] += 1;
         console.warn("[sw] prefetch failed:", err);
       }
     },
-    PREFETCH_CONCURRENCY,
+    concurrency,
   );
 
   if (failed > 0) {

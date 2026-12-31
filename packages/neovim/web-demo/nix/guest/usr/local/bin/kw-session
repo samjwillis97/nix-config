@@ -22,6 +22,11 @@ export TERMINFO_DIRS=/usr/share/terminfo
 # is the only guest-side knob: the query happens too early for --cmd or
 # 'background' to matter.
 export NVIM_NOTTYFAST=1
+# nixd evaluates the nixpkgs tree on /mnt/pkgs; the guest has no local nix
+# store, and the default local-store remote deadlocks that evaluation.
+# dummy:// answers every store query with "not present", which is all nixd
+# needs to parse and evaluate the source tree it was handed.
+export NIX_REMOTE=dummy://
 export PAGER=cat
 export HOME=/home/user
 export XDG_CONFIG_HOME=$HOME/.config

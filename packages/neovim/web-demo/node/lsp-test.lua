@@ -15,7 +15,14 @@ local RESULT_PATH = "/home/user/kw-lsp-result.json"
 local DIAGNOSTIC_PATH = REPO_DIR .. "/kw-lsp-diagnostic.nix"
 local DEFINE_PATH = REPO_DIR .. "/kw-lsp-definition.nix"
 local COMPLETE_PATH = REPO_DIR .. "/kw-lsp-completion.nix"
+local PKGS_PATH = REPO_DIR .. "/kw-lsp-pkgs.nix"
 local FORMAT_PATH = REPO_DIR .. "/kw-lsp-format.nix"
+
+-- The nixpkgs source tree kw-init mounts from the third disk, when the
+-- harness attached one. Its presence is what the pkgs stages gate on: with
+-- no tree there is nothing to complete against, and the host harness does
+-- not expect the pkgs checks at all.
+local PKGS_SOURCE_DIR = "/mnt/pkgs/source"
 
 -- Polling bounds: generous against a wasm guest on a busy runner, because a
 -- passing run never waits them out (every wait returns as soon as the
@@ -27,6 +34,18 @@ local DEFINITION_TIMEOUT_MS = 60000
 local COMPLETION_TIMEOUT_MS = 60000
 local REQUEST_TIMEOUT_MS = 5000
 local COMPLETION_RETRY_WAIT_MS = 500
+
+-- Bounds for the pkgs stages. The first completion against the mounted
+-- nixpkgs tree pays nixd's cold evaluation of that tree in the guest
+-- (measured ~2.7 s with the chunks already local, and the request must be
+-- allowed to run that long in one piece), so its deadline and its
+-- per-request slice are both far beyond the let-binding stages above.
+-- Hover and the lib completion run after that evaluation and are warm,
+-- but keep generous deadlines against a busy runner.
+local PKGS_COMPLETION_TIMEOUT_MS = 180000
+local PKGS_HOVER_TIMEOUT_MS = 60000
+local LIB_COMPLETION_TIMEOUT_MS = 60000
+local PKGS_REQUEST_SLICE_MS = 30000
 local MESSAGES_TAIL_CHARS = 8000
 
 -- The undefined variable the diagnostic stage plants, and the exact words
@@ -73,6 +92,9 @@ local result = {
     undefinedVariableDiagnostic = false,
     goToDefinitionFindsLetBinding = false,
     completionOffersLetBinding = false,
+    pkgsCompletionOffersHello = false,
+    hoverOnPkgsHello = false,
+    libCompletionOffersMkIf = false,
     formatOnSaveSmallFile = false,
     formatOnSaveFlake = false,
   },
@@ -130,6 +152,75 @@ local function wait_for_nixd(bufnr, timeout_ms)
     return nixd_client(bufnr) ~= nil
   end, POLL_INTERVAL_MS)
   return nixd_client(bufnr)
+end
+
+-- Whether kw-init mounted the nixpkgs tree: the gate for the pkgs stages.
+local has_pkgs_source = vim.fn.isdirectory(PKGS_SOURCE_DIR) == 1
+
+-- One synchronous completion request at an explicit position, summarised
+-- to labels. buf_request_sync waits the full slice for nixd's reply --
+-- the cold nixpkgs evaluation included -- instead of abandoning the
+-- request after REQUEST_TIMEOUT_MS and queueing another behind it the
+-- way the let-binding stage polls. A nil reply means the slice ran out.
+local function completion_labels_at(bufnr, line_zero_based, character)
+  local reply = vim.lsp.buf_request_sync(bufnr, "textDocument/completion", {
+    textDocument = { uri = vim.uri_from_bufnr(bufnr) },
+    position = { line = line_zero_based, character = character },
+    context = { triggerKind = 1 },
+  }, PKGS_REQUEST_SLICE_MS)
+
+  local labels = {}
+  for _, entry in pairs(reply or {}) do
+    if type(entry) == "table" and type(entry.result) == "table" then
+      for _, item in ipairs(entry.result.items or entry.result) do
+        if type(item) == "table" and item.label ~= nil then
+          table.insert(labels, item.label)
+        end
+      end
+    end
+  end
+  return labels
+end
+
+-- Polls completion at one position until `wanted` is among the labels or
+-- the deadline passes; returns the last labels seen. Each attempt is one
+-- synchronous slice, so a cold evaluation is paid once by the first
+-- attempt rather than restarted by every retry.
+local function wait_for_completion_label(bufnr, line_zero_based, character, wanted, timeout_ms)
+  local deadline_ms = now_ms() + timeout_ms
+  local labels = {}
+  while now_ms() < deadline_ms do
+    labels = completion_labels_at(bufnr, line_zero_based, character)
+    if vim.tbl_contains(labels, wanted) then
+      return labels, true
+    end
+    vim.wait(COMPLETION_RETRY_WAIT_MS, function()
+      return false
+    end, POLL_INTERVAL_MS)
+  end
+  return labels, false
+end
+
+-- Flattens a hover reply's contents (a markup string, a marked string, or
+-- a list of either) into one searchable string.
+local function flatten_hover_contents(value, parts)
+  if type(value) == "string" then
+    table.insert(parts, value)
+  elseif type(value) == "table" then
+    for _, nested in pairs(value) do
+      flatten_hover_contents(nested, parts)
+    end
+  end
+  return parts
+end
+
+-- The character offset just after `needle` on a 0-based line, for placing
+-- a request at the end of a prefix: the plain find's 1-based start, plus
+-- the needle's length.
+local function end_of_needle(buf_lines, line_zero_based, needle)
+  local start = buf_lines[line_zero_based + 1]:find(needle, 1, true)
+  assert(start ~= nil, needle .. " not found on line " .. (line_zero_based + 1))
+  return start + #needle - 1
 end
 
 -- Runs one stage, turning a Lua error into a recorded failure with the
@@ -295,6 +386,136 @@ run_stage("completionOffersLetBinding", function()
       return false
     end, POLL_INTERVAL_MS)
   end
+end)
+
+-- Stages 4b-4d: the nixpkgs tree, when the harness attached its disk.
+-- One file carries all three probes -- a pkgs.hello use, a pkgs.hel
+-- prefix and a lib.mkI prefix -- and the stages share its buffer, so the
+-- cold nixpkgs evaluation nixd pays for the first completion is paid
+-- once: the completion stage times it, hover and lib run warm after it.
+-- With no disk attached every stage returns at once and leaves its check
+-- false, which the host harness ignores (it expects these checks only
+-- when it attached a pkgs disk).
+local PKGS_FILE_LINES = {
+  "{ pkgs, lib, ... }: {",
+  "  helloPackage = pkgs.hello;",
+  "  helPrefix = pkgs.hel;",
+  "  mkPrefix = lib.mkI;",
+  "}",
+}
+local PKGS_HELLO_LINE_ZERO_BASED = 1
+local PKGS_HEL_LINE_ZERO_BASED = 2
+local LIB_MK_LINE_ZERO_BASED = 3
+
+local pkgs_bufnr = nil
+
+-- Stage 4b: completion after `pkgs.hel` offers `hello`. This is the cold
+-- request: nixd evaluates the whole mounted nixpkgs tree to answer it.
+run_stage("pkgsCompletionOffersHello", function()
+  result.details.pkgs = { sourcePresent = has_pkgs_source, sourceDir = PKGS_SOURCE_DIR }
+  if not has_pkgs_source then
+    return
+  end
+
+  write_lines(PKGS_PATH, PKGS_FILE_LINES)
+  local started_ms = now_ms()
+  pkgs_bufnr = edit_file(PKGS_PATH)
+  local client = wait_for_nixd(pkgs_bufnr, PKGS_COMPLETION_TIMEOUT_MS)
+  result.details.pkgsCompletion = { clientAttached = client ~= nil, labels = {} }
+  if client == nil then
+    return
+  end
+
+  local buf_lines = vim.api.nvim_buf_get_lines(pkgs_bufnr, 0, -1, false)
+  local character = end_of_needle(buf_lines, PKGS_HEL_LINE_ZERO_BASED, "pkgs.hel")
+  local labels, found = wait_for_completion_label(
+    pkgs_bufnr, PKGS_HEL_LINE_ZERO_BASED, character, "hello", PKGS_COMPLETION_TIMEOUT_MS
+  )
+  result.timings.pkgsCompletionMs = math.floor(now_ms() - started_ms)
+  result.details.pkgsCompletion.labels = labels
+  result.checks.pkgsCompletionOffersHello = found
+end)
+
+-- Stage 4c: hover on `pkgs.hello` describes the hello package: its
+-- contents name the ``hello-<version>`` derivation.
+run_stage("hoverOnPkgsHello", function()
+  if not has_pkgs_source then
+    return
+  end
+  if pkgs_bufnr == nil then
+    pkgs_bufnr = edit_file(PKGS_PATH)
+  end
+  local client = wait_for_nixd(pkgs_bufnr, PKGS_HOVER_TIMEOUT_MS)
+  result.details.pkgsHover = { clientAttached = client ~= nil }
+  if client == nil then
+    return
+  end
+
+  -- The cursor character sits one past the `hello` word's first letter,
+  -- still inside the attribute name hover resolves. The needle is
+  -- `pkgs.hello`, not `hello`: the line's binding name (helloPackage)
+  -- contains `hello` first, and hovering that asks nixd for an option,
+  -- not a package.
+  local buf_lines = vim.api.nvim_buf_get_lines(pkgs_bufnr, 0, -1, false)
+  local pkgs_hello_start = buf_lines[PKGS_HELLO_LINE_ZERO_BASED + 1]:find("pkgs.hello", 1, true)
+  assert(pkgs_hello_start ~= nil, "pkgs.hello not found in pkgs fixture")
+  local position = {
+    line = PKGS_HELLO_LINE_ZERO_BASED,
+    character = pkgs_hello_start - 1 + #"pkgs." + 1,
+  }
+
+  local started_ms = now_ms()
+  local deadline_ms = now_ms() + PKGS_HOVER_TIMEOUT_MS
+  local hover_text = ""
+  local found = false
+  while now_ms() < deadline_ms and not found do
+    local reply = vim.lsp.buf_request_sync(pkgs_bufnr, "textDocument/hover", {
+      textDocument = { uri = vim.uri_from_bufnr(pkgs_bufnr) },
+      position = position,
+    }, PKGS_REQUEST_SLICE_MS)
+    local parts = {}
+    for _, entry in pairs(reply or {}) do
+      if type(entry) == "table" and type(entry.result) == "table" then
+        flatten_hover_contents(entry.result.contents, parts)
+      end
+    end
+    hover_text = table.concat(parts, "\n")
+    found = hover_text:find("hello-", 1, true) ~= nil
+    if not found then
+      vim.wait(COMPLETION_RETRY_WAIT_MS, function()
+        return false
+      end, POLL_INTERVAL_MS)
+    end
+  end
+  result.timings.pkgsHoverMs = math.floor(now_ms() - started_ms)
+  result.details.pkgsHover.text = hover_text
+  result.checks.hoverOnPkgsHello = found
+end)
+
+-- Stage 4d: completion after `lib.mkI` offers `mkIf`, from the same
+-- evaluated nixpkgs tree the pkgs stages populated.
+run_stage("libCompletionOffersMkIf", function()
+  if not has_pkgs_source then
+    return
+  end
+  if pkgs_bufnr == nil then
+    pkgs_bufnr = edit_file(PKGS_PATH)
+  end
+  local client = wait_for_nixd(pkgs_bufnr, LIB_COMPLETION_TIMEOUT_MS)
+  result.details.libCompletion = { clientAttached = client ~= nil, labels = {} }
+  if client == nil then
+    return
+  end
+
+  local started_ms = now_ms()
+  local buf_lines = vim.api.nvim_buf_get_lines(pkgs_bufnr, 0, -1, false)
+  local character = end_of_needle(buf_lines, LIB_MK_LINE_ZERO_BASED, "lib.mkI")
+  local labels, found = wait_for_completion_label(
+    pkgs_bufnr, LIB_MK_LINE_ZERO_BASED, character, "mkIf", LIB_COMPLETION_TIMEOUT_MS
+  )
+  result.timings.libCompletionMs = math.floor(now_ms() - started_ms)
+  result.details.libCompletion.labels = labels
+  result.checks.libCompletionOffersMkIf = found
 end)
 
 -- Stage 5: a plain `:write` of a small, badly formatted new file. The

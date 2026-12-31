@@ -1,9 +1,11 @@
 // Image paths and kernel command line shared by the harnesses.
 //
-// DISTRO and REPO override the images (default: img/nvim.erofs and the
-// img/repo.erofs that build-repo.sh writes, relative to the web-demo
-// directory), so a derivation's image can be tested in place without copying
-// it around.
+// DISTRO, REPO and PKGS override the images (defaults: img/nvim.erofs, the
+// img/repo.erofs that build-repo.sh writes, and img/pkgs.erofs when that
+// file exists, all relative to the web-demo directory), so a derivation's
+// image can be tested in place without copying it around. PKGS is optional:
+// with no nixpkgs image the guest boots exactly as before (kw-init tolerates
+// the absent disk), and only the lsp.mjs pkgs checks are skipped.
 //
 // createKernel's `cmdline` *replaces* the command line the kernel was built
 // with (unkernel's bundled one is "console=hvc0 rdinit=/init"; its own zram,
@@ -15,10 +17,24 @@
 // kwdemo.shell=1 is the guest's escape hatch: kw-session runs a root shell
 // (with the "kwdemo:" prompt) instead of nvim when it finds the marker in
 // /proc/cmdline.
+import fs from "node:fs";
 import { bundledBoot, bundledKernelUrl, loadKernelModule } from "unkernel/node";
 
 export const DISTRO = process.env.DISTRO ?? "img/nvim.erofs";
 export const REPO = process.env.REPO ?? "img/repo.erofs";
+
+/** Default nixpkgs image path, attached only when the file exists. */
+const DEFAULT_PKGS = "img/pkgs.erofs";
+
+/**
+ * The nixpkgs source image to attach, or null for none. PKGS names one
+ * explicitly; without it, img/pkgs.erofs is attached when present, so a
+ * plain `node node/lsp.mjs` after building the image into img/ exercises
+ * the pkgs checks, and a boot-trace sandbox (no img/) attaches nothing.
+ */
+export const PKGS =
+  process.env.PKGS ?? (fs.existsSync(DEFAULT_PKGS) ? DEFAULT_PKGS : null);
+
 export const SHELL_MARKER = "kwdemo.shell=1";
 
 // The bundled command line plus extra options: the options the guest reads
@@ -36,8 +52,16 @@ export function shellCmdline() {
   return bundledCmdline([SHELL_MARKER]);
 }
 
-// The disks every harness boots with: the root image, then the repo image
-// read-only (the guest never writes it; kw-init makes the writable copy).
+// The disks every harness boots with, in guest device order: the repo image
+// read-only first (/dev/wdb; the guest never writes it, kw-init makes the
+// writable copy), then the nixpkgs source image read-only (/dev/wdc) when
+// PKGS names one.
 export function disks() {
-  return [{ kind: "file", path: REPO, readOnly: true }];
+  const result = [{ kind: "file", path: REPO, readOnly: true }];
+
+  if (PKGS !== null) {
+    result.push({ kind: "file", path: PKGS, readOnly: true });
+  }
+
+  return result;
 }
