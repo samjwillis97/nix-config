@@ -352,6 +352,31 @@ in
         authKeyFile = config.sops.secrets."tailscale-auth-key".path;
       };
 
+      openbao.server = {
+        enable = true;
+        apiAddress = "https://teeny.tailfba7c.ts.net";
+        seal = {
+          type = "awskms";
+          awskms = {
+            region = "ap-southeast-2";
+            kmsKeyId = "alias/openbao-teeny-unseal";
+            sharedCredentialsFile = "/var/lib/openbao-bootstrap/aws-credentials";
+          };
+        };
+        tailscaleServe = {
+          enable = true;
+          httpsPort = 443;
+        };
+        whoisJwt = {
+          enable = true;
+          authKeyFile = "/var/lib/openbao-bootstrap/ts-whois-jwt-authkey";
+        };
+        tsidp = {
+          enable = true;
+          environmentFile = "/var/lib/openbao-bootstrap/tsidp-env";
+        };
+      };
+
       deploy-rs = {
         enable = true;
         githubActions.enable = true;
