@@ -367,14 +367,10 @@ in
           enable = true;
           httpsPort = 443;
         };
-        whoisJwt = {
-          enable = true;
-          authKeyFile = "/var/lib/openbao-bootstrap/ts-whois-jwt-authkey";
-        };
-        tsidp = {
-          enable = true;
-          environmentFile = "/var/lib/openbao-bootstrap/tsidp-env";
-        };
+        # Both tsnet nodes now use persisted state in /var/lib/ts-whois-jwt
+        # and /var/lib/tsidp; the one-time bootstrap auth keys are consumed.
+        whoisJwt.enable = true;
+        tsidp.enable = true;
       };
 
       deploy-rs = {
