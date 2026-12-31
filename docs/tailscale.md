@@ -42,7 +42,9 @@ the deny-by-default ACLs:
 | `personal-desktop`               | `tag:workstation`, `tag:deploy-target` | `githubActions.enable = true, auto = false, remoteBuild = true`; operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`).                 |
 | `wsl-personal`                   | `tag:workstation`                      | `githubActions.enable = false`; intentionally excluded from `tag:deploy-target`. Operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`). |
 | `staging-vm`                     | `tag:staging`                          | Isolated from `teeny` media/admin/webhook ports and from `personal-desktop:4096`.                                                                                 |
+| `homeassistant` (HAOS RPi)       | `tag:homeassistant`                    | Inbound `tcp:8123` only from `group:admin` and `tag:workstation`; zero outbound tailnet grants, no Tailscale SSH, exit node & subnet router unused.               |
 | `sams-macbook-air` (macOS)       | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                                                                                           |
+| `iphone183` (iOS)                | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                                                                                           |
 | `deploy.yml` CI runner           | `tag:ci-deploy`                        | Ephemeral OIDC runner; `tag:openbao:443` + Tailscale SSH (`deploy`) to deploy targets.                                                                            |
 | `tofu-*.yml` CI runners          | `tag:ci-tofu`                          | Ephemeral; `tag:openbao:443` only (no SSH, no host services).                                                                                                     |
 | GitHub Actions build runners     | `tag:ci-build`                         | Ephemeral (e.g. `nvim-web-demo`); `tag:openbao:443` only (no SSH, no host services).                                                                              |
@@ -58,6 +60,10 @@ the deny-by-default ACLs:
   enabled). AdGuard Home Web UI (`3001`), legacy Supernote (`18072`, `19072`,
   `19443`), and the `supernote-bridge` webhook (`18090`) remain **denied**.
 - `tag:staging` (`staging-vm`) on `tcp:22`.
+- `tag:homeassistant` (`homeassistant`, Raspberry Pi HAOS) on `tcp:8123` only.
+  `tag:homeassistant` has zero outbound tailnet grants, no Tailscale SSH rules,
+  and does not use exit node or subnet router features (`autoApprovers` remains
+  empty).
 - `tag:idp` (`tsidp`) on `tcp:443` so browser-based `bao login -method=oidc`
   works from `personal-desktop` and `wsl-personal`.
 - `tag:openbao` and `tag:openbao-whois` on `tcp:443`.

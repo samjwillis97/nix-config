@@ -133,6 +133,8 @@ let
       "tag:workstation" = [ "group:admin" ];
       # Isolated staging / test VMs (staging-vm).
       "tag:staging" = [ "group:admin" ];
+      # Home Assistant OS on Raspberry Pi (inbound tcp:8123 only; zero outbound).
+      "tag:homeassistant" = [ "group:admin" ];
       # OpenBao API/UI endpoint (dedicated tsnet node, or secondary tag on teeny).
       "tag:openbao" = [ "group:admin" ];
       # ts-whois-jwt tsnet attestation endpoint on teeny.
@@ -208,6 +210,17 @@ let
         dst = [ "tag:staging" ];
         ip = [ "tcp:22" ];
       }
+
+      # Human admins and workstations -> Home Assistant UI/API (tcp:8123 only).
+      # Exit node and subnet router features are unused; autoApprovers stays empty.
+      {
+        src = [
+          "group:admin"
+          "tag:workstation"
+        ];
+        dst = [ "tag:homeassistant" ];
+        ip = [ "tcp:8123" ];
+      }
     ]
     ++ lib.optional settings.enableServerAdGuardDnsFromPeers {
       # Workstations and staging -> AdGuard Home DNS on teeny.
@@ -274,7 +287,8 @@ let
         ip = [ "tcp:443" ];
       }
 
-      # NOTE: tag:ci-tailscale intentionally has ZERO data-plane grants.
+      # NOTE: tag:ci-tailscale and tag:homeassistant intentionally have ZERO
+      # outbound data-plane grants.
     ];
 
     # Tailscale SSH rules. Network-layer tcp:22 must also be permitted in grants
@@ -323,6 +337,7 @@ let
           "tag:workstation:22"
           "tag:workstation:4096"
           "tag:staging:22"
+          "tag:homeassistant:8123"
         ];
         deny = [
           "tag:server:3001"
@@ -334,6 +349,8 @@ let
           "tag:server:8205"
           "tag:server:9428"
           "tag:staging:8096"
+          "tag:homeassistant:22"
+          "tag:homeassistant:443"
         ];
       }
 
@@ -368,6 +385,7 @@ let
           "tag:server:8989"
           "tag:server:9696"
           "tag:staging:22"
+          "tag:homeassistant:8123"
           "tag:openbao:443"
           "tag:openbao-whois:443"
           "tag:idp:443"
@@ -379,6 +397,8 @@ let
           "tag:server:19072"
           "tag:server:19443"
           "tag:server:18090"
+          "tag:homeassistant:22"
+          "tag:homeassistant:443"
         ]
         ++ lib.optional (!settings.enableServerAdGuardDnsFromPeers) "tag:server:53";
       }
@@ -402,8 +422,27 @@ let
           "tag:server:18090"
           "tag:workstation:4096"
           "tag:idp:443"
+          "tag:homeassistant:8123"
         ]
         ++ lib.optional (!settings.enableServerAdGuardDnsFromPeers) "tag:server:53";
+      }
+
+      # Home Assistant (Raspberry Pi HAOS) -> ZERO outbound tailnet access.
+      {
+        src = "tag:homeassistant";
+        proto = "tcp";
+        deny = [
+          "tag:server:22"
+          "tag:server:53"
+          "tag:server:443"
+          "tag:server:8096"
+          "tag:openbao:443"
+          "tag:openbao-whois:443"
+          "tag:idp:443"
+          "tag:workstation:22"
+          "tag:workstation:4096"
+          "tag:staging:22"
+        ];
       }
 
       # DNS UDP check when peer DNS is enabled.
@@ -435,6 +474,7 @@ let
           "tag:server:18090"
           "tag:openbao-whois:443"
           "tag:idp:443"
+          "tag:homeassistant:8123"
         ];
       }
 
@@ -451,6 +491,7 @@ let
           "tag:deploy-target:22"
           "tag:openbao-whois:443"
           "tag:idp:443"
+          "tag:homeassistant:8123"
         ];
       }
 
@@ -466,6 +507,7 @@ let
           "tag:deploy-target:22"
           "tag:openbao-whois:443"
           "tag:idp:443"
+          "tag:homeassistant:8123"
         ];
       }
 
@@ -479,6 +521,7 @@ let
           "tag:openbao-whois:443"
           "tag:staging:22"
           "tag:workstation:22"
+          "tag:homeassistant:8123"
         ];
       }
     ];
@@ -550,6 +593,27 @@ let
         deny = [
           "deploy"
           "sam"
+          "root"
+        ];
+      }
+      {
+        src = "tag:homeassistant";
+        dst = [
+          "tag:server"
+          "tag:workstation"
+          "tag:staging"
+        ];
+        deny = [
+          "deploy"
+          "sam"
+          "root"
+        ];
+      }
+      {
+        src = primaryAdmin;
+        dst = [ "tag:homeassistant" ];
+        deny = settings.adminSshUsers ++ [
+          "deploy"
           "root"
         ];
       }
