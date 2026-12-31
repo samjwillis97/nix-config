@@ -191,6 +191,20 @@ let
         ip = [ "tcp:443" ];
       }
 
+      # Human admins -> tsidp Admin UI capability (DCR stays disabled).
+      {
+        src = [ "group:admin" ];
+        dst = [ "tag:idp" ];
+        app = {
+          "tailscale.com/cap/tsidp" = [
+            {
+              allow_admin_ui = true;
+              allow_dcr = false;
+            }
+          ];
+        };
+      }
+
       # Human admins -> workstations (SSH, opencode-server, Steam Remote Play).
       {
         src = [ "group:admin" ];

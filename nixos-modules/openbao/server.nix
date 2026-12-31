@@ -666,6 +666,7 @@ in
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
+            TimeoutStartSec = "60s";
             ExecStart = lib.escapeShellArgs [
               (lib.getExe config.services.tailscale.package)
               "serve"
