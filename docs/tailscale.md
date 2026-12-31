@@ -132,7 +132,9 @@ refuses to replace a non-default live policy until you import it into state.
 2. **Provide credentials via environment variables** (never hardcode them):
    - Recommended: OAuth client created in Admin Console -> Settings -> Trust
      credentials with scopes `policy_file`, `dns`, `feature_settings`,
-     `devices:core:read`, `devices:posture_attributes:read`:
+     `networking_settings` (**Networking Settings** `Write`, needed for
+     `https_enabled` on `tailscale_tailnet_settings`), `devices:core:read`,
+     `devices:posture_attributes:read`:
      ```console
      export TAILSCALE_OAUTH_CLIENT_ID="..."
      export TAILSCALE_OAUTH_CLIENT_SECRET="..."
@@ -209,10 +211,15 @@ GitHub OIDC trust credentials declaratively.
      - Tags: `tag:ci-deploy`
    - **`tofu-tailscale-plan.yml` (`tailscale-plan`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`
-     - Scopes: `policy_file:read`, `dns:read`, `feature_settings:read`
+     - Scopes: `policy_file:read`, `dns:read`, `feature_settings:read`,
+       `networking_settings:read` (**Feature Settings** `Read` and
+       **Networking Settings** `Read` — needed for `https_enabled` on
+       `tailscale_tailnet_settings`)
    - **`tofu-tailscale-apply.yml` (`tailscale-apply`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`
-     - Scopes: `policy_file`, `dns`, `feature_settings`
+     - Scopes: `policy_file`, `dns`, `feature_settings`, `networking_settings`
+       (**Feature Settings** `Write` and **Networking Settings** `Write` —
+       needed for `https_enabled` on `tailscale_tailnet_settings`)
 3. Copy each generated **Client ID** and **Audience** into the corresponding
    GitHub Environment variables:
    - `production` (`deploy.yml`): `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`
@@ -234,10 +241,14 @@ via GitHub OIDC — zero static GitHub secrets are required:
    Identities (`https://token.actions.githubusercontent.com`):
    - **Plan**: `sub` =
      `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`,
-     read-only scopes (`policy_file:read`, `dns:read`, `feature_settings:read`).
+     read-only scopes (`policy_file:read`, `dns:read`, `feature_settings:read`,
+     `networking_settings:read` — **Networking Settings** `Read`, needed for
+     `https_enabled` on `tailscale_tailnet_settings`).
    - **Apply**: `sub` =
      `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`,
-     write scopes (`policy_file`, `dns`, `feature_settings`).
+     write scopes (`policy_file`, `dns`, `feature_settings`,
+     `networking_settings` — **Networking Settings** `Write`, needed for
+     `https_enabled` on `tailscale_tailnet_settings`).
 3. **Create the GitHub environments**: under Settings -> Environments, create:
    - `tailscale-plan`: allow PR branches, optional reviewer.
    - `tailscale-apply`: **Required reviewer**, `main` branch only.

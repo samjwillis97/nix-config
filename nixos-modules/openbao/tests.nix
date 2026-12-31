@@ -541,6 +541,13 @@ pkgs.testers.runNixOSTest {
           init_output = json.loads(machine.succeed("bao operator init"))
           for key in init_output["unseal_keys_b64"][:init_output["unseal_threshold"]]:
               machine.succeed(f"bao operator unseal {key}")
+          # Wait until OpenBao finishes acquiring its active lock (initialized,
+          # unsealed, and active leader -> HTTP 200) to avoid the standby
+          # readonly-storage race before login.
+          machine.wait_until_succeeds(
+              "test \"$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8200/v1/sys/health)\" = 200",
+              timeout=30,
+          )
           machine.succeed(f"bao login {init_output['root_token']}")
 
           # Verify declarative file audit device is active, writing, and mode 0600.

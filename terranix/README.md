@@ -541,9 +541,14 @@ AWS account and the GitHub repository.
       two GitHub OIDC Federated Identities (`https://token.actions.githubusercontent.com`):
       - Plan: `sub` = `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`,
         read-only scopes (`policy_file:read`, `dns:read`,
-        `feature_settings:read`).
+        `feature_settings:read`, `networking_settings:read` — **Feature
+        Settings** `Read` and **Networking Settings** `Read`, needed for
+        `https_enabled` on `tailscale_tailnet_settings`).
       - Apply: `sub` = `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-apply`,
-        write scopes (`policy_file`, `dns`, `feature_settings`).
+        write scopes (`policy_file`, `dns`, `feature_settings`,
+        `networking_settings` — **Feature Settings** `Write` and **Networking
+        Settings** `Write`, needed for `https_enabled` on
+        `tailscale_tailnet_settings`).
    3. Create the `tailscale-plan` (allowing PR branches, optional reviewer) and
       `tailscale-apply` (**Required reviewer**, `main` branch only) GitHub
       environments, setting the 3 **Environment Variables** (zero secrets!) on
