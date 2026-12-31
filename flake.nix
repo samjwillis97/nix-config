@@ -281,11 +281,11 @@
             includeCmake = false;
           };
 
-          # Remote state settings shared by the aws-state stack that creates the
-          # state bucket and IAM roles, and the stacks that store their state in
-          # that bucket (cloudflare, aws-openbao-kms, aws-waybook-location).
-          # Every Terranix configuration receives this attrset as the extraArgs
-          # argument `stateSettings`.
+          # Remote state settings shared by all Terranix stacks: the aws-state
+          # stack that creates the state bucket and IAM roles, plus cloudflare,
+          # aws-openbao-kms, aws-waybook-location, and openbao. Every Terranix
+          # configuration receives this attrset as the extraArgs argument
+          # `stateSettings`.
           stateSettings =
             let
               # The bucket name is derived so the account id cannot drift from it.
@@ -295,8 +295,10 @@
               accountId = awsAccount;
               region = "ap-southeast-2";
               bucket = "${awsAccount}-nix-config-tofu-state";
+              awsStateKey = "aws-state/terraform.tfstate";
               cloudflareKey = "cloudflare/terraform.tfstate";
               openbaoKmsKey = "openbao-kms/terraform.tfstate";
+              openbaoKey = "openbao/terraform.tfstate";
               waybookLocationKey = "waybook-location/terraform.tfstate";
               githubRepo = "samjwillis97/nix-config";
 
@@ -523,7 +525,9 @@
 
             # The aws-state stack creates the S3 state bucket and the GitHub OIDC
             # roles that CI assumes. It is applied by an operator with AWS admin
-            # credentials and keeps its own state local.
+            # credentials and stores its own state at
+            # aws-state/terraform.tfstate in that bucket (no CI role has access
+            # to it).
             aws-state = {
               modules = [
                 ./terranix/aws-state.nix
@@ -590,7 +594,9 @@
             };
 
             # Declarative OpenBao mounts, JWT/OIDC auth backends, roles, and
-            # policies matching .sops.yaml trust boundaries.
+            # policies matching .sops.yaml trust boundaries. State lives at
+            # openbao/terraform.tfstate in the shared S3 bucket by default (no
+            # CI role has access to it).
             openbao = {
               modules = [
                 ./terranix/openbao.nix

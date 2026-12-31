@@ -69,7 +69,7 @@ let
 
   # Managed IAM Permissions Boundaries (SEC-03). Names are deterministic so
   # aws-openbao-kms.nix and aws-waybook-location.nix can reference their ARNs
-  # without reading aws-state's local state.
+  # without reading aws-state's state.
   openbaoUnsealBoundaryName = "NixConfigOpenBaoUnsealBoundary";
   waybookLocationBoundaryName = "NixConfigWaybookLocationBoundary";
   waybookCircuitBreakerBoundaryName = "NixConfigWaybookCircuitBreakerBoundary";
@@ -83,9 +83,25 @@ let
   abortIncompleteUploadDays = 1;
 in
 {
-  terraform.required_providers.aws = {
-    source = "hashicorp/aws";
-    version = "~> 5.100";
+  terraform = {
+    required_providers.aws = {
+      source = "hashicorp/aws";
+      version = "~> 5.100";
+    };
+
+    # The state bucket is already bootstrapped. aws-state stores its own state
+    # at aws-state/terraform.tfstate in that bucket using operator admin
+    # credentials; NONE of the CI roles (NixConfigTofu*, NixConfigAwsTofu*)
+    # have access to aws-state/terraform.tfstate. For a day-0 bootstrap on a
+    # brand-new AWS account where the bucket does not yet exist, temporarily
+    # comment out this backend block, apply to create the bucket, then restore
+    # it and run `nix run .#aws-state.init -- -migrate-state`.
+    backend.s3 = {
+      inherit (stateSettings) bucket region;
+      key = stateSettings.awsStateKey;
+      encrypt = true;
+      use_lockfile = true;
+    };
   };
 
   # The operator applies this configuration with admin credentials; pin the

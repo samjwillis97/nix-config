@@ -13,8 +13,9 @@ including:
 - `terranix.terranixConfigurations.aws-state` imports
   [`aws-state.nix`](aws-state.nix) and renders the S3 state bucket and the
   GitHub OIDC roles that CI assumes (`NixConfigTofuPlan`, `NixConfigTofuApply`,
-  `NixConfigAwsTofuPlan`, and `NixConfigAwsTofuApply`). Its own state stays
-  local and is applied once by an operator with AWS admin credentials.
+  `NixConfigAwsTofuPlan`, and `NixConfigAwsTofuApply`). Its own state lives in
+  that bucket (`aws-state/terraform.tfstate`) with no CI role access, and it is
+  applied by an operator with AWS admin credentials.
 - `terranix.terranixConfigurations.aws-openbao-kms` and
   `terranix.terranixConfigurations.aws-waybook-location` import
   [`aws-openbao-kms.nix`](aws-openbao-kms.nix) and
@@ -24,15 +25,17 @@ including:
   the `aws-plan` and `aws-apply` GitHub environments.
 - `terranix.terranixConfigurations.openbao` imports
   [`openbao.nix`](openbao.nix) for OpenBao's declarative auth/policy
-  configuration. See the [OpenBao runbook](../docs/openbao.md).
+  configuration. Its state lives in the shared S3 bucket
+  (`openbao/terraform.tfstate`) by default with no CI role access
+  (operator-applied). See the [OpenBao runbook](../docs/openbao.md).
 
 All configurations receive the same non-secret `stateSettings` attrset through
 `extraArgs`: the AWS account and region, the state bucket name and per-stack
-keys (`cloudflareKey`, `openbaoKmsKey`, `waybookLocationKey`), the GitHub
-repository, and the environment names (`cloudflare-plan`, `cloudflare-apply`,
-`aws-plan`, `aws-apply`). The Cloudflare account and zone identifiers are
-configuration values as well, not secrets; the values intentionally are not
-repeated here.
+keys (`awsStateKey`, `cloudflareKey`, `openbaoKmsKey`, `openbaoKey`,
+`waybookLocationKey`), the GitHub repository, and the environment names
+(`cloudflare-plan`, `cloudflare-apply`, `aws-plan`, `aws-apply`). The Cloudflare
+account and zone identifiers are configuration values as well, not secrets; the
+values intentionally are not repeated here.
 
 ## Discover the generated interface
 
@@ -130,21 +133,24 @@ Each generated script also symlinks the immutable Terranix JSON result to
 `<workdir>/config.tf.json` before invoking the wrapper. Both workdirs are
 ignored by Git.
 
-The configurations differ in where their state lives:
+All five Terranix stacks declare the same S3 backend, so every state object
+lives in the versioned, encrypted, public-access-blocked bucket created by
+`aws-state`, with native S3 lockfiles (`use_lockfile = true`; no DynamoDB
+table):
 
-- The `cloudflare`, `aws-openbao-kms`, and `aws-waybook-location` modules
-  declare an S3 backend, so their state objects live in the versioned,
-  encrypted, public-access-blocked bucket that the `aws-state` configuration
-  creates (`cloudflare/terraform.tfstate`, `openbao-kms/terraform.tfstate`, and
-  `waybook-location/terraform.tfstate`). AWS credentials come from the ambient
-  environment: the CI roles assume themselves through GitHub OIDC, and an
-  operator uses an AWS profile or environment variables. The backend also
-  provides locking through its native lock object, so no DynamoDB table is
-  involved.
-- The `aws-state` module has no backend block, so OpenTofu uses its default
-  local state in `.terranix/aws-state`. That file is the only record of the
-  state bucket and the CI roles. It is never committed or uploaded and must be
-  backed up like a secret; [AWS state stack](#aws-state-stack) covers recovery.
+| Stack                  | S3 state key                         | Who has IAM access                                          |
+| ---------------------- | ------------------------------------ | ----------------------------------------------------------- |
+| `aws-state`            | `aws-state/terraform.tfstate`        | Operator AWS admin credentials only (no CI role access)     |
+| `openbao`              | `openbao/terraform.tfstate`          | Operator AWS credentials only (no CI role access)           |
+| `cloudflare`           | `cloudflare/terraform.tfstate`       | `NixConfigTofuPlan` / `NixConfigTofuApply` and operator     |
+| `aws-openbao-kms`      | `openbao-kms/terraform.tfstate`      | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator |
+| `aws-waybook-location` | `waybook-location/terraform.tfstate` | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator |
+
+AWS credentials come from the ambient environment: the CI roles assume
+themselves through GitHub OIDC, and an operator uses an AWS profile or
+environment variables. None of the CI roles (`NixConfigTofu*`,
+`NixConfigAwsTofu*`) grant access to `aws-state/terraform.tfstate` or
+`openbao/terraform.tfstate`.
 
 The `cloudflare` state contains the tunnel-token data source results, and the
 `aws-openbao-kms` and `aws-waybook-location` states record the
@@ -251,11 +257,32 @@ environment
 here assumes a role whose entire permission set is the state object, its lock
 sibling, and the bucket listing.
 
-The stack keeps its own state local in `.terranix/aws-state`, which is ignored
-by Git. Back that file up to protected storage after each change, and keep the
-backup encrypted: it records the bucket policy and trust policies, not
-credentials. If the state is lost, the bucket and roles still exist and must be
-imported rather than recreated:
+The state bucket is already bootstrapped, and `aws-state` stores its own state
+at `aws-state/terraform.tfstate` in that bucket (encrypted, versioned, and
+locked with `use_lockfile = true`). None of the CI roles (`NixConfigTofu*`,
+`NixConfigAwsTofu*`) grant access to `aws-state/terraform.tfstate`; only
+operator AWS admin credentials can read or write it.
+
+If you are migrating from an earlier local `.terranix/aws-state/terraform.tfstate`,
+run this once with AWS admin credentials:
+
+```console
+nix run .#aws-state.init -- -migrate-state -force-copy -reconfigure -input=false
+nix run .#aws-state.plan -- -lock=false -no-color
+```
+
+Confirm the plan reports no changes before archiving or deleting the
+`terraform.tfstate.backup` file in `.terranix/aws-state`.
+
+Only if bootstrapping a **brand-new AWS account** where the state bucket does
+not yet exist (day-0): temporarily comment out the `backend.s3` block in
+`terranix/aws-state.nix`, run `nix run .#aws-state.apply -- -input=false` to
+create the bucket and roles, then restore the `backend.s3` block and run
+`nix run .#aws-state.init -- -migrate-state` to push the initial state into S3.
+
+If the `aws-state/terraform.tfstate` object and all of its S3 versions are
+ever lost, the bucket and roles still exist and must be imported rather than
+recreated:
 
 ```console
 nix develop .#aws-state
@@ -285,10 +312,11 @@ tofu import aws_iam_role_policy.aws_apply_resources NixConfigAwsTofuApply:aws-st
 plan
 ```
 
-The `aws-state` module declares no backend, so `init` only installs the AWS
-provider and writes local state. Confirm that the immediately following `plan`
-reports no changes. A non-empty plan means an imported object differs from the
-source and needs review before another `apply`.
+The `aws-state` module uses the S3 backend at `aws-state/terraform.tfstate`, so
+`init` configures that backend and installs the AWS provider. Confirm that the
+immediately following `plan` reports no changes. A non-empty plan means an
+imported object differs from the source and needs review before another
+`apply`.
 
 ## Credentials and bootstrap order
 
@@ -354,9 +382,13 @@ Perform these steps once, in order. They assume the `aws-tf` repository already
 created the account's GitHub OIDC provider, and that the operator controls the
 AWS account and the GitHub repository.
 
-1. **Create the state bucket and roles.** Use an AWS identity with administrator
-   access; the stack creates IAM roles, so narrower credentials fail. Keep the
-   resulting local state.
+1. **Create or update the state bucket and roles.** Use an AWS identity with
+   administrator access; the stack creates IAM roles, so narrower credentials
+   fail. The bucket is already bootstrapped and stores `aws-state`'s own state
+   at `aws-state/terraform.tfstate` (no CI role access). On a brand-new AWS
+   account (day-0 only), temporarily comment out `backend.s3` in
+   `terranix/aws-state.nix`, apply to create the bucket, then restore the block
+   and run `nix run .#aws-state.init -- -migrate-state`.
 
    The `aws login` browser flow stores its session in `~/.aws/config` as a
    `login_session`, which only the AWS CLI can resolve, so export the resolved
@@ -371,10 +403,13 @@ AWS account and the GitHub repository.
    nix run .#aws-state.apply -- -input=false
    ```
 
+   If migrating from a prior local `.terranix/aws-state/terraform.tfstate`,
+   run `nix run .#aws-state.init -- -migrate-state -force-copy -reconfigure -input=false`
+   first.
+
    Copy the `tofu_plan_role_arn`, `tofu_apply_role_arn`,
    `aws_tofu_plan_role_arn`, and `aws_tofu_apply_role_arn` outputs; step 3
-   needs all four. Back up `.terranix/aws-state/terraform.tfstate` somewhere
-   protected.
+   needs all four.
 
    If `aws-state` was already applied earlier (for Cloudflare only), re-run
    `nix run .#aws-state.apply -- -input=false` once with AWS admin credentials
@@ -772,9 +807,9 @@ Reverting Cloudflare source also does not revert a NixOS deployment, and
 reverting a NixOS deployment does not remove Cloudflare resources. Restore
 those planes independently. The state bucket is versioned, so an earlier state
 object version is recoverable; use the S3 object versions deliberately and
-never copy state between configurations. Losing the `aws-state` local state
-requires imports and manual reconciliation, as described in [AWS state
-stack](#aws-state-stack).
+never copy state between configurations. Losing the `aws-state` state object
+(if no S3 version can be restored) requires imports and manual reconciliation,
+as described in [AWS state stack](#aws-state-stack).
 
 ## Source map
 

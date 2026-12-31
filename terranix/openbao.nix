@@ -69,12 +69,12 @@ let
     auditLogPath = "/var/log/openbao/audit.log";
     enableApiAudit = false;
 
-    # Keep state local by default because aws-state.nix scopes the existing CI
-    # IAM roles strictly to cloudflare/terraform.tfstate, and this stack is
-    # operator-applied during bootstrap. Switching to true stores state at
-    # openbao/terraform.tfstate in stateSettings.bucket (requires IAM access).
-    useRemoteState = false;
-    stateKey = "openbao/terraform.tfstate";
+    # Store state in the shared S3 bucket at openbao/terraform.tfstate by
+    # default. NONE of the CI roles (NixConfigTofu*, NixConfigAwsTofu*) have
+    # access to this key, so this stack remains operator-applied. Set
+    # useRemoteState = false only if you explicitly need local state.
+    useRemoteState = true;
+    stateKey = stateSettings.openbaoKey;
 
     # GitHub Actions environment names matching .github/workflows/*.yml.
     deployEnvironment = "production";

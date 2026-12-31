@@ -153,19 +153,31 @@ Follow this phased merge order:
    - Migrate GitHub Actions workflows to Tailscale OIDC + OpenBao
      `auth/jwt-github` (see [Future CI migration](#future-ci-migration)).
 
-`aws-openbao-kms` (and `aws-waybook-location`) use the shared S3 state bucket
-and run in GitHub Actions via the `aws-plan` (`NixConfigAwsTofuPlan`) and
-`aws-apply` (`NixConfigAwsTofuApply`) environments. Only `aws-state` (which
-bootstraps the bucket and OIDC roles) and `openbao` (which is unreachable on the
-tailnet until after PR 2 and `bao operator init`) remain **operator-applied**.
+All five Terranix stacks store their state in the shared S3 bucket
+(`aws-state/terraform.tfstate`, `openbao/terraform.tfstate`,
+`cloudflare/terraform.tfstate`, `openbao-kms/terraform.tfstate`, and
+`waybook-location/terraform.tfstate`). `aws-openbao-kms` (and
+`aws-waybook-location`) run in GitHub Actions via the `aws-plan`
+(`NixConfigAwsTofuPlan`) and `aws-apply` (`NixConfigAwsTofuApply`)
+environments. Only `aws-state` (which owns the bucket and OIDC roles; no CI role
+can read or write `aws-state/terraform.tfstate`) and `openbao` (which is
+unreachable on the tailnet until after PR 2 and `bao operator init`; no CI role
+can read or write `openbao/terraform.tfstate`) remain **operator-applied**.
 
 ## First-time bootstrap
 
 ### 1. Provision `aws-state` OIDC roles and apply `terranix/aws-openbao-kms.nix`
 
-First, apply `aws-state` once with AWS administrator credentials (following
+First, apply `aws-state` with AWS administrator credentials (following
 [Terranix](../terranix/README.md)) so `NixConfigAwsTofuPlan` and
-`NixConfigAwsTofuApply` exist:
+`NixConfigAwsTofuApply` exist. Its state is stored at
+`aws-state/terraform.tfstate` in the already-bootstrapped S3 bucket (no CI role
+has access; if migrating from a prior local
+`.terranix/aws-state/terraform.tfstate`, run
+`nix run .#aws-state.init -- -migrate-state -force-copy -reconfigure -input=false`
+first; on a brand-new day-0 AWS account, temporarily comment out `backend.s3`
+in `terranix/aws-state.nix`, apply, restore it, and migrate with
+`-migrate-state`):
 
 ```console
 aws login --profile <admin>
@@ -325,9 +337,13 @@ outside the wrapper.
 
 Key defaults in `terranix/openbao.nix`:
 
-- **State**: local by default (`.terranix/openbao/terraform.tfstate`,
-  `useRemoteState = false`). Set `openbaoSettings.useRemoteState = true` only
-  after extending IAM/state permissions to cover `openbao/terraform.tfstate`.
+- **State**: shared S3 remote state by default (`useRemoteState = true`,
+  `stateKey = stateSettings.openbaoKey`, i.e. `openbao/terraform.tfstate` in
+  `stateSettings.bucket`, with `encrypt = true` and `use_lockfile = true`).
+  None of the CI roles (`NixConfigTofu*`, `NixConfigAwsTofu*`) grant access to
+  `openbao/terraform.tfstate`, so operators need AWS credentials with access to
+  that key. Set `openbaoSettings.useRemoteState = false` only if local state is
+  explicitly needed.
 - **Tailscale JWT backend (`auth/jwt`)**: defaults to
   `jwks_url = "http://127.0.0.1:8205/.well-known/jwks.json"`,
   `jwt_supported_algs = [ "ES256" ]` (matching `ts-whois-jwt`), and
@@ -359,8 +375,9 @@ nix run .#openbao.apply -- -input=false
 
 Record the stack outputs (`kv_mount_path`, `tailscale_jwt_path`,
 `github_jwt_path`, `host_roles`, `agent_roles`, `ci_roles`, `tsidp_enabled`,
-`remote_state_enabled`) and back up `.terranix/openbao/terraform.tfstate` if
-using local state.
+`remote_state_enabled`). State is stored at `openbao/terraform.tfstate` in the
+shared S3 bucket by default (only back up `.terranix/openbao/terraform.tfstate`
+if `useRemoteState = false`).
 
 After verifying `auth/jwt`, `auth/jwt-github`, `auth/oidc`, `kv/`, and the
 policies:
