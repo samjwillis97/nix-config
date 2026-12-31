@@ -60,6 +60,7 @@
 
       tailscale = {
         enable = true;
+        ssh.enable = true;
         authKeyFile = config.sops.secrets."tailscale-auth-key".path;
       };
 

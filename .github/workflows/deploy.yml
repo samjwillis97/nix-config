@@ -100,6 +100,9 @@ jobs:
     needs: deploy-matrix
     if: needs.deploy-matrix.outputs.count != '0'
     environment: production
+    permissions:
+      contents: read
+      id-token: write # required for Tailscale OIDC federation
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -127,18 +130,35 @@ jobs:
         env:
           NIX_ATTR: ${{ matrix.attr }}
         run: nix build --no-link -L ".#$NIX_ATTR"
+      - name: Check Tailscale OIDC variables
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          TS_AUDIENCE: ${{ vars.TS_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$TS_OAUTH_CLIENT_ID" ] || missing+=("TS_OAUTH_CLIENT_ID")
+          [ -n "$TS_AUDIENCE" ] || missing+=("TS_AUDIENCE")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing variable(s) in the 'production' GitHub environment: ${missing[*]}. Configure TS_OAUTH_CLIENT_ID and TS_AUDIENCE for the tag:ci-deploy federated identity. See docs/tailscale.md."
+            exit 1
+          fi
       - id: tailscale
         name: Connect to Tailscale
         continue-on-error: true
         uses: tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888 # v4.1.3
         with:
-          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci-deploy
           ping: ${{ matrix.name }}
       - name: Skip unreachable host
         if: steps.tailscale.outcome == 'failure'
         env:
           DEPLOY_HOST: ${{ matrix.name }}
         run: echo "Skipping deployment because ${DEPLOY_HOST} is unreachable"
+      # Retained in PR #198 only until teeny and personal-desktop deploy
+      # my.tailscale.ssh.enable = true from this PR; removed in PR #199.
       - name: Configure SSH
         if: steps.tailscale.outcome == 'success'
         env:

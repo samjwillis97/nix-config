@@ -179,18 +179,20 @@ nix eval --json .#githubActions.dix.matrix
 nix eval --json .#githubActions.deploy.matrix
 ```
 
-| Workflow                                                           | Actual responsibility                                                                                                                                                                                                                                                                                                                       |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Evaluation](../.github/workflows/nix-eval.yml)                    | On pull requests, evaluates standard outputs without building; additionally forces Darwin toplevel derivation paths and custom infrastructure/deploy/CI outputs.                                                                                                                                                                            |
-| [Checks](../.github/workflows/nix-github-actions.yml)              | On pull requests, builds the generated `githubActions.matrix` check attributes. The matrix currently selects a subset of package systems in `flake-module.nix`, not every supported system.                                                                                                                                                 |
-| [Closure differences](../.github/workflows/dix.yml)                | On pull requests, compares base/head closures selected by `my.dix.enable` (currently only `teeny`), saves artifacts, and attempts a sticky PR comment. It supports NixOS, Darwin and any separately provided standalone Home Manager outputs; this repository does not generate standalone homes from users.                                |
-| [Deployment](../.github/workflows/deploy.yml)                      | On pushes to main, on merges of pull requests labelled `deploy:<host>`, and on permitted manual runs, builds or remotely builds the selected activation closures, joins the private network, and deploys through SSH in the workflow's protected environment. This is a separate workflow, not an explicit dependency on the PR check jobs. |
-| [OpenTofu plan (Cloudflare)](../.github/workflows/tofu-plan.yml)   | On pull requests touching the Cloudflare Terranix, host, module or flake inputs, plans the cloudflare configuration against the remote S3 state with the read-only plan role, and posts the result as a sticky comment.                                                                                                                     |
-| [OpenTofu apply (Cloudflare)](../.github/workflows/tofu-apply.yml) | On pushes to main with those same paths, and on manual dispatch, re-plans and applies the merged revision inside the `cloudflare-apply` environment, which requires a reviewer.                                                                                                                                                             |
-| [OpenTofu plan (AWS)](../.github/workflows/tofu-aws-plan.yml)      | On pull requests touching the AWS Terranix or flake inputs, plans `aws-openbao-kms` and `aws-waybook-location` in parallel against the remote S3 state with the read-only `NixConfigAwsTofuPlan` role (`aws-plan` environment), and posts a combined sticky comment.                                                                        |
-| [OpenTofu apply (AWS)](../.github/workflows/tofu-aws-apply.yml)    | On pushes to main with those same paths, and on manual dispatch (with an optional `stack` choice), re-plans and applies the selected stack(s) in one job inside the `aws-apply` environment (`NixConfigAwsTofuApply`), which requires a reviewer.                                                                                           |
-| [Neovim web demo](../.github/workflows/nvim-web-demo.yml)          | On pull requests, builds the browser demo's images on an arm runner, boots them, tests the session and records timings. Nothing is deployed from it; `tofu-apply` builds and uploads the site after the merge.                                                                                                                              |
-| [Lock updates](../.github/workflows/update-flake-lock.yml)         | Proposes input lock updates; it does not automatically demonstrate runtime compatibility.                                                                                                                                                                                                                                                   |
+| Workflow                                                                    | Actual responsibility                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Evaluation](../.github/workflows/nix-eval.yml)                             | On pull requests, evaluates standard outputs without building; additionally forces Darwin toplevel derivation paths and custom infrastructure/deploy/CI outputs.                                                                                                                                                                            |
+| [Checks](../.github/workflows/nix-github-actions.yml)                       | On pull requests, builds the generated `githubActions.matrix` check attributes. The matrix currently selects a subset of package systems in `flake-module.nix`, not every supported system.                                                                                                                                                 |
+| [Closure differences](../.github/workflows/dix.yml)                         | On pull requests, compares base/head closures selected by `my.dix.enable` (currently only `teeny`), saves artifacts, and attempts a sticky PR comment. It supports NixOS, Darwin and any separately provided standalone Home Manager outputs; this repository does not generate standalone homes from users.                                |
+| [Deployment](../.github/workflows/deploy.yml)                               | On pushes to main, on merges of pull requests labelled `deploy:<host>`, and on permitted manual runs, builds or remotely builds the selected activation closures, joins the private network, and deploys through SSH in the workflow's protected environment. This is a separate workflow, not an explicit dependency on the PR check jobs. |
+| [OpenTofu plan (Cloudflare)](../.github/workflows/tofu-plan.yml)            | On pull requests touching the Cloudflare Terranix, host, module or flake inputs, plans the cloudflare configuration against the remote S3 state with the read-only plan role, and posts the result as a sticky comment.                                                                                                                     |
+| [OpenTofu apply (Cloudflare)](../.github/workflows/tofu-apply.yml)          | On pushes to main with those same paths, and on manual dispatch, re-plans and applies the merged revision inside the `cloudflare-apply` environment, which requires a reviewer.                                                                                                                                                             |
+| [OpenTofu plan (AWS)](../.github/workflows/tofu-aws-plan.yml)               | On pull requests touching the AWS Terranix or flake inputs, plans `aws-openbao-kms` and `aws-waybook-location` in parallel against the remote S3 state with the read-only `NixConfigAwsTofuPlan` role (`aws-plan` environment), and posts a combined sticky comment.                                                                        |
+| [OpenTofu apply (AWS)](../.github/workflows/tofu-aws-apply.yml)             | On pushes to main with those same paths, and on manual dispatch (with an optional `stack` choice), re-plans and applies the selected stack(s) in one job inside the `aws-apply` environment (`NixConfigAwsTofuApply`), which requires a reviewer.                                                                                           |
+| [OpenTofu plan (Tailscale)](../.github/workflows/tofu-tailscale-plan.yml)   | On pull requests touching the Tailscale Terranix or flake inputs, plans `tailscale` against the remote S3 state using GitHub OIDC for both AWS (`NixConfigTailscaleTofuPlan`) and Tailscale (`tailscale-plan` environment, zero static secrets), and posts the result as a sticky comment.                                                  |
+| [OpenTofu apply (Tailscale)](../.github/workflows/tofu-tailscale-apply.yml) | On pushes to main with those same paths, and on manual dispatch, re-plans and applies `tailscale` using GitHub OIDC for both AWS (`NixConfigTailscaleTofuApply`) and Tailscale inside the `tailscale-apply` environment (zero static secrets), which requires a reviewer.                                                                   |
+| [Neovim web demo](../.github/workflows/nvim-web-demo.yml)                   | On pull requests, builds the browser demo's images on an arm runner, boots them, tests the session and records timings. Nothing is deployed from it; `tofu-apply` builds and uploads the site after the merge.                                                                                                                              |
+| [Lock updates](../.github/workflows/update-flake-lock.yml)                  | Proposes input lock updates; it does not automatically demonstrate runtime compatibility.                                                                                                                                                                                                                                                   |
 
 Read workflow triggers and protections in the linked files instead of assuming
 all checks run on every event. The closure-diff matrix comes from the PR head:
@@ -214,18 +216,24 @@ closure is too large for a hosted runner. `my.media.jellyfin.holdDeploysWhileStr
 makes the job probe the target's Jellyfin immediately before activation and skip
 the host while a session is playing, so a merge does not restart the media stack
 under someone; a manual dispatch with the `force` input bypasses the probe. CI
-additionally
-requires the workflow's `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` secrets, a trusted
-host key in [`.github/ssh_known_hosts`](../.github/ssh_known_hosts), and appropriate
-repository/environment permissions. Those secret names are the workflow API,
-not literal credentials. [Operations](operations.md#remote-deployment) covers
-bootstrap and the root-equivalent trust granted to the deployment account.
+additionally requires the `production` environment's Tailscale OIDC variables
+(`TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE`, scoped to `tag:ci-deploy`) and
+appropriate repository/environment permissions. Both `teeny` and
+`personal-desktop` enable `my.tailscale.ssh.enable = true`; the static
+`DEPLOY_SSH_KEY` secret and
+[`.github/ssh_known_hosts`](../.github/ssh_known_hosts) remain temporarily for
+bootstrap until PR #199 cuts over to Tailscale SSH. Those variable and secret
+names are the workflow API, not literal credentials.
+[Operations](operations.md#remote-deployment) covers bootstrap and the
+root-equivalent trust granted to the deployment account.
 
 Infrastructure CI is separate from the checks above and from the deployment
 workflow. The OpenTofu workflows read and write the state bucket, Cloudflare
-account, and AWS resources described in [Terranix](terranix/README.md); their
-GitHub environments, AWS roles and state migration come from that guide's
-first-time setup, not from a generated matrix.
+account, AWS resources, and Tailscale tailnet described in
+[Terranix](../terranix/README.md) and [Tailscale](tailscale.md); their GitHub
+environments, AWS roles, Tailscale federated identities (zero static secrets on
+both AWS and Tailscale), and state migration come from those guides' first-time
+setup, not from a generated matrix.
 
 Build jobs share the public [`samjwillis97` Cachix
 cache](https://samjwillis97.cachix.org). Pull-request jobs read from it without a

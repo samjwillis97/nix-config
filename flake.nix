@@ -283,9 +283,9 @@
 
           # Remote state settings shared by all Terranix stacks: the aws-state
           # stack that creates the state bucket and IAM roles, plus cloudflare,
-          # aws-openbao-kms, aws-waybook-location, and openbao. Every Terranix
-          # configuration receives this attrset as the extraArgs argument
-          # `stateSettings`.
+          # aws-openbao-kms, aws-waybook-location, openbao, and tailscale. Every
+          # Terranix configuration receives this attrset as the extraArgs
+          # argument `stateSettings`.
           stateSettings =
             let
               # The bucket name is derived so the account id cannot drift from it.
@@ -300,6 +300,7 @@
               openbaoKmsKey = "openbao-kms/terraform.tfstate";
               openbaoKey = "openbao/terraform.tfstate";
               waybookLocationKey = "waybook-location/terraform.tfstate";
+              tailscaleKey = "tailscale/terraform.tfstate";
               githubRepo = "samjwillis97/nix-config";
 
               # GitHub's OIDC subject embeds these two IDs since 2026, so the
@@ -311,6 +312,8 @@
               applyEnvironment = "cloudflare-apply";
               awsPlanEnvironment = "aws-plan";
               awsApplyEnvironment = "aws-apply";
+              tailscalePlanEnvironment = "tailscale-plan";
+              tailscaleApplyEnvironment = "tailscale-apply";
             };
         in
         {
@@ -623,6 +626,24 @@
                   fi
                 '';
               };
+            };
+
+            # Declarative Tailscale ACL policy (modern grants, ssh, tests),
+            # MagicDNS preference, tailnet settings, and opt-in GitHub OIDC
+            # federated identities. Credentials come strictly from ambient
+            # TAILSCALE_OAUTH_CLIENT_ID/SECRET or TAILSCALE_API_KEY env vars.
+            tailscale = {
+              modules = [
+                ./terranix/tailscale.nix
+              ];
+
+              extraArgs = {
+                inherit stateSettings;
+              };
+
+              workdir = ".terranix/tailscale";
+
+              terraformWrapper.package = pkgs.opentofu;
             };
           };
 
