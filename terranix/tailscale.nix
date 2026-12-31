@@ -164,10 +164,11 @@ let
       }
 
       # Workstations (personal-desktop, wsl-personal) -> teeny (tag:server)
-      # operator, media, and OpenSSH ports. Tailscale SSH remains denied for
-      # tag:workstation so tcp:22 requires OpenSSH pubkey auth. Agent services
-      # (amp, opencode) on personal-desktop remain isolated from the tailnet at
-      # the kernel cgroup level via IPAddressDeny.
+      # operator, media, and SSH ports. Tailscale SSH accepts `sam` (see ssh
+      # rules below) so `ssh sam@teeny` keeps working when `tailscaled --ssh`
+      # intercepts port 22 on `tailscale0`. Agent services (amp, opencode) on
+      # personal-desktop remain isolated from the tailnet at the kernel cgroup
+      # level via IPAddressDeny.
       {
         src = [ "tag:workstation" ];
         dst = [ "tag:server" ];
@@ -201,7 +202,7 @@ let
       }
 
       # Human admins and workstations -> staging VMs (SSH only).
-      # Workstations use OpenSSH pubkey auth (Tailscale SSH remains denied).
+      # Workstations are permitted Tailscale SSH as operator user(s) below.
       {
         src = [
           "group:admin"
@@ -315,6 +316,20 @@ let
         src = [ "tag:ci-deploy" ];
         dst = deployTargets;
         users = [ "deploy" ];
+      }
+
+      # Workstations (personal-desktop, wsl-personal): allow Tailscale SSH as
+      # operator user(s) to servers and staging VMs so `ssh sam@teeny` keeps
+      # working once `tailscaled --ssh` intercepts port 22 on `tailscale0`.
+      # Tags cannot use "check".
+      {
+        action = "accept";
+        src = [ "tag:workstation" ];
+        dst = [
+          "tag:server"
+          "tag:staging"
+        ];
+        users = settings.adminSshUsers;
       }
     ];
 
@@ -578,9 +593,9 @@ let
           "tag:server"
           "tag:staging"
         ];
+        accept = settings.adminSshUsers;
         deny = [
           "deploy"
-          "sam"
           "root"
         ];
       }

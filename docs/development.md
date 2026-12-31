@@ -216,12 +216,16 @@ closure is too large for a hosted runner. `my.media.jellyfin.holdDeploysWhileStr
 makes the job probe the target's Jellyfin immediately before activation and skip
 the host while a session is playing, so a merge does not restart the media stack
 under someone; a manual dispatch with the `force` input bypasses the probe. CI
-additionally
-requires the workflow's `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` secrets, a trusted
-host key in [`.github/ssh_known_hosts`](../.github/ssh_known_hosts), and appropriate
-repository/environment permissions. Those secret names are the workflow API,
-not literal credentials. [Operations](operations.md#remote-deployment) covers
-bootstrap and the root-equivalent trust granted to the deployment account.
+additionally requires the `production` environment's Tailscale OIDC variables
+(`TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE`, scoped to `tag:ci-deploy`) and
+appropriate repository/environment permissions. Both `teeny` and
+`personal-desktop` enable `my.tailscale.ssh.enable = true`; the static
+`DEPLOY_SSH_KEY` secret and
+[`.github/ssh_known_hosts`](../.github/ssh_known_hosts) remain temporarily for
+bootstrap until PR #199 cuts over to Tailscale SSH. Those variable and secret
+names are the workflow API, not literal credentials.
+[Operations](operations.md#remote-deployment) covers bootstrap and the
+root-equivalent trust granted to the deployment account.
 
 Infrastructure CI is separate from the checks above and from the deployment
 workflow. The OpenTofu workflows read and write the state bucket, Cloudflare

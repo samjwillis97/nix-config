@@ -68,12 +68,13 @@ the deny-by-default ACLs:
   works from `personal-desktop` and `wsl-personal`.
 - `tag:openbao` and `tag:openbao-whois` on `tcp:443`.
 
-Tailscale SSH is intentionally **not** enabled for `tag:workstation` sources
-(Tailscale SSH `check` mode is unsupported for `tag:*` sources, and allowing
-`tcp:22` with OpenSSH pubkey authentication instead of passwordless `action =
-"accept"` provides stronger defense-in-depth). Automated coding agents on
-`personal-desktop` (`amp-runner.service` and `opencode-server.service`) remain
-isolated from all tailnet hosts at the kernel cgroup level by
+Tailscale SSH allows `tag:workstation` sources to connect to `tag:server` and
+`tag:staging` **only** as `sam` (`settings.adminSshUsers`) with `action =
+"accept"` (tags cannot use `check` mode), while denying `deploy` and `root`.
+This keeps `ssh sam@teeny` working once `tailscaled --ssh` intercepts port 22 on
+`tailscale0`. Automated coding agents on `personal-desktop`
+(`amp-runner.service` and `opencode-server.service`) remain isolated from all
+tailnet hosts at the kernel cgroup level by
 `IPAddressDeny = [ "100.64.0.0/10" "fd7a:115c:a1e0::/48" ]` (see
 [`nixos-modules/amp/default.nix`](../nixos-modules/amp/default.nix) and
 [`nixos-modules/opencode/default.nix`](../nixos-modules/opencode/default.nix)).
@@ -261,22 +262,26 @@ read the `github_*_client_id` / `github_*_audience` outputs.
 
 ## Switching `deploy.yml` to OIDC + Tailscale SSH
 
-Replacing static `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` removes long-lived
-secrets from the `production` GitHub Environment:
+`deploy.yml` uses Tailscale OIDC (`TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`,
+`tags: tag:ci-deploy`), and both `teeny` and `personal-desktop` enable
+`my.tailscale.ssh.enable = true`. Replacing static `TAILSCALE_AUTHKEY` and
+`DEPLOY_SSH_KEY` is staged across two PRs to avoid a chicken-and-egg deploy
+deadlock:
 
-1. **Enable Tailscale SSH and tags on deployable hosts** (`teeny`,
-   `personal-desktop`):
-   Set `my.tailscale.ssh.enable = true;` and `my.tailscale.tags` (`[ "tag:server" ]`
-   on `teeny`, adding `"tag:openbao"` when OpenBao runs via `tailscale serve`;
-   `[ "tag:workstation" "tag:deploy-target" ]` on `personal-desktop`).
-   Once ACLs and per-service firewall rules are verified, set
-   `my.tailscale.trustedInterface = false;`.
-2. **Verify ACL rules are live**: confirm `tag:ci-deploy` can connect to
-   `tag:server:22` and `tag:deploy-target:22` as `deploy`, and `tag:ci-deploy`
-   is denied from `tag:staging`, `tag:workstation`, and `root`.
-3. **Update `.github/workflows/deploy.yml`**:
-   - Add `permissions: { contents: read, id-token: write }` on the `deploy` job.
-   - Replace `authkey: ${{ secrets.TAILSCALE_AUTHKEY }}` with:
+1. **PR #198 (this branch) — OIDC + host Tailscale SSH**:
+   - Enables `my.tailscale.ssh.enable = true;` on `teeny` and
+     `personal-desktop`. (Also set `my.tailscale.tags` — `[ "tag:server" ]` on
+     `teeny`, adding `"tag:openbao"` when OpenBao runs via `tailscale serve`;
+     `[ "tag:workstation" "tag:deploy-target" ]` on `personal-desktop` — and
+     set `my.tailscale.trustedInterface = false;` once ACLs and per-service
+     firewall rules are verified.)
+   - Adds `tag:workstation` -> `["tag:server", "tag:staging"]` Tailscale SSH
+     (`action = "accept"`, `users = settings.adminSshUsers`) so operator SSH
+     keeps working when `tailscaled --ssh` intercepts port 22 on `tailscale0`.
+   - Grants `permissions: { contents: read, id-token: write }` on the `deploy`
+     job, validates `vars.TS_OAUTH_CLIENT_ID` and `vars.TS_AUDIENCE`, and
+     switches `tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888`
+     (`v4.1.3`) to:
      ```yaml
      - id: tailscale
        name: Connect to Tailscale
@@ -288,10 +293,15 @@ secrets from the `production` GitHub Environment:
          tags: tag:ci-deploy
          ping: ${{ matrix.name }}
      ```
-   - Remove the `Configure SSH` step that writes `secrets.DEPLOY_SSH_KEY` and
-     `.github/ssh_known_hosts` (Tailscale SSH authenticates the `deploy` user
-     over WireGuard peer identity).
-   - Once a manual `workflow_dispatch` deploy succeeds, delete
-     `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` from the `production` environment
-     and rotate/remove the old static key from `authorizedKeys` on
-     `staging-vm` and `wsl-personal`.
+   - Keeps `Configure SSH` (`secrets.DEPLOY_SSH_KEY` and
+     `.github/ssh_known_hosts`) temporarily so the bootstrap deploy can roll out
+     `my.tailscale.ssh.enable = true` to both hosts.
+2. **PR #199 (stacked) — remove static `DEPLOY_SSH_KEY`**:
+   - Once ACL rules are live (confirm `tag:ci-deploy` can connect to
+     `tag:server:22` and `tag:deploy-target:22` as `deploy`, and is denied from
+     `tag:staging`, `tag:workstation`, and `root`) and both hosts have deployed
+     PR #198, PR #199 removes `DEPLOY_SSH_KEY`, `.github/ssh_known_hosts`, and
+     the CI key from `authorizedKeys` on `teeny` and `personal-desktop`.
+   - After a manual `workflow_dispatch` deploy succeeds, delete
+     `TAILSCALE_AUTHKEY` and `DEPLOY_SSH_KEY` from the `production` GitHub
+     environment.
