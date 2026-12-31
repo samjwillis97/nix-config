@@ -72,14 +72,62 @@ let
   protectedPaths = [
     "/run/secrets"
     "/run/secrets.d"
+    "/run/openbao-secrets"
+    "/run/openbao-agent"
     "/var/lib/sops-nix"
     "/var/lib/deploy"
+    "/var/lib/openbao"
+    "/var/lib/ts-whois-jwt"
+    "/var/log/openbao"
     "/data"
     "/var/lib/supernote"
+    "/var/lib/supernote-opc"
+    "/var/lib/supernote-bridge"
     "/var/lib/actual"
     "/var/lib/postgresql"
     "/var/lib/jellyfin"
+    "/var/lib/decypharr"
+    "/var/lib/victorialogs"
   ];
+  tailscaleCidrs = [
+    "100.64.0.0/10"
+    "fd7a:115c:a1e0::/48"
+  ];
+  blockedLoopbackPorts = [
+    8200
+    8201
+    8205
+    9428
+    8080
+    3000
+    3001
+    5055
+    7878
+    8096
+    8282
+    8989
+    9696
+    18090
+    19072
+    19443
+    18072
+  ];
+  # iptables multiport supports at most 15 ports per rule.
+  blockedLoopbackPortChunks = [
+    (lib.take 15 blockedLoopbackPorts)
+    (lib.drop 15 blockedLoopbackPorts)
+  ];
+  loopbackBlockChain = "amp-lo-block";
+  blockLoopbackRules = lib.concatMapStringsSep "\n" (
+    ports:
+    let
+      portList = lib.concatMapStringsSep "," toString ports;
+    in
+    ''
+      ip46tables -A ${loopbackBlockChain} -o lo -p tcp -m multiport --dports ${portList} -j REJECT --reject-with tcp-reset
+      ip46tables -A ${loopbackBlockChain} -o lo -p udp -m multiport --dports ${portList} -j REJECT
+    ''
+  ) blockedLoopbackPortChunks;
 in
 {
   options.my.amp = {
@@ -206,6 +254,22 @@ in
 
       environment.etc."ampcode/AGENTS.md".source = ./AGENTS.md;
 
+      networking.firewall = {
+        extraCommands = ''
+          ip46tables -D OUTPUT -m owner --uid-owner amp -j ${loopbackBlockChain} 2>/dev/null || true
+          ip46tables -F ${loopbackBlockChain} 2>/dev/null || true
+          ip46tables -X ${loopbackBlockChain} 2>/dev/null || true
+          ip46tables -N ${loopbackBlockChain}
+          ${blockLoopbackRules}
+          ip46tables -I OUTPUT 1 -m owner --uid-owner amp -j ${loopbackBlockChain}
+        '';
+        extraStopCommands = ''
+          ip46tables -D OUTPUT -m owner --uid-owner amp -j ${loopbackBlockChain} 2>/dev/null || true
+          ip46tables -F ${loopbackBlockChain} 2>/dev/null || true
+          ip46tables -X ${loopbackBlockChain} 2>/dev/null || true
+        '';
+      };
+
       systemd.services.amp-runner = {
         description = "Amp remote coding agent runner";
         wantedBy = [ "multi-user.target" ];
@@ -263,6 +327,7 @@ in
           ProtectHome = true;
           ProtectSystem = "strict";
           InaccessiblePaths = map (path: "-${path}") protectedPaths;
+          IPAddressDeny = tailscaleCidrs;
           CapabilityBoundingSet = "";
           AmbientCapabilities = "";
           LockPersonality = true;

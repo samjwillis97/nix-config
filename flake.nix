@@ -419,7 +419,6 @@
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
             amp-runner = import ./nixos-modules/amp/tests.nix { inherit pkgs; };
-            buildkite-agents = import ./nixos-modules/buildkite/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
             openbao = import ./nixos-modules/openbao/tests.nix { inherit pkgs; };

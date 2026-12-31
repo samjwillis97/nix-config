@@ -3,7 +3,6 @@
   isNormalUser = true;
   uid = 1000;
   shell = pkgs.zsh;
-  initialPassword = "nixos";
   extraGroups = [
     "wheel"
   ];

@@ -8,7 +8,6 @@
     ./hardware-configuration.nix
     secretModules.tailscale
     secretModules.amp
-    secretModules.buildkite
     secretModules.opencode
   ];
 
@@ -92,15 +91,6 @@
           desktop.enable = true;
           apiKeyFile = config.sops.secrets."amp-api-key".path;
           githubTokenFile = config.sops.secrets."amp-github-token".path;
-        };
-      };
-
-      buildkite = {
-        enable = true;
-        tokenFile = config.sops.secrets."buildkite-agent-token".path;
-        agents.desktop.tags = {
-          queue = "linux-selfhosted";
-          host = "personal-desktop";
         };
       };
 

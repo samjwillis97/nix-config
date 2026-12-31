@@ -461,10 +461,10 @@ in
             SSL_KEY_NAME = cfg.https.keyName;
           };
           ports = [
-            "${toString cfg.httpPort}:8080"
+            "127.0.0.1:${toString cfg.httpPort}:8080"
           ]
-          ++ lib.optional cfg.https.enable "${toString cfg.https.port}:443"
-          ++ lib.optional cfg.automaticSync.enable "18072:18072";
+          ++ lib.optional cfg.https.enable "127.0.0.1:${toString cfg.https.port}:443"
+          ++ lib.optional cfg.automaticSync.enable "127.0.0.1:18072:18072";
           volumes = [
             "${sndataDir}/recycle:/home/supernote/recycle"
             "${supernoteDataDir}:/home/supernote/data"
