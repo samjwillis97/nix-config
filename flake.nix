@@ -611,7 +611,8 @@
                   tailnetSuffix = "tailfba7c.ts.net";
                   whoisJwtIssuer = "https://ts-whois-jwt.tailfba7c.ts.net";
                   openbaoUiUrl = "https://teeny.tailfba7c.ts.net";
-                  operatorUsers = [ "samjwillis97@github" ];
+                  # tsidp's realishEmail() appends the tsidp hostname to @github/@passkey logins.
+                  operatorUsers = [ "samjwillis97@github.idp.tailfba7c.ts.net" ];
                   tsidpUrl = "https://idp.tailfba7c.ts.net";
                   tsidpClientId = "78ef12841547f3d29d01cddf10ad068a";
                 };
