@@ -89,6 +89,22 @@ let
 
   deployTargets = [ "tag:server" ] ++ lib.optional settings.enableDeployTargetTag "tag:deploy-target";
 
+  # Operator, media, and SSH ports on teeny (tag:server) reachable from both
+  # group:admin (untagged operator devices) and tag:workstation
+  # (personal-desktop / wsl-personal). AdGuard Home Web UI (3001), legacy
+  # Supernote (18072/19072/19443), and supernote-bridge webhook (18090, Podman
+  # gateway 10.88.0.1 only) are intentionally excluded.
+  serverOperatorPorts = [
+    "tcp:22"
+    "tcp:443"
+    "tcp:5055"
+    "tcp:7878"
+    "tcp:8096"
+    "tcp:8282"
+    "tcp:8989"
+    "tcp:9696"
+  ];
+
   # Declarative tailnet policy file (JSON — valid HuJSON). Uses modern `grants`
   # instead of legacy `acls`, with NO blanket `autogroup:member -> *:*` rule.
   #
@@ -132,25 +148,28 @@ let
     };
 
     grants = [
-      # Human admins -> teeny (tag:server) services.
+      # Human admins -> teeny (tag:server) services and DNS.
       # AdGuard Home Web UI (3001) and legacy Supernote (18072/19072/19443) are
       # bound to 127.0.0.1 on teeny and intentionally omitted here, as is
       # tcp:18090 (supernote-bridge webhook, Podman gateway 10.88.0.1 only).
       {
         src = [ "group:admin" ];
         dst = [ "tag:server" ];
-        ip = [
-          "tcp:22"
+        ip = serverOperatorPorts ++ [
           "tcp:53"
           "udp:53"
-          "tcp:443"
-          "tcp:5055"
-          "tcp:7878"
-          "tcp:8096"
-          "tcp:8282"
-          "tcp:8989"
-          "tcp:9696"
         ];
+      }
+
+      # Workstations (personal-desktop, wsl-personal) -> teeny (tag:server)
+      # operator, media, and OpenSSH ports. Tailscale SSH remains denied for
+      # tag:workstation so tcp:22 requires OpenSSH pubkey auth. Agent services
+      # (amp, opencode) on personal-desktop remain isolated from the tailnet at
+      # the kernel cgroup level via IPAddressDeny.
+      {
+        src = [ "tag:workstation" ];
+        dst = [ "tag:server" ];
+        ip = serverOperatorPorts;
       }
 
       # Human admins -> OpenBao UI/API and tsidp OIDC over HTTPS.
@@ -179,16 +198,20 @@ let
         ];
       }
 
-      # Human admins -> staging VMs (SSH only).
+      # Human admins and workstations -> staging VMs (SSH only).
+      # Workstations use OpenSSH pubkey auth (Tailscale SSH remains denied).
       {
-        src = [ "group:admin" ];
+        src = [
+          "group:admin"
+          "tag:workstation"
+        ];
         dst = [ "tag:staging" ];
         ip = [ "tcp:22" ];
       }
     ]
     ++ lib.optional settings.enableServerAdGuardDnsFromPeers {
-      # Workstations and staging -> AdGuard Home DNS on teeny ONLY.
-      # No lateral movement to media, *arr, admin UIs, webhooks, or SSH.
+      # Workstations and staging -> AdGuard Home DNS on teeny.
+      # tag:staging gets no other access to tag:server.
       src = [
         "tag:workstation"
         "tag:staging"
@@ -214,12 +237,13 @@ let
         ip = [ "tcp:443" ];
       }
 
-      # OpenBao server (on tag:server or dedicated tag:openbao) -> tsidp OIDC
-      # discovery and JWKS endpoints.
+      # OpenBao server (on tag:server or dedicated tag:openbao) and
+      # workstations (browser `bao login -method=oidc`) -> tsidp OIDC.
       {
         src = [
           "tag:server"
           "tag:openbao"
+          "tag:workstation"
         ];
         dst = [ "tag:idp" ];
         ip = [ "tcp:443" ];
@@ -329,22 +353,32 @@ let
         ];
       }
 
-      # Workstation -> identity endpoints only (no SSH/media/admin/webhook).
+      # Workstation -> teeny operator/media/SSH, staging SSH, and identity/OIDC.
+      # Admin UIs, legacy Supernote, and webhook port remain denied.
       {
         src = "tag:workstation";
         proto = "tcp";
         accept = [
+          "tag:server:22"
+          "tag:server:443"
+          "tag:server:5055"
+          "tag:server:7878"
+          "tag:server:8096"
+          "tag:server:8282"
+          "tag:server:8989"
+          "tag:server:9696"
+          "tag:staging:22"
           "tag:openbao:443"
           "tag:openbao-whois:443"
+          "tag:idp:443"
         ]
         ++ lib.optional settings.enableServerAdGuardDnsFromPeers "tag:server:53";
         deny = [
-          "tag:server:22"
           "tag:server:3001"
-          "tag:server:7878"
+          "tag:server:18072"
+          "tag:server:19072"
+          "tag:server:19443"
           "tag:server:18090"
-          "tag:staging:22"
-          "tag:idp:443"
         ]
         ++ lib.optional (!settings.enableServerAdGuardDnsFromPeers) "tag:server:53";
       }
@@ -487,6 +521,18 @@ let
         dst = [
           "tag:server"
           "tag:workstation"
+          "tag:staging"
+        ];
+        deny = [
+          "deploy"
+          "sam"
+          "root"
+        ];
+      }
+      {
+        src = "tag:workstation";
+        dst = [
+          "tag:server"
           "tag:staging"
         ];
         deny = [

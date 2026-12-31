@@ -34,19 +34,46 @@ moving [`deploy.yml`](../.github/workflows/deploy.yml) off static
 Apply these tags to nodes in the Tailscale Admin Console **before** enforcing
 the deny-by-default ACLs:
 
-| Node / Identity                  | Tags to assign                         | Notes                                                                                  |
-| -------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
-| `teeny` (`100.121.18.32`)        | `tag:server` (+ `tag:openbao`)\*       | \*Add `tag:openbao` when OpenBao runs via `tailscale serve` on `teeny`'s own node.     |
-| `ts-whois-jwt` (planned `tsnet`) | `tag:openbao-whois`                    | Dedicated `tsnet` identity for WhoIs JWT attestation (`:443`).                         |
-| `tsidp` (planned `tsnet`)        | `tag:idp`                              | Dedicated `tsnet` identity for human OIDC login (`:443`, `enableFunnel = false`).      |
-| `personal-desktop`               | `tag:workstation`, `tag:deploy-target` | `githubActions.enable = true, auto = false, remoteBuild = true`.                       |
-| `wsl-personal`                   | `tag:workstation`                      | `githubActions.enable = false`; intentionally excluded from `tag:deploy-target`.       |
-| `staging-vm`                     | `tag:staging`                          | Isolated from `teeny` media/admin/webhook ports and from `personal-desktop:4096`.      |
-| `personal` (macOS)               | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                |
-| `deploy.yml` CI runner           | `tag:ci-deploy`                        | Ephemeral OIDC runner; `tag:openbao:443` + Tailscale SSH (`deploy`) to deploy targets. |
-| `tofu-*.yml` CI runners          | `tag:ci-tofu`                          | Ephemeral; `tag:openbao:443` only (no SSH, no host services).                          |
-| GitHub Actions build runners     | `tag:ci-build`                         | Ephemeral (e.g. `nvim-web-demo`); `tag:openbao:443` only (no SSH, no host services).   |
-| `tofu-tailscale-*.yml`           | `tag:ci-tailscale`                     | Control-plane OIDC identity only; zero data-plane grants.                              |
+| Node / Identity                  | Tags to assign                         | Notes                                                                                                                                                             |
+| -------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `teeny` (`100.121.18.32`)        | `tag:server` (+ `tag:openbao`)\*       | \*Add `tag:openbao` when OpenBao runs via `tailscale serve` on `teeny`'s own node.                                                                                |
+| `ts-whois-jwt` (planned `tsnet`) | `tag:openbao-whois`                    | Dedicated `tsnet` identity for WhoIs JWT attestation (`:443`).                                                                                                    |
+| `tsidp` (planned `tsnet`)        | `tag:idp`                              | Dedicated `tsnet` identity for human OIDC login (`:443`, `enableFunnel = false`).                                                                                 |
+| `personal-desktop`               | `tag:workstation`, `tag:deploy-target` | `githubActions.enable = true, auto = false, remoteBuild = true`; operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`).                 |
+| `wsl-personal`                   | `tag:workstation`                      | `githubActions.enable = false`; intentionally excluded from `tag:deploy-target`. Operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`). |
+| `staging-vm`                     | `tag:staging`                          | Isolated from `teeny` media/admin/webhook ports and from `personal-desktop:4096`.                                                                                 |
+| `sams-macbook-air` (macOS)       | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                                                                                           |
+| `deploy.yml` CI runner           | `tag:ci-deploy`                        | Ephemeral OIDC runner; `tag:openbao:443` + Tailscale SSH (`deploy`) to deploy targets.                                                                            |
+| `tofu-*.yml` CI runners          | `tag:ci-tofu`                          | Ephemeral; `tag:openbao:443` only (no SSH, no host services).                                                                                                     |
+| GitHub Actions build runners     | `tag:ci-build`                         | Ephemeral (e.g. `nvim-web-demo`); `tag:openbao:443` only (no SSH, no host services).                                                                              |
+| `tofu-tailscale-*.yml`           | `tag:ci-tailscale`                     | Control-plane OIDC identity only; zero data-plane grants.                                                                                                         |
+
+### Workstation access & agent isolation
+
+`tag:workstation` (`personal-desktop`, `wsl-personal`) is allowed to reach:
+
+- `tag:server` (`teeny`) on operator, media, and OpenSSH ports: `tcp:22`,
+  `tcp:443`, `tcp:5055`, `tcp:7878`, `tcp:8096`, `tcp:8282`, `tcp:8989`, and
+  `tcp:9696` (plus `tcp:53`/`udp:53` when `enableServerAdGuardDnsFromPeers` is
+  enabled). AdGuard Home Web UI (`3001`), legacy Supernote (`18072`, `19072`,
+  `19443`), and the `supernote-bridge` webhook (`18090`) remain **denied**.
+- `tag:staging` (`staging-vm`) on `tcp:22`.
+- `tag:idp` (`tsidp`) on `tcp:443` so browser-based `bao login -method=oidc`
+  works from `personal-desktop` and `wsl-personal`.
+- `tag:openbao` and `tag:openbao-whois` on `tcp:443`.
+
+Tailscale SSH is intentionally **not** enabled for `tag:workstation` sources
+(Tailscale SSH `check` mode is unsupported for `tag:*` sources, and allowing
+`tcp:22` with OpenSSH pubkey authentication instead of passwordless `action =
+"accept"` provides stronger defense-in-depth). Automated coding agents on
+`personal-desktop` (`amp-runner.service` and `opencode-server.service`) remain
+isolated from all tailnet hosts at the kernel cgroup level by
+`IPAddressDeny = [ "100.64.0.0/10" "fd7a:115c:a1e0::/48" ]` (see
+[`nixos-modules/amp/default.nix`](../nixos-modules/amp/default.nix) and
+[`nixos-modules/opencode/default.nix`](../nixos-modules/opencode/default.nix)).
+
+Legacy tags `tag:microvm` and `tag:container` are no longer used and are
+omitted from `tagOwners` and all grants.
 
 ### NixOS module options (`nixos-modules/tailscale.nix`)
 
@@ -75,7 +102,12 @@ PR #197 added three declarative options on `my.tailscale`:
    `my.tailscale.tags` (or assign them in the Tailscale Admin Console) before
    applying. Untagged servers lose `group:admin` and CI reachability once the
    policy switches from default allow-all to tag-scoped `grants`.
-3. **Add `tailscale` S3 state policy in `terranix/aws-state.nix`** (separate
+3. **Clean up stale CI nodes & key**: before the first apply, delete stale
+   non-ephemeral `github-ip-*` / `github-runner-*` nodes tagged `tag:nix-config`
+   in the Tailscale Admin Console and revoke the old non-ephemeral
+   `TAILSCALE_AUTHKEY`, so `deploy.yml` switches cleanly to an ephemeral
+   `tag:ci-deploy` key or Tailscale OIDC.
+4. **Add `tailscale` S3 state policy in `terranix/aws-state.nix`** (separate
    PR): before running this stack from GitHub Actions, create
    `NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply` scoped to
    `tailscale/terraform.tfstate` and `tailscale/terraform.tfstate.tflock`.
