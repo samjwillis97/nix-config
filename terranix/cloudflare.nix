@@ -81,8 +81,6 @@ let
     ) host.routes
   ) hosts;
   rootRoutes = lib.filterAttrs (_routeName: route: route.subdomain == route.tunnelHost) dnsRoutes;
-
-  tunnelId = lib.tf.ref "cloudflare_zero_trust_tunnel_cloudflared.host[each.key].id";
 in
 {
   moved = lib.mapAttrsToList (routeName: route: {
@@ -213,19 +211,35 @@ in
       inherit (nvimWebDemo) hostname;
       service = lib.tf.ref "cloudflare_workers_script.nvim_web_demo.script_name";
     };
+
+    # Zone TLS / HTTPS baseline (provider v5 replaced
+    # cloudflare_zone_settings_override with granular cloudflare_zone_setting
+    # resources). If an existing setting conflicts on first apply, import it
+    # with `<zone_id>/<setting_id>`.
+    cloudflare_zone_setting = {
+      ssl = {
+        zone_id = cloudflareSettings.zoneId;
+        setting_id = "ssl";
+        value = "strict";
+      };
+
+      always_use_https = {
+        zone_id = cloudflareSettings.zoneId;
+        setting_id = "always_use_https";
+        value = "on";
+      };
+
+      min_tls_version = {
+        zone_id = cloudflareSettings.zoneId;
+        setting_id = "min_tls_version";
+        value = "1.2";
+      };
+
+      automatic_https_rewrites = {
+        zone_id = cloudflareSettings.zoneId;
+        setting_id = "automatic_https_rewrites";
+        value = "on";
+      };
+    };
   };
-
-  data.cloudflare_zero_trust_tunnel_cloudflared_token.host = {
-    for_each = hosts;
-
-    account_id = cloudflareSettings.accountId;
-    tunnel_id = tunnelId;
-  };
-
-  output.cloudflare_tunnel_tokens = {
-    sensitive = true;
-    value = lib.tf.ref "{ for name, tunnel in data.cloudflare_zero_trust_tunnel_cloudflared_token.host :
- name => tunnel.token }";
-  };
-
 }
