@@ -130,6 +130,7 @@ jobs:
             ${{ runner.temp }}/tofu-plan-${{ matrix.stack }}.txt
             ${{ runner.temp }}/tofu-plan-${{ matrix.stack }}.exit
           if-no-files-found: ignore
+          retention-days: 1
 
   comment:
     name: Comment plan

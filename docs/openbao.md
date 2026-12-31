@@ -89,9 +89,18 @@ Key security properties:
     (`cloudflare-plan`, `cloudflare-apply`, `production`).
   - Human `operator-admin` policy via `auth/oidc` (`tsidp`, enabled when
     `openbaoSettings.tsidpUrl != null`).
-  - Agent JWT roles currently bind `agentSubjects` to the host Tailscale node
-    (`teeny` / `personal-desktop`) because WhoIs attests the node; override when
-    agents gain dedicated `tsnet` identities.
+  - Agent JWT roles are **not** bound to host Tailscale nodes (`SEC-01`):
+    `openbaoSettings.agentIdentities` defaults to `{}`, while the three
+    `agent-*` HCL policies remain declared for use once agents run on dedicated
+    `tsnet` nodes with `tag:agent-*` ACL tags (or via wrapped tokens).
+  - Host JWT roles bind **both** `tailscale_node_name`
+    (`<host>.<tailnetSuffix>`) and `tailscale_tags` (plus optional
+    `tailscale_node_id` via `hostNodeIds`) instead of bare `sub` (`SEC-02`).
+  - `openbaoSettings.operatorUsers` is asserted non-empty whenever `tsidpUrl` is
+    set (`SEC-05`), and trailing slashes are stripped from `openbaoUiUrl`.
+  - GitHub Actions apply/deploy roles (`cloudflare-apply`, `production`) pin
+    `ref = "refs/heads/main"` and `job_workflow_ref`, and all CI roles set
+    `token_explicit_max_ttl` (`SEC-11`).
 
 ## Safe rollout and CI interaction
 
@@ -194,21 +203,19 @@ nix run .#aws-openbao-kms.plan -- -lock=false -no-color
 
 Record the `kms_key_id`, `kms_key_arn`, `kms_key_alias`
 (`alias/openbao-teeny-unseal`), `iam_user_name` (`openbao-teeny-unseal`), and
-`region` outputs. State lives in the shared S3 bucket (SSE-AES256, private,
-versioned, native `.tflock` locking); treat it as secret material because it
-records the IAM access key secret.
+`region` outputs.
 
-The IAM user is scoped solely to `kms:Encrypt`, `kms:Decrypt`, and
-`kms:DescribeKey` on the single unseal key ARN (no wildcards). The stack creates
-`aws_iam_access_key.openbao_unseal` (matching `aws-waybook-location.nix`) and
-exposes sensitive `openbao_aws_access_key_id` and
-`openbao_aws_secret_access_key` outputs. Extract them into 1Password and the
-bootstrap SOPS file without printing them to logs:
+The IAM user is capped by the `NixConfigOpenBaoUnsealBoundary` Permissions
+Boundary (managed by `aws-state.nix`, `SEC-03`) and scoped solely to
+`kms:Encrypt`, `kms:Decrypt`, and `kms:DescribeKey` on the single unseal key
+ARN (tagged `ManagedBy = "nix-config"` for `SEC-08`).
+
+**No IAM access key is managed by OpenTofu (`SEC-04`)**, so no KMS decrypt
+secret key ever enters the shared S3 state bucket. Create the access key once
+out-of-band directly into SOPS (`secrets/openbao/teeny.yaml`) and 1Password:
 
 ```console
-nix run .#aws-openbao-kms.init -- -input=false >/dev/null
-tofu -chdir=.terranix/aws-openbao-kms output -raw openbao_aws_access_key_id
-tofu -chdir=.terranix/aws-openbao-kms output -raw openbao_aws_secret_access_key
+aws iam create-access-key --user-name openbao-teeny-unseal
 ```
 
 ### 2. Add the bootstrap SOPS secret for `teeny`
@@ -223,13 +230,21 @@ sops filestatus secrets/openbao/teeny.yaml
 sops decrypt secrets/openbao/teeny.yaml >/dev/null
 ```
 
-Store only the KMS unseal environment variables needed by OpenBao's systemd
-`EnvironmentFile` (for example `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-and `AWS_REGION`), plus a `tsnet` auth key file for `ts-whois-jwt`
-(`-ts-authkey-file` / `TS_WHOIS_JWT_AUTHKEY_FILE`, fallback `TS_AUTHKEY`; never
-passed as a CLI flag) if needed for its initial tailnet join. Never place
-credentials in Nix expressions or commit plaintext files. See
-[Secrets](../secrets/README.md) for recipient rules and verification.
+Store the out-of-band KMS credentials in `secrets/openbao/teeny.yaml` as an AWS
+shared credentials file (loaded via systemd `LoadCredential` and
+`AWS_SHARED_CREDENTIALS_FILE`, keeping secrets out of the process environment):
+
+```ini
+[default]
+aws_access_key_id = AKIA...
+aws_secret_access_key = ...
+```
+
+Also store a `tsnet` auth key file for `ts-whois-jwt` (`-ts-authkey-file` /
+`TS_WHOIS_JWT_AUTHKEY_FILE`, fallback `TS_AUTHKEY`; never passed as a CLI flag)
+if needed for its initial tailnet join. Never place credentials in Nix
+expressions or commit plaintext files. See [Secrets](../secrets/README.md) for
+recipient rules and verification.
 
 ### 3. Enable and deploy `my.openbao.server` on `teeny`
 
@@ -237,7 +252,8 @@ In a follow-up PR, configure `my.openbao.server` in
 [`nixos-hosts/teeny/default.nix`](../nixos-hosts/teeny/default.nix) with:
 
 - `seal.type = "awskms"`, `region`, `kmsKeyId`, and
-  `credentialsEnvironmentFile` pointing at the SOPS secret path.
+  `credentialsEnvironmentFile` / `sharedCredentialsFile` (`LoadCredential` +
+  `AWS_SHARED_CREDENTIALS_FILE`) pointing at the SOPS secret path.
 - `auditLog.enable = true` (default) to configure the declarative file audit
   device at `/var/log/openbao/audit.log`.
 - `tailscaleServe.enable = true`.
@@ -305,12 +321,19 @@ Key defaults in `terranix/openbao.nix`:
   `jwks_url = "http://127.0.0.1:8205/.well-known/jwks.json"`,
   `jwt_supported_algs = [ "ES256" ]` (matching `ts-whois-jwt`), and
   `bound_audiences = [ "openbao" ]`. Set `openbaoSettings.whoisJwtIssuer` to
-  match `ts-whois-jwt`'s issuer (`https://ts-whois-jwt.<tailnet>.ts.net`).
+  match `ts-whois-jwt`'s issuer (`https://ts-whois-jwt.<tailnet>.ts.net`), and
+  set `openbaoSettings.tailnetSuffix` to `<tailnet>.ts.net` so host JWT roles
+  bind `tailscale_node_name` + `tailscale_tags` accurately (optionally pin
+  `hostNodeIds` as well).
+- **Agent isolation (`SEC-01`)**: `openbaoSettings.agentIdentities` defaults to
+  `{}`; no agent JWT roles are created until agents have dedicated `tsnet`
+  nodes and `tag:agent-*` ACL tags.
 - **Audit device**: `enableApiAudit = false` because OpenBao 2.5/2.6 disables
   API-based audit creation by default; configure `audit "file"` declaratively in
   `my.openbao.server`'s HCL.
 - **Human OIDC (`tsidp`)**: enabled when `openbaoSettings.tsidpUrl != null`;
-  supply the client secret via `TF_VAR_tsidp_client_secret`.
+  requires non-empty `openbaoSettings.operatorUsers` (enforced at eval time)
+  and the client secret via `TF_VAR_tsidp_client_secret`.
 
 ```console
 export VAULT_ADDR="https://teeny.<tailnet>.ts.net"

@@ -32,18 +32,34 @@ let
     # Expected `aud` claim across Tailscale and GitHub Actions JWT roles.
     jwtAudience = "openbao";
 
+    # Tailscale MagicDNS tailnet suffix (without leading or trailing dot).
+    # Override via extraArgs.openbaoSettings.tailnetSuffix to the real tailnet
+    # suffix before applying (e.g. "tail12345.ts.net").
+    tailnetSuffix = "example.ts.net";
+    # Expected Tailscale ACL tag bound alongside tailscale_node_name on every
+    # host JWT role (SEC-02).
+    hostTags = {
+      teeny = "tag:server";
+      personal-desktop = "tag:workstation";
+      staging-vm = "tag:staging";
+      wsl-personal = "tag:workstation";
+    };
+    # Optional map of hostName -> Tailscale StableID (tailscale_node_id) to pin
+    # host JWT roles against node renames/re-registrations.
+    hostNodeIds = { };
+
     # Optional Tailscale Identity Provider (tsidp) OIDC URL for human login.
     # When null, auth/oidc and var.tsidp_client_secret are omitted so the stack
     # can be applied before tsidp is configured.
     tsidpUrl = null;
     tsidpClientId = "openbao";
     tsidpUserClaim = "email";
-    # Optional list of allowed email/subject values for the operator OIDC role.
-    # Strongly recommended to populate before enabling tsidpUrl.
+    # Allowed email/subject values for the operator OIDC role. Must be non-empty
+    # when tsidpUrl is set (enforced by assertion below, SEC-05).
     operatorUsers = [ ];
     # Optional HTTPS URL where OpenBao's UI is exposed over Tailscale (e.g.
     # "https://openbao.<tailnet>.ts.net") to allow UI OIDC callbacks alongside
-    # the CLI localhost:8250 callback.
+    # the CLI localhost:8250 callback. Trailing slashes are stripped.
     openbaoUiUrl = null;
 
     # Audit log path (used only when enableApiAudit = true).
@@ -63,17 +79,20 @@ let
     # GitHub Actions environment names matching .github/workflows/*.yml.
     deployEnvironment = "production";
 
-    # Node identity (`sub` claim) each agent authenticates from. Because
-    # ts-whois-jwt attests the host's Tailscale node identity, agents sharing a
-    # host currently match that host's `sub`; override with dedicated node names
-    # once agents run with separate tsnet/Tailscale identities.
-    agentSubjects = {
-      amp-teeny = "teeny";
-      amp-personal-desktop = "personal-desktop";
-      opencode-personal-desktop = "personal-desktop";
-    };
+    # Dedicated tsnet node identities for AI agents. Empty by default so agents
+    # never share a host's Tailscale WhoIs identity (SEC-01). The three agent
+    # HCL policies remain declared below for dedicated agent identities or
+    # wrapped tokens. Example entry once an agent runs its own tsnet node:
+    #   amp-teeny = {
+    #     nodeName = "amp-teeny.<tailnet>.ts.net";
+    #     tag = "tag:agent-amp";
+    #     # nodeId = "nXXXXXXXX"; # optional StableID pin
+    #   };
+    agentIdentities = { };
   }
   // openbaoSettings;
+
+  tailnetSuffix = lib.removeSuffix "." settings.tailnetSuffix;
 
   # GitHub's OIDC subject embeds owner and repository IDs:
   # repo:<owner>@<ownerId>/<repoName>@<repoId>:environment:<name>.
@@ -201,18 +220,21 @@ let
       policyName = "ci-cloudflare-plan";
       ttl = ciPlanApplyTtl;
       maxTtl = ciPlanApplyMaxTtl;
+      pinMainWorkflow = null;
     };
     cloudflare_apply = {
       roleName = stateSettings.applyEnvironment;
       policyName = "ci-cloudflare-apply";
       ttl = ciPlanApplyTtl;
       maxTtl = ciPlanApplyMaxTtl;
+      pinMainWorkflow = ".github/workflows/tofu-apply.yml";
     };
     production = {
       roleName = settings.deployEnvironment;
       policyName = "ci-deploy";
       ttl = ciDeployTtl;
       maxTtl = ciDeployMaxTtl;
+      pinMainWorkflow = ".github/workflows/deploy.yml";
     };
   };
 
@@ -232,47 +254,74 @@ let
       role_type = "jwt";
       user_claim = "sub";
       bound_audiences = [ settings.jwtAudience ];
-      bound_subject = hostName;
+      bound_claims_type = "string";
+      bound_claims = {
+        tailscale_node_name = "${hostName}.${tailnetSuffix}";
+        tailscale_tags = settings.hostTags.${hostName};
+      }
+      // lib.optionalAttrs (settings.hostNodeIds ? ${hostName}) {
+        tailscale_node_id = settings.hostNodeIds.${hostName};
+      };
       token_policies = [ "host-${hostName}" ];
       token_ttl = hostTokenTtl;
       token_max_ttl = hostTokenMaxTtl;
     }
   ) hosts;
 
-  agentRoles = lib.listToAttrs (
-    map (
-      agentName:
-      lib.nameValuePair "tailscale_agent_${lib.replaceStrings [ "-" ] [ "_" ] agentName}" {
-        backend = lib.tf.ref "vault_jwt_auth_backend.tailscale.path";
-        role_name = agentName;
-        role_type = "jwt";
-        user_claim = "sub";
-        bound_audiences = [ settings.jwtAudience ];
-        bound_subject = settings.agentSubjects.${agentName};
-        # Agents receive only their dedicated policy and never inherit host-*
-        # policies, even while sharing the underlying host Tailscale node.
-        token_policies = [ "agent-${agentName}" ];
-        token_ttl = agentTokenTtl;
-        token_max_ttl = agentTokenMaxTtl;
-      }
-    ) agents
-  );
-
-  githubRoles = lib.mapAttrs' (
-    attrName: cfg:
-    lib.nameValuePair "github_${attrName}" {
-      backend = lib.tf.ref "vault_jwt_auth_backend.github.path";
-      role_name = cfg.roleName;
+  agentRoles = lib.mapAttrs' (
+    agentName: identity:
+    assert lib.assertMsg (builtins.elem agentName agents)
+      "openbaoSettings.agentIdentities.${agentName} does not match a known agent (${lib.concatStringsSep ", " agents})";
+    lib.nameValuePair "tailscale_agent_${lib.replaceStrings [ "-" ] [ "_" ] agentName}" {
+      backend = lib.tf.ref "vault_jwt_auth_backend.tailscale.path";
+      role_name = agentName;
       role_type = "jwt";
       user_claim = "sub";
       bound_audiences = [ settings.jwtAudience ];
-      bound_subject = githubSubject cfg.roleName;
-      token_policies = [ cfg.policyName ];
-      token_ttl = cfg.ttl;
-      token_max_ttl = cfg.maxTtl;
+      bound_claims_type = "string";
+      bound_claims = {
+        tailscale_node_name = identity.nodeName;
+        tailscale_tags = identity.tag;
+      }
+      // lib.optionalAttrs (identity ? nodeId && identity.nodeId != null) {
+        tailscale_node_id = identity.nodeId;
+      };
+      # Agents receive only their dedicated policy and never inherit host-*
+      # policies.
+      token_policies = [ "agent-${agentName}" ];
+      token_ttl = agentTokenTtl;
+      token_max_ttl = agentTokenMaxTtl;
     }
+  ) settings.agentIdentities;
+
+  githubRoles = lib.mapAttrs' (
+    attrName: cfg:
+    lib.nameValuePair "github_${attrName}" (
+      {
+        backend = lib.tf.ref "vault_jwt_auth_backend.github.path";
+        role_name = cfg.roleName;
+        role_type = "jwt";
+        user_claim = "sub";
+        bound_audiences = [ settings.jwtAudience ];
+        bound_subject = githubSubject cfg.roleName;
+        token_policies = [ cfg.policyName ];
+        token_ttl = cfg.ttl;
+        token_max_ttl = cfg.maxTtl;
+        token_explicit_max_ttl = cfg.maxTtl;
+      }
+      // lib.optionalAttrs (cfg.pinMainWorkflow != null) {
+        bound_claims_type = "string";
+        bound_claims = {
+          ref = "refs/heads/main";
+          job_workflow_ref = "${stateSettings.githubRepo}/${cfg.pinMainWorkflow}@refs/heads/main";
+        };
+      }
+    )
   ) ciEnvironments;
 in
+assert lib.assertMsg (
+  settings.tsidpUrl == null || settings.operatorUsers != [ ]
+) "openbaoSettings.operatorUsers must be non-empty when tsidpUrl is set";
 {
   terraform = {
     required_providers.vault = {
@@ -425,12 +474,10 @@ in
           ]
           ++ lib.optional (
             settings.openbaoUiUrl != null
-          ) "${settings.openbaoUiUrl}/ui/vault/auth/oidc/oidc/callback";
+          ) "${lib.removeSuffix "/" settings.openbaoUiUrl}/ui/vault/auth/oidc/oidc/callback";
           token_policies = [ "operator-admin" ];
           token_ttl = operatorTokenTtl;
           token_max_ttl = operatorTokenMaxTtl;
-        }
-        // lib.optionalAttrs (settings.operatorUsers != [ ]) {
           bound_claims_type = "string";
           bound_claims = {
             "${settings.tsidpUserClaim}" = lib.concatStringsSep "," settings.operatorUsers;
@@ -466,7 +513,7 @@ in
     };
 
     agent_roles = {
-      value = agents;
+      value = builtins.attrNames settings.agentIdentities;
     };
 
     ci_roles = {

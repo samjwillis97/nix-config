@@ -155,6 +155,7 @@ jobs:
           name: tofu-plan
           path: ${{ runner.temp }}/tofu-plan.txt
           if-no-files-found: ignore
+          retention-days: 1
 
   comment:
     name: Comment plan

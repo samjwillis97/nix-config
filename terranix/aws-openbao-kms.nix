@@ -11,6 +11,7 @@ let
   kmsAliasName = "alias/openbao-teeny-unseal";
   iamUserName = "openbao-teeny-unseal";
   iamPolicyName = "openbao-teeny-unseal-kms";
+  openbaoUnsealBoundaryArn = "arn:aws:iam::${stateSettings.accountId}:policy/NixConfigOpenBaoUnsealBoundary";
   deletionWindowDays = 30;
 in
 {
@@ -64,6 +65,13 @@ in
       enable_key_rotation = true;
       deletion_window_in_days = deletionWindowDays;
 
+      # Required by the ABAC tag conditions on NixConfigAwsTofuApply and
+      # NixConfigOpenBaoUnsealBoundary (SEC-08).
+      tags = {
+        ManagedBy = "nix-config";
+        Stack = "aws-openbao-kms";
+      };
+
       # Deleting or destroying this CMK permanently renders OpenBao's Raft
       # storage unrecoverable (even with recovery keys, which cannot replace
       # the seal wrapper key without a seal migration).
@@ -77,6 +85,8 @@ in
 
     aws_iam_user.openbao_unseal = {
       name = iamUserName;
+      # Deterministic Permissions Boundary managed by terranix/aws-state.nix (SEC-03).
+      permissions_boundary = openbaoUnsealBoundaryArn;
     };
 
     aws_iam_user_policy.openbao_unseal = {
@@ -85,17 +95,16 @@ in
       policy = lib.tf.ref "data.aws_iam_policy_document.openbao_unseal.json";
     };
 
-    # Mirrors terranix/aws-waybook-location.nix: OpenTofu creates the IAM
-    # access key and exposes it via sensitive outputs so the operator can copy
-    # it directly into teeny's bootstrap SOPS secret (AWS_ACCESS_KEY_ID /
-    # AWS_SECRET_ACCESS_KEY). Note that the secret is stored in the shared S3
-    # state bucket (SSE-AES256, private, versioned); treat the state object as
-    # secret material. To rotate out-of-band without keeping secrets in state,
-    # remove this resource after creating a replacement key via the AWS
-    # CLI/console.
-    aws_iam_access_key.openbao_unseal = {
-      user = lib.tf.ref "aws_iam_user.openbao_unseal.name";
-    };
+    # Do NOT manage aws_iam_access_key.openbao_unseal in OpenTofu (SEC-04):
+    # storing a KMS decrypt secret key in the shared S3 state bucket exposes it
+    # to every reader of state (including aws-plan). Instead, the operator
+    # creates the access key once out-of-band:
+    #
+    #   aws iam create-access-key --user-name openbao-teeny-unseal
+    #
+    # and stores it directly in SOPS (secrets/openbao/teeny.yaml) as an AWS
+    # shared credentials file loaded via systemd LoadCredential and
+    # AWS_SHARED_CREDENTIALS_FILE, so no KMS decrypt key ever enters S3 state.
   };
 
   output = {
@@ -117,16 +126,6 @@ in
 
     region = {
       value = region;
-    };
-
-    openbao_aws_access_key_id = {
-      sensitive = true;
-      value = lib.tf.ref "aws_iam_access_key.openbao_unseal.id";
-    };
-
-    openbao_aws_secret_access_key = {
-      sensitive = true;
-      value = lib.tf.ref "aws_iam_access_key.openbao_unseal.secret";
     };
   };
 }
