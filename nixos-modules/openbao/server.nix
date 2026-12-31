@@ -420,7 +420,7 @@ in
       environmentFile = lib.mkOption {
         type = lib.types.nullOr pathOrStr;
         default = null;
-        description = "Optional runtime EnvironmentFile (e.g. TS_AUTH_KEY) for tsidp.";
+        description = "Optional runtime EnvironmentFile (e.g. TS_AUTHKEY, not TS_AUTH_KEY) for tsidp.";
       };
     };
 

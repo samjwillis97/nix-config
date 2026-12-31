@@ -269,6 +269,23 @@ if needed for its initial tailnet join. Never place credentials in Nix
 expressions or commit plaintext files. See [Secrets](../secrets/README.md) for
 recipient rules and verification.
 
+**Alternative: out-of-band `/var/lib/openbao-bootstrap/` hand-bootstrap**
+(used on `teeny` to keep zero bootstrap ciphertext in Git history):
+
+Instead of committing encrypted bootstrap files under `secrets/openbao/`, place
+the root-only runtime files directly on the host under
+`/var/lib/openbao-bootstrap/` (directory mode `0700`, files mode `0600`) and
+reference them as quoted string paths (never bare Nix path literals, so Nix
+never copies them into `/nix/store`):
+
+- `/var/lib/openbao-bootstrap/aws-credentials` — AWS shared credentials INI
+  (`seal.awskms.sharedCredentialsFile`, loaded via systemd `LoadCredential`).
+- `/var/lib/openbao-bootstrap/ts-whois-jwt-authkey` — raw Tailscale auth key
+  (`whoisJwt.authKeyFile`, loaded via systemd `LoadCredential`).
+- `/var/lib/openbao-bootstrap/tsidp-env` — systemd `EnvironmentFile` containing
+  `TS_AUTHKEY=...` (note: `tsnet` reads `TS_AUTHKEY`, **not** `TS_AUTH_KEY` as
+  shown in nixpkgs' upstream `services.tsidp.environmentFile` example).
+
 ### 3. Enable and deploy `my.openbao.server` on `teeny`
 
 In a follow-up PR, configure `my.openbao.server` in
@@ -276,7 +293,8 @@ In a follow-up PR, configure `my.openbao.server` in
 
 - `seal.type = "awskms"`, `region`, `kmsKeyId`, and `sharedCredentialsFile`
   (`LoadCredential` + `AWS_SHARED_CREDENTIALS_FILE`; preferred over deprecated
-  `credentialsEnvironmentFile`) pointing at the SOPS secret path.
+  `credentialsEnvironmentFile`) pointing at the SOPS secret path or
+  `/var/lib/openbao-bootstrap/aws-credentials`.
 - `auditLog.enable = true` (default) to configure the declarative file audit
   device at `/var/log/openbao/audit.log`.
 - `tailscaleServe.enable = true`.
@@ -285,7 +303,8 @@ In a follow-up PR, configure `my.openbao.server` in
   `openbao`, `-ttl` default `60s`, `-issuer` auto-derived from `tsnet`
   `Self.DNSName` or pinned via `TS_WHOIS_JWT_ISSUER`, and optional
   `-ts-authkey-file`).
-- `tsidp.enable = true` (for human OIDC login).
+- `tsidp.enable = true` (for human OIDC login; if supplying
+  `tsidp.environmentFile`, set `TS_AUTHKEY=...`, not `TS_AUTH_KEY`).
 
 Verify the PR checks (`nix-eval`, `nix-github-actions`, and `dix` closure diff
 for `teeny`), merge to `main`, and wait for `deploy.yml` to finish. Confirm the

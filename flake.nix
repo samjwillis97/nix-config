@@ -607,6 +607,14 @@
 
               extraArgs = {
                 inherit stateSettings;
+                openbaoSettings = {
+                  tailnetSuffix = "tailfba7c.ts.net";
+                  whoisJwtIssuer = "https://ts-whois-jwt.tailfba7c.ts.net";
+                  openbaoUiUrl = "https://teeny.tailfba7c.ts.net";
+                  operatorUsers = [ "samjwillis97@github" ];
+                  # Enable once tsidp is running on teeny and an OIDC client is registered:
+                  # tsidpUrl = "https://idp.tailfba7c.ts.net";
+                };
               };
 
               workdir = ".terranix/openbao";
