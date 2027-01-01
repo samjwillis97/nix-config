@@ -145,8 +145,9 @@ let
       "tag:workstation" = [ "group:admin" ];
       # Isolated staging / test VMs (staging-vm).
       "tag:staging" = [ "group:admin" ];
-      # Home Assistant OS on Raspberry Pi (inbound tcp:22 for Advanced SSH add-on
-      # and tcp:8123 for HA UI/API; zero outbound grants, no Tailscale SSH).
+      # Home Assistant OS on Raspberry Pi (inbound tcp:22 for Advanced SSH add-on,
+      # tcp:8123 for HA UI/API, and tcp:9583/9584 for ha-mcp add-on/integration;
+      # zero outbound grants, no Tailscale SSH).
       "tag:homeassistant" = [ "group:admin" ];
       # OpenBao API/UI endpoint (dedicated tsnet node, or secondary tag on teeny).
       "tag:openbao" = [ "group:admin" ];
@@ -241,8 +242,9 @@ let
         ip = [ "tcp:22" ];
       }
 
-      # Human admins and workstations -> Home Assistant UI/API (tcp:8123) and
-      # Advanced SSH add-on (tcp:22; key-based OpenSSH, not Tailscale SSH).
+      # Human admins and workstations -> Home Assistant UI/API (tcp:8123),
+      # Advanced SSH add-on (tcp:22; key-based OpenSSH, not Tailscale SSH),
+      # and ha-mcp server on the Pi (tcp:9583 add-on / tcp:9584 integration).
       # Exit node and subnet router features are unused; autoApprovers stays empty.
       {
         src = [
@@ -253,6 +255,8 @@ let
         ip = [
           "tcp:22"
           "tcp:8123"
+          "tcp:9583"
+          "tcp:9584"
         ];
       }
     ]
@@ -405,6 +409,8 @@ let
           "tag:staging:22"
           "tag:homeassistant:22"
           "tag:homeassistant:8123"
+          "tag:homeassistant:9583"
+          "tag:homeassistant:9584"
         ];
         deny = [
           "tag:server:3001"
@@ -453,6 +459,8 @@ let
           "tag:staging:22"
           "tag:homeassistant:22"
           "tag:homeassistant:8123"
+          "tag:homeassistant:9583"
+          "tag:homeassistant:9584"
           "tag:openbao:443"
           "tag:openbao-whois:443"
           "tag:idp:443"
@@ -564,6 +572,8 @@ let
           "tag:openbao-whois:443"
           "tag:idp:443"
           "tag:homeassistant:443"
+          "tag:homeassistant:9583"
+          "tag:homeassistant:9584"
         ];
       }
 

@@ -26,7 +26,7 @@
       };
       homeAssistantMcp = {
         enable = true;
-        tokenFile = config.my.openbao.agent.secrets."homeassistant-mcp-token".path;
+        urlFile = config.my.openbao.agent.secrets."homeassistant-mcp-url".path;
       };
     };
 
@@ -121,6 +121,13 @@
             secretPath = "hosts/personal-desktop/opencode";
             key = "env";
             restartUnits = [ "opencode-server.service" ];
+          };
+          "homeassistant-mcp-url" = {
+            secretPath = "shared/homeassistant/mcp";
+            key = "url";
+            owner = "sam";
+            group = "users";
+            mode = "0400";
           };
           "homeassistant-mcp-token" = {
             secretPath = "shared/homeassistant/mcp";

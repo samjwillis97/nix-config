@@ -7,46 +7,50 @@
 let
   cfg = config.my.homeAssistantMcp;
 
+  # Bridges stdio MCP clients (Antigravity, Claude Code, OpenCode) to the
+  # Streamable HTTP ha-mcp server running on the Home Assistant Raspberry Pi.
+  # Reading the secret connect URL from an OpenBao-rendered file keeps the
+  # credential out of /nix/store and ~/.config.
   wrapper = pkgs.writeShellScriptBin "ha-mcp-readonly" ''
     set -euo pipefail
 
-    token_file=${lib.escapeShellArg cfg.tokenFile}
-    if [[ ! -r "$token_file" || ! -s "$token_file" ]]; then
-      echo "ha-mcp-readonly: Home Assistant token file is missing, empty, or unreadable: $token_file" >&2
-      echo "Ensure openbao-agent rendered kv/shared/homeassistant/mcp (field: token) on this host." >&2
+    url_file=${lib.escapeShellArg cfg.urlFile}
+    if [[ ! -r "$url_file" || ! -s "$url_file" ]]; then
+      echo "ha-mcp-readonly: Home Assistant MCP URL file is missing, empty, or unreadable: $url_file" >&2
+      echo "Ensure openbao-agent rendered kv/shared/homeassistant/mcp (field: url) on this host." >&2
       exit 1
     fi
 
-    HOMEASSISTANT_TOKEN="$(${lib.getExe' pkgs.coreutils "tr"} -d '\r\n' < "$token_file")"
-    export HOMEASSISTANT_URL=${lib.escapeShellArg cfg.url}
-    export HOMEASSISTANT_TOKEN
-    export READ_ONLY_MODE=${lib.escapeShellArg (lib.boolToString cfg.readOnly)}
+    url="$(${lib.getExe' pkgs.coreutils "tr"} -d '\r\n' < "$url_file")"
+    url="''${url%/}"
 
-    exec ${lib.getExe cfg.package} "$@"
+    if [[ ${lib.escapeShellArg (lib.boolToString cfg.readOnly)} == "true" && "$url" != */readonly ]]; then
+      url="$url/readonly"
+    fi
+
+    exec ${lib.getExe cfg.proxyPackage} --transport streamablehttp "$url" "$@"
   '';
 in
 {
   options.my.homeAssistantMcp = {
-    enable = lib.mkEnableOption "Home Assistant MCP server (read-only by default) for coding agents";
+    enable = lib.mkEnableOption "stdio proxy to the read-only Home Assistant MCP server running on HAOS";
 
-    package = lib.mkPackageOption pkgs "ha-mcp" { };
+    proxyPackage = lib.mkPackageOption pkgs "mcp-proxy" { };
 
-    url = lib.mkOption {
+    urlFile = lib.mkOption {
       type = lib.types.str;
-      default = "http://homeassistant.tailfba7c.ts.net:8123";
-      description = "Home Assistant base URL reachable over Tailscale.";
-    };
-
-    tokenFile = lib.mkOption {
-      type = lib.types.str;
-      default = "/run/openbao-secrets/homeassistant-mcp-token";
-      description = "Runtime file containing the Home Assistant Long-Lived Access Token (rendered by openbao-agent).";
+      default = "/run/openbao-secrets/homeassistant-mcp-url";
+      description = ''
+        Runtime file containing the ha-mcp secret connect URL on the Raspberry Pi
+        (for example http://homeassistant.tailfba7c.ts.net:9583/private_<secret>),
+        rendered by openbao-agent.
+      '';
     };
 
     readOnly = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Lock ha-mcp into READ_ONLY_MODE=true so agents can inspect registries, traces, logs, and templates without mutating Home Assistant.";
+      description = "Force the /readonly endpoint suffix on ha-mcp so coding agents can inspect registries, traces, logs, and templates without mutating Home Assistant.";
     };
   };
 
