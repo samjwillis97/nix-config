@@ -1,15 +1,14 @@
 name: OpenTofu plan (AWS)
 
-# Plans the AWS Terranix configurations (aws-openbao-kms and
-# aws-waybook-location) against the remote S3 state and posts the combined
-# result as one sticky pull request comment. Nothing is applied here;
-# .github/workflows/tofu-aws-apply.yml applies the same configurations on merge.
+# Plans the AWS Terranix configuration (aws-openbao-kms) against the remote S3
+# state and posts the result as one sticky pull request comment. Nothing is
+# applied here; .github/workflows/tofu-aws-apply.yml applies the same
+# configuration on merge.
 #
 # The workflow assumes:
-#   - Both terranix/aws-openbao-kms.nix and terranix/aws-waybook-location.nix
-#     render the shared S3 backend block, so `tofu init` in each generated
-#     workdir reads the remote state.
-#   - Neither stack needs Cloudflare tokens or OpenBao secrets; only AWS OIDC
+#   - terranix/aws-openbao-kms.nix renders the shared S3 backend block, so
+#     `tofu init` in the generated workdir reads the remote state.
+#   - This stack needs neither Cloudflare tokens nor OpenBao secrets; only AWS OIDC
 #     credentials are required.
 #   - The GitHub environment `aws-plan` exists with a REQUIRED REVIEWER (SEC-04:
 #     prevents unreviewed PR commits from executing with s3:GetObject on AWS
@@ -28,8 +27,6 @@ on:
       - main
     paths:
       - terranix/aws-openbao-kms.nix
-      - terranix/aws-waybook-location.nix
-      - terranix/waybook-circuit-breaker.py
       - flake.nix
       - flake.lock
       - flake-module.nix
@@ -54,7 +51,6 @@ jobs:
       matrix:
         stack:
           - aws-openbao-kms
-          - aws-waybook-location
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Holds the AWS_TOFU_ROLE_ARN variable. MUST configure a required reviewer
@@ -173,7 +169,7 @@ jobs:
           {
             printf '### OpenTofu plan: **AWS**\n\n'
             printf 'Overall result: **%s**\n\n' "$PLAN_RESULT"
-            for stack in aws-openbao-kms aws-waybook-location; do
+            for stack in aws-openbao-kms; do
               plan="plans/tofu-plan-${stack}/tofu-plan-${stack}.txt"
               exit_file="plans/tofu-plan-${stack}/tofu-plan-${stack}.exit"
               stack_status="no plan output"

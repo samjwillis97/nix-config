@@ -118,7 +118,7 @@ in
       '';
       example = {
         waybook = {
-          command = "waybook-mcp";
+          serverUrl = "https://waybook.williscloud.org/mcp";
         };
       };
     };

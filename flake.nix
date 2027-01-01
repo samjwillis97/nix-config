@@ -191,6 +191,9 @@
       url = "github:wimpysworld/sidra";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # Tangled (Spindle CI runner)
+    tangled.url = "git+https://tangled.org/@tangled.org/core?shallow=1";
   };
 
   outputs =
@@ -279,9 +282,9 @@
 
           # Remote state settings shared by all Terranix stacks: the aws-state
           # stack that creates the state bucket and IAM roles, plus cloudflare,
-          # aws-openbao-kms, aws-waybook-location, openbao, and tailscale. Every
-          # Terranix configuration receives this attrset as the extraArgs
-          # argument `stateSettings`.
+          # aws-openbao-kms, openbao, and tailscale. Every Terranix
+          # configuration receives this attrset as the extraArgs argument
+          # `stateSettings`.
           stateSettings =
             let
               # The bucket name is derived so the account id cannot drift from it.
@@ -295,9 +298,17 @@
               cloudflareKey = "cloudflare/terraform.tfstate";
               openbaoKmsKey = "openbao-kms/terraform.tfstate";
               openbaoKey = "openbao/terraform.tfstate";
+              waybookKey = "waybook/terraform.tfstate";
               waybookLocationKey = "waybook-location/terraform.tfstate";
               tailscaleKey = "tailscale/terraform.tfstate";
               githubRepo = "samjwillis97/nix-config";
+
+              # Self-hosted Tangled Spindle OIDC issuer on personal-desktop.
+              spindleOidcUrl = "https://spindle.williscloud.org";
+              # Set to Waybook's Tangled repository DID (did:plc:...) once the
+              # Spindle sees the private repo, then re-apply aws-state to create
+              # WaybookTofuPlan and WaybookTofuApply.
+              waybookRepoDid = null;
 
               # GitHub's OIDC subject embeds these two IDs since 2026, so the
               # AWS trust policies need them to match a token exactly.
@@ -322,10 +333,6 @@
             run-planner = pkgs.callPackage ./packages/run-planner {
               design-system = config.packages.design-system;
             };
-            travel-planner = pkgs.callPackage ./packages/travel-planner {
-              design-system = config.packages.design-system;
-            };
-            waybook-mcp = config.packages.travel-planner.mcp;
             design-system = pkgs.callPackage ./packages/design-system { };
             supernote-epub-css = pkgs.callPackage ./packages/supernote-epub-css { };
             teeny-probe = pkgs.callPackage ./packages/teeny-probe { };
@@ -410,11 +417,6 @@
             supernote-epub-css = config.packages.supernote-epub-css.tests;
             run-planner-lint = config.packages.run-planner.tests.lint;
             run-planner-unit = config.packages.run-planner.tests.unit;
-            travel-planner = config.packages.travel-planner;
-            travel-planner-relay = config.packages.travel-planner.relayWorker;
-            travel-planner-lint = config.packages.travel-planner.tests.lint;
-            travel-planner-knip = config.packages.travel-planner.tests.knip;
-            travel-planner-typecheck = config.packages.travel-planner.tests.typecheckAll;
             design-system = config.packages.design-system;
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
@@ -423,6 +425,9 @@
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
             openbao = import ./nixos-modules/openbao/tests.nix { inherit pkgs; };
+            tangled-spindle = import ./nixos-modules/tangled-spindle/tests.nix {
+              inherit inputs pkgs;
+            };
             supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
             supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix {
               inherit pkgs;
@@ -450,7 +455,6 @@
             cloudflare = {
               modules = [
                 ./terranix/cloudflare.nix
-                ./terranix/waybook.nix
               ];
 
               extraArgs = {
@@ -460,13 +464,6 @@
                 # aarch64-linux runners; name that system so other systems still evaluate.
                 nvimWebDemoSite = self.packages.aarch64-linux.nvim-web-demo-site;
                 runPlannerSite = config.packages.run-planner;
-                travelPlannerSite = config.packages.travel-planner;
-                # Bundle the relay Worker with the site package so the plan reads a
-                # pure Nix store path and live multi-device sync is always enabled.
-                relayWorkerBundle = config.packages.travel-planner.relayWorker + "/index.js";
-                enableRelay = true;
-                locationRegion = "ap-southeast-2";
-                locationDailyBudgetCents = 200;
                 cloudflareSettings = {
                   accountId = "75eabfce45add00e729e977b056ea024";
                   zoneId = "4a5b0bb6db200785f5dfe66b28f971e0";
@@ -518,39 +515,6 @@
               };
 
               workdir = ".terranix/aws-state";
-
-              terraformWrapper.package = pkgs.opentofu;
-            };
-
-            # Least-privilege AWS IAM user, monthly cost budget, and CloudWatch
-            # auto-kill circuit breaker for Waybook's Amazon Location v2 proxy.
-            aws-waybook-location = {
-              modules = [
-                ./terranix/aws-waybook-location.nix
-              ];
-
-              extraArgs = {
-                inherit stateSettings;
-                circuitBreakerZip =
-                  pkgs.runCommand "waybook-location-circuit-breaker.zip"
-                    {
-                      nativeBuildInputs = [ pkgs.zip ];
-                    }
-                    ''
-                      mkdir -p work
-                      cp ${./terranix/waybook-circuit-breaker.py} work/index.py
-                      (cd work && zip -X -q "$out" index.py)
-                    '';
-                locationSettings = {
-                  region = "ap-southeast-2";
-                  monthlyBudgetUsd = 20;
-                  spikeCallThreshold = 50000;
-                  spikePeriodSeconds = 900;
-                  alertEmail = null;
-                };
-              };
-
-              workdir = ".terranix/aws-waybook-location";
 
               terraformWrapper.package = pkgs.opentofu;
             };
@@ -670,15 +634,13 @@
               prettier.enable = true;
               gofmt.enable = true;
 
-              # Oxfmt owns the run planner and travel planner trees; prettier
-              # stays out of them so the two formatters cannot rewrite each
-              # other. Nix files stay with nixfmt, which also matches the
-              # package directories.
+              # Oxfmt owns the run planner tree; prettier stays out of it so the
+              # two formatters cannot rewrite each other. Nix files stay with
+              # nixfmt, which also matches the package directory.
               oxfmt = {
                 enable = true;
                 includes = [
                   "packages/run-planner/**"
-                  "packages/travel-planner/**"
                 ];
               };
             };
@@ -687,7 +649,6 @@
               oxfmt.excludes = [ "*.nix" ];
               prettier.excludes = [
                 "packages/run-planner/**"
-                "packages/travel-planner/**"
               ];
             };
           };
@@ -738,21 +699,6 @@
                   nodejs_22
                   python3
                 ]);
-            };
-            travel-planner = pkgs.mkShell {
-              shellHook = ''
-                export PLAYWRIGHT_CORE_PATH="${pkgs.playwright-driver}/index.mjs"
-                echo 1>&2 "Waybook shell: run npm ci / tests inside packages/travel-planner."
-                echo 1>&2 "E2E: WAYBOOK_DIST_DIR=./dist npm run e2e (or point WAYBOOK_RELAY_URL at wrangler dev)."
-              '';
-
-              packages = with pkgs; [
-                nodejs_24
-                openssl
-                oxfmt
-                oxlint
-                playwright-driver
-              ];
             };
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

@@ -173,6 +173,7 @@ in
           inputs.nixflix.nixosModules.default
           inputs.stylix.nixosModules.stylix
           inputs.base16.nixosModule
+          inputs.tangled.nixosModules.spindle
           homeManagerIntegrationModule
           hostModule
           {

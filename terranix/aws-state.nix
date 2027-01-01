@@ -10,9 +10,16 @@ let
     cloudflareKey
     openbaoKmsKey
     region
+    spindleOidcUrl
     tailscaleKey
+    waybookKey
     waybookLocationKey
     ;
+
+  waybookRepoDid = stateSettings.waybookRepoDid or null;
+  spindleOidcHost = lib.removePrefix "https://" (lib.removeSuffix "/" spindleOidcUrl);
+  waybookPlanRoleName = "WaybookTofuPlan";
+  waybookApplyRoleName = "WaybookTofuApply";
 
   # The GitHub OIDC provider is created once per account by the aws-tf
   # repository; this configuration reuses it and never creates a second one.
@@ -55,6 +62,8 @@ let
   waybookLocationLockArn = "${waybookLocationStateArn}.tflock";
   tailscaleStateArn = "${bucketArn}/${tailscaleKey}";
   tailscaleLockArn = "${tailscaleStateArn}.tflock";
+  waybookStateArn = "${bucketArn}/${waybookKey}";
+  waybookLockArn = "${waybookStateArn}.tflock";
 
   # Resource ARNs managed by terranix/aws-openbao-kms.nix and
   # terranix/aws-waybook-location.nix. Keep these aligned with the resource
@@ -1040,6 +1049,131 @@ in
           }
         ];
       };
+    }
+    // lib.optionalAttrs (waybookRepoDid != null) {
+      waybook_plan_trust = {
+        statement = [
+          {
+            sid = "SpindleWaybookPlan";
+            effect = "Allow";
+            actions = [ "sts:AssumeRoleWithWebIdentity" ];
+            principals = [
+              {
+                type = "Federated";
+                identifiers = [ (lib.tf.ref "aws_iam_openid_connect_provider.spindle.arn") ];
+              }
+            ];
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "${spindleOidcHost}:aud";
+                values = [ githubOidcAudience ];
+              }
+              {
+                test = "StringLike";
+                variable = "${spindleOidcHost}:sub";
+                values = [ "${waybookRepoDid}:*" ];
+              }
+            ];
+          }
+        ];
+      };
+
+      waybook_apply_trust = {
+        statement = [
+          {
+            sid = "SpindleWaybookApplyMain";
+            effect = "Allow";
+            actions = [ "sts:AssumeRoleWithWebIdentity" ];
+            principals = [
+              {
+                type = "Federated";
+                identifiers = [ (lib.tf.ref "aws_iam_openid_connect_provider.spindle.arn") ];
+              }
+            ];
+            condition = [
+              {
+                test = "StringEquals";
+                variable = "${spindleOidcHost}:aud";
+                values = [ githubOidcAudience ];
+              }
+              {
+                test = "StringEquals";
+                variable = "${spindleOidcHost}:sub";
+                values = [ "${waybookRepoDid}:refs/heads/main" ];
+              }
+            ];
+          }
+        ];
+      };
+
+      waybook_plan_permissions = {
+        statement = [
+          {
+            sid = "ReadWaybookState";
+            effect = "Allow";
+            actions = [ "s3:GetObject" ];
+            resources = [
+              waybookStateArn
+              waybookLocationStateArn
+            ];
+          }
+          {
+            sid = "ListStateBucket";
+            effect = "Allow";
+            actions = [ "s3:ListBucket" ];
+            resources = [ bucketArn ];
+          }
+          {
+            sid = "IdentifyCredentials";
+            effect = "Allow";
+            actions = [ "sts:GetCallerIdentity" ];
+            resources = [ "*" ];
+          }
+        ];
+      };
+
+      waybook_apply_permissions = {
+        statement = [
+          {
+            sid = "ReadWaybookState";
+            effect = "Allow";
+            actions = [ "s3:GetObject" ];
+            resources = [
+              waybookStateArn
+              waybookLockArn
+              waybookLocationStateArn
+              waybookLocationLockArn
+            ];
+          }
+          {
+            sid = "WriteWaybookState";
+            effect = "Allow";
+            actions = [
+              "s3:PutObject"
+              "s3:DeleteObject"
+            ];
+            resources = [
+              waybookStateArn
+              waybookLockArn
+              waybookLocationStateArn
+              waybookLocationLockArn
+            ];
+          }
+          {
+            sid = "ListStateBucket";
+            effect = "Allow";
+            actions = [ "s3:ListBucket" ];
+            resources = [ bucketArn ];
+          }
+          {
+            sid = "IdentifyCredentials";
+            effect = "Allow";
+            actions = [ "sts:GetCallerIdentity" ];
+            resources = [ "*" ];
+          }
+        ];
+      };
     };
   };
 
@@ -1141,6 +1275,12 @@ in
       depends_on = [ "aws_s3_bucket_public_access_block.state" ];
     };
 
+    # Self-hosted Tangled Spindle OIDC provider on personal-desktop.
+    aws_iam_openid_connect_provider.spindle = {
+      url = spindleOidcUrl;
+      client_id_list = [ githubOidcAudience ];
+    };
+
     aws_iam_policy = {
       openbao_unseal_boundary = {
         name = openbaoUnsealBoundaryName;
@@ -1197,6 +1337,19 @@ in
         assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_apply_trust.json";
         max_session_duration = tokenSessionSeconds;
       };
+    }
+    // lib.optionalAttrs (waybookRepoDid != null) {
+      waybook_plan = {
+        name = waybookPlanRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.waybook_plan_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
+
+      waybook_apply = {
+        name = waybookApplyRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.waybook_apply_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
     };
 
     aws_iam_role_policy = {
@@ -1247,6 +1400,19 @@ in
         role = lib.tf.ref "aws_iam_role.tailscale_apply.id";
         policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_apply_permissions.json";
       };
+    }
+    // lib.optionalAttrs (waybookRepoDid != null) {
+      waybook_plan = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.waybook_plan.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.waybook_plan_permissions.json";
+      };
+
+      waybook_apply = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.waybook_apply.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.waybook_apply_permissions.json";
+      };
     };
   };
 
@@ -1292,6 +1458,19 @@ in
 
     waybook_circuit_breaker_boundary_arn = {
       value = lib.tf.ref "aws_iam_policy.waybook_circuit_breaker_boundary.arn";
+    };
+
+    spindle_oidc_provider_arn = {
+      value = lib.tf.ref "aws_iam_openid_connect_provider.spindle.arn";
+    };
+  }
+  // lib.optionalAttrs (waybookRepoDid != null) {
+    waybook_tofu_plan_role_arn = {
+      value = lib.tf.ref "aws_iam_role.waybook_plan.arn";
+    };
+
+    waybook_tofu_apply_role_arn = {
+      value = lib.tf.ref "aws_iam_role.waybook_apply.arn";
     };
   };
 }

@@ -1,20 +1,15 @@
 name: OpenTofu apply (AWS)
 
-# Applies the AWS Terranix configurations (aws-openbao-kms and
-# aws-waybook-location) after a push to main or a manual dispatch. The plan in
-# .github/workflows/tofu-aws-plan.yml is advisory: this job re-plans from the
-# merged revision and applies that plan. A plan captured on a pull request is
-# stale once main moves, and it can contain sensitive values, so no plan
-# artifact crosses from one workflow to the other.
-#
-# Both stacks run in a single job inside `aws-apply` so the required reviewer
-# only needs to approve once per deployment.
+# Applies the AWS Terranix configuration (aws-openbao-kms) after a push to main
+# or a manual dispatch. The plan in .github/workflows/tofu-aws-plan.yml is
+# advisory: this job re-plans from the merged revision and applies that plan. A
+# plan captured on a pull request is stale once main moves, and it can contain
+# sensitive values, so no plan artifact crosses from one workflow to the other.
 #
 # The workflow assumes:
-#   - Both terranix/aws-openbao-kms.nix and terranix/aws-waybook-location.nix
-#     render the shared S3 backend block, so `tofu init` in each generated
-#     workdir reads and locks the remote state.
-#   - Neither stack needs Cloudflare tokens or OpenBao secrets; only AWS OIDC
+#   - terranix/aws-openbao-kms.nix renders the shared S3 backend block, so
+#     `tofu init` in the generated workdir reads and locks the remote state.
+#   - This stack needs neither Cloudflare tokens nor OpenBao secrets; only AWS OIDC
 #     credentials are required.
 #   - The GitHub environment `aws-apply` exists with a required reviewer and a
 #     deployment branch policy limited to main, and a variable
@@ -28,8 +23,6 @@ on:
       - main
     paths:
       - terranix/aws-openbao-kms.nix
-      - terranix/aws-waybook-location.nix
-      - terranix/waybook-circuit-breaker.py
       - flake.nix
       - flake.lock
       - flake-module.nix
@@ -46,7 +39,6 @@ on:
         options:
           - all
           - aws-openbao-kms
-          - aws-waybook-location
 
 permissions:
   contents: read
@@ -110,14 +102,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$STACK_INPUT" in
-            all)
-              stacks=(aws-openbao-kms aws-waybook-location)
-              ;;
-            aws-openbao-kms)
+            all | aws-openbao-kms)
               stacks=(aws-openbao-kms)
-              ;;
-            aws-waybook-location)
-              stacks=(aws-waybook-location)
               ;;
             *)
               echo "::error::Unknown stack selection: $STACK_INPUT"
