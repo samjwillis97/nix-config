@@ -90,7 +90,9 @@ Key security properties:
     `cloudflare-plan`, `cloudflare-apply`, `production`), plus the
     `home-assistant` role (`ci-home-assistant` policy, pinned to
     `samjwillis97/home-assistant` `refs/heads/main`) with read-only access to
-    `kv/data/hosts/homeassistant/*`.
+    `kv/data/hosts/homeassistant/*` and signing access to the OpenBao SSH CA
+    (`ssh-client-signer/sign/homeassistant-deploy`, 5-minute client certs for
+    HAOS deploys with zero static SSH keys).
   - Human `operator-admin` policy via `auth/oidc` (`tsidp`, enabled when
     `openbaoSettings.tsidpUrl != null`).
   - Agent JWT roles are **not** bound to host Tailscale nodes (`SEC-01`):
