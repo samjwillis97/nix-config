@@ -68,4 +68,9 @@
 
     gaming.enable = lib.mkEnableOption "gaming features/applications";
   };
+
+  config.my.openbao.agent = {
+    address = lib.mkDefault "https://teeny.tailfba7c.ts.net";
+    auth.jwt.tokenUrl = lib.mkDefault "https://ts-whois-jwt.tailfba7c.ts.net/token?format=raw&aud=openbao";
+  };
 }
