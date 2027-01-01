@@ -221,6 +221,35 @@ in
       }) host.config.my.ingress.routes;
     }) (baseLib.filterAttrs (_name: host: host.config.my.cloudflared.enable) nixosConfigurations);
 
+    openbaoHosts = builtins.mapAttrs (
+      name: host:
+      let
+        cfg = host.config.my.openbao.agent;
+        sharedGroups = baseLib.sort builtins.lessThan (
+          baseLib.unique (
+            baseLib.concatMap (
+              secret:
+              let
+                parts = baseLib.splitString "/" (baseLib.removePrefix "/" secret.secretPath);
+              in
+              if
+                builtins.length parts >= 2 && builtins.head parts == "shared" && builtins.elemAt parts 1 != ""
+              then
+                [ (builtins.elemAt parts 1) ]
+              else
+                [ ]
+            ) (builtins.attrValues cfg.secrets)
+          )
+        );
+      in
+      assert baseLib.assertMsg (cfg.tailscaleTag != null)
+        "Host ${name} enables my.openbao.agent but does not set my.openbao.agent.tailscaleTag (or my.tailscale.tags).";
+      {
+        tag = cfg.tailscaleTag;
+        inherit sharedGroups;
+      }
+    ) (baseLib.filterAttrs (_name: host: host.config.my.openbao.agent.enable) nixosConfigurations);
+
     deploy.nodes = builtins.mapAttrs (
       name: host:
       let

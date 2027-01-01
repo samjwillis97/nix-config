@@ -584,6 +584,7 @@
 
               extraArgs = {
                 inherit stateSettings;
+                inherit (self) openbaoHosts;
                 openbaoSettings = {
                   tailnetSuffix = "tailfba7c.ts.net";
                   whoisJwtIssuer = "https://ts-whois-jwt.tailfba7c.ts.net";
@@ -600,15 +601,44 @@
               terraformWrapper = {
                 package = pkgs.opentofu;
 
-                # hashicorp/vault reads VAULT_* rather than BAO_*. Reuse
-                # BAO_ADDR/BAO_TOKEN when VAULT_* are unset so operators using
-                # `bao login` can run `nix run .#openbao.plan` seamlessly.
+                # 1-command local operator workflow:
+                # 1. Default BAO_ADDR/VAULT_ADDR to teeny's Tailscale URL.
+                # 2. Reuse BAO_TOKEN / cached bao token, or launch interactive
+                #    OIDC login via tsidp when running in a terminal.
+                # 3. Auto-fetch TF_VAR_tsidp_client_secret from
+                #    kv/operators/tsidp so operators never paste it manually.
                 prefixText = ''
-                  if [[ -z "''${VAULT_ADDR:-}" && -n "''${BAO_ADDR:-}" ]]; then
-                    export VAULT_ADDR="$BAO_ADDR"
+                  bao_bin=${pkgs.lib.escapeShellArg (pkgs.lib.getExe pkgs.openbao)}
+
+                  export BAO_ADDR="''${BAO_ADDR:-https://teeny.tailfba7c.ts.net}"
+                  export VAULT_ADDR="''${VAULT_ADDR:-$BAO_ADDR}"
+
+                  if [[ -z "''${VAULT_TOKEN:-}" ]]; then
+                    if [[ -n "''${BAO_TOKEN:-}" ]]; then
+                      export VAULT_TOKEN="$BAO_TOKEN"
+                    elif BAO_ADDR="$VAULT_ADDR" "$bao_bin" token lookup >/dev/null 2>&1; then
+                      VAULT_TOKEN="$(BAO_ADDR="$VAULT_ADDR" "$bao_bin" print token)"
+                      export VAULT_TOKEN
+                    elif [[ -t 0 ]]; then
+                      echo "No active OpenBao token found for $VAULT_ADDR; starting OIDC login..." >&2
+                      BAO_ADDR="$VAULT_ADDR" "$bao_bin" login -method=oidc role=operator
+                      VAULT_TOKEN="$(BAO_ADDR="$VAULT_ADDR" "$bao_bin" print token)"
+                      export VAULT_TOKEN
+                    fi
                   fi
-                  if [[ -z "''${VAULT_TOKEN:-}" && -n "''${BAO_TOKEN:-}" ]]; then
-                    export VAULT_TOKEN="$BAO_TOKEN"
+
+                  if [[ -z "''${TF_VAR_tsidp_client_secret:-}" && -n "''${VAULT_TOKEN:-}" ]]; then
+                    tsidp_client_secret="$(
+                      BAO_ADDR="$VAULT_ADDR" BAO_TOKEN="$VAULT_TOKEN" \
+                        "$bao_bin" kv get -field=client-secret kv/operators/tsidp 2>/dev/null || true
+                    )"
+                    if [[ -n "$tsidp_client_secret" ]]; then
+                      export TF_VAR_tsidp_client_secret="$tsidp_client_secret"
+                    else
+                      echo "Hint: TF_VAR_tsidp_client_secret is unset and kv/operators/tsidp (client-secret) could not be read." >&2
+                      echo "      Seed it once with: bao kv put kv/operators/tsidp client-secret=@<file>" >&2
+                    fi
+                    unset tsidp_client_secret
                   fi
                 '';
               };

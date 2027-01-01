@@ -470,6 +470,16 @@ in
       description = "Optional CA certificate file for verifying OpenBao TLS.";
     };
 
+    tailscaleTag = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default =
+        if (config.my.tailscale.tags or [ ]) != [ ] then builtins.head config.my.tailscale.tags else null;
+      defaultText = lib.literalExpression ''
+        if (config.my.tailscale.tags or [ ]) != [ ] then builtins.head config.my.tailscale.tags else null
+      '';
+      description = "Primary Tailscale ACL tag bound on this host's OpenBao auth/jwt role (defaults to the first entry of my.tailscale.tags).";
+    };
+
     secretsDir = lib.mkOption {
       type = lib.types.str;
       default = "/run/openbao-secrets";
@@ -623,6 +633,11 @@ in
       {
         assertion = cfg.auth.method != "jwt" || cfg.auth.jwt.role != null;
         message = "my.openbao.agent.auth.jwt.role must be set when auth.method is \"jwt\".";
+      }
+      {
+        assertion =
+          !(cfg.auth.method == "jwt" && cfg.tailscaleTag != null) || lib.hasPrefix "tag:" cfg.tailscaleTag;
+        message = "my.openbao.agent.tailscaleTag must start with \"tag:\" when set.";
       }
       {
         assertion =

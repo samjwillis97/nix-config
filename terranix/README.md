@@ -28,8 +28,11 @@ including:
   the `aws-plan` and `aws-apply` GitHub environments.
 - `terranix.terranixConfigurations.openbao` imports
   [`openbao.nix`](openbao.nix) for OpenBao's declarative auth/policy
-  configuration. Its state lives in the shared S3 bucket
-  (`openbao/terraform.tfstate`) by default with no CI role access
+  configuration, consuming the auto-discovered `openbaoHosts` flake output. Its
+  wrapper defaults `BAO_ADDR`/`VAULT_ADDR`, launches interactive OIDC login
+  when no token is active, and auto-fetches `TF_VAR_tsidp_client_secret` from
+  `kv/operators/tsidp` (field `client-secret`). State lives in the shared S3
+  bucket (`openbao/terraform.tfstate`) by default with no CI role access
   (operator-applied). See the [OpenBao runbook](../docs/openbao.md).
 - `terranix.terranixConfigurations.tailscale` imports
   [`tailscale.nix`](tailscale.nix) for the declarative Tailscale ACL policy
@@ -130,6 +133,17 @@ not a manually maintained list. It filters the generated NixOS configurations
 to those with `my.cloudflared.enable = true`. For every selected host it maps
 the configured `my.ingress.routes` and adds the route attribute name as
 `internalHost`.
+
+Similarly, `openbaoHosts` auto-discovers every NixOS host with
+`my.openbao.agent.enable = true`, exporting its `tag` (from
+`my.openbao.agent.tailscaleTag`, defaulting to the first entry of
+`my.tailscale.tags`) and `sharedGroups` (sorted unique `<group>` components
+extracted from `my.openbao.agent.secrets.*.secretPath` entries under
+`shared/<group>/...`). Inspect it with:
+
+```console
+nix eval --json .#openbaoHosts
+```
 
 ## Working directory and state
 
@@ -909,7 +923,7 @@ as described in [AWS state stack](#aws-state-stack).
   `stateSettings`, account/zone settings, and the imported Terranix
   flake-module output contract.
 - [`flake-module.nix`](../flake-module.nix): NixOS configuration discovery
-  and the `cloudflareHosts` export.
+  and the `cloudflareHosts` and `openbaoHosts` exports.
 - [`cloudflare.nix`](cloudflare.nix): the S3 backend, generated tunnels,
   ingress, DNS, migration addresses, zone TLS/HTTPS baseline settings, and the
   run planner's and the Neovim web demo's static-assets scripts and custom
