@@ -33,7 +33,7 @@ let
   secretsDir = "/run/restore-drill";
 
   restoreNode =
-    { config, lib, ... }:
+    { lib, ... }:
     {
       imports = [
         ./default.nix
@@ -42,13 +42,6 @@ let
       ++ pkgs.lib.optionals websites [
         ../../nixos-modules/media
         ../../nixos-modules/ingress.nix
-        ../../nixos-modules/sops.nix
-        ../../secrets/media/default.nix
-        ../../secrets/media-backup/default.nix
-        inputs.sops-nix.nixosModules.sops
-        {
-          sops.age.keyFile = lib.mkForce "${secretsDir}/sops-age-key";
-        }
       ];
 
       _module.args = {
@@ -124,18 +117,9 @@ let
         backup = {
           enable = true;
           inherit repository;
-          # The websites mode mounts the age key at sops.age.keyFile. Do not
-          # let restic restore the snapshot's old key over the host-shared key.
-          sopsKeyFile = lib.mkIf websites null;
-          b2AccountIdFile =
-            if websites then config.sops.secrets."b2/account-id".path else "${secretsDir}/b2-account-id";
-          b2AccountKeyFile =
-            if websites then
-              config.sops.secrets."b2/application-key".path
-            else
-              "${secretsDir}/b2-application-key";
-          passwordFile =
-            if websites then config.sops.secrets."restic/password".path else "${secretsDir}/restic-password";
+          b2AccountIdFile = "${secretsDir}/b2-account-id";
+          b2AccountKeyFile = "${secretsDir}/b2-application-key";
+          passwordFile = "${secretsDir}/restic-password";
         };
       }
       // lib.optionalAttrs websites {
@@ -143,25 +127,30 @@ let
 
         jellyfin = {
           enable = true;
-          apiKeyFile = config.sops.secrets."jellyfin/api-key".path;
-          adminPasswordFile = config.sops.secrets."jellyfin/admin-password".path;
+          apiKeyFile = "${secretsDir}/jellyfin-api-key";
+          adminPasswordFile = "${secretsDir}/jellyfin-admin-password";
           users =
+            let
+              entries = if builtins.pathExists secretsSource then builtins.readDir secretsSource else { };
+            in
             lib.mapAttrs'
-              (name: _value: {
-                name = builtins.elemAt (builtins.match "jellyfin/users/(.*)/password" name) 0;
+              (name: _type: {
+                name = builtins.elemAt (builtins.match "jellyfin-users-(.*)-password" name) 0;
                 value = {
-                  password = config.sops.secrets.${name}.path;
+                  password = "${secretsDir}/${name}";
                 };
               })
               (
                 lib.filterAttrs (
-                  _name: _value: builtins.match "jellyfin/users/(.*)/password" _name != null
-                ) config.sops.secrets
+                  name: type:
+                  (type == "regular" || type == "symlink")
+                  && builtins.match "jellyfin-users-(.*)-password" name != null
+                ) entries
               );
           xtream = {
-            baseUrlFile = config.sops.secrets."xtream/base-url".path;
-            usernameFile = config.sops.secrets."xtream/username".path;
-            passwordFile = config.sops.secrets."xtream/password".path;
+            baseUrlFile = "${secretsDir}/xtream-base-url";
+            usernameFile = "${secretsDir}/xtream-username";
+            passwordFile = "${secretsDir}/xtream-password";
           };
           openFirewall = true;
           ingress.enable = false;
@@ -169,18 +158,18 @@ let
 
         arr = {
           enable = true;
-          radarr.apiKeyFile = config.sops.secrets."radarr/api-key".path;
-          sonarr.apiKeyFile = config.sops.secrets."sonarr/api-key".path;
-          prowlarr.apiKeyFile = config.sops.secrets."prowlarr/api-key".path;
-          seerr.apiKeyFile = config.sops.secrets."seerr/api-key".path;
-          adminPasswordFile = config.sops.secrets."arr/admin-password".path;
+          radarr.apiKeyFile = "${secretsDir}/radarr-api-key";
+          sonarr.apiKeyFile = "${secretsDir}/sonarr-api-key";
+          prowlarr.apiKeyFile = "${secretsDir}/prowlarr-api-key";
+          seerr.apiKeyFile = "${secretsDir}/seerr-api-key";
+          adminPasswordFile = "${secretsDir}/arr-admin-password";
           openFirewall = true;
           ingress.enable = false;
         };
 
         decypharr = {
           enable = true;
-          apiTokenFile = config.sops.secrets."decypharr/api-token".path;
+          apiTokenFile = "${secretsDir}/decypharr-api-token";
           openFirewall = true;
           bindAddress = "0.0.0.0";
           usenet = {
@@ -188,8 +177,8 @@ let
             host = "news.newshosting.com";
             backbone = "omicron";
             maxConnections = 20;
-            usernameFile = config.sops.secrets."newshosting/username".path;
-            passwordFile = config.sops.secrets."newshosting/password".path;
+            usernameFile = "${secretsDir}/newshosting-username";
+            passwordFile = "${secretsDir}/newshosting-password";
           };
         };
       };
@@ -237,15 +226,26 @@ pkgs.testers.runNixOSTest {
     restore.wait_for_unit("postgresql.service")
     restore.wait_for_unit("postgresql-setup.service")
 
+    restore.succeed("test -s ${secretsDir}/b2-account-id")
+    restore.succeed("test -s ${secretsDir}/b2-application-key")
+    restore.succeed("test -s ${secretsDir}/restic-password")
     ${pkgs.lib.optionalString websites ''
-      restore.succeed("test -s /run/secrets/b2/account-id")
-      restore.succeed("test -s /run/secrets/b2/application-key")
-      restore.succeed("test -s /run/secrets/restic/password")
-    ''}
-    ${pkgs.lib.optionalString (!websites) ''
-      restore.succeed("test -s ${secretsDir}/b2-account-id")
-      restore.succeed("test -s ${secretsDir}/b2-application-key")
-      restore.succeed("test -s ${secretsDir}/restic-password")
+      for secret in (
+          "jellyfin-api-key",
+          "jellyfin-admin-password",
+          "xtream-base-url",
+          "xtream-username",
+          "xtream-password",
+          "arr-admin-password",
+          "radarr-api-key",
+          "sonarr-api-key",
+          "prowlarr-api-key",
+          "seerr-api-key",
+          "decypharr-api-token",
+          "newshosting-username",
+          "newshosting-password",
+      ):
+          restore.succeed(f"test -s ${secretsDir}/{secret}")
     ''}
 
     restore.succeed("systemctl stop media-backup.timer 2>/dev/null || true")
@@ -264,9 +264,7 @@ pkgs.testers.runNixOSTest {
     restore.succeed("test -s /var/lib/sonarr/config.xml")
     restore.succeed("test -s /var/lib/prowlarr/config.xml")
     restore.succeed("test -s /var/lib/seerr/settings.json")
-    restore.succeed("test -s ${
-      if websites then "${secretsDir}/sops-age-key" else "/var/lib/sops-nix/key.txt"
-    }")
+    restore.succeed("test -s /var/lib/sops-nix/key.txt")
 
     # Decypharr's append-only stores.
     restore.succeed("test -s /var/lib/decypharr/db/entries.db")
@@ -284,9 +282,7 @@ pkgs.testers.runNixOSTest {
     restore.succeed("runuser -u postgres -- psql -d prowlarr -tAc 'SELECT count(*) FROM \"Indexers\"' | grep -qE '^[1-9]'")
 
     print("Restored sizes:")
-    print(restore.succeed("du -sh /var/lib/jellyfin /var/lib/radarr /var/lib/sonarr /var/lib/prowlarr /var/lib/seerr /var/lib/decypharr ${
-      if websites then "${secretsDir}/sops-age-key" else "/var/lib/sops-nix"
-    } /data/media"))
+    print(restore.succeed("du -sh /var/lib/jellyfin /var/lib/radarr /var/lib/sonarr /var/lib/prowlarr /var/lib/seerr /var/lib/decypharr /var/lib/sops-nix /data/media"))
   ''
   + pkgs.lib.optionalString websites ''
     restore.wait_for_unit("jellyfin.service")

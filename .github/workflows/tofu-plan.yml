@@ -10,8 +10,12 @@ name: OpenTofu plan (Cloudflare)
 #   - The OpenTofu wrapper in flake.nix skips sops when CLOUDFLARE_API_TOKEN is
 #     already exported, because CI holds no age identity.
 #   - The GitHub environment `cloudflare-plan` exists with a required
-#     reviewer, a read-only secret `CLOUDFLARE_API_TOKEN`, and a variable
-#     `AWS_TOFU_ROLE_ARN` naming the NixConfigTofuPlan role.
+#     reviewer and three environment variables (zero static secrets):
+#     `AWS_TOFU_ROLE_ARN` (naming the NixConfigTofuPlan role),
+#     `TS_OAUTH_CLIENT_ID`, and `TS_AUDIENCE` (for the tag:ci-tofu Tailscale
+#     federated identity). The read-only Cloudflare token is fetched from
+#     OpenBao at `kv/data/ci/cloudflare-plan/cloudflare` (field `api-token`)
+#     via `auth/jwt-github` role `cloudflare-plan`.
 #   - The AWS account behind that role holds the state bucket created by the
 #     `aws-state` Terranix configuration, and the account already has the
 #     GitHub OIDC provider that aws-tf created.
@@ -25,7 +29,8 @@ name: OpenTofu plan (Cloudflare)
 # terranix/README.md, otherwise `tofu init` finds an empty bucket and plans
 # every resource as new.
 #
-# Fork pull requests are skipped: they receive no OIDC token and no secrets.
+# Fork pull requests are skipped: they receive no OIDC token and no environment
+# variables.
 on:
   pull_request:
     branches:
@@ -62,7 +67,7 @@ concurrency:
 jobs:
   plan:
     name: Plan cloudflare
-    # Fork pull requests get no OIDC token and no repository secrets.
+    # Fork pull requests get no OIDC token and no environment variables.
     if: github.event.pull_request.head.repo.full_name == github.repository
     # The plan job runs on the arm runner because the configuration now
     # hashes the Neovim demo site, whose root image embeds the aarch64 guest
@@ -71,7 +76,7 @@ jobs:
     # would have to. The cloudflare provider publishes linux/arm64 builds.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    # Holds the read-only Cloudflare token and the AWS role variable. Both
+    # Holds the AWS and Tailscale OIDC variables (zero static secrets). Both
     # `cloudflare-plan` and `cloudflare-apply` enforce a required reviewer gate.
     environment: cloudflare-plan
     permissions:
@@ -121,19 +126,47 @@ jobs:
       # workflow.
       - name: Build the Neovim web demo site
         run: nix build --impure --no-link -L .#nvim-web-demo-site
+      - name: Check Tailscale OIDC variables
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          TS_AUDIENCE: ${{ vars.TS_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$TS_OAUTH_CLIENT_ID" ] || missing+=("TS_OAUTH_CLIENT_ID")
+          [ -n "$TS_AUDIENCE" ] || missing+=("TS_AUDIENCE")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing variable(s) in the 'cloudflare-plan' GitHub environment: ${missing[*]}. Configure TS_OAUTH_CLIENT_ID and TS_AUDIENCE for the tag:ci-tofu federated identity. See docs/tailscale.md."
+            exit 1
+          fi
+      - id: tailscale
+        name: Connect to Tailscale
+        uses: tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888 # v4.1.3
+        with:
+          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci-tofu
+          ping: teeny
+      - id: cloudflare-token
+        name: Fetch Cloudflare API token from OpenBao
+        env:
+          OPENBAO_ROLE: cloudflare-plan
+          OPENBAO_SECRET_PATH: kv/data/ci/cloudflare-plan/cloudflare
+          OPENBAO_FIELD: api-token
+        run: .github/scripts/openbao-secret.sh
       # A separate init step keeps backend and provider failures out of the
       # plan output, so the comment shows plan differences and not download
       # noise. `tofu init` lists workspaces, which the plan role may do.
       - name: Initialise the state backend
         env:
           # The wrapper must skip sops when the token is already exported.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.value }}
           TF_INPUT: "0"
         run: nix run --impure .#cloudflare.init -- -input=false -no-color
       - id: plan
         name: Plan
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.value }}
           # The implicit init inside the generated plan script must never prompt.
           TF_INPUT: "0"
         # Capture the output with the real exit code: the step must fail on a

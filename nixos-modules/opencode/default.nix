@@ -249,9 +249,10 @@ in
       description = ''
         Address the HTTP server binds. Loopback addresses are the default. A
         non-loopback address such as `0.0.0.0` makes the server reachable
-        wherever the host firewall permits it; for example, `my.tailscale`
-        trusts `tailscale0` while the LAN stays blocked unless `openFirewall`
-        is enabled or another rule opens the port. A non-loopback `hostname`
+        wherever the host firewall permits it; for example, allow `port` via
+        `networking.firewall.interfaces.tailscale0.allowedTCPPorts` while the
+        LAN stays blocked unless `openFirewall` is enabled or another rule
+        opens the port. A non-loopback `hostname`
         also requires `passwordFile`: without one the server generates a random
         password, prints it to the journal, and rejects unauthenticated
         requests with 401, which is not usable for a remote client.
@@ -345,9 +346,9 @@ in
       default = false;
       description = ''
         Open `port` in the host firewall on every interface. Not needed when
-        the server is reachable only through trusted interfaces such as
-        `tailscale0`; use it only for a listener that must also be reachable
-        from the LAN.
+        the server is reachable only through explicit per-interface rules such
+        as `networking.firewall.interfaces.tailscale0.allowedTCPPorts`; use it
+        only for a listener that must also be reachable from the LAN.
       '';
     };
 

@@ -23,10 +23,11 @@ in
 
     trustedInterface = lib.mkOption {
       type = lib.types.bool;
-      default = true;
+      default = false;
       description = ''
-        Trust `tailscale0` in the host firewall. Defaults to true until
-        Tailscale ACLs enforce per-service access across the tailnet.
+        Trust `tailscale0` in the host firewall. Defaults to false because
+        Tailscale ACLs are active and hosts open explicit per-interface
+        `tailscale0` ports as defense-in-depth.
       '';
     };
 

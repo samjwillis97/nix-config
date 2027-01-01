@@ -85,8 +85,8 @@ Key security properties:
     host policy.
   - `kv/data/agents/<agent>/*` — short-TTL agent roles (`token_ttl = 900`,
     `token_max_ttl = 3600`).
-  - `kv/data/ci/<environment>/*` — GitHub Actions environments
-    (`cloudflare-plan`, `cloudflare-apply`, `production`).
+  - `kv/data/ci/<environment>/*` — GitHub Actions environments (`ci`,
+    `cloudflare-plan`, `cloudflare-apply`, `production`).
   - Human `operator-admin` policy via `auth/oidc` (`tsidp`, enabled when
     `openbaoSettings.tsidpUrl != null`).
   - Agent JWT roles are **not** bound to host Tailscale nodes (`SEC-01`):
@@ -476,37 +476,33 @@ bao token revoke -self
   `bao kv put`; `bao agent` polls for updates, re-renders the target file, and
   triggers configured `reloadUnits` / `restartUnits`.
 
-## Future CI migration
+## Zero-secret CI integration
 
-Once OpenBao is live on `teeny` and `auth/jwt-github` is applied, the existing
-GitHub Actions workflows can drop their static secrets in two follow-up PRs:
+GitHub Actions workflows authenticate exclusively via Tailscale OIDC and
+OpenBao `auth/jwt-github` using the reusable helper script
+[`.github/scripts/openbao-secret.sh`](../.github/scripts/openbao-secret.sh)
+(zero static GitHub secrets). Each workflow joins the tailnet with its scoped
+Tailscale federated identity, exchanges a GitHub OIDC JWT (`aud = openbao`)
+for a short-lived OpenBao token, masks and returns one KV v2 field, and
+immediately revokes the OpenBao token via `EXIT` trap:
 
-### 1. `.github/workflows/deploy.yml`
+| Workflow                                                                        | GitHub environment | Tailscale tag   | OpenBao role       | KV v2 path & field                                     |
+| ------------------------------------------------------------------------------- | ------------------ | --------------- | ------------------ | ------------------------------------------------------ |
+| [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml)               | `production`       | `tag:ci-deploy` | `production`       | `kv/data/ci/production/cachix` (`auth-token`)          |
+| [`.github/workflows/nvim-web-demo.yml`](../.github/workflows/nvim-web-demo.yml) | `ci`               | `tag:ci-build`  | `ci`               | `kv/data/ci/ci/cachix` (`auth-token`)                  |
+| [`.github/workflows/tofu-plan.yml`](../.github/workflows/tofu-plan.yml)         | `cloudflare-plan`  | `tag:ci-tofu`   | `cloudflare-plan`  | `kv/data/ci/cloudflare-plan/cloudflare` (`api-token`)  |
+| [`.github/workflows/tofu-apply.yml`](../.github/workflows/tofu-apply.yml)       | `cloudflare-apply` | `tag:ci-tofu`   | `cloudflare-apply` | `kv/data/ci/cloudflare-apply/cloudflare` (`api-token`) |
 
-- Add `id-token: write` to the `deploy` job's `permissions` block (already
-  scoped to `environment: production`, matching the `ci-deploy` role subject
-  format `repo:<owner>@<ownerId>/<repo>@<repoId>:environment:production`).
-- Replace `TAILSCALE_AUTHKEY` in `tailscale/github-action` with Tailscale
-  federated OIDC identity (`oauth-client-id` / `audience` configured for
-  `tag:ci`).
-- **Ordering invariant**: The Tailscale join step **must** succeed before
-  contacting OpenBao, because OpenBao is tailnet-only.
-- Authenticate to OpenBao via `auth/jwt-github` (role `production`) to fetch
-  deploy credentials from `kv/data/ci/production/*` (or sign short-lived SSH
-  user certificates with OpenBao's SSH secrets engine), then retire
-  `DEPLOY_SSH_KEY`.
-
-### 2. `.github/workflows/tofu-plan.yml` and `.github/workflows/tofu-apply.yml`
-
-- Keep AWS OIDC (`NixConfigTofuPlan` / `NixConfigTofuApply`) for the S3 state
-  bucket.
-- Add a Tailscale OIDC join step (`tag:ci`) before reading secrets from OpenBao.
-- Authenticate to OpenBao via `auth/jwt-github` using the `cloudflare-plan` /
-  `cloudflare-apply` roles (matching the exact owner/repo ID subject format
-  verified in [`terranix/aws-state.nix`](../terranix/aws-state.nix)).
-- Read `CLOUDFLARE_API_TOKEN` from `kv/data/ci/<env>/*` into the OpenTofu step
-  environment, then remove the static `CLOUDFLARE_API_TOKEN` GitHub secret.
-- Optionally narrow the `paths:` filter on `tofu-plan.yml` and `tofu-apply.yml`
-  from `terranix/**` to `terranix/cloudflare.nix`, `terranix/waybook.nix`, and
-  `terranix/waybook-circuit-breaker.py` if OpenBao-only Terranix edits create
-  noisy Cloudflare plans.
+- **Ordering invariant**: In every workflow, `tailscale/github-action` runs
+  (pinging `teeny`) **before** `.github/scripts/openbao-secret.sh`, because
+  OpenBao is tailnet-only. In `deploy.yml`, a separate `tailscale ping` step
+  checks `matrix.name` reachability after the closure build so sleeping hosts
+  (e.g. `personal-desktop`) are still skipped cleanly.
+- **Role pinning**: `production` and `cloudflare-apply` pin
+  `ref = "refs/heads/main"` and `job_workflow_ref`; `ci` (`policyName =
+"ci-build"`) and `cloudflare-plan` allow pull request branches.
+- **Seed before cutting over**: populate the four KV paths above via
+  `bao kv put`, configure `TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE` in the
+  `ci`, `cloudflare-plan`, and `cloudflare-apply` GitHub environments (see
+  [docs/tailscale.md](tailscale.md)), and verify green CI runs before deleting
+  the legacy `CACHIX_AUTH_TOKEN` and `CLOUDFLARE_API_TOKEN` GitHub secrets.

@@ -853,28 +853,26 @@ such as Backblaze B2 and keeps the small, irreplaceable part of the media stack:
 Jellyfin logs, *arr logs, `MediaCover`, local *arr `Backups`, and Decypharr's
 read cache are excluded. The restic cache lives at `/var/cache/restic-media`.
 
-The module uses the dedicated `secrets/media-backup` SOPS group, which is
-encrypted to `sam` and `teeny` only; `staging-vm` does not receive the B2
-credentials. The group declares:
+The module reads its repository credentials from OpenBao via
+`my.openbao.agent.secrets`:
 
-- `b2/account-id`
-- `b2/application-key`
-- `restic/password`
+- `media-backup/b2-account-id` (`shared/media-backup/b2`, field `account-id`)
+- `media-backup/b2-application-key` (`shared/media-backup/b2`, field
+  `application-key`)
+- `media-backup/restic-password` (`shared/media-backup/restic`, field
+  `password`)
 
-The checked-in [`secrets/media-backup/secrets.yaml`](../secrets/media-backup/secrets.yaml)
-contains encrypted placeholders. Replace them with
-`sops secrets/media-backup/secrets.yaml` before deploying.
-[`nixos-hosts/teeny/default.nix`](../nixos-hosts/teeny/default.nix) already
-imports `secretModules.media-backup` and enables the backup; its `repository`
-value names the B2 bucket. The host block has this shape:
+[`nixos-hosts/teeny/default.nix`](../nixos-hosts/teeny/default.nix) maps those
+OpenBao secrets and enables the backup; its `repository` value names the B2
+bucket. The host block has this shape:
 
 ```nix
 my.media.backup = {
   enable = true;
   repository = "b2:<bucket>:<path>";
-  b2AccountIdFile = config.sops.secrets."b2/account-id".path;
-  b2AccountKeyFile = config.sops.secrets."b2/application-key".path;
-  passwordFile = config.sops.secrets."restic/password".path;
+  b2AccountIdFile = config.my.openbao.agent.secrets."media-backup/b2-account-id".path;
+  b2AccountKeyFile = config.my.openbao.agent.secrets."media-backup/b2-application-key".path;
+  passwordFile = config.my.openbao.agent.secrets."media-backup/restic-password".path;
 };
 ```
 
@@ -913,24 +911,25 @@ against a local restic REST server, so it needs no B2 credentials.
 
 To rehearse the real B2 restore on a Linux machine with Nix and KVM:
 
-1. Create a credential directory. For the default drill, add
-   `b2-account-id`, `b2-application-key`, and `restic-password`, all mode
-   `0600`; the values are the same ones in
-   `secrets/media-backup/secrets.yaml`. For `--websites` or `--keep`, add a
-   `sops-age-key` instead: an age identity that is a recipient of both
-   `secrets/media` and `secrets/media-backup`. The `sam` editor/recovery
-   identity is the usual choice. For example, on the machine that already has
-   that identity:
+1. Provide plaintext recovery secrets (mode `0600`). Either populate a local
+   credential directory out-of-band from OpenBao (`bao kv get`) or 1Password:
+   - Default drill: `b2-account-id`, `b2-application-key`, and
+     `restic-password` (from `kv/shared/media-backup/b2` and
+     `kv/shared/media-backup/restic`).
+   - `--websites` or `--keep`: additionally provide `jellyfin-api-key`,
+     `jellyfin-admin-password`, `xtream-base-url`, `xtream-username`,
+     `xtream-password`, `arr-admin-password`, `radarr-api-key`,
+     `sonarr-api-key`, `prowlarr-api-key`, `seerr-api-key`,
+     `decypharr-api-token`, `newshosting-username`, and `newshosting-password`
+     (plus optional `jellyfin-users-<user>-password` files).
 
-   ```bash
-   install -d -m 0700 ~/.config/media-restore-drill
-   install -m 0600 "${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}" \
-     ~/.config/media-restore-drill/sops-age-key
-   ```
+   Or export `BAO_ADDR` and `BAO_TOKEN` (leaving `RESTORE_DRILL_SECRETS` unset)
+   so `restore-drill.sh` fetches the required secrets directly from OpenBao into
+   a temporary `0700` directory deleted on exit.
 
-2. Run `./nixos-modules/media-backup/restore-drill.sh`. It defaults to
-   `$HOME/.config/media-restore-drill`; set `RESTORE_DRILL_SECRETS` to use
-   another directory.
+2. Run `./nixos-modules/media-backup/restore-drill.sh`. When using a directory,
+   it defaults to `$HOME/.config/media-restore-drill`; set
+   `RESTORE_DRILL_SECRETS` to use another directory.
 
 The script builds a temporary 8 GiB RAM / 20 GiB disk NixOS VM, restores the
 latest B2 snapshot, checks Jellyfin's database integrity and ownership, the
@@ -947,18 +946,12 @@ and Decypharr services in the VM and wait for their HTTP endpoints. Add
 `--keep` (which implies `--websites`) to leave the VM running after the checks,
 forward the web ports, and wait at a guest shell. The script prints the URLs and
 removes the VM when you press `Ctrl-D`; `--keep` requires an interactive
-terminal. The full stack reads the host-provided `sops-age-key`, decrypts
-both `secrets/media` and `secrets/media-backup`, and uses the SOPS backup
-credentials for the restore. That key must be a recipient of both groups; the
-`sam` and `teeny` identities are. Supplying the key at boot is deliberate:
-nixflix starts setup units that read `/run/secrets/...` before the restore
-service runs, so relying only on the snapshot's key leaves those units failing
-with missing Jellyfin API-key files.
+terminal. The full stack mounts the plaintext recovery secret files directly at
+`/run/restore-drill` and does not run SOPS inside the VM.
 
-The full stack exercises SOPS activation and the media users as well as the
-file checks. The default drill still uses the three direct B2/restic files. The
-media bytes are still symlinks; the library and request UIs can be validated,
-but playback depends on the provider retaining the release.
+The full stack exercises the real media services and users as well as the file
+checks. The media bytes are still symlinks; the library and request UIs can be
+validated, but playback depends on the provider retaining the release.
 
 When the browser is not on the machine running the script, forward the ports
 over SSH. The forwarded host ports are:

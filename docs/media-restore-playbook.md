@@ -27,20 +27,22 @@ identity, so protect the B2 account and application key as sensitive data.
 
 Keep these outside `teeny` and outside the repository:
 
-- The `sam` age identity. It can decrypt
-  `secrets/media-backup/secrets.yaml`; this is the preferred recovery identity.
+- The B2 account ID, B2 application key, and restic repository password. They
+  live in OpenBao at `kv/shared/media-backup/b2` (`account-id`,
+  `application-key`) and `kv/shared/media-backup/restic` (`password`), with an
+  offline backup in 1Password for when OpenBao is unavailable.
+- The `sam` age identity. It can decrypt the remaining SOPS files (such as
+  `secrets/tailscale/secrets.yaml`).
 - The `teeny` system age identity, if you want to keep the existing SOPS
-  recipient. The backup contains `/var/lib/sops-nix/key.txt`, but repository
-  access is needed before it can be read.
-- The B2 account ID, B2 application key, and restic repository password. These
-  are the fallback if the `sam` and `teeny` identities are lost.
+  recipient for `tailscale-auth-key`. The backup contains
+  `/var/lib/sops-nix/key.txt`, but repository access is needed before it can be
+  read.
 - A checkout of this repository, access to the deploy account or host console,
   the B2 bucket name and path, and the B2 account console.
 
-Do not store the only copy of the B2 or restic credentials in SOPS on `teeny`.
-A complete wipe removes the only key that can decrypt them. If the `sam` key,
-the `teeny` key, and the offline B2/restic values are all lost, the repository
-is unreadable.
+Do not store the only copy of the B2 or restic credentials in OpenBao on
+`teeny`. A complete wipe removes the OpenBao host too. If the offline 1Password
+values and OpenBao are both lost, the repository is unreadable.
 
 ## Choose the path
 
@@ -54,16 +56,16 @@ is unreadable.
 
 ## Before any restore
 
-The examples use `/root/media-recovery` on the target. Create that root-only
-directory from a machine with the `sam` identity, or from the target with its
-system identity (set `SOPS_AGE_KEY_FILE=/var/lib/sops-nix/key.txt`):
+The examples use `/root/media-recovery` on the target. Populate that root-only
+directory from OpenBao (or copy the three values from 1Password if OpenBao is
+unreachable):
 
 ```bash
 umask 077
 install -d -m 0700 /root/media-recovery
-sops --decrypt --extract '["b2"]["account-id"]' secrets/media-backup/secrets.yaml > /root/media-recovery/b2-account-id
-sops --decrypt --extract '["b2"]["application-key"]' secrets/media-backup/secrets.yaml > /root/media-recovery/b2-application-key
-sops --decrypt --extract '["restic"]["password"]' secrets/media-backup/secrets.yaml > /root/media-recovery/restic-password
+bao kv get -field=account-id kv/shared/media-backup/b2 > /root/media-recovery/b2-account-id
+bao kv get -field=application-key kv/shared/media-backup/b2 > /root/media-recovery/b2-application-key
+bao kv get -field=password kv/shared/media-backup/restic > /root/media-recovery/restic-password
 ```
 
 If you extract on a trusted machine with a non-root account, use a protected
@@ -71,7 +73,7 @@ directory under your home and copy the three files to `/root/media-recovery` on
 the target. Remove the directory after the restore.
 
 1. Confirm the latest snapshot exists and is the one you expect. On a trusted
-   machine with the `sam` identity, or on the host with its system identity:
+   machine or on the target with the recovery credentials:
 
    ```bash
    export RESTIC_REPOSITORY='b2:swillis-media-backups:teeny'
@@ -81,10 +83,9 @@ the target. Remove the directory after the restore.
    nix shell nixpkgs#restic -c restic snapshots --host media-stack --tag media-stack
    ```
 
-   The repository password and B2 values can be extracted from SOPS with the
-   `sam` key, or copied from `teeny` before a rebuild. The
-   [drill instructions](services.md#media-state-backups) show the extraction
-   commands. Keep them in a root-only directory and remove them afterwards.
+   The repository password and B2 values can be fetched from OpenBao or
+   1Password, or copied from `teeny` before a rebuild. Keep them in a root-only
+   directory and remove them afterwards.
 
 2. Check the B2 download cap. A full restore downloads about 1.5 GiB. A cap or
    transaction limit produces `Class B` errors from B2 and the restore fails
@@ -148,16 +149,16 @@ would mix snapshots if both hosts back up to the same path.
 
 This is the simplest replacement path and keeps the existing SOPS recipient.
 
-1. On a trusted machine that has the `sam` identity, create a protected
-   credential directory and list snapshots:
+1. On a trusted machine, create a protected credential directory from OpenBao
+   (or from the offline 1Password recovery kit):
 
    ```bash
    nix develop
    umask 077
    install -d -m 0700 "$HOME/media-recovery"
-   sops --decrypt --extract '["b2"]["account-id"]' secrets/media-backup/secrets.yaml > "$HOME/media-recovery/b2-account-id"
-   sops --decrypt --extract '["b2"]["application-key"]' secrets/media-backup/secrets.yaml > "$HOME/media-recovery/b2-application-key"
-   sops --decrypt --extract '["restic"]["password"]' secrets/media-backup/secrets.yaml > "$HOME/media-recovery/restic-password"
+   bao kv get -field=account-id kv/shared/media-backup/b2 > "$HOME/media-recovery/b2-account-id"
+   bao kv get -field=application-key kv/shared/media-backup/b2 > "$HOME/media-recovery/b2-application-key"
+   bao kv get -field=password kv/shared/media-backup/restic > "$HOME/media-recovery/restic-password"
    ```
 
 2. Restore only the old host key from the snapshot:
@@ -183,9 +184,10 @@ This is the simplest replacement path and keeps the existing SOPS recipient.
    ```
 
 4. Deploy the host with the normal `teeny` configuration. The old system
-   identity now decrypts `secrets/media-backup`, so the automatic restore unit
-   can start. Disable the backup timer for this first deployment as described
-   under [Deploy and restore](#deploy-and-restore), then run the
+   identity decrypts `secrets/tailscale/secrets.yaml`, and OpenBao supplies the
+   `media-backup` credentials once the host rejoins Tailscale. Disable the
+   backup timer for this first deployment as described under
+   [Deploy and restore](#deploy-and-restore), then run the
    [in-place restore](#in-place-restore-on-teeny) and reboot.
 
 Remove `/tmp/teeny-key` after installing the key. Do not commit or copy the
@@ -205,12 +207,12 @@ snapshot's old key.
    sudo nix shell nixpkgs#age -c age-keygen -y /var/lib/sops-nix/key.txt
    ```
 
-2. On the trusted machine with the `sam` identity, add that public recipient to
-   the `secrets/media-backup/secrets.yaml` creation rule in `.sops.yaml`, then
+2. On the trusted machine with the `sam` identity, update the `teeny`
+   recipient in `.sops.yaml` (used by `secrets/tailscale/secrets.yaml`), then
    re-encrypt the file:
 
    ```bash
-   sops updatekeys secrets/media-backup/secrets.yaml
+   sops updatekeys secrets/tailscale/secrets.yaml
    ```
 
 3. Deploy the normal host configuration once so SOPS and the service
@@ -256,11 +258,12 @@ restore is verified:
 systemd.timers.media-backup.wantedBy = lib.mkForce [ ];
 ```
 
-A temporary target must stay disabled. The `media-backup` secret group is
-currently encrypted to `sam` and `teeny`; `staging-vm` cannot decrypt it unless
-you add its recipient and rekey, or provide temporary credential files outside
-the Nix store. After verification, remove the override and redeploy; the next
-backup protects the restored host identity.
+A temporary target must stay disabled. The `media-backup` credentials live in
+OpenBao under `kv/shared/media-backup/*`; a host such as `staging-vm` cannot
+read them unless its policy in `terranix/openbao.nix` grants access, or you
+provide temporary credential files outside the Nix store. After verification,
+remove the override and redeploy; the next backup protects the restored host
+identity.
 
 ## Manual full restore
 
@@ -454,8 +457,9 @@ replaces the recovery point with a bad snapshot.
 
 - Remove temporary credential files and any recovered key copies from
   `$HOME/media-recovery` and `/tmp`.
-- Rotate the B2 application key if it was exposed; update
-  `secrets/media-backup/secrets.yaml` and the B2 account.
+- Rotate the B2 application key if it was exposed; update OpenBao
+  (`kv/shared/media-backup/b2`), the offline 1Password backup, and the B2
+  account.
 - Re-enable the backup timer after verification if it was disabled.
 - Confirm one clean backup exists after the restored state is verified.
 - Record the recovery date and the snapshot used in the incident notes.

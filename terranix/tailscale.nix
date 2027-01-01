@@ -113,13 +113,13 @@ let
   # Declarative tailnet policy file (JSON — valid HuJSON). Uses modern `grants`
   # instead of legacy `acls`, with NO blanket `autogroup:member -> *:*` rule.
   #
-  # WARNING: All NixOS hosts currently default to
-  # `my.tailscale.trustedInterface = true` (putting `tailscale0` in
-  # `networking.firewall.trustedInterfaces`), making these ACLs the sole network
-  # boundary for teeny:18090 (supernote-bridge webhook) and
-  # personal-desktop:4096 (opencode-server) until `trustedInterface = false` is
-  # enabled. AdGuard Home UI (3001) is bound to 127.0.0.1 on teeny and omitted
-  # below; removed legacy Supernote ports (18072/19072/19443) remain denied.
+  # All NixOS hosts default to `my.tailscale.trustedInterface = false`, so host
+  # firewalls enforce defense-in-depth behind these ACLs and only expose
+  # explicitly allowed ports on `tailscale0` (for example,
+  # `personal-desktop:4096` for `opencode-server`). `teeny:18090`
+  # (`supernote-bridge` webhook) stays on `podman0` only, AdGuard Home UI (3001)
+  # is bound to 127.0.0.1 on teeny and omitted below, and removed legacy
+  # Supernote ports (18072/19072/19443) remain denied.
   tailnetPolicy = {
     groups = {
       "group:admin" = settings.adminUsers;

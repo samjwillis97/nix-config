@@ -216,9 +216,14 @@ before CI runs with the Cloudflare plan token; `tailscale-plan` allows PR
 branches and may optionally require a reviewer. Unlike the apply environments,
 the plan environments allow PR branches so approved PR revisions can be planned.
 
-- `cloudflare-plan` and `cloudflare-apply` hold a secret `CLOUDFLARE_API_TOKEN`
-  and a variable `AWS_TOFU_ROLE_ARN` (`NixConfigTofuPlan` /
-  `NixConfigTofuApply`).
+- `cloudflare-plan` and `cloudflare-apply` hold only three **Environment
+  Variables** (zero static secrets): `AWS_TOFU_ROLE_ARN` (`NixConfigTofuPlan` /
+  `NixConfigTofuApply`), `TS_OAUTH_CLIENT_ID`, and `TS_AUDIENCE` (for the
+  `tag:ci-tofu` Tailscale federated identity). Both workflows fetch
+  `CLOUDFLARE_API_TOKEN` from OpenBao over Tailscale
+  (`kv/data/ci/cloudflare-plan/cloudflare` and
+  `kv/data/ci/cloudflare-apply/cloudflare`, field `api-token`) via
+  [`.github/scripts/openbao-secret.sh`](../.github/scripts/openbao-secret.sh).
 - `aws-plan` and `aws-apply` hold only the variable `AWS_TOFU_ROLE_ARN`
   (`NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply`) — no static secrets or
   SOPS keys are needed.
@@ -495,9 +500,12 @@ AWS account and the GitHub repository.
    - `tailscale-apply`: **required reviewer**, with deployment branches limited
      to `main`.
 
-   In `cloudflare-plan` and `cloudflare-apply`, add a secret
-   `CLOUDFLARE_API_TOKEN` and a variable `AWS_TOFU_ROLE_ARN`
-   (`NixConfigTofuPlan` / `NixConfigTofuApply`). In `aws-plan` and `aws-apply`,
+   In `cloudflare-plan` and `cloudflare-apply`, add only the three environment
+   variables `AWS_TOFU_ROLE_ARN` (`NixConfigTofuPlan` / `NixConfigTofuApply`),
+   `TS_OAUTH_CLIENT_ID`, and `TS_AUDIENCE` (zero static secrets; OpenBao
+   supplies `CLOUDFLARE_API_TOKEN` from `kv/data/ci/<env>/cloudflare` field
+   `api-token`, see [docs/openbao.md](../docs/openbao.md)). In `aws-plan` and
+   `aws-apply`,
    add the variable `AWS_TOFU_ROLE_ARN` (`NixConfigAwsTofuPlan` /
    `NixConfigAwsTofuApply`); no static secrets are required. In `tailscale-plan`
    and `tailscale-apply`, add only the three variables `AWS_TOFU_ROLE_ARN`

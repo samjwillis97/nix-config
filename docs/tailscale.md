@@ -9,16 +9,17 @@ locking yourself out, GitHub Actions OIDC Workload Identity Federation, and
 running [`deploy.yml`](../.github/workflows/deploy.yml) with Tailscale OIDC and
 Tailscale SSH (zero static Tailscale or SSH secrets).
 
-> [!WARNING]
-> All four NixOS hosts currently default to
-> `my.tailscale.trustedInterface = true`
-> ([`nixos-modules/tailscale.nix`](../nixos-modules/tailscale.nix)), which puts
-> `tailscale0` in `networking.firewall.trustedInterfaces`. Until you set
-> `my.tailscale.trustedInterface = false` on each host, **the Tailscale policy
-> file is the sole network boundary** for `teeny:18090` (`supernote-bridge`
-> webhook) and `personal-desktop:4096` (`opencode-server`). AdGuard Home Web UI
+> [!NOTE]
+> All four NixOS hosts default to
+> `my.tailscale.trustedInterface = false`
+> ([`nixos-modules/tailscale.nix`](../nixos-modules/tailscale.nix)), so
+> `tailscale0` is **not** in `networking.firewall.trustedInterfaces`. Host
+> firewalls enforce defense-in-depth behind Tailscale ACLs, opening explicit
+> per-interface `tailscale0` ports only where needed (for example,
+> `personal-desktop` allows TCP `4096` for `opencode-server`). `teeny:18090`
+> (`supernote-bridge` webhook) is allowed on `podman0` only, AdGuard Home Web UI
 > (`3001`) is bound to `127.0.0.1` on `teeny` and omitted from the tailnet
-> grants; removed legacy Supernote ports (`18072`, `19072`, `19443`) remain
+> grants, and removed legacy Supernote ports (`18072`, `19072`, `19443`) remain
 > denied by ACL test as defense-in-depth.
 
 ## Design summary
@@ -91,11 +92,11 @@ omitted from `tagOwners` and all grants.
 
 PR #197 added three declarative options on `my.tailscale`:
 
-| Option                          | Default | Effect                                                                                                                                     |
-| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `my.tailscale.ssh.enable`       | `false` | Appends `"--ssh"` to `services.tailscale.extraSetFlags`, enabling Tailscale SSH on the node.                                               |
-| `my.tailscale.tags`             | `[ ]`   | Appends `"--advertise-tags=<csv>"` to `services.tailscale.extraUpFlags` so nodes advertise their ACL tags on enrollment.                   |
-| `my.tailscale.trustedInterface` | `true`  | Controls whether `tailscale0` is added to `networking.firewall.trustedInterfaces`. Set `false` once ACLs and host firewall rules are live. |
+| Option                          | Default | Effect                                                                                                                                                                            |
+| ------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `my.tailscale.ssh.enable`       | `false` | Appends `"--ssh"` to `services.tailscale.extraSetFlags`, enabling Tailscale SSH on the node.                                                                                      |
+| `my.tailscale.tags`             | `[ ]`   | Appends `"--advertise-tags=<csv>"` to `services.tailscale.extraUpFlags` so nodes advertise their ACL tags on enrollment.                                                          |
+| `my.tailscale.trustedInterface` | `false` | Controls whether `tailscale0` is added to `networking.firewall.trustedInterfaces`. Defaults to `false`; hosts open explicit per-interface `tailscale0` ports as defense-in-depth. |
 
 > [!NOTE]
 > No host currently enables `my.tailscale.exitNode.enable` (when enabled,
@@ -213,6 +214,18 @@ GitHub OIDC trust credentials declaratively.
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:production`
      - Scopes: `auth_keys`
      - Tags: `tag:ci-deploy`
+   - **`nvim-web-demo.yml` (`ci`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:ci`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-build`
+   - **`tofu-plan.yml` (`cloudflare-plan`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:cloudflare-plan`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-tofu`
+   - **`tofu-apply.yml` (`cloudflare-apply`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:cloudflare-apply`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-tofu`
    - **`tofu-tailscale-plan.yml` (`tailscale-plan`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`
      - Scopes: `policy_file:read`, `dns:read`, `feature_settings:read`,
@@ -226,7 +239,12 @@ GitHub OIDC trust credentials declaratively.
        needed for `https_enabled` on `tailscale_tailnet_settings`)
 3. Copy each generated **Client ID** and **Audience** into the corresponding
    GitHub Environment variables:
-   - `production` (`deploy.yml`): `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`
+   - `production` (`deploy.yml`), `ci` (`nvim-web-demo.yml`),
+     `cloudflare-plan` (`tofu-plan.yml`), and `cloudflare-apply`
+     (`tofu-apply.yml`): `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE` (zero static
+     secrets; OpenBao `auth/jwt-github` supplies `CACHIX_AUTH_TOKEN` and
+     `CLOUDFLARE_API_TOKEN` from `kv/data/ci/<env>/*`, see
+     [docs/openbao.md](openbao.md))
    - `tailscale-plan` and `tailscale-apply` (`tofu-tailscale-*.yml`):
      `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OIDC_AUDIENCE` (alongside
      `AWS_TOFU_ROLE_ARN`)
@@ -285,8 +303,8 @@ read the `github_*_client_id` / `github_*_audience` outputs.
    `my.tailscale.ssh.enable = true;`. Also set `my.tailscale.tags` —
    `[ "tag:server" ]` on `teeny` (adding `"tag:openbao"` when OpenBao runs via
    `tailscale serve`) and `[ "tag:workstation" "tag:deploy-target" ]` on
-   `personal-desktop` — and set `my.tailscale.trustedInterface = false;` once
-   ACLs and per-service firewall rules are verified.
+   `personal-desktop` (`my.tailscale.trustedInterface` already defaults to
+   `false`).
 2. **Policy rules**:
    - `group:admin` is granted `tcp:22` and Tailscale SSH (`action = "check"`,
      `checkPeriod = "12h"`, `users = operatorSshUsers`, i.e.
@@ -306,18 +324,22 @@ read the `github_*_client_id` / `github_*_audience` outputs.
      job and validates `vars.TS_OAUTH_CLIENT_ID` and `vars.TS_AUDIENCE`.
    - Connects with
      `tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888`
-     (`v4.1.3`):
+     (`v4.1.3`) before `cachix-action`, pinging `teeny` so sleeping targets
+     (e.g. `personal-desktop`) still reach OpenBao to fetch the Cachix token:
      ```yaml
      - id: tailscale
        name: Connect to Tailscale
-       continue-on-error: true
        uses: tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888 # v4.1.3
        with:
          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
          audience: ${{ vars.TS_AUDIENCE }}
          tags: tag:ci-deploy
-         ping: ${{ matrix.name }}
+         ping: teeny
      ```
+   - Fetches `kv/data/ci/production/cachix` (`auth-token`) via
+     `.github/scripts/openbao-secret.sh`, runs the closure build, and then checks
+     target reachability with `tailscale ping --timeout=5s --c=3 "$DEPLOY_HOST"`
+     before configuring SSH and deploying.
    - Writes a minimal `~/.ssh/config` (`BatchMode yes`,
      `StrictHostKeyChecking no`, `UserKnownHostsFile /dev/null`) because
      WireGuard peer identity + Tailscale SSH authenticate the host and

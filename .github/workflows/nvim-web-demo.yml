@@ -34,10 +34,13 @@ jobs:
     name: Build and boot the images (aarch64)
     # Fork pull requests get no secrets, so they cannot push to the cache.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # The cache push reads a secret, and zizmor's secrets-outside-env audit
-    # wants every job that does so to name an environment. This one has no
-    # protection rules; it exists so the cache token is not a bare secret.
+    # The cache push reads its token from OpenBao over Tailscale OIDC. This
+    # environment carries no protection rules; it scopes the Tailscale and
+    # OpenBao OIDC identities (zero static GitHub secrets).
     environment: ci
+    permissions:
+      contents: read
+      id-token: write # required for Tailscale and OpenBao OIDC federation
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -58,6 +61,34 @@ jobs:
           extra_nix_config: |
             extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
             extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+      - name: Check Tailscale OIDC variables
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          TS_AUDIENCE: ${{ vars.TS_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$TS_OAUTH_CLIENT_ID" ] || missing+=("TS_OAUTH_CLIENT_ID")
+          [ -n "$TS_AUDIENCE" ] || missing+=("TS_AUDIENCE")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing variable(s) in the 'ci' GitHub environment: ${missing[*]}. Configure TS_OAUTH_CLIENT_ID and TS_AUDIENCE for the tag:ci-build federated identity. See docs/tailscale.md."
+            exit 1
+          fi
+      - id: tailscale
+        name: Connect to Tailscale
+        uses: tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888 # v4.1.3
+        with:
+          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci-build
+          ping: teeny
+      - id: cachix-token
+        name: Fetch Cachix auth token from OpenBao
+        env:
+          OPENBAO_ROLE: ci
+          OPENBAO_SECRET_PATH: kv/data/ci/ci/cachix
+          OPENBAO_FIELD: auth-token
+        run: .github/scripts/openbao-secret.sh
       # Push from pull requests: almost the whole aarch64 closure is substituted
       # from the binary caches, and this cache carries the nixvim wrappers and
       # the root image, which the next run and the Cloudflare deployment after
@@ -66,7 +97,7 @@ jobs:
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: samjwillis97
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          authToken: ${{ steps.cachix-token.outputs.value }}
           pushFilter: "(-source$|nixpkgs\\.tar\\.gz$)"
       - name: Build the rootfs image
         run: |
