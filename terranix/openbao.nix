@@ -45,6 +45,10 @@ let
     # host JWT roles against node renames/re-registrations.
     hostNodeIds = { };
 
+    # Host running the OpenBao server (granted the snapshot-only JWT role for
+    # automated Raft backups).
+    openbaoServerHost = "teeny";
+
     # Optional Tailscale Identity Provider (tsidp) OIDC URL for human login.
     # When null, auth/oidc and var.tsidp_client_secret are omitted so the stack
     # can be applied before tsidp is configured.
@@ -506,6 +510,16 @@ assert lib.assertMsg (
       // agentPolicies
       // ciPolicies
       // {
+        openbao_snapshot = {
+          name = "openbao-snapshot";
+          policy = ''
+            # Strictly read-only Raft snapshot export for automated backups; zero KV access.
+            path "sys/storage/raft/snapshot" {
+              capabilities = ["read"]
+            }
+          '';
+        };
+
         operator_admin = {
           name = "operator-admin";
           policy = ''
@@ -565,6 +579,27 @@ assert lib.assertMsg (
       hostRoles
       // agentRoles
       // githubRoles
+      // lib.optionalAttrs (hosts ? ${settings.openbaoServerHost}) {
+        tailscale_openbao_snapshot = {
+          backend = lib.tf.ref "vault_jwt_auth_backend.tailscale.path";
+          role_name = "openbao-snapshot";
+          role_type = "jwt";
+          user_claim = "sub";
+          bound_audiences = [ settings.jwtAudience ];
+          bound_claims_type = "string";
+          bound_claims = {
+            tailscale_node_name = "${settings.openbaoServerHost}.${tailnetSuffix}";
+            tailscale_tags = hostTags.${settings.openbaoServerHost};
+          }
+          // lib.optionalAttrs (settings.hostNodeIds ? ${settings.openbaoServerHost}) {
+            tailscale_node_id = settings.hostNodeIds.${settings.openbaoServerHost};
+          };
+          token_policies = [ "openbao-snapshot" ];
+          token_ttl = 300;
+          token_max_ttl = 600;
+          token_explicit_max_ttl = 600;
+        };
+      }
       // lib.optionalAttrs (settings.tsidpUrl != null) {
         tsidp_operator = {
           backend = lib.tf.ref "vault_jwt_auth_backend.tsidp.path";

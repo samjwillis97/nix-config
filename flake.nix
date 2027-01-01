@@ -557,6 +557,12 @@
                   operatorUsers = [ "samjwillis97@github.idp.tailfba7c.ts.net" ];
                   tsidpUrl = "https://idp.tailfba7c.ts.net";
                   tsidpClientId = "78ef12841547f3d29d01cddf10ad068a";
+                  # Pin host and snapshot JWT roles to immutable Tailscale StableIDs (SEC-02).
+                  hostNodeIds = {
+                    teeny = "n21Mx8qdW311CNTRL";
+                    personal-desktop = "nVy3Mt3CNTRL";
+                    staging-vm = "nb2s8QkaoM11CNTRL";
+                  };
                 };
               };
 

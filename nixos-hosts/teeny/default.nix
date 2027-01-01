@@ -61,6 +61,17 @@ in
         "8.8.8.8"
       ];
       networkmanager.enable = true;
+
+      # Expose *arr (Radarr/Sonarr/Prowlarr), Seerr, and Decypharr admin UIs
+      # only on tailscale0 (never LAN). Jellyfin remains open on LAN for local
+      # streaming clients.
+      firewall.interfaces.tailscale0.allowedTCPPorts = [
+        5055
+        7878
+        8282
+        8989
+        9696
+      ];
     };
 
     services.postgresql.settings = {
@@ -93,7 +104,8 @@ in
           CPUWeight = 50;
           IOWeight = 50;
         };
-        # Seerr is loopback-only by default; expose it on the LAN as well.
+        # Seerr is loopback-only by default; bind all interfaces so it is
+        # reachable over tailscale0 (firewall blocks LAN access).
         seerr.environment.HOST = lib.mkForce "0.0.0.0";
 
         # nixflix's downloadarr also tries to add the Decypharr Usenet
@@ -296,20 +308,22 @@ in
           prowlarr.apiKeyFile = config.my.openbao.agent.secrets."prowlarr/api-key".path;
           seerr.apiKeyFile = config.my.openbao.agent.secrets."seerr/api-key".path;
           adminPasswordFile = config.my.openbao.agent.secrets."arr/admin-password".path;
-          # Seerr is the user-facing request UI. The admin UIs are exposed
-          # directly on the LAN for configuration, but not through the
-          # Cloudflare ingress.
+          # Seerr is the user-facing request UI (also behind Cloudflare
+          # ingress). The admin UIs and Seerr direct port are exposed only on
+          # tailscale0 via networking.firewall.interfaces.tailscale0, never on
+          # the LAN.
           ingress.enable = true;
-          openFirewall = true;
+          openFirewall = false;
         };
 
         decypharr = {
           enable = true;
           apiTokenFile = config.my.openbao.agent.secrets."decypharr/api-token".path;
-          # The web interface can delete downloads. Expose it on the LAN for
-          # configuration, but not through the Cloudflare ingress.
+          # The web interface can delete downloads. Expose it only on
+          # tailscale0 via networking.firewall.interfaces.tailscale0, never on
+          # the LAN or through the Cloudflare ingress.
           ingress.enable = false;
-          openFirewall = true;
+          openFirewall = false;
           bindAddress = "0.0.0.0";
 
           usenet = {
@@ -540,6 +554,13 @@ in
           # and /var/lib/tsidp; the one-time bootstrap auth keys are consumed.
           whoisJwt.enable = true;
           tsidp.enable = true;
+          backup = {
+            enable = true;
+            repository = "b2:swillis-media-backups:openbao";
+            b2AccountIdFile = config.my.openbao.agent.secrets."media-backup/b2-account-id".path;
+            b2AccountKeyFile = config.my.openbao.agent.secrets."media-backup/b2-application-key".path;
+            passwordFile = config.my.openbao.agent.secrets."media-backup/restic-password".path;
+          };
         };
       };
 

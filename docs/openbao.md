@@ -457,9 +457,40 @@ unset VAULT_TOKEN BAO_TOKEN
 
 ### Raft backups
 
-Snapshot `/var/lib/openbao` regularly via `bao operator raft snapshot save` to
-encrypted off-host storage (never store unencrypted snapshots alongside the
-recovery keys). Keep at least one offline copy of the KMS recovery key quorum.
+Automated encrypted Raft snapshots run nightly on `teeny` via
+`my.openbao.server.backup` (`openbao-backup.timer`, default `03:30` with up to
+`15m` randomized delay) into `b2:swillis-media-backups:openbao` using restic
+(retaining 14 daily, 4 weekly, and 6 monthly snapshots):
+
+- **Least-privilege identity**: `openbao-backup.service` authenticates with the
+  `openbao-snapshot` JWT role (`terranix/openbao.nix`), whose
+  `openbao-snapshot` policy grants only `read` on `sys/storage/raft/snapshot`
+  (zero KV access, `token_ttl = 300`, `token_explicit_max_ttl = 600`).
+- **Short token lifetime & cleanup**: The client token is revoked immediately
+  after `bao operator raft snapshot save` (and guarded by an `EXIT` trap), and
+  `/run/openbao-backup/openbao.snap` plus temporary login files are deleted on
+  exit.
+- **Disaster-recovery restore**:
+  1. Restore the latest encrypted snapshot to a `0700` staging directory using
+     the Backblaze B2 credentials and restic password from 1Password (or
+     `/run/openbao-secrets/media-backup/*`):
+
+     ```sh
+     export RESTIC_REPOSITORY="b2:swillis-media-backups:openbao"
+     restic snapshots --host teeny --tag openbao-raft
+     mkdir -m 0700 /tmp/openbao-restore
+     restic restore latest --host teeny --tag openbao-raft --target /tmp/openbao-restore
+     ```
+
+  2. Verify the archive (`gzip -t /tmp/openbao-restore/run/openbao-backup/openbao.snap`)
+     and restore into a running, unsealed OpenBao server (keep at least one
+     offline copy of the AWS KMS recovery key quorum in 1Password for seal
+     migration if the KMS key itself is lost):
+
+     ```sh
+     bao operator raft snapshot restore /tmp/openbao-restore/run/openbao-backup/openbao.snap
+     rm -rf /tmp/openbao-restore
+     ```
 
 ### Generating a temporary root token
 

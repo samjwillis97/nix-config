@@ -25,12 +25,29 @@ Tailscale SSH (zero static Tailscale or SSH secrets).
 
 ## Design summary
 
-| Resource / Section             | Purpose                                                                                                                                                    |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tailscale_acl.main`           | Modern `grants` (no `autogroup:member -> *:*`), `tagOwners`, `ssh`, `tests`, and `sshTests`. `overwrite_existing_content = false` prevents blind clobbers. |
-| `tailscale_dns_preferences`    | Enables MagicDNS without touching custom nameservers/split DNS (preserves AdGuard Home on `teeny` at `100.121.18.32`).                                     |
-| `tailscale_tailnet_settings`   | Enables `https_enabled = true` (needed for `tailscale serve` / `tsnet` TLS) and exposes optional flags (`devices_approval_on`, `route_selection`, etc.).   |
-| `tailscale_federated_identity` | Opt-in (`enableFederatedIdentities = false` by default) GitHub OIDC credentials for `deploy.yml` and `tofu-tailscale-*.yml` workflows.                     |
+| Resource / Section             | Purpose                                                                                                                                                                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tailscale_acl.main`           | Modern `grants` (no `autogroup:member -> *:*`), `tagOwners`, `ssh`, `tests`, and `sshTests`. `overwrite_existing_content = false` prevents blind clobbers.                                                                                    |
+| `tailscale_dns_preferences`    | Enables MagicDNS without touching custom nameservers/split DNS (preserves AdGuard Home on `teeny` at `100.121.18.32`).                                                                                                                        |
+| `tailscale_tailnet_settings`   | Enforces `https_enabled = true` (needed for `tailscale serve` / `tsnet` TLS) and tailnet governance defaults (`acls_externally_managed_on`, `devices_approval_on`, `devices_auto_updates_on`, `users_role_allowed_to_join_external_tailnet`). |
+| `tailscale_federated_identity` | Opt-in (`enableFederatedIdentities = false` by default) GitHub OIDC credentials for `deploy.yml` and `tofu-tailscale-*.yml` workflows.                                                                                                        |
+
+### Tailnet governance defaults
+
+`tailscale_tailnet_settings.main` enforces the following tailnet-wide defaults:
+
+- `acls_externally_managed_on = true` (`aclsExternalLink` points to
+  `terranix/tailscale.nix`): makes the Tailscale Admin Console ACL editor
+  read-only so policy changes go through Git + OpenTofu. Emergency break-glass
+  edits can still temporarily unlock the editor in the console if ever needed
+  (reconcile back into Git afterward).
+- `devices_approval_on = true`: requires admin approval before newly added
+  untagged devices join the tailnet (pre-approved tagged CI/server auth keys
+  still join automatically).
+- `devices_auto_updates_on = true`: keeps Tailscale clients auto-patched.
+- `users_role_allowed_to_join_external_tailnet = "none"`: prevents users from
+  joining external tailnets.
+- `https_enabled = true`: required for `tailscale serve` / `tsnet` TLS.
 
 ### Tag assignments
 
@@ -175,9 +192,11 @@ refuses to replace a non-default live policy until you import it into state.
    ```console
    tofu apply
    ```
-6. **Lock console edits (optional)**: once CI applies this stack cleanly, set
-   `aclsExternallyManaged = true` in `extraArgs.tailscaleSettings` so manual
-   Admin Console edits cannot drift from Git.
+6. **Verify console ACL lock**: `aclsExternallyManaged = true` is the default,
+   so applying this stack makes the Admin Console ACL editor read-only to
+   prevent drift from Git. For an emergency break-glass edit, you can still
+   temporarily unlock the editor in the console and reconcile the change back
+   into Git afterward.
 
 ## Testing ACL changes safely
 

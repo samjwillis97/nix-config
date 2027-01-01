@@ -30,13 +30,13 @@ let
     overwriteExistingAcl = false;
     resetAclOnDestroy = false;
 
-    # Global tailnet settings (tailscale_tailnet_settings). Leave attributes
-    # null to preserve the current Tailscale admin console values until you are
-    # ready to manage them strictly from OpenTofu.
-    aclsExternallyManaged = false;
+    # Global tailnet settings (tailscale_tailnet_settings). Governance
+    # defaults are locked down below; leave remaining attributes null to
+    # preserve the current Tailscale admin console values.
+    aclsExternallyManaged = true;
     aclsExternalLink = "https://github.com/${stateSettings.githubRepo}/blob/main/terranix/tailscale.nix";
-    devicesApprovalOn = null;
-    devicesAutoUpdatesOn = null;
+    devicesApprovalOn = true;
+    devicesAutoUpdatesOn = true;
     devicesKeyDurationDays = null;
     httpsEnabled = true;
     networkFlowLoggingOn = null;
@@ -46,7 +46,7 @@ let
     # "regional-routing-failover", "magicroute".
     routeSelection = null;
     usersApprovalOn = null;
-    usersRoleAllowedToJoinExternalTailnet = null;
+    usersRoleAllowedToJoinExternalTailnet = "none";
 
     # Global MagicDNS preference (tailscale_dns_preferences). Intentionally
     # does NOT manage tailscale_dns_configuration so custom nameservers
