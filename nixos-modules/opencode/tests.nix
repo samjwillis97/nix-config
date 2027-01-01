@@ -157,8 +157,8 @@ let
   # Evaluate the module in a throwaway NixOS configuration so the test can
   # inspect an assertion that an invalid host must reject without tripping
   # the assertion while evaluating the test itself.
-  assertionConfig =
-    opencode:
+  assertionConfigWith =
+    extraModule: opencode:
     (import (pkgs.path + "/nixos/lib/eval-config.nix") {
       inherit system;
       specialArgs = {
@@ -167,27 +167,66 @@ let
       modules = [
         ./default.nix
         testUser
+        extraModule
         { my.opencode = opencode; }
       ];
     }).config;
 
+  assertionConfig = assertionConfigWith { };
+
   # Count failed assertions without forcing their messages: nixpkgs has
   # assertion messages that are only valid when the assertion passes.
-  failedAssertions =
-    opencode:
+  failedAssertionsWith =
+    extraModule: opencode:
     builtins.length (
-      builtins.filter (assertion: !assertion.assertion) (assertionConfig opencode).assertions
+      builtins.filter (assertion: !assertion.assertion)
+        (assertionConfigWith extraModule opencode).assertions
     );
+
+  failedAssertions = failedAssertionsWith { };
 
   loopbackFailures = failedAssertions { enable = true; };
   nonLoopbackFailures = failedAssertions {
     enable = true;
     hostname = "0.0.0.0";
   };
+  tailscaleServeNoTailscaleFailures = failedAssertions {
+    enable = true;
+    passwordFile = "/etc/opencode-password";
+    tailscaleServe.enable = true;
+  };
+  tailscaleServeNoPasswordFailures = failedAssertionsWith { services.tailscale.enable = true; } {
+    enable = true;
+    tailscaleServe.enable = true;
+  };
+  tailscaleServeNonLoopbackFailures = failedAssertionsWith { services.tailscale.enable = true; } {
+    enable = true;
+    hostname = "0.0.0.0";
+    passwordFile = "/etc/opencode-password";
+    tailscaleServe.enable = true;
+  };
+  tailscaleServeValidConfig = assertionConfigWith { services.tailscale.enable = true; } {
+    enable = true;
+    passwordFile = "/etc/opencode-password";
+    tailscaleServe.enable = true;
+  };
+  tailscaleServeValidFailures = builtins.length (
+    builtins.filter (assertion: !assertion.assertion) tailscaleServeValidConfig.assertions
+  );
+  tailscaleServeUnit = tailscaleServeValidConfig.systemd.services.opencode-tailscale-serve;
   defaultServicePort = (assertionConfig { enable = true; }).my.opencode.servicePort;
 in
 # A non-loopback bind without a password must add exactly one failed assertion.
 assert nonLoopbackFailures == loopbackFailures + 1;
+# tailscaleServe requires services.tailscale.enable, passwordFile, and loopback hostname.
+assert tailscaleServeNoTailscaleFailures == loopbackFailures + 1;
+assert tailscaleServeNoPasswordFailures == loopbackFailures + 1;
+assert tailscaleServeNonLoopbackFailures == loopbackFailures + 1;
+assert tailscaleServeValidFailures == loopbackFailures;
+assert tailscaleServeUnit.serviceConfig.TimeoutStartSec == "60s";
+assert pkgs.lib.hasInfix "serve --bg '--https=4096' http://127.0.0.1:4096"
+  tailscaleServeUnit.serviceConfig.ExecStart;
+assert pkgs.lib.hasInfix "serve --https=4096 off" tailscaleServeUnit.serviceConfig.ExecStop;
 # The system server must stay off the CLI's default background service port.
 assert defaultServicePort == 61000;
 pkgs.testers.runNixOSTest {

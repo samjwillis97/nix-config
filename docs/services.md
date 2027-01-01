@@ -991,19 +991,19 @@ plumbing, not a blanket publication rule:
 
 ### OpenCode headless server
 
-The OpenCode server on `personal-desktop` binds `0.0.0.0:4096`, so it is
-reachable from the tailnet at the host's Tailscale address (or MagicDNS name)
-on port 4096. Reachability comes from the firewall, not from the listener:
-`my.tailscale` trusts `tailscale0`, so the tailnet can reach the port, while
-`my.opencode.openFirewall` stays off and no other interface's allowed ports
-include 4096, so the LAN cannot reach it. Adding a rule that opens 4096 on
-another interface would expose the server there too.
+The OpenCode server on `personal-desktop` binds loopback (`127.0.0.1:4096`) so
+it stays inside its `IPAddressDeny` Tailscale sandbox and opens no host
+firewall port. `my.opencode.tailscaleServe.enable = true` runs
+`opencode-tailscale-serve.service`, which proxies Tailscale HTTPS port 4096
+(`https://personal-desktop.tailfba7c.ts.net:4096`) to `http://127.0.0.1:4096`
+for `group:admin` devices only (never public Funnel, and unreachable from the
+LAN or other tailnet tags).
 
 The server still requires HTTP basic auth: user `opencode`, password from the
-`opencode-server-password` OpenBao secret. The password is not optional for a
-wildcard bind; `my.opencode` rejects a non-loopback `hostname` without
-`passwordFile`. The server has no TLS of its own, so keep it on the tailnet
-rather than publishing it through the ingress or Cloudflare Tunnel.
+`opencode-server-password` OpenBao secret. The password is not optional when
+exposing the server remotely; `my.opencode` rejects `tailscaleServe.enable` or
+a non-loopback `hostname` without `passwordFile`. Keep it on the tailnet rather
+than publishing it through the ingress or Cloudflare Tunnel.
 
 The HTTP listener and the server's managed background service use separate
 ports. `my.opencode.port` (4096) is the HTTP API; `my.opencode.servicePort`
@@ -1013,8 +1013,9 @@ client's default, so the system server takes a fixed port outside the kernel's
 usual ephemeral range and leaves 49374 for interactive accounts.
 
 To use OpenCode Desktop as another account, launch it as that account and add
-the server by address (`http://<host>:4096`) with the `opencode-server-password`
-value from `sudo cat /run/openbao-secrets/opencode-server-password`. The server runs as
+the server by address (`https://personal-desktop.tailfba7c.ts.net:4096`) with
+the `opencode-server-password` value from
+`sudo cat /run/openbao-secrets/opencode-server-password`. The server runs as
 `opencode` with `ProtectHome`, so its projects are limited to
 `/var/lib/opencode/workspace` and any `my.opencode.extraReadWritePaths`;
 `/home` is not visible to it.
