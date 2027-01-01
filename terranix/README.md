@@ -8,9 +8,9 @@ The flake registers Terranix configurations in [`flake.nix`](../flake.nix),
 including:
 
 - `terranix.terranixConfigurations.cloudflare` imports
-  [`cloudflare.nix`](cloudflare.nix) and [`waybook.nix`](waybook.nix) and
-  renders the Cloudflare tunnels, DNS records, zone TLS/HTTPS settings,
-  Workers scripts, and Waybook WAF rate-limiting ruleset. Its state lives in a
+  [`cloudflare.nix`](cloudflare.nix) and renders the Cloudflare tunnels, tunnel
+  ingress configs, DNS records, zone TLS/HTTPS settings, and static-assets
+  Workers scripts (`run-planner` and `nvim-web-demo`). Its state lives in a
   shared S3 bucket.
 - `terranix.terranixConfigurations.aws-state` imports
   [`aws-state.nix`](aws-state.nix) and renders the S3 state bucket and the
@@ -19,13 +19,10 @@ including:
   `NixConfigTailscaleTofuPlan`, and `NixConfigTailscaleTofuApply`). Its own
   state lives in that bucket (`aws-state/terraform.tfstate`) with no CI role
   access, and it is applied by an operator with AWS admin credentials.
-- `terranix.terranixConfigurations.aws-openbao-kms` and
-  `terranix.terranixConfigurations.aws-waybook-location` import
-  [`aws-openbao-kms.nix`](aws-openbao-kms.nix) and
-  [`aws-waybook-location.nix`](aws-waybook-location.nix). Their state lives in
-  the shared S3 bucket (`openbao-kms/terraform.tfstate` and
-  `waybook-location/terraform.tfstate`), and CI plans/applies both stacks via
-  the `aws-plan` and `aws-apply` GitHub environments.
+- `terranix.terranixConfigurations.aws-openbao-kms` imports
+  [`aws-openbao-kms.nix`](aws-openbao-kms.nix). Its state lives in the shared
+  S3 bucket (`openbao-kms/terraform.tfstate`), and CI plans/applies it via the
+  `aws-plan` and `aws-apply` GitHub environments.
 - `terranix.terranixConfigurations.openbao` imports
   [`openbao.nix`](openbao.nix) for OpenBao's declarative auth/policy
   configuration, consuming the auto-discovered `openbaoHosts` flake output. Its
@@ -45,7 +42,9 @@ including:
 All configurations receive the same non-secret `stateSettings` attrset through
 `extraArgs`: the AWS account and region, the state bucket name and per-stack
 keys (`awsStateKey`, `cloudflareKey`, `openbaoKmsKey`, `openbaoKey`,
-`waybookLocationKey`, `tailscaleKey`), the GitHub repository, and the
+`tailscaleKey`, plus legacy `waybookKey` and `waybookLocationKey` retained for
+[`aws-state.nix`](aws-state.nix)), Tangled Spindle OIDC settings
+(`spindleOidcUrl`, `waybookRepoDid`), the GitHub repository, and the
 environment names (`cloudflare-plan`, `cloudflare-apply`, `aws-plan`,
 `aws-apply`, `tailscale-plan`, `tailscale-apply`). The Cloudflare account and
 zone identifiers are configuration values as well, not secrets; the values
@@ -66,8 +65,8 @@ nix eval --json ".#devShells.${system}" --apply builtins.attrNames
 ```
 
 For this repository, the Terranix names shown by those commands are
-`cloudflare`, `aws-state`, `aws-openbao-kms`, `aws-waybook-location`,
-`openbao`, and `tailscale`. Each is exposed as:
+`cloudflare`, `aws-state`, `aws-openbao-kms`, `openbao`, and `tailscale`. Each
+is exposed as:
 
 - `packages.<system>.<name>`: the default **apply** script, with `init`,
   `plan`, `apply`, and `destroy` scripts available as package passthru
@@ -160,19 +159,18 @@ Each generated script also symlinks the immutable Terranix JSON result to
 `<workdir>/config.tf.json` before invoking the wrapper. Both workdirs are
 ignored by Git.
 
-All six Terranix stacks declare the same S3 backend, so every state object
+All five Terranix stacks declare the same S3 backend, so every state object
 lives in the versioned, encrypted, public-access-blocked bucket created by
 `aws-state`, with native S3 lockfiles (`use_lockfile = true`; no DynamoDB
 table):
 
-| Stack                  | S3 state key                         | Who has IAM access                                                      |
-| ---------------------- | ------------------------------------ | ----------------------------------------------------------------------- |
-| `aws-state`            | `aws-state/terraform.tfstate`        | Operator AWS admin credentials only (no CI role access)                 |
-| `openbao`              | `openbao/terraform.tfstate`          | Operator AWS credentials only (no CI role access)                       |
-| `tailscale`            | `tailscale/terraform.tfstate`        | `NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply` / operator |
-| `cloudflare`           | `cloudflare/terraform.tfstate`       | `NixConfigTofuPlan` / `NixConfigTofuApply` and operator                 |
-| `aws-openbao-kms`      | `openbao-kms/terraform.tfstate`      | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator             |
-| `aws-waybook-location` | `waybook-location/terraform.tfstate` | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator             |
+| Stack             | S3 state key                    | Who has IAM access                                                      |
+| ----------------- | ------------------------------- | ----------------------------------------------------------------------- |
+| `aws-state`       | `aws-state/terraform.tfstate`   | Operator AWS admin credentials only (no CI role access)                 |
+| `openbao`         | `openbao/terraform.tfstate`     | Operator AWS credentials only (no CI role access)                       |
+| `tailscale`       | `tailscale/terraform.tfstate`   | `NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply` / operator |
+| `cloudflare`      | `cloudflare/terraform.tfstate`  | `NixConfigTofuPlan` / `NixConfigTofuApply` and operator                 |
+| `aws-openbao-kms` | `openbao-kms/terraform.tfstate` | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator             |
 
 AWS credentials come from the ambient environment: the CI roles assume
 themselves through GitHub OIDC, and an operator uses an AWS profile or
@@ -183,11 +181,10 @@ roles can read only its own state key(s).
 
 The `cloudflare` state no longer stores `cloudflared` tunnel connector tokens
 (the token data source and output were removed so plans stay read-only and
-connector tokens never land in S3 state). The `aws-openbao-kms` and
-`aws-waybook-location` states still record the
-`aws_iam_access_key.openbao_unseal` and `waybook_location` IAM access key
-secrets, so those state objects are themselves infrastructure-sensitive
-material. A `sensitive` output still may be present in state. Keeping
+connector tokens never land in S3 state). The `aws-openbao-kms` state still
+records the `aws_iam_access_key.openbao_unseal` IAM access key secret, so that
+state object is itself infrastructure-sensitive material. A `sensitive` output
+still may be present in state. Keeping
 `aws_iam_access_key.openbao_unseal` in Terranix keeps the entire KMS, IAM user,
 and access key lifecycle declarative (operators read the keys via
 `tofu output -raw openbao_aws_access_key_id` and
@@ -203,14 +200,14 @@ required reviewer** so unreviewed PR head code can never assume
 Six workflows drive these configurations against the shared S3 state bucket
 (two for Cloudflare, two for AWS, and two for Tailscale):
 
-| Workflow                                                           | Trigger                                                                           | Command and role                                                                                                                                                                                                            |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Plan](../.github/workflows/tofu-plan.yml)                         | Pull request touching Cloudflare Terranix, host, module or flake                  | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                         |
-| [Apply](../.github/workflows/tofu-apply.yml)                       | Push to main, or a manual dispatch                                                | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment.          |
-| [Plan (AWS)](../.github/workflows/tofu-aws-plan.yml)               | Pull request touching AWS Terranix or flake files                                 | Matrix over `aws-openbao-kms` and `aws-waybook-location`: `init` then `plan -input=false -lock=false -no-color`, assuming `NixConfigAwsTofuPlan` through the `aws-plan` environment.                                        |
-| [Apply (AWS)](../.github/workflows/tofu-aws-apply.yml)             | Push to main touching AWS Terranix or flake files, or manual dispatch             | `init` then `apply -input=false -auto-approve -no-color` for `aws-openbao-kms` and/or `aws-waybook-location`, assuming `NixConfigAwsTofuApply` through the `aws-apply` environment.                                         |
-| [Plan (Tailscale)](../.github/workflows/tofu-tailscale-plan.yml)   | Pull request touching `terranix/tailscale.nix` or flake files                     | `nix run .#tailscale.init -- -input=false -no-color` then `nix run .#tailscale.plan -- -input=false -lock=false -no-color`, assuming `NixConfigTailscaleTofuPlan` via `tailscale-plan` with GitHub OIDC for Tailscale.      |
-| [Apply (Tailscale)](../.github/workflows/tofu-tailscale-apply.yml) | Push to main touching `terranix/tailscale.nix` or flake files, or manual dispatch | `nix run .#tailscale.init -- -input=false -no-color` then `nix run .#tailscale.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTailscaleTofuApply` via `tailscale-apply` with GitHub OIDC for Tailscale. |
+| Workflow                                                           | Trigger                                                                                 | Command and role                                                                                                                                                                                                            |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Plan](../.github/workflows/tofu-plan.yml)                         | Pull request touching Cloudflare Terranix, host, module or flake                        | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.plan -- -input=false -lock=false`, assuming `NixConfigTofuPlan` through the `cloudflare-plan` environment.                         |
+| [Apply](../.github/workflows/tofu-apply.yml)                       | Push to main, or a manual dispatch                                                      | `nix run --impure .#cloudflare.init -- -input=false` then `nix run --impure .#cloudflare.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTofuApply` through the `cloudflare-apply` environment.          |
+| [Plan (AWS)](../.github/workflows/tofu-aws-plan.yml)               | Pull request touching `terranix/aws-openbao-kms.nix` or flake files                     | Matrix over `aws-openbao-kms`: `init` then `plan -input=false -lock=false -no-color`, assuming `NixConfigAwsTofuPlan` through the `aws-plan` environment.                                                                   |
+| [Apply (AWS)](../.github/workflows/tofu-aws-apply.yml)             | Push to main touching `terranix/aws-openbao-kms.nix` or flake files, or manual dispatch | `init` then `apply -input=false -auto-approve -no-color` for `aws-openbao-kms`, assuming `NixConfigAwsTofuApply` through the `aws-apply` environment.                                                                       |
+| [Plan (Tailscale)](../.github/workflows/tofu-tailscale-plan.yml)   | Pull request touching `terranix/tailscale.nix` or flake files                           | `nix run .#tailscale.init -- -input=false -no-color` then `nix run .#tailscale.plan -- -input=false -lock=false -no-color`, assuming `NixConfigTailscaleTofuPlan` via `tailscale-plan` with GitHub OIDC for Tailscale.      |
+| [Apply (Tailscale)](../.github/workflows/tofu-tailscale-apply.yml) | Push to main touching `terranix/tailscale.nix` or flake files, or manual dispatch       | `nix run .#tailscale.init -- -input=false -no-color` then `nix run .#tailscale.apply -- -input=false -auto-approve -no-color`, assuming `NixConfigTailscaleTofuApply` via `tailscale-apply` with GitHub OIDC for Tailscale. |
 
 The plan roles may read and list the state bucket (and, for `NixConfigAwsTofuPlan`,
 read-only AWS refresh APIs) but not write to it, so the plans pass `-lock=false`
@@ -270,19 +267,21 @@ the CI runs depend on. It creates:
   `cloudflare/terraform.tfstate`, its lock sibling, and the bucket listing.
 - Three managed IAM **Permissions Boundary** policies (`SEC-03`):
   `NixConfigOpenBaoUnsealBoundary`, `NixConfigWaybookLocationBoundary`, and
-  `NixConfigWaybookCircuitBreakerBoundary`. `NixConfigAwsTofuApply` is
-  restricted via `iam:PermissionsBoundary` conditions on
-  `iam:CreateUser`/`PutUserPermissionsBoundary` and
+  `NixConfigWaybookCircuitBreakerBoundary` (the two Waybook boundaries are
+  retained in `aws-state.nix` even though the `waybook` and
+  `aws-waybook-location` stacks were removed from this repository).
+  `NixConfigAwsTofuApply` is restricted via `iam:PermissionsBoundary` conditions
+  on `iam:CreateUser`/`PutUserPermissionsBoundary` and
   `iam:CreateRole`/`PutRolePermissionsBoundary`, and cannot delete permissions
   boundaries.
 - Two AWS CI IAM roles, `NixConfigAwsTofuPlan` and `NixConfigAwsTofuApply`,
   each trusted for `sts:AssumeRoleWithWebIdentity` from `aws-plan` or
-  `aws-apply`, plus inline `state-access` (scoped to
-  `openbao-kms/terraform.tfstate` and `waybook-location/terraform.tfstate`) and
-  `aws-stacks-access` (read-only refresh permissions on plan; scoped
+  `aws-apply`, plus inline `state-access` (still scoped to both
+  `openbao-kms/terraform.tfstate` and legacy `waybook-location/terraform.tfstate`)
+  and `aws-stacks-access` (read-only refresh permissions on plan; scoped
   read/write/delete permissions on apply, with KMS mutations gated by
   `ManagedBy = "nix-config"` tags per `SEC-08`, access key lifecycle allowed
-  on both `openbao-teeny-unseal` and `waybook-location-proxy` with `SEC-04`
+  on `openbao-teeny-unseal` and legacy `waybook-location-proxy` with `SEC-04`
   mitigated by a required reviewer on `aws-plan`, and `kms:ScheduleKeyDeletion`
   intentionally omitted because the OpenBao CMK has `prevent_destroy = true`).
 - Two Tailscale CI IAM roles, `NixConfigTailscaleTofuPlan` and
@@ -290,11 +289,17 @@ the CI runs depend on. It creates:
   from `tailscale-plan` or `tailscale-apply`, plus the inline `state-access`
   policy scoped exclusively to `tailscale/terraform.tfstate` (and its `.tflock`
   sibling on apply), bucket listing, and `sts:GetCallerIdentity`.
-- Ten outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
+- One Tangled Spindle OIDC provider (`aws_iam_openid_connect_provider.spindle`)
+  for `stateSettings.spindleOidcUrl`, plus optional `WaybookTofuPlan` and
+  `WaybookTofuApply` roles that are only created when
+  `stateSettings.waybookRepoDid` is non-null (currently `null`).
+- Eleven unconditional outputs: `tofu_plan_role_arn`, `tofu_apply_role_arn`,
   `aws_tofu_plan_role_arn`, `aws_tofu_apply_role_arn`,
   `tailscale_tofu_plan_role_arn`, `tailscale_tofu_apply_role_arn`,
   `tofu_state_bucket`, `openbao_unseal_boundary_arn`,
-  `waybook_location_boundary_arn`, and `waybook_circuit_breaker_boundary_arn`.
+  `waybook_location_boundary_arn`, `waybook_circuit_breaker_boundary_arn`, and
+  `spindle_oidc_provider_arn` (plus conditional `waybook_tofu_plan_role_arn` and
+  `waybook_tofu_apply_role_arn` when `waybookRepoDid != null`).
 
 The roles trust the account's existing GitHub OIDC provider, which the separate
 `aws-tf` repository creates. The module reads that provider with a
@@ -413,8 +418,7 @@ and renders the JSON without fetching any secrets.
 The bootstrap dependency is intentionally one-way:
 
 1. The API token allows OpenTofu to create or update the tunnel resources, DNS
-   records, zone TLS/HTTPS settings, Workers scripts, and WAF rate-limiting
-   ruleset.
+   records, zone TLS/HTTPS settings, and Workers static-assets scripts.
 2. An operator retrieves each tunnel's connector token out-of-band from the
    Cloudflare Zero Trust dashboard (or API) and stores it in OpenBao at
    `kv/hosts/<host>/cloudflared`.
@@ -534,14 +538,12 @@ AWS account and the GitHub repository.
    For `cloudflare-apply`:
    - Account: Cloudflare Tunnel Edit (`Write`), Workers Scripts Edit (`Write`).
    - Zone: DNS Edit (`DNS Write`), Workers Routes Edit (`Write`), Zone Settings
-     Edit (`Write`, for `cloudflare_zone_setting`), Zone WAF Edit (`Write`, for
-     `cloudflare_ruleset` `http_ratelimit`).
+     Edit (`Write`, for `cloudflare_zone_setting`).
 
    For `cloudflare-plan` (read-only — no write scope is required now that the
    tunnel-token data source has been removed):
    - Account: Cloudflare Tunnel Read, Workers Scripts Read.
-   - Zone: Zone Read, DNS Read, Workers Routes Read, Zone Settings Read, Zone
-     WAF Read.
+   - Zone: Zone Read, DNS Read, Workers Routes Read, Zone Settings Read.
 
    Zone resources are scoped to the repository's zone only. A token that cannot
    read these resources fails in the first plan, not in the apply.
@@ -599,8 +601,8 @@ Cloudflare settings are defined in the `cloudflare` entry in
 [`flake.nix`](../flake.nix):
 
 - `accountId` is used by each Cloudflare tunnel and Workers script.
-- `zoneId` is used by each generated DNS record, Workers custom domain,
-  `cloudflare_zone_setting`, and the Waybook rate-limiting ruleset.
+- `zoneId` is used by each generated DNS record, Workers custom domain, and
+  `cloudflare_zone_setting`.
 - `zoneName` is appended to every route subdomain to form its public hostname.
 
 `stateSettings` supplies the `terraform.backend.s3` block: bucket, region and
@@ -626,18 +628,6 @@ Read/Edit):
 
 If the first apply reports a conflict for an existing setting, import it with
 `tofu import cloudflare_zone_setting.<name> "<zone_id>/<setting_id>"`.
-
-In addition, [`waybook.nix`](waybook.nix) declares
-`cloudflare_ruleset.waybook_rate_limit` (`kind = "zone"`,
-`phase = "http_ratelimit"`, gated on `enableRelayWorker`) to rate-limit
-Waybook's public Worker routes on `waybook.williscloud.org` (`/ws/`,
-`/api/relay/`, `/api/location/`, `/api/maps/`, `/api/places/`, `/mcp`, `/mcp/`,
-and `/oauth/`) at 60 requests per 10s per IP (`action = "block"`,
-`mitigation_timeout = 10`, `characteristics = ["cf.colo.id", "ip.src"]`,
-`requests_to_origin` omitted to stay within Cloudflare Free plan limits). This
-ruleset requires Zone WAF Read/Edit; if an `http_ratelimit` entrypoint ruleset
-already exists on the zone, import it with
-`tofu import cloudflare_ruleset.waybook_rate_limit "<zone_id>/<ruleset_id>"`.
 
 The tunnel's ingress configuration is managed by the generated Cloudflare
 configuration resource (`config_src = "cloudflare"`); the NixOS connector
@@ -918,7 +908,7 @@ as described in [AWS state stack](#aws-state-stack).
 
 ## Source map
 
-- [`flake.nix`](../flake.nix): Terranix registration for both
+- [`flake.nix`](../flake.nix): Terranix registration for all five
   configurations, workdirs, OpenTofu wrapper, OpenBao token lookup, shared
   `stateSettings`, account/zone settings, and the imported Terranix
   flake-module output contract.
@@ -928,10 +918,13 @@ as described in [AWS state stack](#aws-state-stack).
   ingress, DNS, migration addresses, zone TLS/HTTPS baseline settings, and the
   run planner's and the Neovim web demo's static-assets scripts and custom
   domains.
-- [`waybook.nix`](waybook.nix): Waybook's Workers static-assets/relay script,
-  custom domain, and Free-plan WAF HTTP rate-limiting ruleset.
-- [`aws-state.nix`](aws-state.nix): the state bucket and the six GitHub OIDC
-  roles with their trust and permission policies.
+- [`aws-state.nix`](aws-state.nix): the state bucket, the six GitHub OIDC
+  roles, the Tangled Spindle OIDC provider, managed IAM permissions boundaries,
+  and conditional Waybook Spindle roles.
+- [`aws-openbao-kms.nix`](aws-openbao-kms.nix): the OpenBao KMS auto-unseal
+  key, alias, and least-privilege IAM user.
+- [`openbao.nix`](openbao.nix): declarative OpenBao mounts, JWT/OIDC auth
+  backends, roles, and policies driven by `openbaoHosts`.
 - [`tailscale.nix`](tailscale.nix): the S3 backend, declarative Tailscale ACL
   policy (`grants`, `ssh`, `tests`, `sshTests`), MagicDNS preference, tailnet
   settings, and optional GitHub OIDC federated identities.
