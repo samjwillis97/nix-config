@@ -173,10 +173,10 @@ in
         enable = true;
         ingress.enable = true;
         mcp.enable = true;
-        # Gemini OCR + embeddings and the LLM Wiki. Before deploying, add the
-        # key "supernote-opc/gemini-api-key" (a paid-tier Gemini API key) with:
-        #   nix develop -c sops secrets/supernote-opc/secrets.yaml
-        # Without it the deploy fails at secret activation.
+        # Gemini OCR + embeddings and the LLM Wiki. Store the key
+        # "gemini-api-key" (a paid-tier Gemini API key) in OpenBao at
+        # kv/shared/supernote-opc/app (mapped to
+        # my.openbao.agent.secrets."supernote-opc/gemini-api-key").
         ai.gemini.enable = true;
         wiki.enable = true;
         mcpDomain = "supernote-opc-mcp-teeny.williscloud.org";
@@ -200,8 +200,9 @@ in
           domain = "supernote-bridge-teeny.williscloud.org";
         };
         # Amp orb webhook that starts agent threads for device requests. Its URL
-        # and signing secret are the SOPS secrets supernote-bridge/webhook-amp-url
-        # and supernote-bridge/webhook-amp-secret.
+        # and signing secret are the OpenBao agent secrets
+        # supernote-bridge/webhook-amp-url and
+        # supernote-bridge/webhook-amp-secret.
         webhooks.subscribers.amp = { };
         caldav.user = "swillis@fastmail.com";
         llm = {

@@ -34,15 +34,9 @@ let
 
   defaultPackage = pkgs.callPackage ../../packages/supernote-bridge { };
 
-  openbaoSecrets = lib.attrByPath [ "my" "openbao" "agent" "secrets" ] { } config;
-  sopsSecrets = config.sops.secrets or { };
-  hasSecret = name: builtins.hasAttr name openbaoSecrets || builtins.hasAttr name sopsSecrets;
-  secretPath =
-    name:
-    if builtins.hasAttr name openbaoSecrets then
-      openbaoSecrets.${name}.path
-    else
-      sopsSecrets.${name}.path;
+  openbaoSecrets = config.my.openbao.agent.secrets;
+  hasSecret = name: builtins.hasAttr name openbaoSecrets;
+  secretPath = name: openbaoSecrets.${name}.path;
 
   opcWebhookSecretName = "supernote-opc/webhook-secret";
   opcWebhookSecretDeclared = hasSecret opcWebhookSecretName;
@@ -54,7 +48,7 @@ let
     if opcWebhookSecretDeclared then
       secretPath opcWebhookSecretName
     else
-      "/run/secrets/${opcWebhookSecretName}";
+      "/run/openbao-secrets/${opcWebhookSecretName}";
 
   llmEnabled = cfg.llm.baseUrl != null;
   caldavEnabled = cfg.caldav.user != null;
@@ -177,11 +171,11 @@ in
     webhookSecretFile = lib.mkOption {
       type = pathOrString;
       default = defaultWebhookSecretFile;
-      defaultText = lib.literalExpression ''config.my.openbao.agent.secrets."supernote-opc/webhook-secret".path (or config.sops.secrets."supernote-opc/webhook-secret".path)'';
+      defaultText = lib.literalExpression ''config.my.openbao.agent.secrets."supernote-opc/webhook-secret".path'';
       description = ''
         File containing the webhook signing secret shared with Open Private
-        Cloud. The default is the SOPS secret declared by the OPC secrets
-        module; the module asserts that declaration exists, and the value must
+        Cloud. The default is the OpenBao agent secret declared for OPC;
+        the module asserts that declaration exists, and the value must
         match my.supernoteOpc.webhooks.secret.
       '';
     };
@@ -272,9 +266,9 @@ in
         default = { };
         description = ''
           Outbound event subscribers. The attribute name is the reviewer-facing
-          subscriber name. Each subscriber's URL and signing secret are SOPS
-          values, never Nix store paths or strings: a webhook URL such as Amp's
-          acts as a password.
+          subscriber name. Each subscriber's URL and signing secret are OpenBao
+          agent secrets, never Nix store paths or strings: a webhook URL such as
+          Amp's acts as a password.
         '';
         type = lib.types.attrsOf (
           lib.types.submodule (
@@ -284,13 +278,13 @@ in
                 urlSecret = lib.mkOption {
                   type = lib.types.str;
                   default = "supernote-bridge/webhook-${name}-url";
-                  description = "SOPS secret name containing the subscriber URL.";
+                  description = "OpenBao agent secret name containing the subscriber URL.";
                 };
 
                 secretSecret = lib.mkOption {
                   type = lib.types.str;
                   default = "supernote-bridge/webhook-${name}-secret";
-                  description = "SOPS secret name containing the HMAC signing secret.";
+                  description = "OpenBao agent secret name containing the HMAC signing secret.";
                 };
               };
             }
@@ -304,9 +298,9 @@ in
         type = lib.types.str;
         default = "supernote-bridge/opc-api-key";
         description = ''
-          Name of the SOPS secret containing the OPC API key used to read the
-          event log over MCP. Create the key in the OPC web UI under Settings,
-          Access & API Keys.
+          Name of the OpenBao agent secret containing the OPC API key used to
+          read the event log over MCP. Create the key in the OPC web UI under
+          Settings, Access & API Keys.
         '';
       };
 
@@ -314,8 +308,8 @@ in
         type = lib.types.str;
         default = "supernote-bridge/llm-api-key";
         description = ''
-          Name of the SOPS secret containing the LLM provider API key. It is
-          loaded only when llm.baseUrl is set.
+          Name of the OpenBao agent secret containing the LLM provider API key.
+          It is loaded only when llm.baseUrl is set.
         '';
       };
 
@@ -323,9 +317,9 @@ in
         type = lib.types.str;
         default = "supernote-bridge/caldav-password";
         description = ''
-          Name of the SOPS secret containing the Fastmail app password. Create
-          an app password limited to Mail, Contacts & Calendars. It is loaded
-          only when caldav.user is set.
+          Name of the OpenBao agent secret containing the Fastmail app password.
+          Create an app password limited to Mail, Contacts & Calendars. It is
+          loaded only when caldav.user is set.
         '';
       };
 
@@ -333,8 +327,8 @@ in
         type = lib.types.str;
         default = "supernote-bridge/api-device-token";
         description = ''
-          Name of the SOPS secret containing the bearer token stored on the
-          Supernote device. It can list and decide reviews, create and list
+          Name of the OpenBao agent secret containing the bearer token stored on
+          the Supernote device. It can list and decide reviews, create and list
           requests, and nothing else.
         '';
       };
@@ -343,8 +337,8 @@ in
         type = lib.types.str;
         default = "supernote-bridge/api-agent-token";
         description = ''
-          Name of the SOPS secret containing the agent bearer token. It can
-          register and supersede reviews, read decisions, and claim or close
+          Name of the OpenBao agent secret containing the agent bearer token. It
+          can register and supersede reviews, read decisions, and claim or close
           requests. It is given to agents and webhook consumers, not the device.
         '';
       };
@@ -415,7 +409,7 @@ in
         ];
         after = [
           "network-online.target"
-          "sops-install-secrets.service"
+          "openbao-agent.service"
           "supernote-opc.service"
         ];
 
@@ -512,14 +506,14 @@ in
           assertion = !cfg.api.enable || hasSecret cfg.secrets.apiDeviceToken;
           message =
             "my.supernoteBridge.secrets.apiDeviceToken must reference a declared"
-            + " my.openbao.agent.secrets or sops.secrets entry when my.supernoteBridge.api.enable"
+            + " my.openbao.agent.secrets entry when my.supernoteBridge.api.enable"
             + " is true. The key \"${cfg.secrets.apiDeviceToken}\" is not declared.";
         }
         {
           assertion = !cfg.api.enable || hasSecret cfg.secrets.apiAgentToken;
           message =
             "my.supernoteBridge.secrets.apiAgentToken must reference a declared"
-            + " my.openbao.agent.secrets or sops.secrets entry when my.supernoteBridge.api.enable"
+            + " my.openbao.agent.secrets entry when my.supernoteBridge.api.enable"
             + " is true. The key \"${cfg.secrets.apiAgentToken}\" is not declared.";
         }
         {
@@ -550,27 +544,27 @@ in
           ) (lib.attrValues cfg.webhooks.subscribers);
           message =
             "Each my.supernoteBridge.webhooks.subscribers entry needs declared"
-            + " my.openbao.agent.secrets or sops.secrets entries for its urlSecret and secretSecret.";
+            + " my.openbao.agent.secrets entries for its urlSecret and secretSecret.";
         }
         {
           assertion = hasSecret cfg.secrets.opcApiKey;
           message =
             "my.supernoteBridge.secrets.opcApiKey must reference a declared"
-            + " my.openbao.agent.secrets or sops.secrets entry. The key"
+            + " my.openbao.agent.secrets entry. The key"
             + " \"${cfg.secrets.opcApiKey}\" is not declared.";
         }
         {
           assertion = !llmEnabled || hasSecret cfg.secrets.llmApiKey;
           message =
             "my.supernoteBridge.secrets.llmApiKey must reference a declared"
-            + " my.openbao.agent.secrets or sops.secrets entry when my.supernoteBridge.llm.baseUrl"
+            + " my.openbao.agent.secrets entry when my.supernoteBridge.llm.baseUrl"
             + " is set. The key \"${cfg.secrets.llmApiKey}\" is not declared.";
         }
         {
           assertion = opcWebhookSecretDeclared || cfg.webhookSecretFile != defaultWebhookSecretFile;
           message =
             "my.supernoteBridge.webhookSecretFile defaults to the"
-            + " \"${opcWebhookSecretName}\" secret in my.openbao.agent.secrets or sops.secrets,"
+            + " \"${opcWebhookSecretName}\" secret in my.openbao.agent.secrets,"
             + " but that secret is not declared. Declare it or set"
             + " my.supernoteBridge.webhookSecretFile to a different file that holds the same secret.";
         }
@@ -582,7 +576,7 @@ in
           assertion = !caldavEnabled || hasSecret cfg.secrets.caldavPassword;
           message =
             "my.supernoteBridge.secrets.caldavPassword must reference a declared"
-            + " my.openbao.agent.secrets or sops.secrets entry when my.supernoteBridge.caldav.user"
+            + " my.openbao.agent.secrets entry when my.supernoteBridge.caldav.user"
             + " is set. The key \"${cfg.secrets.caldavPassword}\" is not declared.";
         }
         {

@@ -10,8 +10,8 @@
 # with its real OCR/summary/embedding pipeline, the packaged bridge through the
 # real my.supernoteBridge module, and a real Radicale CalDAV server. The only
 # stubs are the OpenAI-compatible endpoints (OCR/summary/embedding and the
-# bridge's own extraction model) and the fake SOPS module that supplies plain
-# credential files, exactly as tests.nix does.
+# bridge's own extraction model) and the fake OpenBao agent module that supplies
+# plain credential files, exactly as tests.nix does.
 #
 # The notebook is authored with the image's own supernote.notebook.author code
 # in the "handwriting" style so MAINLAYER has ink and OPC's blank-page guard
@@ -19,10 +19,10 @@
 # renders onto BGLAYER, which OPC treats as a blank page and never OCRs.
 
 let
-  fakeSops =
+  fakeOpenbaoAgent =
     { lib, ... }:
     {
-      options.sops.secrets = lib.mkOption {
+      options.my.openbao.agent.secrets = lib.mkOption {
         default = { };
         type = lib.types.attrsOf (
           lib.types.submodule (
@@ -30,7 +30,7 @@ let
             {
               options.path = lib.mkOption {
                 type = lib.types.str;
-                default = "/run/secrets/${name}";
+                default = "/run/openbao-secrets/${name}";
               };
             }
           )
@@ -86,7 +86,7 @@ pkgs.testers.runNixOSTest {
       imports = [
         ./default.nix
         ../ingress.nix
-        fakeSops
+        fakeOpenbaoAgent
       ];
 
       networking.hostName = "supernote-bridge-e2e";
@@ -149,7 +149,7 @@ pkgs.testers.runNixOSTest {
         ];
       };
 
-      sops.secrets = {
+      my.openbao.agent.secrets = {
         "supernote-opc/webhook-secret" = { };
         "supernote-bridge/opc-api-key" = { };
         "supernote-bridge/llm-api-key" = { };
@@ -189,30 +189,30 @@ pkgs.testers.runNixOSTest {
           ];
 
           settings."10-e2e-secrets" = {
-            "/run/secrets".d.mode = "0755";
-            "/run/secrets/supernote-opc".d.mode = "0755";
-            "/run/secrets/supernote-bridge".d.mode = "0755";
-            "/run/secrets/supernote-opc/webhook-secret".f = {
+            "/run/openbao-secrets".d.mode = "0755";
+            "/run/openbao-secrets/supernote-opc".d.mode = "0755";
+            "/run/openbao-secrets/supernote-bridge".d.mode = "0755";
+            "/run/openbao-secrets/supernote-opc/webhook-secret".f = {
               mode = "0400";
               argument = webhookSecret;
             };
-            "/run/secrets/supernote-bridge/opc-api-key".f = {
+            "/run/openbao-secrets/supernote-bridge/opc-api-key".f = {
               mode = "0400";
               argument = "placeholder-replaced-by-the-test";
             };
-            "/run/secrets/supernote-bridge/llm-api-key".f = {
+            "/run/openbao-secrets/supernote-bridge/llm-api-key".f = {
               mode = "0400";
               argument = "stub-key";
             };
-            "/run/secrets/supernote-bridge/caldav-password".f = {
+            "/run/openbao-secrets/supernote-bridge/caldav-password".f = {
               mode = "0400";
               argument = caldavPassword;
             };
-            "/run/secrets/supernote-bridge/api-device-token".f = {
+            "/run/openbao-secrets/supernote-bridge/api-device-token".f = {
               mode = "0400";
               argument = "e2e-device-token";
             };
-            "/run/secrets/supernote-bridge/api-agent-token".f = {
+            "/run/openbao-secrets/supernote-bridge/api-agent-token".f = {
               mode = "0400";
               argument = "e2e-agent-token";
             };
@@ -259,7 +259,7 @@ pkgs.testers.runNixOSTest {
         "OPC_MCP_URL=http://127.0.0.1:18081/mcp "
         "OPC_EMAIL=${adminEmail} "
         "OPC_PASSWORD=${adminPassword} "
-        "OPC_API_KEY_FILE=/run/secrets/supernote-bridge/opc-api-key "
+        "OPC_API_KEY_FILE=/run/openbao-secrets/supernote-bridge/opc-api-key "
     )
     CALDAV = (
         "CALDAV_BASE=http://127.0.0.1:5232/ "

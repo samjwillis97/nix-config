@@ -18,14 +18,12 @@ let
   webhookSigningSecret = "test-webhook-signing-secret";
   webhookReceiverURL = "http://127.0.0.1:18092/webhook";
 
-  # The module only reads config.sops.secrets.<name>.path, so a stand-in
-  # option with plain files replaces sops-nix. The real sops module needs an
-  # encrypted file at evaluation time, which would be import from derivation
-  # and fails the flake-wide evaluation check in CI.
-  fakeSops =
+  # The module only reads config.my.openbao.agent.secrets.<name>.path, so a
+  # stand-in option with plain files replaces the real OpenBao agent module.
+  fakeOpenbaoAgent =
     { lib, ... }:
     {
-      options.sops.secrets = lib.mkOption {
+      options.my.openbao.agent.secrets = lib.mkOption {
         default = { };
         type = lib.types.attrsOf (
           lib.types.submodule (
@@ -33,7 +31,7 @@ let
             {
               options.path = lib.mkOption {
                 type = lib.types.str;
-                default = "/run/secrets/${name}";
+                default = "/run/openbao-secrets/${name}";
               };
             }
           )
@@ -410,12 +408,12 @@ pkgs.testers.runNixOSTest {
       imports = [
         ./default.nix
         ../ingress.nix
-        fakeSops
+        fakeOpenbaoAgent
       ];
 
       networking.hostName = "machine";
 
-      sops.secrets = {
+      my.openbao.agent.secrets = {
         "supernote-opc/webhook-secret" = { };
         "supernote-bridge/opc-api-key" = { };
         "supernote-bridge/api-device-token" = { };
@@ -438,30 +436,30 @@ pkgs.testers.runNixOSTest {
 
       systemd = {
         tmpfiles.settings."10-test-secrets" = {
-          "/run/secrets".d.mode = "0755";
-          "/run/secrets/supernote-opc".d.mode = "0755";
-          "/run/secrets/supernote-bridge".d.mode = "0755";
-          "/run/secrets/supernote-opc/webhook-secret".f = {
+          "/run/openbao-secrets".d.mode = "0755";
+          "/run/openbao-secrets/supernote-opc".d.mode = "0755";
+          "/run/openbao-secrets/supernote-bridge".d.mode = "0755";
+          "/run/openbao-secrets/supernote-opc/webhook-secret".f = {
             mode = "0400";
             argument = webhookSecret;
           };
-          "/run/secrets/supernote-bridge/opc-api-key".f = {
+          "/run/openbao-secrets/supernote-bridge/opc-api-key".f = {
             mode = "0400";
             argument = opcApiKey;
           };
-          "/run/secrets/supernote-bridge/api-device-token".f = {
+          "/run/openbao-secrets/supernote-bridge/api-device-token".f = {
             mode = "0400";
             argument = deviceToken;
           };
-          "/run/secrets/supernote-bridge/api-agent-token".f = {
+          "/run/openbao-secrets/supernote-bridge/api-agent-token".f = {
             mode = "0400";
             argument = agentToken;
           };
-          "/run/secrets/supernote-bridge/webhook-receiver-url".f = {
+          "/run/openbao-secrets/supernote-bridge/webhook-receiver-url".f = {
             mode = "0400";
             argument = webhookReceiverURL;
           };
-          "/run/secrets/supernote-bridge/webhook-receiver-secret".f = {
+          "/run/openbao-secrets/supernote-bridge/webhook-receiver-secret".f = {
             mode = "0400";
             argument = webhookSigningSecret;
           };
