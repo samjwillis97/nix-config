@@ -305,10 +305,8 @@
 
               # Self-hosted Tangled Spindle OIDC issuer on personal-desktop.
               spindleOidcUrl = "https://spindle.williscloud.org";
-              # Set to Waybook's Tangled repository DID (did:plc:...) once the
-              # Spindle sees the private repo, then re-apply aws-state to create
-              # WaybookTofuPlan and WaybookTofuApply.
-              waybookRepoDid = null;
+              # Waybook's private Tangled repository DID (swillis.tngl.sh/waybook).
+              waybookRepoDid = "did:plc:n3don3neqswtqbqasika6ppn";
 
               # GitHub's OIDC subject embeds these two IDs since 2026, so the
               # AWS trust policies need them to match a token exactly.

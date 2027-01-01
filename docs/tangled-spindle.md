@@ -73,18 +73,31 @@ and enabled on [`nixos-hosts/personal-desktop/default.nix`](../nixos-hosts/perso
    ```
 
 4. **Register the Spindle on Tangled** (`spindle.williscloud.org`) and attach
-   it to your private `waybook` repository, then add the repository's deploy
-   secrets (`CLOUDFLARE_API_TOKEN`, plus optional Amazon Location AWS keys) via
-   Tangled's repository secrets UI (which stores them in OpenBao under
-   `spindle/`).
+   it to your private `waybook` repository, then seed the repository's deploy
+   secrets directly into OpenBao on `teeny` (so secrets never pass through
+   Tangled's web UI). Spindle's `OpenBaoManager` reads
+   `spindle/repos/<repo_did_with_underscores>/<KEY>`:
 
-5. **Wire AWS OIDC roles for `waybook`:**
-   - Apply `terranix/aws-state.nix` once to register the
-     `https://spindle.williscloud.org` OIDC provider in AWS.
-   - Once the repo DID is visible (e.g. from `spindle` logs or DB on the first
-     CI run), set `stateSettings.waybookRepoDid = "did:plc:..."` in `flake.nix`
-     and re-apply `terranix/aws-state.nix` to create `WaybookTofuPlan` and
-     `WaybookTofuApply`.
+   ```sh
+   bao kv put spindle/repos/did_plc_n3don3neqswtqbqasika6ppn/CLOUDFLARE_API_TOKEN \
+     key=CLOUDFLARE_API_TOKEN \
+     repo=did:plc:n3don3neqswtqbqasika6ppn \
+     value="$(bao kv get -field=api-token kv/ci/cloudflare-apply/cloudflare)"
+
+   bao kv put spindle/repos/did_plc_n3don3neqswtqbqasika6ppn/WAYBOOK_MCP_TOKEN_SECRET \
+     key=WAYBOOK_MCP_TOKEN_SECRET \
+     repo=did:plc:n3don3neqswtqbqasika6ppn \
+     value="<mcp-token-secret>"
+   ```
+
+   _(Optionally add `WAYBOOK_AWS_ACCESS_KEY_ID` and
+   `WAYBOOK_AWS_SECRET_ACCESS_KEY` under the same prefix if Amazon Location is
+   enabled.)_
+
+5. **Apply `terranix/aws-state.nix`** so AWS registers the
+   `https://spindle.williscloud.org` OIDC provider plus the least-privilege
+   `WaybookTofuPlan` and `WaybookTofuApply` roles for
+   `stateSettings.waybookRepoDid`.
 
 ## Security boundary
 
