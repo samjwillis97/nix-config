@@ -17,11 +17,17 @@
       firewall.interfaces.tailscale0.allowedTCPPorts = [ 4096 ];
     };
 
-    # Sam's home.nix is shared by every host, so enable Antigravity here to
-    # keep the app and its remote access on this machine only.
-    home-manager.users.sam.my.antigravity = {
-      enable = true;
-      remoteControl.enable = true;
+    # Sam's home.nix is shared by every host, so enable Antigravity and the
+    # read-only Home Assistant MCP here to keep them on this machine only.
+    home-manager.users.sam.my = {
+      antigravity = {
+        enable = true;
+        remoteControl.enable = true;
+      };
+      homeAssistantMcp = {
+        enable = true;
+        tokenFile = config.my.openbao.agent.secrets."homeassistant-mcp-token".path;
+      };
     };
 
     my = {
@@ -115,6 +121,13 @@
             secretPath = "hosts/personal-desktop/opencode";
             key = "env";
             restartUnits = [ "opencode-server.service" ];
+          };
+          "homeassistant-mcp-token" = {
+            secretPath = "shared/homeassistant/mcp";
+            key = "token";
+            owner = "sam";
+            group = "users";
+            mode = "0400";
           };
         };
       };

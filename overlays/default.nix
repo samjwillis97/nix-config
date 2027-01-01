@@ -19,6 +19,7 @@ in
         neovim-full = self.packages.${system}.neovim-full;
         f = self.packages.${system}.f;
         httpcraft = self.packages.${system}.httpcraft;
+        ha-mcp = self.packages.${system}.ha-mcp;
         mcp-victorialogs = self.packages.${system}.mcp-victorialogs;
         waybook-mcp = self.packages.${system}.waybook-mcp;
         design-system = self.packages.${system}.design-system;

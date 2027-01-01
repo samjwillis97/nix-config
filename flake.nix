@@ -322,6 +322,9 @@
             supernote-bridge = pkgs.callPackage ./packages/supernote-bridge { };
             ts-whois-jwt = pkgs.callPackage ./packages/ts-whois-jwt { };
             httpcraft = pkgs.callPackage ./packages/httpcraft { };
+            ha-mcp = pkgs.callPackage ./packages/ha-mcp {
+              inherit (inputs) pyproject-build-systems pyproject-nix uv2nix;
+            };
             mcp-victorialogs = pkgs.callPackage ./packages/mcp-victorialogs { };
             run-planner = pkgs.callPackage ./packages/run-planner {
               design-system = config.packages.design-system;
@@ -408,6 +411,7 @@
           checks = {
             supernote-bridge = config.packages.supernote-bridge;
             ts-whois-jwt = config.packages.ts-whois-jwt;
+            ha-mcp = config.packages.ha-mcp.tests.smoke;
             httpcraft = config.packages.httpcraft.tests.smoke;
             triage-dispatcher = config.packages.triage-dispatcher.tests;
             triage-state = config.packages.triage-state.tests;

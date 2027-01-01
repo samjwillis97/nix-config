@@ -79,6 +79,11 @@ let
     # GitHub Actions environment names matching .github/workflows/*.yml.
     deployEnvironment = "production";
 
+    # External repository (samjwillis97/home-assistant) Option B deploy role.
+    homeAssistantRepo = "samjwillis97/home-assistant";
+    homeAssistantRepoId = "957019664";
+    homeAssistantDeployEnvironment = "production";
+
     # Dedicated tsnet node identities for AI agents. Empty by default so agents
     # never share a host's Tailscale WhoIs identity (SEC-01). The three agent
     # HCL policies remain declared below for dedicated agent identities or
@@ -99,9 +104,13 @@ let
   # Mirrors the verified format in terranix/aws-state.nix.
   githubOidcUrl = "https://token.actions.githubusercontent.com";
   repoName = lib.removePrefix "${stateSettings.githubOwner}/" stateSettings.githubRepo;
+  homeAssistantRepoName = lib.removePrefix "${stateSettings.githubOwner}/" settings.homeAssistantRepo;
   githubSubject =
     env:
     "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${env}";
+  homeAssistantGithubSubject =
+    env:
+    "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${homeAssistantRepoName}@${settings.homeAssistantRepoId}:environment:${env}";
 
   # KV v2 mount and clean path layout mirroring every trust boundary in
   # .sops.yaml:
@@ -120,6 +129,7 @@ let
       "tailscale"
     ];
     personal-desktop = [
+      "homeassistant"
       "tailscale"
     ];
     staging-vm = [
@@ -244,13 +254,28 @@ let
     };
   };
 
-  ciPolicies = lib.mapAttrs' (
-    attrName: cfg:
-    lib.nameValuePair "ci_${attrName}" {
-      name = cfg.policyName;
-      policy = mkCiPolicy cfg.roleName;
-    }
-  ) ciEnvironments;
+  ciPolicies =
+    lib.mapAttrs' (
+      attrName: cfg:
+      lib.nameValuePair "ci_${attrName}" {
+        name = cfg.policyName;
+        policy = mkCiPolicy cfg.roleName;
+      }
+    ) ciEnvironments
+    // {
+      ci_home_assistant = {
+        name = "ci-home-assistant";
+        policy = ''
+          path "${kvMount}/data/hosts/homeassistant/*" {
+            capabilities = ["read"]
+          }
+
+          path "${kvMount}/metadata/hosts/homeassistant/*" {
+            capabilities = ["list", "read"]
+          }
+        '';
+      };
+    };
 
   hostRoles = lib.mapAttrs' (
     hostName: _sharedGroups:
@@ -300,30 +325,50 @@ let
     }
   ) settings.agentIdentities;
 
-  githubRoles = lib.mapAttrs' (
-    attrName: cfg:
-    lib.nameValuePair "github_${attrName}" (
-      {
+  githubRoles =
+    lib.mapAttrs' (
+      attrName: cfg:
+      lib.nameValuePair "github_${attrName}" (
+        {
+          backend = lib.tf.ref "vault_jwt_auth_backend.github.path";
+          role_name = cfg.roleName;
+          role_type = "jwt";
+          user_claim = "sub";
+          bound_audiences = [ settings.jwtAudience ];
+          bound_subject = githubSubject cfg.roleName;
+          token_policies = [ cfg.policyName ];
+          token_ttl = cfg.ttl;
+          token_max_ttl = cfg.maxTtl;
+          token_explicit_max_ttl = cfg.maxTtl;
+        }
+        // lib.optionalAttrs (cfg.pinMainWorkflow != null) {
+          bound_claims_type = "string";
+          bound_claims = {
+            ref = "refs/heads/main";
+            job_workflow_ref = "${stateSettings.githubRepo}/${cfg.pinMainWorkflow}@refs/heads/main";
+          };
+        }
+      )
+    ) ciEnvironments
+    // {
+      github_home_assistant = {
         backend = lib.tf.ref "vault_jwt_auth_backend.github.path";
-        role_name = cfg.roleName;
+        role_name = "home-assistant";
         role_type = "jwt";
         user_claim = "sub";
         bound_audiences = [ settings.jwtAudience ];
-        bound_subject = githubSubject cfg.roleName;
-        token_policies = [ cfg.policyName ];
-        token_ttl = cfg.ttl;
-        token_max_ttl = cfg.maxTtl;
-        token_explicit_max_ttl = cfg.maxTtl;
-      }
-      // lib.optionalAttrs (cfg.pinMainWorkflow != null) {
+        bound_subject = homeAssistantGithubSubject settings.homeAssistantDeployEnvironment;
         bound_claims_type = "string";
         bound_claims = {
           ref = "refs/heads/main";
-          job_workflow_ref = "${stateSettings.githubRepo}/${cfg.pinMainWorkflow}@refs/heads/main";
+          job_workflow_ref = "${settings.homeAssistantRepo}/.github/workflows/deploy.yml@refs/heads/main";
         };
-      }
-    )
-  ) ciEnvironments;
+        token_policies = [ "ci-home-assistant" ];
+        token_ttl = ciDeployTtl;
+        token_max_ttl = ciDeployMaxTtl;
+        token_explicit_max_ttl = ciDeployMaxTtl;
+      };
+    };
 in
 assert lib.assertMsg (
   settings.tsidpUrl == null || settings.operatorUsers != [ ]
@@ -523,7 +568,7 @@ assert lib.assertMsg (
     };
 
     ci_roles = {
-      value = lib.mapAttrsToList (_name: cfg: cfg.roleName) ciEnvironments;
+      value = lib.mapAttrsToList (_name: cfg: cfg.roleName) ciEnvironments ++ [ "home-assistant" ];
     };
 
     tsidp_enabled = {
