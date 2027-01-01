@@ -14,7 +14,7 @@ name: OpenTofu apply (AWS)
 #   - Both terranix/aws-openbao-kms.nix and terranix/aws-waybook-location.nix
 #     render the shared S3 backend block, so `tofu init` in each generated
 #     workdir reads and locks the remote state.
-#   - Neither stack needs Cloudflare tokens or SOPS secrets; only AWS OIDC
+#   - Neither stack needs Cloudflare tokens or OpenBao secrets; only AWS OIDC
 #     credentials are required.
 #   - The GitHub environment `aws-apply` exists with a required reviewer and a
 #     deployment branch policy limited to main, and a variable

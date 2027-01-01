@@ -10,9 +10,9 @@ This directory contains reusable **nix-darwin system** modules. Every discovered
 - A child directory becomes `darwinModules.name` when it contains a regular `default.nix`.
 - Files inside a child directory are not separate discovered modules unless the child entry point imports them.
 
-The discovered values are collected as `allDarwinModules` and automatically passed to every `darwinSystem`. There is no registration list and hosts should not import these modules one by one. The Darwin assembly also includes Home Manager, sops-nix, brew-nix, Stylix, base16, and the repository overlays.
+The discovered values are collected as `allDarwinModules` and automatically passed to every `darwinSystem`. There is no registration list and hosts should not import these modules one by one. The Darwin assembly also includes Home Manager, brew-nix, Stylix, base16, and the repository overlays.
 
-Normal module arguments (`config`, `lib`, `pkgs`, and so on) are available. The Darwin system's extra special arguments are `self`, `inputs`, `userHomeModules`, and `darwinUserModules`; the flake also injects the `unstable` package set. `secretModules` is passed to embedded Home Manager configurations, not as a Darwin host special argument.
+Normal module arguments (`config`, `lib`, `pkgs`, and so on) are available. The Darwin system's extra special arguments are `self`, `inputs`, `userHomeModules`, and `darwinUserModules`; the flake also injects the `unstable` package set.
 
 ## Module conventions
 

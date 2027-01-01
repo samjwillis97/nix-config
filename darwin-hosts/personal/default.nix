@@ -11,6 +11,11 @@
     styling.enable = true;
   };
 
+  home-manager.users.sam.my.git.authentication.tangled = {
+    enable = true;
+    keyFile = "~/.ssh/id_tangled";
+  };
+
   services.tailscale.enable = true;
 
   system.primaryUser = "sam";

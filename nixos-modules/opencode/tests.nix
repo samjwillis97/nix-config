@@ -105,9 +105,9 @@ let
         /run/secrets.d/opencode-host-readable \
         /run/openbao-secrets/opencode-host-readable \
         /run/openbao-agent/opencode-host-readable \
-        /var/lib/sops-nix/opencode-host-readable \
         /var/lib/deploy/opencode-host-readable \
         /var/lib/openbao/opencode-host-readable \
+        /var/lib/openbao-bootstrap/opencode-host-readable \
         /var/lib/ts-whois-jwt/opencode-host-readable \
         /var/log/openbao/opencode-host-readable \
         /data/opencode-host-readable \
@@ -217,12 +217,12 @@ pkgs.testers.runNixOSTest {
           "f /run/openbao-secrets/opencode-host-readable 0444 root root - synthetic"
           "d /run/openbao-agent 0755 root root - -"
           "f /run/openbao-agent/opencode-host-readable 0444 root root - synthetic"
-          "d /var/lib/sops-nix 0755 root root - -"
-          "f /var/lib/sops-nix/opencode-host-readable 0444 root root - synthetic"
           "d /var/lib/deploy 0755 root root - -"
           "f /var/lib/deploy/opencode-host-readable 0444 root root - synthetic"
           "d /var/lib/openbao 0755 root root - -"
           "f /var/lib/openbao/opencode-host-readable 0444 root root - synthetic"
+          "d /var/lib/openbao-bootstrap 0755 root root - -"
+          "f /var/lib/openbao-bootstrap/opencode-host-readable 0444 root root - synthetic"
           "d /var/lib/ts-whois-jwt 0755 root root - -"
           "f /var/lib/ts-whois-jwt/opencode-host-readable 0444 root root - synthetic"
           "d /var/log/openbao 0755 root root - -"

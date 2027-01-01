@@ -10,7 +10,7 @@ Each child directory with a `default.nix` defines one nix-darwin system. Its dir
 - A regular `.nix` directly under `darwin-hosts/` would also be discovered as a host.
 - Extra files inside a host directory are not discovered as hosts; import them explicitly from `default.nix`.
 
-Every discovered module in [`darwin-modules/`](../darwin-modules/README.md) is already imported, as are Home Manager, sops-nix, brew-nix, Stylix, base16, and the repository overlays. Do not import those modules individually. Darwin host modules receive normal module arguments plus `self`, `inputs`, `userHomeModules`, and `darwinUserModules`; the flake also provides `unstable`. Secret modules are passed to embedded Home Manager users, not directly as a Darwin host special argument.
+Every discovered module in [`darwin-modules/`](../darwin-modules/README.md) is already imported, as are Home Manager, brew-nix, Stylix, base16, and the repository overlays. Do not import those modules individually. Darwin host modules receive normal module arguments plus `self`, `inputs`, `userHomeModules`, and `darwinUserModules`; the flake also provides `unstable`.
 
 ## Add a host
 

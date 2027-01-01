@@ -513,7 +513,6 @@ in
           after = [
             "network-online.target"
             "victorialogs.service"
-            "sops-install-secrets.service"
           ];
           requires = [ "victorialogs.service" ];
           path = [
@@ -546,7 +545,8 @@ in
             ProtectSystem = "strict";
             InaccessiblePaths = [
               "-/run/secrets"
-              "-/var/lib/sops-nix"
+              "-/var/lib/openbao"
+              "-/var/lib/openbao-bootstrap"
               "-/var/lib/deploy"
               "-/data"
             ];

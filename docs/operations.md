@@ -1,7 +1,7 @@
 # Build, deploy and inspect configurations
 
 [Project overview](../README.md) · [Development and CI](development.md) ·
-[Secrets](../secrets/README.md) · [Services](services.md)
+[OpenBao](openbao.md) · [Services](services.md)
 
 Commands below run from the repository root in a shell with Nix available.
 Replace uppercase placeholder values with names returned by the discovery
@@ -331,13 +331,13 @@ Bootstrap checklist:
 1. Install the host and apply its initial account, SSH and networking settings
    through a channel you already trust. Deploy-rs cannot create its own initial
    login on an inaccessible machine.
-2. Provision runtime secret identities and encrypted-file recipients using the
-   [secret guide](../secrets/README.md). Copying a closure does not provision
-   private age keys.
-3. Verify connectivity through a trusted channel. For CI, Tailscale SSH
-   authenticates the target host and `deploy` user over WireGuard peer identity
-   (`my.tailscale.ssh.enable = true` on `teeny` and `personal-desktop`), so no
-   static SSH host-key list is maintained. For manual OpenSSH connections,
+2. Ensure the host can authenticate to OpenBao and render its runtime secrets
+   (see the [OpenBao guide](openbao.md)). Copying a closure does not provision
+   runtime credentials.
+3. Verify connectivity through a trusted channel. For CI and remote deploys,
+   Tailscale SSH authenticates the target host and `deploy` user over WireGuard
+   peer identity (`my.tailscale.ssh.enable = true` on all NixOS hosts), so no
+   static SSH keys are maintained on `deploy`. For manual OpenSSH connections,
    verify the host key before accepting it rather than disabling strict
    host-key checking.
 4. For CI, configure the Tailscale OIDC environment variables

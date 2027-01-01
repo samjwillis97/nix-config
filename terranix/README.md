@@ -1,8 +1,8 @@
 # Terranix and Cloudflare infrastructure
 
 This directory contains the Terranix modules that render the repository's
-infrastructure as Terraform JSON for OpenTofu. They do not deploy NixOS hosts,
-create SOPS files, or provision the Cloudflare API token.
+infrastructure as Terraform JSON for OpenTofu. They do not deploy NixOS hosts
+or provision the Cloudflare API token.
 
 The flake registers Terranix configurations in [`flake.nix`](../flake.nix),
 including:
@@ -100,16 +100,18 @@ workflow, but they do not turn an arbitrary OpenTofu argument into a reviewed
 plan. For direct OpenTofu invocations, enter the matching shell:
 
 ```console
-export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
+export BAO_ADDR="https://teeny.tailfba7c.ts.net"
+bao login -method=oidc
 nix develop .#cloudflare
 init
 plan
 apply
 ```
 
-The export is only an example of making the workstation age identity
-discoverable. Follow the [Secrets guide](../secrets/README.md) for creating or
-recovering an identity. Do not print the identity or decrypted credentials.
+The wrapper reads `CLOUDFLARE_API_TOKEN` from the environment or fetches it from
+OpenBao (`kv/ci/cloudflare-plan/cloudflare`) when an OpenBao session is active.
+Follow the [OpenBao guide](../docs/openbao.md) for authentication. Do not print
+tokens or credentials.
 
 Re-enter the generated shell after changing the Terranix configuration. The
 upstream Terranix flake module documents that the invocation scripts in an
@@ -175,8 +177,9 @@ material. A `sensitive` output still may be present in state. Keeping
 `aws_iam_access_key.openbao_unseal` in Terranix keeps the entire KMS, IAM user,
 and access key lifecycle declarative (operators read the keys via
 `tofu output -raw openbao_aws_access_key_id` and
-`tofu output -raw openbao_aws_secret_access_key` into SOPS
-`sharedCredentialsFile` for `LoadCredential` / `AWS_SHARED_CREDENTIALS_FILE`).
+`tofu output -raw openbao_aws_secret_access_key` into
+`/var/lib/openbao-bootstrap/aws-credentials` on `teeny` for `LoadCredential` /
+`AWS_SHARED_CREDENTIALS_FILE`).
 To mitigate `SEC-04`, the `aws-plan` GitHub environment **must configure a
 required reviewer** so unreviewed PR head code can never assume
 `NixConfigAwsTofuPlan` or read those S3 state objects.
@@ -225,8 +228,8 @@ the plan environments allow PR branches so approved PR revisions can be planned.
   `kv/data/ci/cloudflare-apply/cloudflare`, field `api-token`) via
   [`.github/scripts/openbao-secret.sh`](../.github/scripts/openbao-secret.sh).
 - `aws-plan` and `aws-apply` hold only the variable `AWS_TOFU_ROLE_ARN`
-  (`NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply`) — no static secrets or
-  SOPS keys are needed.
+  (`NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply`) — no static secrets are
+  needed.
 - `tailscale-plan` and `tailscale-apply` hold only three **Environment
   Variables** (zero static secrets): `AWS_TOFU_ROLE_ARN`
   (`NixConfigTailscaleTofuPlan` / `NixConfigTailscaleTofuApply`),
@@ -362,49 +365,36 @@ imported object differs from the source and needs review before another
 
 ## Credentials and bootstrap order
 
-The OpenTofu wrapper is defined in [`flake.nix`](../flake.nix). It adds SOPS
-as a runtime input and, immediately before every OpenTofu invocation, runs the
-equivalent of:
+The OpenTofu wrapper is defined in [`flake.nix`](../flake.nix). It adds
+`pkgs.openbao` as a runtime input and, immediately before every OpenTofu
+invocation, runs the equivalent of:
 
 ```sh
 if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
   CLOUDFLARE_API_TOKEN="$(
-    sops \
-      --decrypt \
-      --extract '["api-token"]' \
-      secrets/terranix/cloudflare.yaml
+    bao kv get -field=api-token kv/ci/cloudflare-plan/cloudflare
   )"
   export CLOUDFLARE_API_TOKEN
 fi
 ```
 
-The actual wrapper uses the flake-relative path to the encrypted file. The
-token is therefore decrypted at command runtime and passed to the child
-OpenTofu process through `CLOUDFLARE_API_TOKEN`; it is not read during Nix
-evaluation or embedded as plaintext in a Nix derivation. A token that is
-already in the environment skips the decryption entirely, which is what CI
-does: the workflows export the token from their environment secret and the
-runner holds no age identity. The encrypted file and its recipient policy are
-maintained separately from this module:
+When `CLOUDFLARE_API_TOKEN` is already in the environment (as in CI, where the
+workflow fetches it over GitHub OIDC + Tailscale), the wrapper skips the
+OpenBao lookup. If neither the env var nor an OpenBao session is present, the
+wrapper exits with an error.
 
-- [`secrets/terranix/cloudflare.yaml`](../secrets/terranix/cloudflare.yaml)
-  holds the encrypted `api-token` value.
-- [`.sops.yaml`](../.sops.yaml) controls which workstation identities can
-  decrypt that file.
-- [`secrets/README.md`](../secrets/README.md) documents age identity setup and
-  rekeying.
-
-Before the first local plan, an operator must have both a usable Cloudflare API
-token and a SOPS identity authorized for this file, plus AWS credentials that
+Before the first local plan, an operator must have a usable Cloudflare API
+token (in `CLOUDFLARE_API_TOKEN` or in OpenBao at
+`kv/ci/cloudflare-plan/cloudflare`), plus AWS credentials that
 can read the state bucket. The repository does not create the token, declare
 its Cloudflare permissions, or rotate it. Choose least-privilege permissions
 according to the resources in [`cloudflare.nix`](cloudflare.nix) and the
 account's policy; do not put a token in Nix source, shell history, command
 arguments, or a checked-in file.
 
-Rendering the configuration needs neither the token nor the age identity. Both
+Rendering the configuration needs neither the token nor OpenBao access. Both
 are only required when OpenTofu runs; `nix build .#cloudflare.config` evaluates
-and renders the JSON without decrypting anything.
+and renders the JSON without fetching any secrets.
 
 The bootstrap dependency is intentionally one-way:
 
@@ -412,11 +402,11 @@ The bootstrap dependency is intentionally one-way:
    records, zone TLS/HTTPS settings, Workers scripts, and WAF rate-limiting
    ruleset.
 2. An operator retrieves each tunnel's connector token out-of-band from the
-   Cloudflare Zero Trust dashboard (or API) and encrypts it into the
-   appropriate host secret.
+   Cloudflare Zero Trust dashboard (or API) and stores it in OpenBao at
+   `kv/hosts/<host>/cloudflared`.
 3. A NixOS deployment activates the connector service.
 
-The OpenTofu wrapper does not write a token into SOPS automatically, and a
+The OpenTofu wrapper does not write a token into OpenBao automatically, and a
 NixOS activation does not create a Cloudflare tunnel. Keep those operations
 separate.
 
@@ -467,7 +457,7 @@ AWS account and the GitHub repository.
    new:
 
    ```console
-   export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
+   export BAO_ADDR="https://teeny.tailfba7c.ts.net"
    export AWS_PROFILE=<profile-that-can-write-the-bucket>
 
    nix run .#cloudflare.init -- -migrate-state -force-copy -reconfigure -input=false
@@ -520,7 +510,8 @@ AWS account and the GitHub repository.
    push could reach the apply environments unreviewed.
 
 4. **Give the CI tokens the right Cloudflare permissions.** The workflows use
-   their own tokens, not the SOPS one, so scope them to what the modules manage.
+   their own tokens in OpenBao (`kv/ci/cloudflare-{plan,apply}/cloudflare`), so
+   scope them to what the modules manage.
    The dashboard labels the write level `Edit`; the same permission group is
    named `Write` in the API, and Cloudflare's
    [permissions reference](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
@@ -834,8 +825,8 @@ Use this order when onboarding:
 3. Run a Terranix plan, review tunnel, ingress, and DNS changes, then apply
    the infrastructure.
 4. Retrieve the resulting tunnel connector token out-of-band from the
-   Cloudflare Zero Trust dashboard (or API) and place it in the host-specific
-   encrypted SOPS file.
+   Cloudflare Zero Trust dashboard (or API) and store it in OpenBao at
+   `kv/hosts/<host>/cloudflared`.
 5. Build and deploy the NixOS configuration using the repository's normal
    deployment procedure, then verify the connector service and origin without
    displaying the token.
@@ -864,13 +855,13 @@ unit:
 
 - waits for the network and nginx;
 - runs with `DynamicUser`;
-- uses systemd `LoadCredential` to stage the SOPS-created token;
+- uses systemd `LoadCredential` to stage the OpenBao-rendered token;
 - invokes `cloudflared tunnel --no-autoupdate run --token-file %d/token`;
 - restarts after failure.
 
-The host's SOPS system identity decrypts the token; the short-lived service
-credential is separate from the workstation identity that decrypts the
-Cloudflare API token. The connector does not need the Cloudflare API token,
+OpenBao Agent renders the token; the short-lived service credential is separate
+from the workstation session used for Cloudflare API access. The connector does
+not need the Cloudflare API token,
 and the Terraform wrapper does not need the tunnel token.
 
 ## Safe plan, apply, and rollback boundaries
@@ -914,7 +905,7 @@ as described in [AWS state stack](#aws-state-stack).
 ## Source map
 
 - [`flake.nix`](../flake.nix): Terranix registration for both
-  configurations, workdirs, OpenTofu wrapper, guarded SOPS extraction, shared
+  configurations, workdirs, OpenTofu wrapper, OpenBao token lookup, shared
   `stateSettings`, account/zone settings, and the imported Terranix
   flake-module output contract.
 - [`flake-module.nix`](../flake-module.nix): NixOS configuration discovery

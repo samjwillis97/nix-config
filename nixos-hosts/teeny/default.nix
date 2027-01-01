@@ -2,7 +2,6 @@
   config,
   lib,
   pkgs,
-  secretModules,
   ...
 }:
 let
@@ -51,7 +50,6 @@ in
 {
   imports = [
     ./hardware-configuration.nix
-    secretModules.tailscale
   ];
 
   config = {
@@ -344,7 +342,6 @@ in
       tailscale = {
         enable = true;
         ssh.enable = true;
-        authKeyFile = config.sops.secrets."tailscale-auth-key".path;
       };
 
       openbao = {
@@ -550,11 +547,6 @@ in
       deploy-rs = {
         enable = true;
         githubActions.enable = true;
-        authorizedKeys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA2FeFN6YQEUr22lJCeuQHcDawLuAPnoizlZLJOwhch4 sam@williscloud.org"
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJYyMM/qTTLsXdPvvfkhdufg9gLYOI2y8d1oDpAgI0ft samjwillis97@gmail.com"
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK+XxL2uM1FT0dR3T5cOJxJd+9luPMctdZd+O2LlJsRk sam@Sams-MacBook-Air.local"
-        ];
       };
     };
 
@@ -606,7 +598,7 @@ in
       # The Prowlarr reconciler deletes indexers that are not listed here on
       # every deploy. Keep the indexer identity out of this public repo: use
       # the generic Newznab schema and read the base URL and API key from
-      # SOPS at runtime.
+      # OpenBao at runtime.
       prowlarr.config.indexers = [
         {
           name = "Usenet Indexer";

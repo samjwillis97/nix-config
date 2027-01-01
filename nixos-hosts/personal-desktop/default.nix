@@ -1,12 +1,10 @@
 {
   config,
-  secretModules,
   ...
 }:
 {
   imports = [
     ./hardware-configuration.nix
-    secretModules.tailscale
   ];
 
   config = {
@@ -17,12 +15,23 @@
       firewall.interfaces.tailscale0.allowedTCPPorts = [ 4096 ];
     };
 
-    # Sam's home.nix is shared by every host, so enable Antigravity and the
-    # read-only Home Assistant MCP here to keep them on this machine only.
+    # Enable 1Password CLI/GUI system-wide for native polkit and SSH agent integration.
+    programs._1password.enable = true;
+    programs._1password-gui = {
+      enable = true;
+      polkitPolicyOwners = [ "sam" ];
+    };
+
+    # Sam's home.nix is shared by every host, so enable Antigravity,
+    # Tangled SSH auth, and the read-only Home Assistant MCP proxy here.
     home-manager.users.sam.my = {
       antigravity = {
         enable = true;
         remoteControl.enable = true;
+      };
+      git.authentication.tangled = {
+        enable = true;
+        keyFile = config.my.openbao.agent.secrets."tangled-ssh-key".path;
       };
       homeAssistantMcp = {
         enable = true;
@@ -70,7 +79,6 @@
       tailscale = {
         enable = true;
         ssh.enable = true;
-        authKeyFile = config.sops.secrets."tailscale-auth-key".path;
       };
 
       virtualisation.containers.enable = true;
@@ -85,11 +93,6 @@
           auto = false;
         };
         remoteBuild = true;
-        authorizedKeys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA2FeFN6YQEUr22lJCeuQHcDawLuAPnoizlZLJOwhch4 sam@williscloud.org"
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJYyMM/qTTLsXdPvvfkhdufg9gLYOI2y8d1oDpAgI0ft samjwillis97@gmail.com"
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK+XxL2uM1FT0dR3T5cOJxJd+9luPMctdZd+O2LlJsRk sam@Sams-MacBook-Air.local"
-        ];
       };
 
       openbao.agent = {
@@ -97,6 +100,13 @@
         address = "https://teeny.tailfba7c.ts.net";
         auth.jwt.tokenUrl = "https://ts-whois-jwt.tailfba7c.ts.net/token?format=raw&aud=openbao";
         secrets = {
+          "tangled-ssh-key" = {
+            secretPath = "shared/development/tangled";
+            key = "private-key";
+            owner = "sam";
+            group = "users";
+            mode = "0400";
+          };
           "amp-api-key" = {
             secretPath = "hosts/personal-desktop/amp";
             key = "api-key";

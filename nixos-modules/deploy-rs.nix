@@ -53,8 +53,10 @@
     (lib.mkIf config.my.deploy-rs.enable {
       assertions = [
         {
-          assertion = config.my.deploy-rs.authorizedKeys != [ ];
-          message = "my.deploy-rs.authorizedKeys must contain at least one key when enabled.";
+          assertion =
+            config.my.deploy-rs.authorizedKeys != [ ]
+            || (config.my.tailscale.enable && config.my.tailscale.ssh.enable);
+          message = "my.deploy-rs.authorizedKeys must contain at least one key unless Tailscale SSH is enabled.";
         }
       ];
 

@@ -14,8 +14,8 @@ previous deployment's values.
 1. Install Nix with the `nix-command` and `flakes` experimental features enabled.
 2. Open a checkout and run `nix develop`. Alternatively, review [`.envrc`](.envrc)
    and run `direnv allow` if you use direnv. Entering the development shell
-   installs the repository's pre-commit hook and sets its SOPS identity-file
-   location; it does not create an identity or grant secret access.
+   installs the repository's pre-commit hook; it does not create an identity or
+   grant secret access.
 3. Read [development and standards](docs/development.md) before editing.
 4. Discover the configuration or package you intend to change, then follow its
    guide below. Building and evaluating do not activate a system; switching,
@@ -43,7 +43,6 @@ assume every tool mentioned in a guide is included in the development shell.
 | `packages/`                                | Local derivations, application sources, and editor composition                                                              | [Packages](packages/README.md)                         |
 | `overlays/`                                | Package-set integration used by host configurations                                                                         | [Overlays](overlays/README.md)                         |
 | `templates/`                               | Flake templates copied into other projects                                                                                  | [Templates](templates/README.md)                       |
-| `secrets/` and [`.sops.yaml`](.sops.yaml)  | Encrypted data, runtime declarations, and recipient policy                                                                  | [Secrets](secrets/README.md)                           |
 | `terranix/`                                | Infrastructure resource definitions                                                                                         | [Terranix and Cloudflare](terranix/README.md)          |
 | [`.github/workflows/`](.github/workflows/) | Evaluation, build, closure-diff, deployment and dependency-update automation                                                | [CI](docs/development.md#continuous-integration)       |
 
