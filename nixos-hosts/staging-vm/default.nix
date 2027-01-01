@@ -9,8 +9,6 @@
   imports = [
     ./hardware-configuration.nix
     secretModules.tailscale
-    secretModules.cloudflared
-    secretModules.media
     (inputs.nixpkgs + "/nixos/modules/virtualisation/qemu-vm.nix")
   ];
 
@@ -30,20 +28,53 @@
 
       desktop.enable = true;
 
+      openbao.agent = {
+        enable = true;
+        address = "https://teeny.tailfba7c.ts.net";
+        auth.jwt.tokenUrl = "https://ts-whois-jwt.tailfba7c.ts.net/token?format=raw&aud=openbao";
+        secrets = {
+          "cloudflared-token" = {
+            secretPath = "hosts/staging-vm/cloudflared";
+            key = "token";
+            restartUnits = [ "cloudflared-tunnel.service" ];
+          };
+          "jellyfin/api-key" = {
+            secretPath = "shared/media/jellyfin";
+            key = "api-key";
+          };
+          "jellyfin/admin-password" = {
+            secretPath = "shared/media/jellyfin";
+            key = "admin-password";
+          };
+          "xtream/base-url" = {
+            secretPath = "shared/media/xtream";
+            key = "base-url";
+          };
+          "xtream/username" = {
+            secretPath = "shared/media/xtream";
+            key = "username";
+          };
+          "xtream/password" = {
+            secretPath = "shared/media/xtream";
+            key = "password";
+          };
+        };
+      };
+
       media = {
         enable = false;
 
         jellyfin = {
           enable = true;
-          apiKeyFile = config.sops.secrets."jellyfin/api-key".path;
-          adminPasswordFile = config.sops.secrets."jellyfin/admin-password".path;
+          apiKeyFile = config.my.openbao.agent.secrets."jellyfin/api-key".path;
+          adminPasswordFile = config.my.openbao.agent.secrets."jellyfin/admin-password".path;
           openFirewall = true;
           ingress.enable = true;
 
           xtream = {
-            baseUrlFile = config.sops.secrets."xtream/base-url".path;
-            usernameFile = config.sops.secrets."xtream/username".path;
-            passwordFile = config.sops.secrets."xtream/password".path;
+            baseUrlFile = config.my.openbao.agent.secrets."xtream/base-url".path;
+            usernameFile = config.my.openbao.agent.secrets."xtream/username".path;
+            passwordFile = config.my.openbao.agent.secrets."xtream/password".path;
 
             channels = {
               "234" = [

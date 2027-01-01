@@ -490,7 +490,7 @@ in
 
     waitForSecretsTimeoutSeconds = lib.mkOption {
       type = lib.types.ints.unsigned;
-      default = 20;
+      default = 60;
       description = ''
         Maximum time in seconds for ExecStartPost to poll (every 0.5s) until all
         declared secrets and templates exist and are non-empty. On timeout, a

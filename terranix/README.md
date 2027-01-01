@@ -780,16 +780,20 @@ will not reach an origin until a connector is running.
 An onboarding host normally needs all of the following:
 
 ```nix
-{ config, secretModules, ... }:
+{ config, ... }:
 {
-  imports = [ secretModules.cloudflared ];
-
   my = {
+    openbao.agent.secrets."cloudflared-token" = {
+      secretPath = "hosts/<host-name>/cloudflared";
+      key = "token";
+      restartUnits = [ "cloudflared-tunnel.service" ];
+    };
+
     cloudflared = {
       enable = true;
       connector = {
         enable = true;
-        tokenFile = config.sops.secrets."cloudflared-token".path;
+        tokenFile = config.my.openbao.agent.secrets."cloudflared-token".path;
       };
     };
 
@@ -799,12 +803,10 @@ An onboarding host normally needs all of the following:
 }
 ```
 
-The `cloudflared` secret module derives the encrypted filename from
-`config.networking.hostName`: it reads
-`secrets/cloudflared/<host-name>.yaml` and declares the
-`cloudflared-token` secret. Create that encrypted file and its SOPS creation
-rule before deploying the connector; neither Terranix nor the NixOS module
-creates it.
+The connector token lives in OpenBao at `kv/hosts/<host-name>/cloudflared`
+under the `token` field and is rendered by `my.openbao.agent`. Seed that secret
+before deploying the connector; neither Terranix nor the NixOS module creates
+it.
 
 For a low-risk route smoke test, the repository also contains the optional
 `my.hello` module. Enabling both `my.hello.enable` and
@@ -816,8 +818,9 @@ route is included only when it belongs to a host that also has
 
 Use this order when onboarding:
 
-1. Add or enable the NixOS host and route, and import
-   `secretModules.cloudflared` if that host will run a connector.
+1. Add or enable the NixOS host and route, and map
+   `my.openbao.agent.secrets."cloudflared-token"` if that host will run a
+   connector.
 2. Evaluate `.#cloudflareHosts` and check that the expected host and route
    names appear without printing any secret.
 3. Run a Terranix plan, review tunnel, ingress, and DNS changes, then apply
@@ -840,15 +843,12 @@ operator-scoped API call into a private temporary file:
 
 ```console
 host_name='HOST_NAME_FROM_CLOUDFLARE_HOSTS'
-sops edit "secrets/cloudflared/${host_name}.yaml"
+bao kv put "kv/hosts/${host_name}/cloudflared" token=...
 ```
 
-In the SOPS editor, set the `cloudflared-token` YAML key, save, and close. Do
-not use `cat`, `echo`, debug tracing, or logs that expose the token. If you
+Do not use `cat`, `echo`, debug tracing, or logs that expose the token. If you
 stage the token in a temporary file, create it under `umask 077` and remove it
-with a `trap`. If the host's SOPS creation rule or encrypted file does not
-exist, establish that access boundary first using the
-[Secrets guide](../secrets/README.md).
+with a `trap`.
 
 On the NixOS side, [`nixos-modules/cloudflared.nix`](../nixos-modules/cloudflared.nix)
 requires connector enablement to imply `my.cloudflared.enable`. Its systemd
@@ -940,7 +940,7 @@ as described in [AWS state stack](#aws-state-stack).
   nginx loopback listener, and upstream/root assertion.
 - [`nixos-modules/cloudflared.nix`](../nixos-modules/cloudflared.nix):
   connector service and systemd credential boundary.
-- [`secrets/cloudflared/default.nix`](../secrets/cloudflared/default.nix):
-  host-derived tunnel-token secret files.
+- [`nixos-modules/openbao/agent.nix`](../nixos-modules/openbao/agent.nix):
+  OpenBao agent rendering tunnel tokens from `kv/hosts/<host>/cloudflared`.
 - [`docs/operations.md`](../docs/operations.md): repository-wide deployment
   and closure guidance.

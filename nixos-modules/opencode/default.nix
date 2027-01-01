@@ -536,8 +536,8 @@ in
       };
     })
 
-    # Runtime credential files normally come from sops-nix. Order the server
-    # after the secret installation only when the host declares secrets.
+    # Order the server after secret installation only when the host declares
+    # runtime credential files and enables a secret provider.
     (lib.mkIf
       (
         cfg.enable
@@ -549,6 +549,19 @@ in
         systemd.services.opencode-server = {
           requires = [ "sops-install-secrets.service" ];
           after = [ "sops-install-secrets.service" ];
+        };
+      }
+    )
+
+    (lib.mkIf
+      (
+        cfg.enable
+        && (cfg.passwordFile != null || cfg.githubTokenFile != null || cfg.environmentFile != null)
+        && (config.my.openbao.agent.enable or false)
+      )
+      {
+        systemd.services.opencode-server = {
+          after = [ "openbao-agent.service" ];
         };
       }
     )

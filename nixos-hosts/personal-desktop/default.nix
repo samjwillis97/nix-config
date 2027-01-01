@@ -7,8 +7,6 @@
   imports = [
     ./hardware-configuration.nix
     secretModules.tailscale
-    secretModules.amp
-    secretModules.opencode
   ];
 
   config = {
@@ -83,13 +81,46 @@
         ];
       };
 
+      openbao.agent = {
+        enable = true;
+        address = "https://teeny.tailfba7c.ts.net";
+        auth.jwt.tokenUrl = "https://ts-whois-jwt.tailfba7c.ts.net/token?format=raw&aud=openbao";
+        secrets = {
+          "amp-api-key" = {
+            secretPath = "hosts/personal-desktop/amp";
+            key = "api-key";
+            restartUnits = [ "amp-runner.service" ];
+          };
+          "amp-github-token" = {
+            secretPath = "hosts/personal-desktop/amp";
+            key = "github-token";
+            restartUnits = [ "amp-runner.service" ];
+          };
+          "opencode-server-password" = {
+            secretPath = "hosts/personal-desktop/opencode";
+            key = "server-password";
+            restartUnits = [ "opencode-server.service" ];
+          };
+          "opencode-github-token" = {
+            secretPath = "hosts/personal-desktop/opencode";
+            key = "github-token";
+            restartUnits = [ "opencode-server.service" ];
+          };
+          "opencode-env" = {
+            secretPath = "hosts/personal-desktop/opencode";
+            key = "env";
+            restartUnits = [ "opencode-server.service" ];
+          };
+        };
+      };
+
       amp = {
         enable = true;
         runner = {
           enable = true;
           desktop.enable = true;
-          apiKeyFile = config.sops.secrets."amp-api-key".path;
-          githubTokenFile = config.sops.secrets."amp-github-token".path;
+          apiKeyFile = config.my.openbao.agent.secrets."amp-api-key".path;
+          githubTokenFile = config.my.openbao.agent.secrets."amp-github-token".path;
         };
       };
 
@@ -100,9 +131,9 @@
         # openFirewall is off. Do not bind a Tailscale address here; it can
         # change, and a wildcard bind has no boot-order dependency on it.
         hostname = "0.0.0.0";
-        passwordFile = config.sops.secrets."opencode-server-password".path;
-        githubTokenFile = config.sops.secrets."opencode-github-token".path;
-        environmentFile = config.sops.secrets."opencode-env".path;
+        passwordFile = config.my.openbao.agent.secrets."opencode-server-password".path;
+        githubTokenFile = config.my.openbao.agent.secrets."opencode-github-token".path;
+        environmentFile = config.my.openbao.agent.secrets."opencode-env".path;
       };
 
     };
