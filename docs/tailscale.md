@@ -36,21 +36,22 @@ Tailscale SSH (zero static Tailscale or SSH secrets).
 Apply these tags to nodes in the Tailscale Admin Console **before** enforcing
 the deny-by-default ACLs:
 
-| Node / Identity                  | Tags to assign                         | Notes                                                                                                                                                                         |
-| -------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `teeny` (`100.121.18.32`)        | `tag:server` (+ `tag:openbao`)\*       | \*Add `tag:openbao` when OpenBao runs via `tailscale serve` on `teeny`'s own node.                                                                                            |
-| `ts-whois-jwt` (planned `tsnet`) | `tag:openbao-whois`                    | Dedicated `tsnet` identity for WhoIs JWT attestation (`:443`).                                                                                                                |
-| `tsidp` (planned `tsnet`)        | `tag:idp`                              | Dedicated `tsnet` identity for human OIDC login (`:443`, `enableFunnel = false`); `group:admin` has `tailscale.com/cap/tsidp` (`allow_admin_ui = true`, `allow_dcr = false`). |
-| `personal-desktop`               | `tag:workstation`, `tag:deploy-target` | `githubActions.enable = true, auto = false, remoteBuild = true`; operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`).                             |
-| `wsl-personal`                   | `tag:workstation`                      | `githubActions.enable = false`; intentionally excluded from `tag:deploy-target`. Operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`).             |
-| `staging-vm`                     | `tag:staging`                          | Isolated from `teeny` media/admin/webhook ports and from `personal-desktop:4096`.                                                                                             |
-| `homeassistant` (HAOS RPi)       | `tag:homeassistant`                    | Inbound `tcp:8123` only from `group:admin` and `tag:workstation`; zero outbound tailnet grants, no Tailscale SSH, exit node & subnet router unused.                           |
-| `sams-macbook-air` (macOS)       | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                                                                                                       |
-| `iphone183` (iOS)                | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                                                                                                       |
-| `deploy.yml` CI runner           | `tag:ci-deploy`                        | Ephemeral OIDC runner; `tag:openbao:443` + Tailscale SSH (`deploy`) to deploy targets.                                                                                        |
-| `tofu-*.yml` CI runners          | `tag:ci-tofu`                          | Ephemeral; `tag:openbao:443` only (no SSH, no host services).                                                                                                                 |
-| GitHub Actions build runners     | `tag:ci-build`                         | Ephemeral (e.g. `nvim-web-demo`); `tag:openbao:443` only (no SSH, no host services).                                                                                          |
-| `tofu-tailscale-*.yml`           | `tag:ci-tailscale`                     | Control-plane OIDC identity only; zero data-plane grants.                                                                                                                     |
+| Node / Identity                  | Tags to assign                         | Notes                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `teeny` (`100.121.18.32`)        | `tag:server` (+ `tag:openbao`)\*       | \*Add `tag:openbao` when OpenBao runs via `tailscale serve` on `teeny`'s own node.                                                                                                                                                                                                                                                 |
+| `ts-whois-jwt` (planned `tsnet`) | `tag:openbao-whois`                    | Dedicated `tsnet` identity for WhoIs JWT attestation (`:443`).                                                                                                                                                                                                                                                                     |
+| `tsidp` (planned `tsnet`)        | `tag:idp`                              | Dedicated `tsnet` identity for human OIDC login (`:443`, `enableFunnel = false`); `group:admin` has `tailscale.com/cap/tsidp` (`allow_admin_ui = true`, `allow_dcr = false`).                                                                                                                                                      |
+| `personal-desktop`               | `tag:workstation`, `tag:deploy-target` | `githubActions.enable = true, auto = false, remoteBuild = true`; operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`).                                                                                                                                                                                  |
+| `wsl-personal`                   | `tag:workstation`                      | `githubActions.enable = false`; intentionally excluded from `tag:deploy-target`. Operator/media/SSH access to `teeny`, SSH to `staging-vm`, and `tsidp` (`:443`).                                                                                                                                                                  |
+| `staging-vm`                     | `tag:staging`                          | Isolated from `teeny` media/admin/webhook ports and from `personal-desktop:4096`.                                                                                                                                                                                                                                                  |
+| `homeassistant` (HAOS RPi)       | `tag:homeassistant`                    | Inbound `tcp:22` (Advanced SSH add-on, key-based OpenSSH) and `tcp:8123` (HA UI/API) from `group:admin`, `tag:workstation`, and `tag:ci-ha-deploy`, plus `tcp:9583`/`tcp:9584` (`ha-mcp` server on Pi) from `group:admin` and `tag:workstation`; zero outbound tailnet grants, no Tailscale SSH, exit node & subnet router unused. |
+| `sams-macbook-air` (macOS)       | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                                                                                                                                                                                                                                                            |
+| `iphone183` (iOS)                | _(untagged, user-owned)_               | Covered by `group:admin` automatically.                                                                                                                                                                                                                                                                                            |
+| `deploy.yml` CI runner           | `tag:ci-deploy`                        | Ephemeral OIDC runner; `tag:openbao:443` + Tailscale SSH (`deploy`) to deploy targets.                                                                                                                                                                                                                                             |
+| `home-assistant` CI runner       | `tag:ci-ha-deploy`                     | Ephemeral OIDC runner (`samjwillis97/home-assistant`); `tag:openbao:443` + `tag:homeassistant:22` + `tag:homeassistant:8123` only (no Tailscale SSH, no `nix-config` hosts).                                                                                                                                                       |
+| `tofu-*.yml` CI runners          | `tag:ci-tofu`                          | Ephemeral; `tag:openbao:443` only (no SSH, no host services).                                                                                                                                                                                                                                                                      |
+| GitHub Actions build runners     | `tag:ci-build`                         | Ephemeral (e.g. `nvim-web-demo`); `tag:openbao:443` only (no SSH, no host services).                                                                                                                                                                                                                                               |
+| `tofu-tailscale-*.yml`           | `tag:ci-tailscale`                     | Control-plane OIDC identity only; zero data-plane grants.                                                                                                                                                                                                                                                                          |
 
 ### Workstation access & agent isolation
 
@@ -62,7 +63,9 @@ the deny-by-default ACLs:
   enabled). AdGuard Home Web UI (`3001`), legacy Supernote (`18072`, `19072`,
   `19443`), and the `supernote-bridge` webhook (`18090`) remain **denied**.
 - `tag:staging` (`staging-vm`) on `tcp:22`.
-- `tag:homeassistant` (`homeassistant`, Raspberry Pi HAOS) on `tcp:8123` only.
+- `tag:homeassistant` (`homeassistant`, Raspberry Pi HAOS) on `tcp:22`
+  (Advanced SSH add-on, key-based OpenSSH), `tcp:8123` (HA UI/API), and
+  `tcp:9583`/`tcp:9584` (`ha-mcp` server running on the Pi).
   `tag:homeassistant` has zero outbound tailnet grants, no Tailscale SSH rules,
   and does not use exit node or subnet router features (`autoApprovers` remains
   empty).
@@ -214,6 +217,10 @@ GitHub OIDC trust credentials declaratively.
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:production`
      - Scopes: `auth_keys`
      - Tags: `tag:ci-deploy`
+   - **`samjwillis97/home-assistant` `deploy.yml` (`production`)**:
+     - Subject: `repo:samjwillis97@37866085/home-assistant@957019664:environment:production`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-ha-deploy`
    - **`nvim-web-demo.yml` (`ci`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:ci`
      - Scopes: `auth_keys`

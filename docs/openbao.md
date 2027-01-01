@@ -85,7 +85,10 @@ Key security properties:
   - `kv/data/agents/<agent>/*` — short-TTL agent roles (`token_ttl = 900`,
     `token_max_ttl = 3600`).
   - `kv/data/ci/<environment>/*` — GitHub Actions environments (`ci`,
-    `cloudflare-plan`, `cloudflare-apply`, `production`).
+    `cloudflare-plan`, `cloudflare-apply`, `production`), plus the
+    `home-assistant` role (`ci-home-assistant` policy, pinned to
+    `samjwillis97/home-assistant` `refs/heads/main`) with read-only access to
+    `kv/data/hosts/homeassistant/*`.
   - Human `operator-admin` policy via `auth/oidc` (`tsidp`, enabled when
     `openbaoSettings.tsidpUrl != null`).
   - Agent JWT roles are **not** bound to host Tailscale nodes (`SEC-01`):

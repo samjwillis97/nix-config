@@ -74,6 +74,9 @@ let
     deployEnvironment = "production";
     tailscalePlanEnvironment = "tailscale-plan";
     tailscaleApplyEnvironment = "tailscale-apply";
+    homeAssistantRepo = "samjwillis97/home-assistant";
+    homeAssistantRepoId = "957019664";
+    homeAssistantDeployEnvironment = "production";
   }
   // tailscaleSettings;
 
@@ -83,9 +86,13 @@ let
   # terranix/aws-state.nix (embeds numeric owner and repository IDs).
   githubOidcUrl = "https://token.actions.githubusercontent.com";
   repoName = lib.removePrefix "${stateSettings.githubOwner}/" stateSettings.githubRepo;
+  homeAssistantRepoName = lib.removePrefix "${stateSettings.githubOwner}/" settings.homeAssistantRepo;
   githubSubject =
     env:
     "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${env}";
+  homeAssistantGithubSubject =
+    env:
+    "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${homeAssistantRepoName}@${settings.homeAssistantRepoId}:environment:${env}";
 
   deployTargets = [ "tag:server" ] ++ lib.optional settings.enableDeployTargetTag "tag:deploy-target";
 
@@ -138,7 +145,9 @@ let
       "tag:workstation" = [ "group:admin" ];
       # Isolated staging / test VMs (staging-vm).
       "tag:staging" = [ "group:admin" ];
-      # Home Assistant OS on Raspberry Pi (inbound tcp:8123 only; zero outbound).
+      # Home Assistant OS on Raspberry Pi (inbound tcp:22 for Advanced SSH add-on,
+      # tcp:8123 for HA UI/API, and tcp:9583/9584 for ha-mcp add-on/integration;
+      # zero outbound grants, no Tailscale SSH).
       "tag:homeassistant" = [ "group:admin" ];
       # OpenBao API/UI endpoint (dedicated tsnet node, or secondary tag on teeny).
       "tag:openbao" = [ "group:admin" ];
@@ -147,8 +156,9 @@ let
       # tsidp human OIDC provider tsnet node on teeny.
       "tag:idp" = [ "group:admin" ];
       # Ephemeral GitHub Actions CI runner identities (tag:ci-build is for
-      # build jobs such as nvim-web-demo).
+      # build jobs such as nvim-web-demo; tag:ci-ha-deploy deploys home-assistant).
       "tag:ci-deploy" = [ "group:admin" ];
+      "tag:ci-ha-deploy" = [ "group:admin" ];
       "tag:ci-tofu" = [ "group:admin" ];
       "tag:ci-build" = [ "group:admin" ];
       "tag:ci-tailscale" = [ "group:admin" ];
@@ -232,7 +242,9 @@ let
         ip = [ "tcp:22" ];
       }
 
-      # Human admins and workstations -> Home Assistant UI/API (tcp:8123 only).
+      # Human admins and workstations -> Home Assistant UI/API (tcp:8123),
+      # Advanced SSH add-on (tcp:22; key-based OpenSSH, not Tailscale SSH),
+      # and ha-mcp server on the Pi (tcp:9583 add-on / tcp:9584 integration).
       # Exit node and subnet router features are unused; autoApprovers stays empty.
       {
         src = [
@@ -240,7 +252,12 @@ let
           "tag:workstation"
         ];
         dst = [ "tag:homeassistant" ];
-        ip = [ "tcp:8123" ];
+        ip = [
+          "tcp:22"
+          "tcp:8123"
+          "tcp:9583"
+          "tcp:9584"
+        ];
       }
     ]
     ++ lib.optional settings.enableServerAdGuardDnsFromPeers {
@@ -295,6 +312,22 @@ let
         src = [ "tag:ci-deploy" ];
         dst = deployTargets;
         ip = [ "tcp:22" ];
+      }
+
+      # Home Assistant CI deploy runner (samjwillis97/home-assistant) ->
+      # OpenBao HTTPS ONLY (for HA secrets and deploy key) + HAOS SSH/API ONLY.
+      {
+        src = [ "tag:ci-ha-deploy" ];
+        dst = [ "tag:openbao" ];
+        ip = [ "tcp:443" ];
+      }
+      {
+        src = [ "tag:ci-ha-deploy" ];
+        dst = [ "tag:homeassistant" ];
+        ip = [
+          "tcp:22"
+          "tcp:8123"
+        ];
       }
 
       # CI OpenTofu and build runners -> OpenBao HTTPS ONLY.
@@ -374,7 +407,10 @@ let
           "tag:workstation:22"
           "tag:workstation:4096"
           "tag:staging:22"
+          "tag:homeassistant:22"
           "tag:homeassistant:8123"
+          "tag:homeassistant:9583"
+          "tag:homeassistant:9584"
         ];
         deny = [
           "tag:server:3001"
@@ -386,7 +422,6 @@ let
           "tag:server:8205"
           "tag:server:9428"
           "tag:staging:8096"
-          "tag:homeassistant:22"
           "tag:homeassistant:443"
         ];
       }
@@ -422,7 +457,10 @@ let
           "tag:server:8989"
           "tag:server:9696"
           "tag:staging:22"
+          "tag:homeassistant:22"
           "tag:homeassistant:8123"
+          "tag:homeassistant:9583"
+          "tag:homeassistant:9584"
           "tag:openbao:443"
           "tag:openbao-whois:443"
           "tag:idp:443"
@@ -434,7 +472,6 @@ let
           "tag:server:19072"
           "tag:server:19443"
           "tag:server:18090"
-          "tag:homeassistant:22"
           "tag:homeassistant:443"
         ]
         ++ lib.optional (!settings.enableServerAdGuardDnsFromPeers) "tag:server:53";
@@ -511,7 +548,32 @@ let
           "tag:server:18090"
           "tag:openbao-whois:443"
           "tag:idp:443"
+          "tag:homeassistant:22"
           "tag:homeassistant:8123"
+        ];
+      }
+
+      # Home Assistant CI deploy runner -> OpenBao:443 + HAOS:22/8123 ONLY.
+      {
+        src = "tag:ci-ha-deploy";
+        proto = "tcp";
+        accept = [
+          "tag:openbao:443"
+          "tag:homeassistant:22"
+          "tag:homeassistant:8123"
+        ];
+        deny = [
+          "tag:server:22"
+          "tag:server:8096"
+          "tag:staging:22"
+          "tag:workstation:22"
+          "tag:workstation:4096"
+          "tag:deploy-target:22"
+          "tag:openbao-whois:443"
+          "tag:idp:443"
+          "tag:homeassistant:443"
+          "tag:homeassistant:9583"
+          "tag:homeassistant:9584"
         ];
       }
 
@@ -528,6 +590,7 @@ let
           "tag:deploy-target:22"
           "tag:openbao-whois:443"
           "tag:idp:443"
+          "tag:homeassistant:22"
           "tag:homeassistant:8123"
         ];
       }
@@ -544,6 +607,7 @@ let
           "tag:deploy-target:22"
           "tag:openbao-whois:443"
           "tag:idp:443"
+          "tag:homeassistant:22"
           "tag:homeassistant:8123"
         ];
       }
@@ -582,6 +646,20 @@ let
         deny = [
           "root"
           "sam"
+        ];
+      }
+      {
+        src = "tag:ci-ha-deploy";
+        dst = [
+          "tag:server"
+          "tag:workstation"
+          "tag:staging"
+          "tag:homeassistant"
+        ];
+        deny = [
+          "deploy"
+          "sam"
+          "root"
         ];
       }
       {
@@ -750,6 +828,14 @@ in
         tags = [ "tag:ci-deploy" ];
       };
 
+      github_home_assistant_deploy = {
+        description = "GitHub Actions home-assistant deploy.yml (${settings.homeAssistantDeployEnvironment}) ephemeral runner";
+        issuer = githubOidcUrl;
+        subject = homeAssistantGithubSubject settings.homeAssistantDeployEnvironment;
+        scopes = [ "auth_keys" ];
+        tags = [ "tag:ci-ha-deploy" ];
+      };
+
       github_tailscale_plan = {
         description = "GitHub Actions Tailscale OpenTofu plan (${settings.tailscalePlanEnvironment})";
         issuer = githubOidcUrl;
@@ -802,6 +888,14 @@ in
 
     github_deploy_audience = {
       value = lib.tf.ref "tailscale_federated_identity.github_deploy.audience";
+    };
+
+    github_home_assistant_deploy_client_id = {
+      value = lib.tf.ref "tailscale_federated_identity.github_home_assistant_deploy.id";
+    };
+
+    github_home_assistant_deploy_audience = {
+      value = lib.tf.ref "tailscale_federated_identity.github_home_assistant_deploy.audience";
     };
 
     github_tailscale_plan_client_id = {

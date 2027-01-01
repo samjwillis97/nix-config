@@ -22,8 +22,8 @@
       polkitPolicyOwners = [ "sam" ];
     };
 
-    # Sam's home.nix is shared by every host, so enable Antigravity and
-    # Tangled SSH auth here to keep them on this machine.
+    # Sam's home.nix is shared by every host, so enable Antigravity,
+    # Tangled SSH auth, and the read-only Home Assistant MCP proxy here.
     home-manager.users.sam.my = {
       antigravity = {
         enable = true;
@@ -32,6 +32,10 @@
       git.authentication.tangled = {
         enable = true;
         keyFile = config.my.openbao.agent.secrets."tangled-ssh-key".path;
+      };
+      homeAssistantMcp = {
+        enable = true;
+        urlFile = config.my.openbao.agent.secrets."homeassistant-mcp-url".path;
       };
     };
 
@@ -127,6 +131,20 @@
             secretPath = "hosts/personal-desktop/opencode";
             key = "env";
             restartUnits = [ "opencode-server.service" ];
+          };
+          "homeassistant-mcp-url" = {
+            secretPath = "shared/homeassistant/mcp";
+            key = "url";
+            owner = "sam";
+            group = "users";
+            mode = "0400";
+          };
+          "homeassistant-mcp-token" = {
+            secretPath = "shared/homeassistant/mcp";
+            key = "token";
+            owner = "sam";
+            group = "users";
+            mode = "0400";
           };
         };
       };
