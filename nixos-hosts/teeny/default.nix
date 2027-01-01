@@ -540,6 +540,13 @@ in
           # and /var/lib/tsidp; the one-time bootstrap auth keys are consumed.
           whoisJwt.enable = true;
           tsidp.enable = true;
+          backup = {
+            enable = true;
+            repository = "b2:swillis-media-backups:openbao";
+            b2AccountIdFile = config.my.openbao.agent.secrets."media-backup/b2-account-id".path;
+            b2AccountKeyFile = config.my.openbao.agent.secrets."media-backup/b2-application-key".path;
+            passwordFile = config.my.openbao.agent.secrets."media-backup/restic-password".path;
+          };
         };
       };
 

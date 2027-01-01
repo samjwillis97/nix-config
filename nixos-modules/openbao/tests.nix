@@ -162,6 +162,76 @@ let
       auth.jwt.tokenUrl = "https://ts-whois-jwt.example.ts.net/token";
     };
   };
+  backupHttpsConfig = evalOpenbao {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      backup = {
+        enable = true;
+        repository = "b2:example-bucket:openbao";
+        b2AccountIdFile = "/run/secrets/b2-account-id";
+        b2AccountKeyFile = "/run/secrets/b2-account-key";
+        passwordFile = "/run/secrets/restic-password";
+      };
+    };
+  };
+  backupMissingPasswordFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      backup = {
+        enable = true;
+        repository = "/var/lib/openbao-test-restic";
+      };
+    };
+  };
+  backupB2MissingCredsFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      backup = {
+        enable = true;
+        repository = "b2:example-bucket:openbao";
+        passwordFile = "/run/secrets/restic-password";
+      };
+    };
+  };
+  backupPartialB2CredsFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      backup = {
+        enable = true;
+        repository = "/var/lib/openbao-test-restic";
+        b2AccountIdFile = "/run/secrets/b2-account-id";
+        passwordFile = "/run/secrets/restic-password";
+      };
+    };
+  };
+  backupHttpJwtBlockedFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      backup = {
+        enable = true;
+        repository = "/var/lib/openbao-test-restic";
+        passwordFile = "/run/secrets/restic-password";
+        jwtTokenUrl = "http://127.0.0.1:8205/token";
+      };
+    };
+  };
+  backupNoJwtSourceFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      backup = {
+        enable = true;
+        repository = "/var/lib/openbao-test-restic";
+        passwordFile = "/run/secrets/restic-password";
+        jwtTokenUrl = null;
+      };
+    };
+  };
   whoisJwtMissingPkgFailures = failedAssertions {
     my.openbao.server = {
       enable = true;
@@ -345,6 +415,8 @@ let
 in
 # Disabled module must not create any services.
 assert !(disabledConfig.systemd.services ? openbao);
+assert !(disabledConfig.systemd.services ? openbao-backup);
+assert !(disabledConfig.systemd.timers ? openbao-backup);
 assert !(disabledConfig.systemd.services ? openbao-agent);
 assert !(disabledConfig.systemd.services ? openbao-tailscale-serve);
 assert !(disabledConfig.systemd.services ? ts-whois-jwt);
@@ -380,6 +452,17 @@ assert badTemplateTraversalFailures == baselineFailures + 1;
 assert badTokenFileFailures == baselineFailures + 1;
 assert badTokenSinkFailures == baselineFailures + 1;
 assert badTokenUrlHttpFailures == baselineFailures + 1;
+assert backupMissingPasswordFailures == baselineFailures + 1;
+assert backupB2MissingCredsFailures == baselineFailures + 1;
+assert backupPartialB2CredsFailures == baselineFailures + 1;
+assert backupHttpJwtBlockedFailures == baselineFailures + 1;
+assert backupNoJwtSourceFailures == baselineFailures + 1;
+assert builtins.elem "b2-account-id:/run/secrets/b2-account-id"
+  backupHttpsConfig.systemd.services.openbao-backup.serviceConfig.LoadCredential;
+assert builtins.elem "b2-account-key:/run/secrets/b2-account-key"
+  backupHttpsConfig.systemd.services.openbao-backup.serviceConfig.LoadCredential;
+assert builtins.elem "restic-password:/run/secrets/restic-password"
+  backupHttpsConfig.systemd.services.openbao-backup.serviceConfig.LoadCredential;
 # Computed output paths mirror sops-nix conventions.
 assert agentSecretPath.secrets."foo".path == "/run/openbao-secrets/foo";
 assert agentSecretPath.templates."bar.env".path == "/run/openbao-secrets/bar.env";
@@ -405,15 +488,21 @@ pkgs.testers.runNixOSTest {
         group = "secretgroup";
       };
 
-      environment.variables = {
-        BAO_ADDR = "http://127.0.0.1:8200";
-        BAO_FORMAT = "json";
-      };
+      environment = {
+        variables = {
+          BAO_ADDR = "http://127.0.0.1:8200";
+          BAO_FORMAT = "json";
+        };
 
-      # Expose the default (allowInsecureHttp = false) refresh script for
-      # pure, IFD-free verification inside the VM test.
-      environment.etc."openbao-https-refresh-script".source =
-        agentHttpsRefreshConfig.systemd.services.openbao-agent-jwt-refresh.serviceConfig.ExecStart;
+        # Expose the default (allowInsecureHttp = false) refresh and backup
+        # scripts for pure, IFD-free verification inside the VM test.
+        etc = {
+          "openbao-https-refresh-script".source =
+            agentHttpsRefreshConfig.systemd.services.openbao-agent-jwt-refresh.serviceConfig.ExecStart;
+          "openbao-https-backup-script".source =
+            backupHttpsConfig.systemd.services.openbao-backup.serviceConfig.ExecStart;
+        };
+      };
 
       services.logrotate.enable = true;
 
@@ -422,6 +511,19 @@ pkgs.testers.runNixOSTest {
         seal.type = "shamir";
         listenAddress = "127.0.0.1:8200";
         auditLog.enable = true;
+        backup = {
+          enable = true;
+          repository = "/var/lib/openbao-test-restic";
+          passwordFile = "/run/openbao-test-backup/restic-password";
+          jwtTokenFile = "/run/mock-oidc/test.jwt";
+          jwtRole = "openbao-snapshot";
+          hostLabel = "test-backup-host";
+          retention = {
+            daily = 7;
+            weekly = 4;
+            monthly = 6;
+          };
+        };
       };
 
       my.openbao.agent = {
@@ -706,5 +808,82 @@ pkgs.testers.runNixOSTest {
               f"test \"$(cat /run/test-restart-pid)\" != '{pid_before}'",
               timeout=30,
           )
+
+      with subtest("Verify automated Raft snapshot backup and snapshot-only JWT role"):
+          machine.succeed("test $(systemctl show -p NoNewPrivileges --value openbao-backup.service) = yes")
+          machine.succeed("test $(systemctl show -p PrivateTmp --value openbao-backup.service) = yes")
+          machine.succeed("test $(systemctl show -p ProtectSystem --value openbao-backup.service) = strict")
+          machine.succeed("test $(systemctl show -p ProtectHome --value openbao-backup.service) = yes")
+          machine.succeed("test $(systemctl show -p MemorySwapMax --value openbao-backup.service) = 0")
+          machine.succeed("test $(systemctl show -p Persistent --value openbao-backup.timer) = yes")
+          machine.succeed('grep -qF -- "--proto \'=https\'" /etc/openbao-https-backup-script')
+
+          machine.succeed(
+              'printf \'path "sys/storage/raft/snapshot" { capabilities = ["read"] }\\n\' '
+              '| bao policy write openbao-snapshot -'
+          )
+          snapshot_role_cfg = json.dumps({
+              "role_type": "jwt",
+              "bound_audiences": ["openbao"],
+              "bound_claims": {"sub": "test-host"},
+              "user_claim": "sub",
+              "token_policies": ["openbao-snapshot"],
+              "token_ttl": "5m",
+              "token_max_ttl": "10m",
+              "token_explicit_max_ttl": "10m",
+          })
+          machine.succeed(f"echo '{snapshot_role_cfg}' | bao write auth/jwt/role/openbao-snapshot -")
+
+          # Confirm the snapshot-only JWT role cannot read KV secrets (HTTP 403).
+          login_body = json.dumps({
+              "role": "openbao-snapshot",
+              "jwt": machine.succeed("cat /run/mock-oidc/test.jwt").strip(),
+          })
+          snap_token = json.loads(
+              machine.succeed(
+                  "curl --fail --silent --request POST "
+                  "--header 'Content-Type: application/json' "
+                  f"--data '{login_body}' "
+                  "http://127.0.0.1:8200/v1/auth/jwt/login"
+              )
+          )["auth"]["client_token"]
+          kv_status = machine.succeed(
+              "curl --silent --output /dev/null --write-out '%{http_code}' "
+              f"--header 'X-Vault-Token: {snap_token}' "
+              "http://127.0.0.1:8200/v1/kv/data/hosts/test/app"
+          ).strip()
+          assert kv_status == "403", f"expected HTTP 403 for snapshot-only token on KV, got {kv_status}"
+          machine.succeed(
+              "curl --fail --silent --request POST "
+              f"--header 'X-Vault-Token: {snap_token}' "
+              "http://127.0.0.1:8200/v1/auth/token/revoke-self"
+          )
+
+          # Run openbao-backup.service against a local restic repository (twice to cover init + existing repo).
+          machine.succeed("install -d -m 0700 /run/openbao-test-backup /var/lib/openbao-test-restic")
+          machine.succeed("printf 'test-backup-password\\n' > /run/openbao-test-backup/restic-password")
+          machine.succeed("chmod 0400 /run/openbao-test-backup/restic-password")
+          machine.succeed("systemctl start openbao-backup.service")
+          machine.succeed("systemctl start openbao-backup.service")
+
+          # Temporary Raft snapshot must not remain on disk after exit.
+          machine.succeed("test ! -e /run/openbao-backup/openbao.snap")
+
+          # Verify snapshot exists in restic and restores as a valid gzip tar Raft snapshot.
+          restic_env = "RESTIC_REPOSITORY=/var/lib/openbao-test-restic RESTIC_PASSWORD=test-backup-password RESTIC_CACHE_DIR=/tmp/restic-test-cache"
+          snapshots = json.loads(
+              machine.succeed(f"{restic_env} ${pkgs.restic}/bin/restic snapshots --host test-backup-host --tag openbao-raft --json")
+          )
+          assert len(snapshots) >= 1, snapshots
+
+          machine.succeed("rm -rf /tmp/openbao-restore && mkdir -p /tmp/openbao-restore")
+          machine.succeed(
+              f"{restic_env} ${pkgs.restic}/bin/restic restore latest "
+              "--host test-backup-host --tag openbao-raft --target /tmp/openbao-restore"
+          )
+          restored = "/tmp/openbao-restore/run/openbao-backup/openbao.snap"
+          machine.succeed(f"test -s {restored}")
+          machine.succeed(f"${pkgs.gzip}/bin/gzip -t {restored}")
+          machine.succeed(f"${pkgs.gnutar}/bin/tar -tzf {restored} | grep -q 'meta.json'")
     '';
 }
