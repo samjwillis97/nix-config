@@ -201,6 +201,23 @@ let
         };
       };
     }).my.openbao.agent;
+  agentNoWaitUnitConfig =
+    (evalOpenbao {
+      my.openbao.agent = {
+        enable = true;
+        waitForSecretsTimeoutSeconds = 0;
+        beforeUnits = [ "extra-consumer.service" ];
+        secrets."foo" = {
+          secretPath = "hosts/test/foo";
+          key = "value";
+          restartUnits = [
+            "app.service"
+            "extra-consumer.service"
+          ];
+          reloadUnits = [ "app-reload.service" ];
+        };
+      };
+    }).systemd.services.openbao-agent;
 
   # Tiny stdlib-only Python mock OIDC/JWKS server using openssl to generate a
   # P-256 keypair and mint signed ES256 JWTs matching ts-whois-jwt.
@@ -366,6 +383,14 @@ assert badTokenUrlHttpFailures == baselineFailures + 1;
 # Computed output paths mirror sops-nix conventions.
 assert agentSecretPath.secrets."foo".path == "/run/openbao-secrets/foo";
 assert agentSecretPath.templates."bar.env".path == "/run/openbao-secrets/bar.env";
+# waitForSecretsTimeoutSeconds = 0 omits ExecStartPost; beforeUnits merges and deduplicates.
+assert !(agentNoWaitUnitConfig.serviceConfig ? ExecStartPost);
+assert
+  agentNoWaitUnitConfig.before == [
+    "extra-consumer.service"
+    "app.service"
+    "app-reload.service"
+  ];
 pkgs.testers.runNixOSTest {
   name = "openbao";
 
@@ -403,6 +428,8 @@ pkgs.testers.runNixOSTest {
         enable = true;
         address = "http://127.0.0.1:8200";
         staticSecretRenderInterval = "2s";
+        waitForSecretsTimeoutSeconds = 5;
+        beforeUnits = [ "test-before.service" ];
         auth = {
           method = "jwt";
           jwt = {
@@ -433,6 +460,14 @@ pkgs.testers.runNixOSTest {
           mode = "0400";
           reloadUnits = [ "test-consumer.service" ];
         };
+        templates."app-json.yaml" = {
+          content = ''
+            {"token":{{ with secret "kv/data/hosts/test/app" }}{{ index .Data.data "api-key" | toJSON }}{{ end }}}
+          '';
+          owner = "1000";
+          group = "1000";
+          mode = "0640";
+        };
       };
 
       systemd.services = {
@@ -461,6 +496,15 @@ pkgs.testers.runNixOSTest {
                 } > /run/test-consumer-seen
               fi
             '';
+          };
+        };
+
+        test-before = {
+          description = "Dummy service verifying beforeUnits ordering";
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "simple";
+            ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
           };
         };
 
@@ -504,8 +548,16 @@ pkgs.testers.runNixOSTest {
           machine.wait_for_open_port(8205)
           machine.wait_for_unit("test-consumer.service")
           machine.wait_for_unit("test-restart.service")
+          machine.wait_for_unit("test-before.service")
           machine.wait_for_unit("openbao-agent.service")
           machine.wait_for_unit("multi-user.target")
+          # ExecStartPost wait must warn and exit 0 when OpenBao is uninitialized.
+          machine.succeed("journalctl -u openbao-agent.service --no-pager | grep -q 'WARN: openbao-agent timed out after 5s waiting for secrets:'")
+          # beforeUnits and restartUnits/reloadUnits must be ordered after openbao-agent.service.
+          before_prop = machine.succeed("systemctl show -p Before --value openbao-agent.service")
+          assert "test-consumer.service" in before_prop, before_prop
+          assert "test-restart.service" in before_prop, before_prop
+          assert "test-before.service" in before_prop, before_prop
           machine.succeed("test $(systemctl show -p ProtectSystem --value openbao-agent.service) = strict")
           machine.succeed("test $(systemctl show -p NoNewPrivileges --value openbao-agent.service) = yes")
           machine.succeed("test $(systemctl show -p Restart --value openbao-agent.service) = on-failure")
@@ -617,6 +669,12 @@ pkgs.testers.runNixOSTest {
           assert tpl_val == "APP_TOKEN=initial-secret-value", repr(tpl_val)
           stat_tpl = machine.succeed("stat -c '%U:%G:%a' /run/openbao-secrets/app.env").strip()
           assert stat_tpl == "root:root:400", stat_tpl
+
+          machine.wait_until_succeeds("test -s /run/openbao-secrets/app-json.yaml", timeout=60)
+          json_tpl = json.loads(machine.succeed("cat /run/openbao-secrets/app-json.yaml"))
+          assert json_tpl == {"token": "initial-secret-value"}, json_tpl
+          stat_json = machine.succeed("stat -c '%u:%g:%a' /run/openbao-secrets/app-json.yaml").strip()
+          assert stat_json == "1000:1000:640", stat_json
 
           # Ensure initial apply triggered reload and recorded initial PID.
           machine.wait_until_succeeds("test -s /run/test-consumer-seen", timeout=30)

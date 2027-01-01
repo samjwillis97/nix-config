@@ -5,7 +5,7 @@
 # This test runs the Open Private Cloud image teeny deploys and the real
 # packages/supernote-bridge binary in one VM. It declares the OPC container
 # directly instead of importing nixos-modules/supernote-opc: that module needs
-# SOPS secrets, and its own config.yaml rendering is covered by evaluation
+# OpenBao secrets, and its own config.yaml rendering is covered by evaluation
 # checks elsewhere. This test covers the network and protocol path only:
 # Podman container -> host bridge, OPC's webhook URL policy, HMAC signature
 # compatibility, and the webhook user resolved at server start.
@@ -31,7 +31,7 @@ let
   webhookSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
   # Mirrors the base config nixos-modules/supernote-opc writes, plus the
-  # webhook endpoint the module renders from SOPS. The URL is the Podman
+  # webhook endpoint the module renders from OpenBao. The URL is the Podman
   # gateway address the module documents; the test asserts that address below.
   opcConfig = pkgs.writeText "supernote-opc-test-config.yaml" ''
     proxy_mode: relaxed
@@ -239,7 +239,7 @@ pkgs.testers.runNixOSTest {
       };
 
       # The real packaged bridge, with the unit shape of
-      # nixos-modules/supernote-bridge but plain files instead of SOPS. The
+      # nixos-modules/supernote-bridge but plain files instead of OpenBao. The
       # credentials are the same environment variables the module sets.
       services.supernote-bridge = {
         description = "Supernote Open Private Cloud webhook bridge (VM test)";
