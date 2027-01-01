@@ -9,16 +9,17 @@ locking yourself out, GitHub Actions OIDC Workload Identity Federation, and
 running [`deploy.yml`](../.github/workflows/deploy.yml) with Tailscale OIDC and
 Tailscale SSH (zero static Tailscale or SSH secrets).
 
-> [!WARNING]
-> All four NixOS hosts currently default to
-> `my.tailscale.trustedInterface = true`
-> ([`nixos-modules/tailscale.nix`](../nixos-modules/tailscale.nix)), which puts
-> `tailscale0` in `networking.firewall.trustedInterfaces`. Until you set
-> `my.tailscale.trustedInterface = false` on each host, **the Tailscale policy
-> file is the sole network boundary** for `teeny:18090` (`supernote-bridge`
-> webhook) and `personal-desktop:4096` (`opencode-server`). AdGuard Home Web UI
+> [!NOTE]
+> All four NixOS hosts default to
+> `my.tailscale.trustedInterface = false`
+> ([`nixos-modules/tailscale.nix`](../nixos-modules/tailscale.nix)), so
+> `tailscale0` is **not** in `networking.firewall.trustedInterfaces`. Host
+> firewalls enforce defense-in-depth behind Tailscale ACLs, opening explicit
+> per-interface `tailscale0` ports only where needed (for example,
+> `personal-desktop` allows TCP `4096` for `opencode-server`). `teeny:18090`
+> (`supernote-bridge` webhook) is allowed on `podman0` only, AdGuard Home Web UI
 > (`3001`) is bound to `127.0.0.1` on `teeny` and omitted from the tailnet
-> grants; removed legacy Supernote ports (`18072`, `19072`, `19443`) remain
+> grants, and removed legacy Supernote ports (`18072`, `19072`, `19443`) remain
 > denied by ACL test as defense-in-depth.
 
 ## Design summary
@@ -91,11 +92,11 @@ omitted from `tagOwners` and all grants.
 
 PR #197 added three declarative options on `my.tailscale`:
 
-| Option                          | Default | Effect                                                                                                                                     |
-| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `my.tailscale.ssh.enable`       | `false` | Appends `"--ssh"` to `services.tailscale.extraSetFlags`, enabling Tailscale SSH on the node.                                               |
-| `my.tailscale.tags`             | `[ ]`   | Appends `"--advertise-tags=<csv>"` to `services.tailscale.extraUpFlags` so nodes advertise their ACL tags on enrollment.                   |
-| `my.tailscale.trustedInterface` | `true`  | Controls whether `tailscale0` is added to `networking.firewall.trustedInterfaces`. Set `false` once ACLs and host firewall rules are live. |
+| Option                          | Default | Effect                                                                                                                                                                            |
+| ------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `my.tailscale.ssh.enable`       | `false` | Appends `"--ssh"` to `services.tailscale.extraSetFlags`, enabling Tailscale SSH on the node.                                                                                      |
+| `my.tailscale.tags`             | `[ ]`   | Appends `"--advertise-tags=<csv>"` to `services.tailscale.extraUpFlags` so nodes advertise their ACL tags on enrollment.                                                          |
+| `my.tailscale.trustedInterface` | `false` | Controls whether `tailscale0` is added to `networking.firewall.trustedInterfaces`. Defaults to `false`; hosts open explicit per-interface `tailscale0` ports as defense-in-depth. |
 
 > [!NOTE]
 > No host currently enables `my.tailscale.exitNode.enable` (when enabled,
@@ -302,8 +303,8 @@ read the `github_*_client_id` / `github_*_audience` outputs.
    `my.tailscale.ssh.enable = true;`. Also set `my.tailscale.tags` —
    `[ "tag:server" ]` on `teeny` (adding `"tag:openbao"` when OpenBao runs via
    `tailscale serve`) and `[ "tag:workstation" "tag:deploy-target" ]` on
-   `personal-desktop` — and set `my.tailscale.trustedInterface = false;` once
-   ACLs and per-service firewall rules are verified.
+   `personal-desktop` (`my.tailscale.trustedInterface` already defaults to
+   `false`).
 2. **Policy rules**:
    - `group:admin` is granted `tcp:22` and Tailscale SSH (`action = "check"`,
      `checkPeriod = "12h"`, `users = operatorSshUsers`, i.e.

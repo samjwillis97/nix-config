@@ -10,7 +10,12 @@
   ];
 
   config = {
-    networking.networkmanager.enable = true;
+    networking = {
+      networkmanager.enable = true;
+      # Keep opencode-server (0.0.0.0:4096) reachable from group:admin over
+      # Tailscale while tailscale0 stays untrusted and LAN remains blocked.
+      firewall.interfaces.tailscale0.allowedTCPPorts = [ 4096 ];
+    };
 
     # Sam's home.nix is shared by every host, so enable Antigravity here to
     # keep the app and its remote access on this machine only.
@@ -127,8 +132,9 @@
       opencode = {
         enable = true;
         # Bind all interfaces and let the firewall control reachability:
-        # tailscale0 is trusted, while the LAN stays blocked because
-        # openFirewall is off. Do not bind a Tailscale address here; it can
+        # tailscale0 explicitly allows TCP 4096, while the LAN stays blocked
+        # because openFirewall is off and all other unlisted ports remain
+        # blocked on tailscale0. Do not bind a Tailscale address here; it can
         # change, and a wildcard bind has no boot-order dependency on it.
         hostname = "0.0.0.0";
         passwordFile = config.my.openbao.agent.secrets."opencode-server-password".path;
