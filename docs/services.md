@@ -106,8 +106,8 @@ applies fails the build; delete a patch once the new release includes the fix.
 
 `bootstrap.enable` (default) registers the first account through the
 `/api/user/register` endpoint with `adminEmail` and the password from the
-SOPS secret named by `secrets.adminPassword` (declared in
-[`secrets/supernote-opc/`](../secrets/supernote-opc/default.nix)). The first
+OpenBao agent secret named by `secrets.adminPassword` (mapped from
+`kv/shared/supernote-opc/app`). The first
 user on an empty server becomes the administrator, and the server then closes
 public registration. A successful registration drops
 `${dataDir}/.admin-registered`, so the one-shot does not run again; delete
@@ -137,13 +137,10 @@ does not compile existing notebooks: start a backfill from the Wiki tab
 trusting the output. Notebooks that synced before OCR was on may need to be
 reprocessed from the Web UI.
 
-`secrets/supernote-opc/default.nix` declares all of its keys
-(`supernote-opc/admin-password`, `supernote-opc/gemini-api-key` and
-`supernote-opc/webhook-secret`) whenever the module is imported, as the media
-secrets do. Every key must exist in `secrets/supernote-opc/secrets.yaml`
-(`nix develop -c sops secrets/supernote-opc/secrets.yaml`) before the host
-deploys, even for features that are off, or sops-nix fails when it activates
-the missing secret.
+The host maps `supernote-opc/admin-password`, `supernote-opc/gemini-api-key`,
+and `supernote-opc/webhook-secret` in `my.openbao.agent.secrets` from
+`kv/shared/supernote-opc/app`. Seed every required key in OpenBao before
+enabling the corresponding feature.
 
 ### Webhook notifications
 
@@ -173,10 +170,8 @@ side.
 
 Run these in order when bringing up a new host:
 
-1. Create `secrets/supernote-opc/secrets.yaml` with the
-   `supernote-opc/admin-password`, `supernote-opc/gemini-api-key`, and
-   `supernote-opc/webhook-secret` keys (`sops` on a machine whose identity is
-   in the file's creation rule).
+1. Seed `kv/shared/supernote-opc/app` in OpenBao with `admin-password`,
+   `gemini-api-key`, and `webhook-secret`.
 2. Review and apply the ingress routes through the Terranix Cloudflare change
    (the tunnel hostnames follow the routes, so the DNS records and tunnel
    ingress are part of that plan).
@@ -388,59 +383,45 @@ account), Thunderbird, or another CalDAV client. The bridge creates the
 
 ### Bridge secrets and setup
 
-The bridge uses six SOPS values. All of them must exist in their secrets file
-before a host that imports the secret module deploys, whether or not the
-matching feature is on (use a placeholder for one you are not using yet). Add
-them with `nix develop -c sops`; do not
-create or commit a plaintext YAML file:
+The bridge uses six OpenBao secrets:
 
-- `supernote-opc/webhook-secret` in `secrets/supernote-opc/secrets.yaml`,
-  shared with OPC. Generate it once with `openssl rand -hex 32` and use the
-  same value in `my.supernoteOpc.webhooks.secret` (the default name).
-- `supernote-bridge/opc-api-key` in `secrets/supernote-bridge/secrets.yaml`.
-  Create the key in the OPC web UI under Settings, Access & API Keys; the
-  bridge uses it for the event log and the task/file tools.
-- `supernote-bridge/caldav-password` in the same file. Use the Fastmail app
-  password. The bridge loads it only when `my.supernoteBridge.caldav.user` is
-  set.
-- `supernote-bridge/llm-api-key` in the same file. Use the key for the chosen
-  model provider. The bridge loads it only when `my.supernoteBridge.llm.baseUrl`
+- `supernote-opc/webhook-secret` from `kv/shared/supernote-opc/app`
+  (field `webhook-secret`), shared with OPC. Generate it once with
+  `openssl rand -hex 32` and use the same value in
+  `my.supernoteOpc.webhooks.secret` (the default name).
+- `supernote-bridge/opc-api-key` from `kv/shared/supernote-bridge/app`
+  (field `opc-api-key`). Create the key in the OPC web UI under Settings,
+  Access & API Keys; the bridge uses it for the event log and the task/file
+  tools.
+- `supernote-bridge/caldav-password` in the same OpenBao path. Use the Fastmail
+  app password. The bridge loads it only when `my.supernoteBridge.caldav.user`
   is set.
-- `supernote-bridge/api-device-token` in the same file. A bearer token stored
-  only on the Supernote device; it can list and decide reviews and create/list
-  requests.
-- `supernote-bridge/api-agent-token` in the same file. A bearer token given to
-  agents and webhook consumers; it can do the agent side of both loops.
+- `supernote-bridge/llm-api-key` in the same OpenBao path. Use the key for the
+  chosen model provider. The bridge loads it only when
+  `my.supernoteBridge.llm.baseUrl` is set.
+- `supernote-bridge/api-device-token` in the same OpenBao path. A bearer token
+  stored only on the Supernote device; it can list and decide reviews and
+  create/list requests.
+- `supernote-bridge/api-agent-token` in the same OpenBao path. A bearer token
+  given to agents and webhook consumers; it can do the agent side of both
+  loops.
 
-Webhook subscribers add two more SOPS values per subscriber, named by their
+Webhook subscribers add two more OpenBao secrets per subscriber, named by their
 `urlSecret` and `secretSecret` options. For a subscriber named `amp`, the
 defaults are `supernote-bridge/webhook-amp-url` and
 `supernote-bridge/webhook-amp-secret`; the URL is secret because it acts as a
-password. The secret module declares these names for every configured
-subscriber, so only the encrypted values need adding.
+password.
 
-```sh
-nix develop -c sops secrets/supernote-opc/secrets.yaml
-nix develop -c sops secrets/supernote-bridge/secrets.yaml
-```
+The `supernote-opc/webhook-secret` mapping is shared with OPC; the bridge's
+default `webhookSecretFile` points at that generated OpenBao agent path and the
+module asserts it is declared in `my.openbao.agent.secrets`.
 
-The new group's creation rule in `.sops.yaml` encrypts to the same recipients
-as `secrets/supernote-opc` (`sam`, `sam-wsl-personal`, and `teeny`). The
-`supernote-opc/webhook-secret` declaration belongs to the OPC secret module;
-the bridge's default `webhookSecretFile` points at that generated path and the
-module asserts it is declared. The bridge's own keys are declared by
-[`secrets/supernote-bridge/default.nix`](../secrets/supernote-bridge/default.nix),
-which declares all five unconditionally.
-
-Import the bridge's secret module in the host, then enable both sides. The OPC
-webhook options are described in
+Map the secrets in `my.openbao.agent.secrets` on the host, then enable both
+sides. The OPC webhook options are described in
 [the pilot section](#webhook-notifications). An example host block:
 
 ```nix
-{ secretModules, ... }:
 {
-  imports = [ secretModules.supernote-bridge ];
-
   my.supernoteOpc.webhooks = {
     enable = true;
     url = "http://10.88.0.1:18090/webhook";
@@ -496,9 +477,9 @@ bridge=$(nix build --no-link --print-out-paths .#supernote-bridge)/bin/supernote
 
 sudo systemd-run --wait --pipe --collect \
   --property=Environment="$(systemctl show supernote-bridge.service -p Environment --value)" \
-  --property=LoadCredential=opc-api-key:/run/secrets/supernote-bridge/opc-api-key \
-  --property=LoadCredential=webhook-secret:/run/secrets/supernote-opc/webhook-secret \
-  --property=LoadCredential=caldav-password:/run/secrets/supernote-bridge/caldav-password \
+  --property=LoadCredential=opc-api-key:/run/openbao-secrets/supernote-bridge/opc-api-key \
+  --property=LoadCredential=webhook-secret:/run/openbao-secrets/supernote-opc/webhook-secret \
+  --property=LoadCredential=caldav-password:/run/openbao-secrets/supernote-bridge/caldav-password \
   "$bridge" init
 ```
 
@@ -507,7 +488,7 @@ sudo systemd-run --wait --pipe --collect \
 the task list, and the LLM. Each step prints one `PASS name: detail` or
 `FAIL name: detail` line and the command exits non-zero if any step fails. Use
 the same `systemd-run` invocation with `doctor` instead of `init`, adding
-`--property=LoadCredential=llm-api-key:/run/secrets/supernote-bridge/llm-api-key`
+`--property=LoadCredential=llm-api-key:/run/openbao-secrets/supernote-bridge/llm-api-key`
 when the LLM is configured. Include only credentials the host actually loads; a
 missing `LoadCredential` source makes the transient unit fail before the
 command runs. A feature that is not configured reports `FAIL`, so `doctor` is a
@@ -1045,7 +1026,7 @@ usual ephemeral range and leaves 49374 for interactive accounts.
 
 To use OpenCode Desktop as another account, launch it as that account and add
 the server by address (`http://<host>:4096`) with the `opencode-server-password`
-value from `sudo cat /run/secrets/opencode-server-password`. The server runs as
+value from `sudo cat /run/openbao-secrets/opencode-server-password`. The server runs as
 `opencode` with `ProtectHome`, so its projects are limited to
 `/var/lib/opencode/workspace` and any `my.opencode.extraReadWritePaths`;
 `/home` is not visible to it.
@@ -1169,8 +1150,9 @@ VM.
 
 ## Source map
 
-- [Supernote Open Private Cloud module](../nixos-modules/supernote-opc/default.nix) and [OPC secrets](../secrets/supernote-opc/default.nix)
-- [Supernote bridge module](../nixos-modules/supernote-bridge/default.nix) and [bridge secrets](../secrets/supernote-bridge/default.nix)
+- [Supernote Open Private Cloud module](../nixos-modules/supernote-opc/default.nix)
+- [Supernote bridge module](../nixos-modules/supernote-bridge/default.nix)
+- [OpenBao runtime secrets](openbao.md)
 - [Local ingress](../nixos-modules/ingress.nix) and [Cloudflared connector](../nixos-modules/cloudflared.nix)
 - [Actual wrapper](../nixos-modules/actual.nix)
 - [Media wrapper](../nixos-modules/media/default.nix) and [Jellyfin wrapper](../nixos-modules/media/jellyfin.nix)

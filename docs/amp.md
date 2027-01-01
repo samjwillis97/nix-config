@@ -63,28 +63,26 @@ smoke test.
 
 ## Credentials and final host enablement
 
-The SOPS module declares two independent keys in the host-specific encrypted
-file `secrets/amp/teeny.yaml`:
+The OpenBao agent declares two independent secrets sourced from
+`kv/hosts/teeny/amp`:
 
-- `amp-api-key`: a long-lived Amp access token used as `AMP_API_KEY` (not a
-  short-lived browser login token);
-- `amp-github-token`: a GitHub fine-grained token used as `GH_TOKEN`, limited to
-  the repositories selected for this runner. Grant repository contents
-  read/write and pull requests read/write only when those actions are required.
+- `amp-api-key` (field `api-key`): a long-lived Amp access token used as
+  `AMP_API_KEY` (not a short-lived browser login token);
+- `amp-github-token` (field `github-token`): a GitHub fine-grained token used
+  as `GH_TOKEN`, limited to the repositories selected for this runner. Grant
+  repository contents read/write and pull requests read/write only when those
+  actions are required.
 
-The operator creates and edits the encrypted file locally with the configured
-SOPS identity, for example `sops edit secrets/amp/teeny.yaml`. Enter the values
-only into the SOPS editor; do not send them through chat, put them in Nix source,
-commit plaintext, or create placeholder files. Reuse the existing
-`.sops.yaml` recipient rule for `secrets/**/teeny.yaml`; do not add a broader
-recipient. Verify the encrypted file can be decrypted by the intended host
-identity without printing its values.
+The operator seeds and updates the values in OpenBao (for example via
+`bao kv put kv/hosts/teeny/amp api-key=... github-token=...`). Do not send
+them through chat, put them in Nix source, commit plaintext, or create
+placeholder files.
 
-Only after the encrypted file exists and its keys have been verified should the
-reviewed host change import `secretModules.amp`, set
-`my.amp.runner.enable = true`, and point `apiKeyFile` and `githubTokenFile` at
-the corresponding SOPS secret paths. The module requires both paths and the
-runner ID. The host already has this wiring. Validate the enabled
+Once the OpenBao secret exists, the host configuration maps `amp-api-key` and
+`amp-github-token` in `my.openbao.agent.secrets`, sets
+`my.amp.runner.enable = true`, and points `apiKeyFile` and `githubTokenFile` at
+`config.my.openbao.agent.secrets.*.path`. The module requires both paths and
+the runner ID. The host already has this wiring. Validate the enabled
 configuration and build it without switching. Keep any later activation behind
 separate deployment approval.
 
