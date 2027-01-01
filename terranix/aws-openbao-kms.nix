@@ -100,8 +100,8 @@ in
 
     # Mirrors terranix/aws-waybook-location.nix: OpenTofu manages the IAM access
     # key lifecycle and exposes it via sensitive outputs so the operator can
-    # read it via `tofu output -raw` into teeny's SOPS sharedCredentialsFile
-    # (secrets/openbao/teeny.yaml, loaded via systemd LoadCredential).
+    # read it via `tofu output -raw` into teeny's bootstrap
+    # `/var/lib/openbao-bootstrap/aws-credentials` file.
     #
     # SEC-04 note: the secret access key is stored in plaintext inside the
     # shared S3 state bucket (SSE-AES256, private, versioned). Treat the state

@@ -32,13 +32,14 @@ in
     };
 
     authKeyFile = lib.mkOption {
-      type =
-        with lib.types;
-        oneOf [
-          path
-          str
-        ];
-      description = "File containing authKey";
+      type = lib.types.nullOr (
+        lib.types.oneOf [
+          lib.types.path
+          lib.types.str
+        ]
+      );
+      default = null;
+      description = "Optional file containing a Tailscale enrollment auth key.";
       example = "/var/lib/myKey";
     };
   };
@@ -48,16 +49,13 @@ in
       {
         services.tailscale = {
           enable = true;
-          inherit (cfg) authKeyFile;
           extraSetFlags = lib.optional cfg.ssh.enable "--ssh";
           extraUpFlags = lib.optional (cfg.tags != [ ]) (
             "--advertise-tags=" + lib.concatStringsSep "," cfg.tags
           );
-        };
-
-        systemd.services.tailscaled-autoconnect = lib.mkIf (config.sops.secrets != { }) {
-          after = [ "sops-install-secrets.service" ];
-          requires = [ "sops-install-secrets.service" ];
+        }
+        // lib.optionalAttrs (cfg.authKeyFile != null) {
+          inherit (cfg) authKeyFile;
         };
 
         networking.firewall = {

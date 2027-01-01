@@ -1,13 +1,13 @@
 # Media restore playbook
 
-[Services](services.md) · [Operations](operations.md) · [Secrets](../secrets/README.md)
+[Services](services.md) · [Operations](operations.md) · [OpenBao](openbao.md)
 
 This is the operator procedure for restoring the media stack from the
 `my.media.backup` restic repository. Use the
 [restore drill](services.md#media-state-backups) to rehearse the path against a
 throwaway VM before relying on it. The automatic
 `media-backup-restore.service` restores the **latest** snapshot; manual restic
-commands are required when that snapshot is bad or SOPS is unavailable.
+commands are required when that snapshot is bad or OpenBao is unavailable.
 
 ## What the backup contains
 
@@ -15,13 +15,12 @@ commands are required when that snapshot is bad or SOPS is unavailable.
 - Consistent SQLite copies of Jellyfin's `data/*.db`, plus Jellyfin config,
   metadata, and plugins.
 - Decypharr's `db/` and `usenet/` state.
-- Seerr's `settings.json`, the Radarr/Sonarr/Prowlarr config directories, the
-  `/data/media` and `/data/downloads` symlink trees, and the host SOPS key.
+- Seerr's `settings.json`, the Radarr/Sonarr/Prowlarr config directories, and the
+  `/data/media` and `/data/downloads` symlink trees.
 
 It is **not** a media archive. The media paths are symlinks to Decypharr's
 upstream releases; if the provider has expired the release, the library records
-restore but playback still fails. The bucket also contains the host age
-identity, so protect the B2 account and application key as sensitive data.
+restore but playback still fails.
 
 ## Recovery kit
 
@@ -31,12 +30,6 @@ Keep these outside `teeny` and outside the repository:
   live in OpenBao at `kv/shared/media-backup/b2` (`account-id`,
   `application-key`) and `kv/shared/media-backup/restic` (`password`), with an
   offline backup in 1Password for when OpenBao is unavailable.
-- The `sam` age identity. It can decrypt the remaining SOPS files (such as
-  `secrets/tailscale/secrets.yaml`).
-- The `teeny` system age identity, if you want to keep the existing SOPS
-  recipient for `tailscale-auth-key`. The backup contains
-  `/var/lib/sops-nix/key.txt`, but repository access is needed before it can be
-  read.
 - A checkout of this repository, access to the deploy account or host console,
   the B2 bucket name and path, and the B2 account console.
 
@@ -46,13 +39,12 @@ values and OpenBao are both lost, the repository is unreadable.
 
 ## Choose the path
 
-| Situation                                                | Procedure                                              |
-| -------------------------------------------------------- | ------------------------------------------------------ |
-| `teeny` is running but media state is lost or corrupted  | [In-place restore](#in-place-restore-on-teeny)         |
-| Replacing `teeny` and keeping its age identity           | [Recover the old key](#recover-the-original-teeny-key) |
-| Replacing `teeny` with a new age identity                | [Rekey first](#rekey-to-a-new-host-identity)           |
-| Only a few files are needed                              | [Partial restore](#partial-restore)                    |
-| The latest snapshot is bad or SOPS cannot start the unit | [Manual restore](#manual-full-restore)                 |
+| Situation                                                   | Procedure                                      |
+| ----------------------------------------------------------- | ---------------------------------------------- |
+| `teeny` is running but media state is lost or corrupted     | [In-place restore](#in-place-restore-on-teeny) |
+| Replacing `teeny`                                           | [Replacement host](#replacement-host)          |
+| Only a few files are needed                                 | [Partial restore](#partial-restore)            |
+| The latest snapshot is bad or OpenBao cannot start the unit | [Manual restore](#manual-full-restore)         |
 
 ## Before any restore
 
@@ -103,14 +95,10 @@ the target. Remove the directory after the restore.
    restored state is verified. A backup that runs after data loss can become
    the latest snapshot.
 
-6. Decide the SOPS key strategy before activating a replacement host. The
-   automatic restore includes `/var/lib/sops-nix/key.txt`; on a new host that
-   can overwrite the new identity with the old one.
-
 ## In-place restore on teeny
 
-Use this when `teeny` still boots and its SOPS identity still decrypts the
-repository credentials.
+Use this when `teeny` still boots and OpenBao provides the repository
+credentials.
 
 ```bash
 ssh teeny
@@ -131,9 +119,9 @@ sudo reboot
 
 The unit stops Jellyfin, the three \*arr services, Seerr, and Decypharr; restores
 the latest snapshot; recreates the PostgreSQL databases from the dumps; installs
-the staged Jellyfin databases and Decypharr state with service ownership;
-reinstalls the SOPS secrets; and starts the services. Reboot afterwards so
-`nixflix` reconciles setup units that ran before the restore.
+the staged Jellyfin databases and Decypharr state with service ownership; and
+starts the services. Reboot afterwards so `nixflix` reconciles setup units that
+ran before the restore.
 
 See [Verify the restore](#verify-the-restore). If the unit fails, read the
 journal before retrying; the state may be partially restored.
@@ -144,94 +132,6 @@ Follow the [remote deployment bootstrap](operations.md#remote-deployment) for
 the new machine. Do not enable a second timer against the same repository path
 while recovering: the automatic unit uses the `media-stack` host label and
 would mix snapshots if both hosts back up to the same path.
-
-### Recover the original teeny key
-
-This is the simplest replacement path and keeps the existing SOPS recipient.
-
-1. On a trusted machine, create a protected credential directory from OpenBao
-   (or from the offline 1Password recovery kit):
-
-   ```bash
-   nix develop
-   umask 077
-   install -d -m 0700 "$HOME/media-recovery"
-   bao kv get -field=account-id kv/shared/media-backup/b2 > "$HOME/media-recovery/b2-account-id"
-   bao kv get -field=application-key kv/shared/media-backup/b2 > "$HOME/media-recovery/b2-application-key"
-   bao kv get -field=password kv/shared/media-backup/restic > "$HOME/media-recovery/restic-password"
-   ```
-
-2. Restore only the old host key from the snapshot:
-
-   ```bash
-   export RESTIC_REPOSITORY='b2:swillis-media-backups:teeny'
-   export RESTIC_PASSWORD="$(cat "$HOME/media-recovery/restic-password")"
-   export B2_ACCOUNT_ID="$(cat "$HOME/media-recovery/b2-account-id")"
-   export B2_ACCOUNT_KEY="$(cat "$HOME/media-recovery/b2-application-key")"
-   nix shell nixpkgs#restic -c restic snapshots --host media-stack --tag media-stack
-   nix shell nixpkgs#restic -c restic restore SNAPSHOT_ID \
-     --target /tmp/teeny-key \
-     --include /var/lib/sops-nix/key.txt
-   ```
-
-3. Install the recovered identity on the new host and verify its public
-   recipient matches the `teeny` recipient in `.sops.yaml`:
-
-   ```bash
-   sudo install -d -m 0700 /var/lib/sops-nix
-   sudo install -m 0600 /tmp/teeny-key/var/lib/sops-nix/key.txt /var/lib/sops-nix/key.txt
-   sudo nix shell nixpkgs#age -c age-keygen -y /var/lib/sops-nix/key.txt
-   ```
-
-4. Deploy the host with the normal `teeny` configuration. The old system
-   identity decrypts `secrets/tailscale/secrets.yaml`, and OpenBao supplies the
-   `media-backup` credentials once the host rejoins Tailscale. Disable the
-   backup timer for this first deployment as described under
-   [Deploy and restore](#deploy-and-restore), then run the
-   [in-place restore](#in-place-restore-on-teeny) and reboot.
-
-Remove `/tmp/teeny-key` after installing the key. Do not commit or copy the
-private identity into the repository or a Nix store path.
-
-### Rekey to a new host identity
-
-Use this when the old `teeny` identity is intentionally retired. This changes
-the SOPS recipient set and the new host's key must not be overwritten by the
-snapshot's old key.
-
-1. Install NixOS and let it generate the new `/var/lib/sops-nix/key.txt` (or
-   pre-provision it as described in the [secret guide](../secrets/README.md)).
-   Record only the public recipient:
-
-   ```bash
-   sudo nix shell nixpkgs#age -c age-keygen -y /var/lib/sops-nix/key.txt
-   ```
-
-2. On the trusted machine with the `sam` identity, update the `teeny`
-   recipient in `.sops.yaml` (used by `secrets/tailscale/secrets.yaml`), then
-   re-encrypt the file:
-
-   ```bash
-   sops updatekeys secrets/tailscale/secrets.yaml
-   ```
-
-3. Deploy the normal host configuration once so SOPS and the service
-   definitions exist. Disable the backup timer for this deployment as described
-   under [Deploy and restore](#deploy-and-restore); the empty host must not
-   create a "latest" snapshot.
-
-4. For the restore, prevent the old snapshot key from replacing the new host
-   key. Either set `my.media.backup.sopsKeyFile = null;` in the host
-   configuration for the restore deployment, or use the
-   [manual restore](#manual-full-restore) and do not include
-   `/var/lib/sops-nix/key.txt` in the restic `--include` list. With the option
-   set to `null`, the automatic restore still handles the databases, Jellyfin,
-   Decypharr, and the symlink trees, but not the host identity.
-
-5. After the restore succeeds, remove the temporary `sopsKeyFile = null`,
-   redeploy, and take a fresh backup so the new host identity is protected by
-   the backup. Verify the new recipient can decrypt the SOPS file before
-   removing the old `teeny` recipient.
 
 ### Deploy and restore
 
@@ -248,8 +148,7 @@ Alternatively, on the host after its initial bootstrap:
 sudo nixos-rebuild switch --flake .#teeny
 ```
 
-Wait for `postgresql.service`, `postgresql-setup.service`, and
-`sops-install-secrets.service`, then run the
+Wait for `postgresql.service` and `postgresql-setup.service`, then run the
 [in-place restore](#in-place-restore-on-teeny). On any replacement host, disable
 its backup timer for the first deployment and leave it disabled until the
 restore is verified:
@@ -262,14 +161,13 @@ A temporary target must stay disabled. The `media-backup` credentials live in
 OpenBao under `kv/shared/media-backup/*`; a host such as `staging-vm` cannot
 read them unless its policy in `terranix/openbao.nix` grants access, or you
 provide temporary credential files outside the Nix store. After verification,
-remove the override and redeploy; the next backup protects the restored host
-identity.
+remove the override and redeploy.
 
 ## Manual full restore
 
-Use this when the automatic service cannot start because SOPS is unavailable,
-or when you need a snapshot other than the latest. Run the restore in a root
-shell on the target with the repository credentials available.
+Use this when the automatic service cannot start because OpenBao is
+unavailable, or when you need a snapshot other than the latest. Run the restore
+in a root shell on the target with the repository credentials available.
 
 ```bash
 sudo -s
@@ -286,7 +184,6 @@ Stop the media services, then restore the snapshot's state. Replace
 ```bash
 systemctl stop jellyfin radarr sonarr prowlarr seerr decypharr 2>/dev/null || true
 
-# Omit the key include when keeping a new host identity.
 nix shell nixpkgs#restic -c restic restore SNAPSHOT_ID \
   --target / \
   --include /run/media-backup \
@@ -297,8 +194,7 @@ nix shell nixpkgs#restic -c restic restore SNAPSHOT_ID \
   --include /var/lib/prowlarr \
   --include /var/lib/decypharr \
   --include /data/media \
-  --include /data/downloads \
-  --include /var/lib/sops-nix/key.txt
+  --include /data/downloads
 ```
 
 Install the consistent Jellyfin databases and Decypharr state with the same
@@ -338,12 +234,9 @@ nix shell nixpkgs#postgresql -c bash -c '
 '
 ```
 
-If you restored the host identity, reinstall the SOPS secrets before starting
-services. If you are keeping a new host identity, do not overwrite it; start the
-services and let the existing SOPS activation handle the secrets.
+Start the services and reboot so `nixflix` reconciles its setup units:
 
 ```bash
-systemctl start sops-install-secrets.service 2>/dev/null || true
 systemctl start radarr sonarr prowlarr decypharr seerr jellyfin 2>/dev/null || true
 reboot
 ```
@@ -433,9 +326,6 @@ replaces the recovery point with a bad snapshot.
 - **B2 `Class B` cap or transaction error:** raise the cap or wait for the
   billing period to reset, then rerun. The restore has not completed; inspect
   the unit before retrying.
-- **SOPS activation fails:** the host key is missing or does not match the
-  encrypted recipients. Recover the original key or rekey as above. Do not log
-  the secret values or the private identity.
 - **Latest snapshot is bad:** use the manual path with an earlier snapshot ID.
   Retention keeps 7 daily, 4 weekly, and 6 monthly snapshots by default. Check
   Jellyfin integrity and the PostgreSQL tables before taking a new backup.
@@ -463,5 +353,3 @@ replaces the recovery point with a bad snapshot.
 - Re-enable the backup timer after verification if it was disabled.
 - Confirm one clean backup exists after the restored state is verified.
 - Record the recovery date and the snapshot used in the incident notes.
-- If you rekeyed the SOPS group, remove the old recipient only after the new
-  host has successfully decrypted the secrets and completed a restore.

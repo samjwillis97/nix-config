@@ -259,12 +259,11 @@ pkgs.testers.runNixOSTest {
     restore.succeed("test \"$(stat -c %u:%g /var/lib/jellyfin/data/jellyfin.db)\" = 146:169")
     restore.succeed("test -n \"$(find /var/lib/jellyfin/metadata -type f -print -quit)\"")
 
-    # Application state and the SOPS host identity.
+    # Application state.
     restore.succeed("test -s /var/lib/radarr/config.xml")
     restore.succeed("test -s /var/lib/sonarr/config.xml")
     restore.succeed("test -s /var/lib/prowlarr/config.xml")
     restore.succeed("test -s /var/lib/seerr/settings.json")
-    restore.succeed("test -s /var/lib/sops-nix/key.txt")
 
     # Decypharr's append-only stores.
     restore.succeed("test -s /var/lib/decypharr/db/entries.db")
@@ -282,7 +281,7 @@ pkgs.testers.runNixOSTest {
     restore.succeed("runuser -u postgres -- psql -d prowlarr -tAc 'SELECT count(*) FROM \"Indexers\"' | grep -qE '^[1-9]'")
 
     print("Restored sizes:")
-    print(restore.succeed("du -sh /var/lib/jellyfin /var/lib/radarr /var/lib/sonarr /var/lib/prowlarr /var/lib/seerr /var/lib/decypharr /var/lib/sops-nix /data/media"))
+    print(restore.succeed("du -sh /var/lib/jellyfin /var/lib/radarr /var/lib/sonarr /var/lib/prowlarr /var/lib/seerr /var/lib/decypharr /data/media"))
   ''
   + pkgs.lib.optionalString websites ''
     restore.wait_for_unit("jellyfin.service")

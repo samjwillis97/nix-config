@@ -103,8 +103,8 @@ let
     env:
     "repo:${stateSettings.githubOwner}@${stateSettings.githubOwnerId}/${repoName}@${stateSettings.githubRepoId}:environment:${env}";
 
-  # KV v2 mount and clean path layout mirroring every trust boundary in
-  # .sops.yaml:
+  # KV v2 mount and clean path layout by host, shared group, agent, and CI
+  # environment:
   #   kv/data/hosts/<host>/*
   #   kv/data/shared/<group>/*
   #   kv/data/agents/<agent>/*
@@ -117,19 +117,15 @@ let
       "supernote-bridge"
       "media"
       "media-backup"
-      "tailscale"
     ];
     personal-desktop = [
-      "tailscale"
+      "development"
     ];
     staging-vm = [
       "development"
       "media"
-      "tailscale"
     ];
-    wsl-personal = [
-      "tailscale"
-    ];
+    wsl-personal = [ ];
   };
 
   agents = [
@@ -362,7 +358,7 @@ assert lib.assertMsg (
     vault_mount.kv = {
       path = kvMount;
       type = "kv";
-      description = "Key-value v2 secrets store mirroring .sops.yaml trust boundaries";
+      description = "Key-value v2 secrets store scoped by host, shared group, agent, and CI environment";
       options = {
         version = "2";
       };

@@ -90,7 +90,7 @@ At runtime, systemd copies each source into its protected credentials directory.
 The startup wrapper reads and exports the values immediately before executing
 Amp. Do not add credentials to `Environment=`, `ExecStart`, Git URLs, generated
 settings, shell traces, or logs. The agent process necessarily has access to
-both tokens; SOPS and systemd credentials protect storage and delivery, not
+both tokens; OpenBao and systemd credentials protect storage and delivery, not
 against code running as the agent.
 
 ### Rotation or suspected compromise
@@ -98,13 +98,14 @@ against code running as the agent.
 1. Revoke the old Amp token in Amp Security Settings and the old GitHub token in
    GitHub. If compromise is suspected, revoke first; do not wait for a normal
    deployment window.
-2. Create replacement credentials with the same least-privilege scopes and edit
-   the encrypted SOPS file locally. Keep the two values in their separate keys.
-3. Review the encrypted-file diff and secret names only. Do not print decrypted
-   values or put them in a command argument.
-4. Follow the approved deployment process to install the new secrets. The SOPS
-   declarations request a restart of `amp-runner.service` when either secret
-   changes. If the unit is not running, inspect its status before starting it.
+2. Create replacement credentials with the same least-privilege scopes and
+   update the corresponding OpenBao KV entries. Keep the two values in their
+   separate keys.
+3. Verify the secret names and metadata only. Do not print secret values or
+   put them in a command argument.
+4. OpenBao Agent automatically renders updated secrets and triggers a restart of
+   `amp-runner.service` when either secret changes. If the unit is not running,
+   inspect its status before starting it.
 5. Confirm service startup from status and journal metadata; never use shell
    tracing or dump the process environment. Test each credential only through
    an approved, non-production repository workflow.
@@ -262,7 +263,7 @@ sudo systemctl restart amp-runner.service
 ```
 
 The service restarts after an unexpected exit and starts after networking and
-SOPS secret installation. A restart can interrupt an active command; persisted
+OpenBao Agent secret rendering. A restart can interrupt an active command; persisted
 threads may be continued, but a running command is not guaranteed to resume.
 Check CPU and memory with host monitoring tools, free disk and Nix-store growth,
 and existing media/service responsiveness before allowing heavy or parallel
@@ -274,7 +275,7 @@ Amp's CLI is pinned through the `llm-agents` flake input. For an upgrade, update
 the input through the repository's normal lock-file review, verify the new CLI
 version and required runner flags, run the full module/VM checks, format and
 build the affected host without switching, and review the effective systemd
-unit and SOPS wiring. The runtime self-update check is disabled; do not update
+unit and OpenBao wiring. The runtime self-update check is disabled; do not update
 the executable from inside a runner thread.
 
 ## Stop, recovery, and cleanup
@@ -295,13 +296,13 @@ checkouts, Git worktrees, and uncommitted changes. The repository does not
 configure an automatic backup for this directory. Arrange and verify a backup
 that is consistent with the desired recovery point, and protect that backup as
 sensitive data. Before restoring to a replacement host, restore the directory
-with owner `amp:amp` and restrictive permissions, provision fresh SOPS
+with owner `amp:amp` and restrictive permissions, provision fresh OpenBao
 credentials, and validate the CLI/configuration without activating the runner.
 Do not restore a stale credential in preference to rotating it.
 
 For suspected credential disclosure, revoke both tokens at their issuing
 services, stop the runner through the approved incident process, preserve logs
-and worktrees for investigation, then provision new credentials through SOPS.
+and worktrees for investigation, then provision new credentials in OpenBao.
 Do not delete evidence or assume deleting a Git worktree revokes its credentials.
 
 ## Operational acceptance checklist

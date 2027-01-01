@@ -123,7 +123,7 @@ def escape_sql(value: str) -> str:
 class CloudDatabase:
     """Runs SQL against the supernotedb MariaDB container.
 
-    The MariaDB container receives the sops-rendered environment file as a
+    The MariaDB container receives the OpenBao-rendered environment file as a
     read-only mount, so the password is expanded by the in-container shell
     and never appears in a host process argument.
     """

@@ -10,7 +10,7 @@ This directory contains reusable **Home Manager** modules. They configure a user
 - A child directory becomes `homeModules.name` when it contains `default.nix`.
 - Other files in a child directory are ignored by the scanner unless its `default.nix` imports them.
 
-The discovered values are collected as `allHomeModules`. For an embedded Home Manager user, `my.home-manager.enable = true` causes `flake-module.nix` to pass all of them through `home-manager.sharedModules`, together with the sops-nix and direnv-instant Home Manager modules. The current repository's user path is embedded Home Manager in NixOS or nix-darwin; `homeModules` is also exported as a flake output for consumers that assemble a standalone Home Manager configuration. A standalone configuration must explicitly assemble the modules it needs.
+The discovered values are collected as `allHomeModules`. For an embedded Home Manager user, `my.home-manager.enable = true` causes `flake-module.nix` to pass all of them through `home-manager.sharedModules`, together with the direnv-instant Home Manager module. The current repository's user path is embedded Home Manager in NixOS or nix-darwin; `homeModules` is also exported as a flake output for consumers that assemble a standalone Home Manager configuration. A standalone configuration must explicitly assemble the modules it needs.
 
 The repository's two unconditional baselines are worth knowing: `home-modules/default.nix` enables Home Manager's own program integration, and `zsh.nix` enables the configured zsh program for every evaluated home. Enabling the Home Manager zsh program does not select zsh as the operating system account's login shell; account shell settings belong in the platform-specific user file.
 
@@ -33,7 +33,7 @@ Use normal Home Manager module arguments and put repository-specific options bel
 
 Use unconditional definitions only for deliberate baselines. Optional applications, shell integrations, and dotfiles should expose an option and guard their configuration with `lib.mkIf`. A module is shared by every integrated user, so do not put a person's identity, secret value, or host-specific path in its unconditional body. Put user choices in `users/<name>/home.nix`.
 
-Integrated Home Manager evaluations receive the extra arguments `inputs`, `secretModules`, and `unstable` from `flake-module.nix`, in addition to normal Home Manager arguments. A user home file can import a discovered secret module using `secretModules.<name>` when that is appropriate; do not duplicate the global Home Manager module imports in the user file.
+Integrated Home Manager evaluations receive the extra arguments `inputs` and `unstable` from `flake-module.nix`, in addition to normal Home Manager arguments. Do not duplicate the global Home Manager module imports in a user file.
 
 The integration also propagates the host's `my.desktop.enable` and `my.work.enable` values with `mkForce`. Configure those host-wide switches on the platform host, then let the shared Home Manager modules consume them. Other `my.*` options, such as `my.development.enable` or `my.git.enable`, are normally selected in the user's `home.nix`.
 

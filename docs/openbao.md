@@ -1,8 +1,7 @@
 # OpenBao secrets management
 
 [Project overview](../README.md) · [Operations](operations.md) ·
-[Development and CI](development.md) · [Secrets](../secrets/README.md) ·
-[Terranix](../terranix/README.md)
+[Development and CI](development.md) · [Terranix](../terranix/README.md)
 
 This document describes the architecture, safe bootstrap sequence, CI
 interaction, and recovery procedures for running [OpenBao](https://openbao.org/)
@@ -10,10 +9,10 @@ on `teeny` with AWS KMS auto-unseal, Tailscale WhoIs-based workload identity,
 `tsidp` human OIDC, and GitHub Actions OIDC.
 
 > [!NOTE]
-> The modules, WhoIs JWT issuer, and Terranix stacks are staged **disabled by
-> default**. `my.openbao.server` and `my.openbao.agent` must not be enabled on
-> `teeny` until the AWS KMS stack is applied and its bootstrap credentials are
-> encrypted in SOPS (see [First-time bootstrap](#first-time-bootstrap)).
+> OpenBao is live on `teeny`, `personal-desktop`, and `staging-vm`, and SOPS
+> has been completely retired from this repository. Bootstrap credentials live
+> out-of-band in `/var/lib/openbao-bootstrap/` (see
+> [First-time bootstrap](#first-time-bootstrap)).
 
 ## Architecture and trust boundaries
 
@@ -68,17 +67,17 @@ Key security properties:
   short-lived JWTs over WireGuard via Tailscale WhoIs. Because `ts-whois-jwt`
   runs on its own `tsnet` identity, even `teeny` itself authenticates over real
   WireGuard rather than a loopback bypass.
-- **Minimal bootstrap secret surface**: SOPS remains the bootstrap layer only
-  for the AWS KMS unseal IAM credentials on `teeny` (and, if needed, Tailscale
-  or `tsnet` join keys). No AWS credentials are placed in the Nix store or
-  Terranix JSON.
+- **Minimal bootstrap secret surface**: Out-of-band root-only files under
+  `/var/lib/openbao-bootstrap/` supply only the AWS KMS unseal IAM credentials
+  on `teeny` (and, if needed, initial Tailscale or `tsnet` join keys). No AWS
+  credentials are placed in the Nix store or Terranix JSON.
 - **Offline / KMS outage caveat**: Auto-unseal depends on AWS KMS reachability.
   While OpenBao is running and already unsealed, an AWS outage does not take
   down existing Raft reads/writes; however, **restarting OpenBao while AWS KMS
   or the internet is unreachable leaves it sealed** until connectivity returns
   (or until seal migration is performed using the offline recovery keys).
-- **Least-privilege namespaces**: Policies in `terranix/openbao.nix` mirror the
-  trust boundaries in [`.sops.yaml`](../.sops.yaml):
+- **Least-privilege namespaces**: Policies in `terranix/openbao.nix` scope
+  access by host, shared group, agent, and CI environment:
   - `kv/data/hosts/<host>/*` — host-specific secrets (`teeny`,
     `personal-desktop`, `staging-vm`, `wsl-personal`).
   - `kv/data/shared/<group>/*` — shared service groups scoped explicitly per
@@ -106,7 +105,7 @@ Key security properties:
 
 `teeny` auto-deploys on **every push to `main`** via
 [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml), and a
-failing SOPS secret installation or systemd unit causes `switch-to-configuration`
+failing systemd unit causes `switch-to-configuration`
 to exit non-zero and `deploy-rs` to roll back the entire host deployment.
 
 Follow this phased merge order:
@@ -135,8 +134,8 @@ Follow this phased merge order:
 2. **Operator bootstrap (between PR 1 and PR 2)**:
    - Apply `terranix/aws-openbao-kms.nix` via GitHub Actions (`aws-plan` /
      `aws-apply`, after running `nix run .#aws-state.apply` once to create the
-     AWS OIDC roles) and store the least-privilege IAM credentials in SOPS for
-     `teeny` (steps 1–2 below).
+     AWS OIDC roles) and store the least-privilege IAM credentials in
+     `/var/lib/openbao-bootstrap/aws-credentials` on `teeny` (steps 1–2 below).
 3. **PR 2 — Enable OpenBao server on `teeny`**:
    - Import the bootstrap secret module and enable `my.openbao.server` (plus
      `tailscaleServe`, `whoisJwt`, and `tsidp`) in `nixos-hosts/teeny/default.nix`.
@@ -229,9 +228,9 @@ IAM user + access key lifecycle lives in Terranix. Because the secret key is
 stored in the shared S3 state bucket (`openbao-kms/terraform.tfstate`), **the
 `aws-plan` GitHub environment must configure a required reviewer (`SEC-04`)**
 so unreviewed PR code can never assume `NixConfigAwsTofuPlan` or read state.
-Read the generated credentials via `tofu output -raw` directly into SOPS
-(`secrets/openbao/teeny.yaml`) and 1Password (never print them in logs or
-commit plaintext):
+Read the generated credentials via `tofu output -raw` directly into
+`/var/lib/openbao-bootstrap/aws-credentials` on `teeny` and 1Password (never
+print them in logs or commit plaintext):
 
 ```console
 nix develop .#aws-openbao-kms
@@ -240,46 +239,22 @@ tofu output -raw openbao_aws_access_key_id
 tofu output -raw openbao_aws_secret_access_key
 ```
 
-### 2. Add the bootstrap SOPS secret for `teeny`
+### 2. Provision bootstrap files under `/var/lib/openbao-bootstrap/` on `teeny`
 
-Create an encrypted file scoped strictly to the operator recovery key and
-`teeny`'s age recipient (confirm the matching rule in `.sops.yaml` first):
-
-```console
-nix develop
-sops edit secrets/openbao/teeny.yaml
-sops filestatus secrets/openbao/teeny.yaml
-sops decrypt secrets/openbao/teeny.yaml >/dev/null
-```
-
-Store the KMS credentials read from `tofu output -raw` in
-`secrets/openbao/teeny.yaml` as an AWS shared credentials file (loaded via
-systemd `LoadCredential` and `AWS_SHARED_CREDENTIALS_FILE`, keeping secrets
-out of the process environment):
-
-```ini
-[default]
-aws_access_key_id = AKIA...
-aws_secret_access_key = ...
-```
-
-Also store a `tsnet` auth key file for `ts-whois-jwt` (`-ts-authkey-file` /
-`TS_WHOIS_JWT_AUTHKEY_FILE`, fallback `TS_AUTHKEY`; never passed as a CLI flag)
-if needed for its initial tailnet join. Never place credentials in Nix
-expressions or commit plaintext files. See [Secrets](../secrets/README.md) for
-recipient rules and verification.
-
-**Alternative: out-of-band `/var/lib/openbao-bootstrap/` hand-bootstrap**
-(used on `teeny` to keep zero bootstrap ciphertext in Git history):
-
-Instead of committing encrypted bootstrap files under `secrets/openbao/`, place
-the root-only runtime files directly on the host under
+Place the root-only runtime files directly on `teeny` under
 `/var/lib/openbao-bootstrap/` (directory mode `0700`, files mode `0600`) and
 reference them as quoted string paths (never bare Nix path literals, so Nix
 never copies them into `/nix/store`):
 
 - `/var/lib/openbao-bootstrap/aws-credentials` — AWS shared credentials INI
-  (`seal.awskms.sharedCredentialsFile`, loaded via systemd `LoadCredential`).
+  (`seal.awskms.sharedCredentialsFile`, loaded via systemd `LoadCredential`):
+
+  ```ini
+  [default]
+  aws_access_key_id = AKIA...
+  aws_secret_access_key = ...
+  ```
+
 - `/var/lib/openbao-bootstrap/ts-whois-jwt-authkey` — raw Tailscale auth key
   (`whoisJwt.authKeyFile`, loaded via systemd `LoadCredential`).
 - `/var/lib/openbao-bootstrap/tsidp-env` — systemd `EnvironmentFile` containing
@@ -293,7 +268,7 @@ In a follow-up PR, configure `my.openbao.server` in
 
 - `seal.type = "awskms"`, `region`, `kmsKeyId`, and `sharedCredentialsFile`
   (`LoadCredential` + `AWS_SHARED_CREDENTIALS_FILE`; preferred over deprecated
-  `credentialsEnvironmentFile`) pointing at the SOPS secret path or
+  `credentialsEnvironmentFile`) pointing at
   `/var/lib/openbao-bootstrap/aws-credentials`.
 - `auditLog.enable = true` (default) to configure the declarative file audit
   device at `/var/log/openbao/audit.log`.
@@ -409,20 +384,16 @@ bao token revoke -self
 unset VAULT_TOKEN BAO_TOKEN
 ```
 
-### 6. Migrate secret groups and agents
+### 6. Manage secret groups and agents
 
-Migrate one secret group at a time:
-
-1. Copy values from SOPS into the matching `kv/` path using `bao kv put` (from
-   an interactive operator shell; avoid passing secrets on shared command lines
-   or logging them).
+1. Write values into the matching `kv/` path using `bao kv put` (from an
+   interactive operator shell; avoid passing secrets on shared command lines or
+   logging them).
 2. Enable `my.openbao.agent` on the target host and declare the secret/template
    mappings under `my.openbao.agent.secrets` (using `secretPath` and computed
    read-only `path`) / `my.openbao.agent.templates`.
 3. Deploy and verify the rendered file path, ownership, mode, and consuming
    service health.
-4. Remove the redundant SOPS secret only after the OpenBao-backed consumer is
-   stable across a restart.
 
 ## Recovery and rotation
 
@@ -461,7 +432,7 @@ bao token revoke -self
 ### Credential rotation
 
 - **KMS IAM access key**: Create a second key for `openbao-teeny-unseal`, update
-  `secrets/openbao/teeny.yaml` with `sops edit`, deploy `teeny`, verify
+  `/var/lib/openbao-bootstrap/aws-credentials` on `teeny`, verify
   `systemctl restart openbao && bao status`, then deactivate and delete the old
   IAM access key.
 - **`ts-whois-jwt` signing key**: Send `SIGHUP` to `ts-whois-jwt` to rotate

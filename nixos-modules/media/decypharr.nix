@@ -362,7 +362,6 @@ in
           after = [
             "network-online.target"
             "nixflix-setup-dirs.service"
-            "sops-install-secrets.service"
           ];
           wants = [ "network-online.target" ];
           requires = [ "nixflix-setup-dirs.service" ];
@@ -390,7 +389,7 @@ in
             Group = "media";
             WorkingDirectory = stateDir;
 
-            # `+` runs the renderer as root so it can read the SOPS files and
+            # `+` runs the renderer as root so it can read the secret files and
             # write config with decypharr ownership.
             ExecStartPre = "+${renderConfig}";
             ExecStart = "${pkgs.decypharr}/bin/decypharr -config ${stateDir}";

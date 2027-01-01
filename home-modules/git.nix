@@ -5,9 +5,17 @@
   ...
 }:
 let
-  allowedSignersFile = pkgs.writeText "git-allowed-signers" ''
-    ${config.my.git.email} namespaces="git" ${config.my.git.signedCommits.github.publicKey}
-  '';
+  cfg = config.my.git;
+
+  githubPubKeyFile = pkgs.writeText "github-ssh.pub" "${cfg.authentication.github.publicKey}\n";
+
+  allowedSignersEntries =
+    lib.optional cfg.signedCommits.github.enable ''${cfg.email} namespaces="git" ${cfg.signedCommits.github.publicKey}''
+    ++ map (key: ''${cfg.email} namespaces="git" ${key}'') cfg.signedCommits.additionalAllowedSigners;
+
+  allowedSignersFile = pkgs.writeText "git-allowed-signers" (
+    lib.concatStringsSep "\n" allowedSignersEntries + "\n"
+  );
 in
 {
   options.my.git = {
@@ -18,13 +26,32 @@ in
       description = "Email address used for git configuration.";
     };
 
+    sshAgent = lib.mkOption {
+      type = lib.types.enum [
+        "1password"
+        "1password-wsl"
+        "none"
+      ];
+      default = "1password";
+      description = "SSH agent backend used for Git authentication and commit signing.";
+    };
+
     authentication = {
       github = {
         enable = lib.mkEnableOption "enable GitHub authentication for git";
 
+        publicKey = lib.mkOption {
+          type = lib.types.str;
+          description = "SSH public key used to select the GitHub key in the SSH agent.";
+        };
+      };
+
+      tangled = {
+        enable = lib.mkEnableOption "enable Tangled authentication for git";
+
         keyFile = lib.mkOption {
-          type = lib.types.path;
-          description = "Path to the SSH key used for GitHub authentication.";
+          type = lib.types.str;
+          description = "Path to the SSH private key used for Tangled authentication.";
         };
       };
     };
@@ -33,21 +60,22 @@ in
       github = {
         enable = lib.mkEnableOption "enable git commit signing for github";
 
-        keyFile = lib.mkOption {
-          type = lib.types.path;
-          description = "Path to the SSH private key used for signing git commits.";
-        };
-
         publicKey = lib.mkOption {
           type = lib.types.str;
           description = "SSH public key used for signing git commits.";
         };
       };
+
+      additionalAllowedSigners = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "Additional SSH public keys trusted for commit signature verification.";
+      };
     };
   };
 
   config = lib.mkMerge [
-    (lib.mkIf config.my.git.enable {
+    (lib.mkIf cfg.enable {
       programs = {
         difftastic = {
           enable = true;
@@ -92,7 +120,7 @@ in
 
           settings = {
             user = {
-              email = config.my.git.email;
+              inherit (cfg) email;
               name = "samjwillis97";
             };
 
@@ -124,30 +152,60 @@ in
       };
     })
 
-    (lib.mkIf (config.my.git.enable && config.my.git.authentication.github.enable) {
+    (lib.mkIf (cfg.enable && cfg.authentication.github.enable && cfg.sshAgent == "1password") {
       my.ssh.enable = true;
 
       programs.ssh.settings."github.com" = {
-        identityFile =
-          builtins.replaceStrings [ "$HOME" ] [ "~" ]
-            config.my.git.authentication.github.keyFile;
-        identitiesOnly = true;
-        compression = true;
+        IdentityFile = toString githubPubKeyFile;
+        IdentitiesOnly = true;
+        Compression = true;
+        IdentityAgent =
+          if pkgs.stdenv.hostPlatform.isDarwin then
+            "\"~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock\""
+          else
+            "~/.1password/agent.sock";
       };
     })
 
-    (lib.mkIf (config.my.git.enable && config.my.git.signedCommits.github.enable) {
+    (lib.mkIf (cfg.enable && cfg.authentication.github.enable && cfg.sshAgent == "1password-wsl") {
+      programs.git.settings.core.sshCommand = "ssh.exe";
+    })
+
+    (lib.mkIf (cfg.enable && cfg.authentication.tangled.enable) {
+      my.ssh.enable = true;
+
+      programs.ssh.settings."tangled.org" = {
+        IdentityFile = cfg.authentication.tangled.keyFile;
+        IdentitiesOnly = true;
+        Compression = true;
+        IdentityAgent = "none";
+      };
+    })
+
+    (lib.mkIf (cfg.enable && cfg.signedCommits.github.enable) {
       programs.git = {
-        signing = {
-          key = toString config.my.git.signedCommits.github.keyFile;
+        signing = lib.mkIf (cfg.sshAgent != "none") {
+          key = cfg.signedCommits.github.publicKey;
           format = "ssh";
           signByDefault = true;
         };
 
-        settings = {
-          gpg.format = "ssh";
-          gpg.ssh.allowedSignersFile = toString allowedSignersFile;
-        };
+        settings = lib.mkMerge [
+          {
+            gpg.format = "ssh";
+            gpg.ssh.allowedSignersFile = toString allowedSignersFile;
+          }
+          (lib.mkIf (cfg.sshAgent == "1password") {
+            gpg.ssh.program =
+              if pkgs.stdenv.hostPlatform.isDarwin then
+                "/Applications/1Password.app/Contents/MacOS/op-ssh-sign"
+              else
+                "${pkgs._1password-gui}/bin/op-ssh-sign";
+          })
+          (lib.mkIf (cfg.sshAgent == "1password-wsl") {
+            gpg.ssh.program = "op-ssh-sign-wsl.exe";
+          })
+        ];
       };
     })
   ];

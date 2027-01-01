@@ -17,7 +17,7 @@
         ];
       }
 
-      (lib.mkIf config.my.desktop.enable {
+      (lib.mkIf (config.my.desktop.enable && pkgs.stdenv.hostPlatform.isDarwin) {
         home.packages = with pkgs; [
           _1password-gui
         ];

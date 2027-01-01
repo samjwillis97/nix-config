@@ -48,8 +48,8 @@ type DeliveryStore interface {
 	FailWebhookDelivery(ctx context.Context, eventID, subscriber string, attempts int, lastError string) error
 }
 
-// Subscriber is one configured receiver. Both URL and Secret come from SOPS at
-// runtime; neither is stored in the Nix store.
+// Subscriber is one configured receiver. Both URL and Secret come from runtime
+// secret files (OpenBao); neither is stored in the Nix store.
 type Subscriber struct {
 	Name   string
 	URL    string

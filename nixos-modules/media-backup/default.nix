@@ -22,7 +22,6 @@ let
     };
 
   nixflix = config.nixflix or { };
-  sops = config.sops or { };
 
   jellyfinDataDir = "${nixflix.jellyfin.dataDir or "/var/lib/jellyfin"}/data";
   jellyfinUser = nixflix.jellyfin.user or "jellyfin";
@@ -37,8 +36,6 @@ let
     (nixflix.mediaDir or "/data/media")
     (nixflix.downloadsDir or "/data/downloads")
   ];
-
-  sopsPath = lib.optional (cfg.sopsKeyFile != null) cfg.sopsKeyFile;
 
   stagingDir = "/run/media-backup";
   postgresStaging = "${stagingDir}/postgres";
@@ -67,8 +64,7 @@ let
     jellyfinStaging
     decypharrStaging
   ]
-  ++ cfg.paths
-  ++ sopsPath;
+  ++ cfg.paths;
 
   backupPathLines = lib.concatMapStrings (path: "  ${lib.escapeShellArg path}\n") backupPaths;
 
@@ -223,13 +219,6 @@ let
         < ${lib.escapeShellArg "${postgresStaging}/${db}.dump"}
     '') cfg.postgresDatabases}
 
-    # The restored host key unlocks the SOPS secrets, so reinstall them before
-    # starting services. Skip the unit on hosts without sops-nix, but do not
-    # hide a real failure to install the secrets.
-    if ${pkgs.systemd}/bin/systemctl cat sops-install-secrets.service >/dev/null 2>&1; then
-      ${pkgs.systemd}/bin/systemctl start sops-install-secrets.service
-    fi
-
     for unit in radarr sonarr prowlarr decypharr seerr jellyfin; do
       ${pkgs.systemd}/bin/systemctl start "$unit" 2>/dev/null || true
     done
@@ -303,17 +292,6 @@ in
         Live files and directories to back up. The Jellyfin SQLite databases
         and Decypharr's release index are staged separately for consistency;
         do not add them here.
-      '';
-    };
-
-    sopsKeyFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = sops.age.keyFile or "/var/lib/sops-nix/key.txt";
-      defaultText = lib.literalExpression "config.sops.age.keyFile";
-      description = ''
-        Host age identity to include in the backup. Set to null to omit it.
-        Restore this key before starting services on a replacement host, or
-        rekey the repository secrets for the new host instead.
       '';
     };
 

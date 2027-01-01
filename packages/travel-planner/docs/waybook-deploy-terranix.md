@@ -107,11 +107,12 @@ source or protocol.
 
 `plan` reads the shared S3 state and Cloudflare API and writes nothing to
 Cloudflare or the state object. It needs a Cloudflare API token (from
-`CLOUDFLARE_API_TOKEN` or the SOPS file) and AWS credentials that can read the
+`CLOUDFLARE_API_TOKEN` or an active OpenBao session at
+`kv/ci/cloudflare-plan/cloudflare`) and AWS credentials that can read the
 state bucket. Never print either credential.
 
 ```sh
-export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
+export BAO_ADDR="https://teeny.tailfba7c.ts.net"
 export AWS_PROFILE=<profile-that-can-read-the-state-bucket>
 export NVIM_WEB_DEMO_REPO_HISTORY=$(packages/neovim/web-demo/scripts/repo-history.sh "$(mktemp -d)/history")
 

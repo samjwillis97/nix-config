@@ -78,10 +78,6 @@
     git-hooks.url = "github:cachix/git-hooks.nix";
     git-hooks.inputs.nixpkgs.follows = "unstable";
 
-    # SECRETS
-    sops-nix.url = "github:Mic92/sops-nix";
-    sops-nix.inputs.nixpkgs.follows = "nixpkgs";
-
     # REMOTE DEPLOYMENT
     deploy-rs.url = "github:serokell/deploy-rs";
     deploy-rs.inputs.nixpkgs.follows = "nixpkgs";
@@ -484,42 +480,23 @@
                 package = pkgs.opentofu;
 
                 extraRuntimeInputs = [
-                  pkgs.sops
+                  pkgs.openbao
                 ];
 
-                # CI provides CLOUDFLARE_API_TOKEN for the job, so only decrypt the
-                # token from SOPS when the variable is not already set. Optionally
-                # decrypt Waybook's Amazon Location proxy credentials when present.
+                # CI exports CLOUDFLARE_API_TOKEN directly. Locally, reuse the
+                # env var or fetch it from OpenBao when a session is active.
                 prefixText = ''
                   if [[ -z "''${CLOUDFLARE_API_TOKEN:-}" ]]; then
-                    CLOUDFLARE_API_TOKEN="$(
-                      sops \
-                        --decrypt \
-                        --extract '["api-token"]' \
-                        ${./secrets/terranix/cloudflare.yaml}
-                    )"
-                    export CLOUDFLARE_API_TOKEN
-                  fi
-
-                  WAYBOOK_LOCATION_SECRET="secrets/terranix/waybook-location.yaml"
-                  if [[ -f "$WAYBOOK_LOCATION_SECRET" ]]; then
-                    if [[ -z "''${TF_VAR_waybook_aws_access_key_id:-}" ]]; then
-                      TF_VAR_waybook_aws_access_key_id="$(
-                        sops \
-                          --decrypt \
-                          --extract '["aws-access-key-id"]' \
-                          "$WAYBOOK_LOCATION_SECRET"
+                    if [[ -n "''${BAO_ADDR:-}" || -n "''${VAULT_ADDR:-}" ]] && [[ -n "''${BAO_TOKEN:-}" || -n "''${VAULT_TOKEN:-}" || -f "''${HOME:-}/.vault-token" ]]; then
+                      CLOUDFLARE_API_TOKEN="$(
+                        VAULT_ADDR="''${VAULT_ADDR:-''${BAO_ADDR:-}}"
+                        export BAO_ADDR="''${BAO_ADDR:-$VAULT_ADDR}"
+                        bao kv get -field=api-token kv/ci/cloudflare-plan/cloudflare
                       )"
-                      export TF_VAR_waybook_aws_access_key_id
-                    fi
-                    if [[ -z "''${TF_VAR_waybook_aws_secret_access_key:-}" ]]; then
-                      TF_VAR_waybook_aws_secret_access_key="$(
-                        sops \
-                          --decrypt \
-                          --extract '["aws-secret-access-key"]' \
-                          "$WAYBOOK_LOCATION_SECRET"
-                      )"
-                      export TF_VAR_waybook_aws_secret_access_key
+                      export CLOUDFLARE_API_TOKEN
+                    else
+                      echo "error: set CLOUDFLARE_API_TOKEN or log into OpenBao (BAO_ADDR/BAO_TOKEN) to fetch kv/ci/cloudflare-plan/cloudflare." >&2
+                      exit 1
                     fi
                   fi
                 '';
@@ -597,9 +574,9 @@
             };
 
             # Declarative OpenBao mounts, JWT/OIDC auth backends, roles, and
-            # policies matching .sops.yaml trust boundaries. State lives at
-            # openbao/terraform.tfstate in the shared S3 bucket by default (no
-            # CI role has access to it).
+            # policies scoped by host, shared group, agent, and CI environment.
+            # State lives at openbao/terraform.tfstate in the shared S3 bucket
+            # by default (no CI role has access to it).
             openbao = {
               modules = [
                 ./terranix/openbao.nix
@@ -707,7 +684,6 @@
             default = pkgs.mkShell {
               shellHook = ''
                 ${config.pre-commit.shellHook}
-                export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
                 echo 1>&2 "Welcome to the development shell!"
               '';
 
@@ -715,10 +691,7 @@
                 config.pre-commit.settings.enabledPackages
                 ++ (with pkgs; [
                   # Secrets
-                  age
                   openbao
-                  ssh-to-age
-                  sops
 
                   # diff nix ouputs
                   dix
