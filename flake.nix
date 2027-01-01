@@ -191,6 +191,9 @@
       url = "github:wimpysworld/sidra";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # Tangled (Spindle CI runner)
+    tangled.url = "git+https://tangled.org/@tangled.org/core?shallow=1";
   };
 
   outputs =
@@ -295,9 +298,17 @@
               cloudflareKey = "cloudflare/terraform.tfstate";
               openbaoKmsKey = "openbao-kms/terraform.tfstate";
               openbaoKey = "openbao/terraform.tfstate";
+              waybookKey = "waybook/terraform.tfstate";
               waybookLocationKey = "waybook-location/terraform.tfstate";
               tailscaleKey = "tailscale/terraform.tfstate";
               githubRepo = "samjwillis97/nix-config";
+
+              # Self-hosted Tangled Spindle OIDC issuer on personal-desktop.
+              spindleOidcUrl = "https://spindle.williscloud.org";
+              # Set to Waybook's Tangled repository DID (did:plc:...) once the
+              # Spindle sees the private repo, then re-apply aws-state to create
+              # WaybookTofuPlan and WaybookTofuApply.
+              waybookRepoDid = null;
 
               # GitHub's OIDC subject embeds these two IDs since 2026, so the
               # AWS trust policies need them to match a token exactly.
@@ -423,6 +434,9 @@
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
             openbao = import ./nixos-modules/openbao/tests.nix { inherit pkgs; };
+            tangled-spindle = import ./nixos-modules/tangled-spindle/tests.nix {
+              inherit inputs pkgs;
+            };
             supernote-bridge-webhook = import ./nixos-modules/supernote-bridge/tests.nix { inherit pkgs; };
             supernote-bridge-opc = import ./nixos-modules/supernote-bridge/tests-opc.nix {
               inherit pkgs;

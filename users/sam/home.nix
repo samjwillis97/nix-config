@@ -1,9 +1,4 @@
-{
-  lib,
-  pkgs,
-  ...
-}:
-{
+_: {
   config = {
     home = {
       username = "sam";
@@ -58,13 +53,13 @@
         enable = true;
 
         settings.mcp.waybook = {
-          type = "local";
-          command = [ "waybook-mcp" ];
+          type = "remote";
+          url = "https://waybook.williscloud.org/mcp";
         };
       };
 
       antigravity.mcpServers.waybook = {
-        command = "waybook-mcp";
+        serverUrl = "https://waybook.williscloud.org/mcp";
       };
 
       chrome = {
@@ -72,11 +67,9 @@
       };
     };
 
-    # Use the store path because home-modules/claude.nix does not add
-    # my.agents.standardPackages to PATH on hosts without my.antigravity.enable.
     programs.claude-code.mcpServers.waybook = {
-      type = "stdio";
-      command = lib.getExe pkgs.waybook-mcp;
+      type = "http";
+      url = "https://waybook.williscloud.org/mcp";
     };
   };
 }

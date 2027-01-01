@@ -81,7 +81,30 @@
         ssh.enable = true;
       };
 
-      virtualisation.containers.enable = true;
+      virtualisation.containers = {
+        enable = true;
+        # Tangled Spindle's upstream module enables docker; use docker as the
+        # host container backend so it does not clash with podman dockerCompat.
+        backend = "docker";
+      };
+
+      cloudflared = {
+        enable = true;
+        connector = {
+          enable = true;
+          tokenFile = config.my.openbao.agent.secrets."cloudflared-token".path;
+        };
+      };
+
+      tangledSpindle = {
+        enable = true;
+        hostname = "spindle.williscloud.org";
+        owner = "did:plc:fiej6bmj7qi7ss7b42ze5gdy";
+        contactEmail = "sam@williscloud.org";
+        keyPath = config.my.openbao.agent.secrets."spindle-key".path;
+        oidc.keyPath = config.my.openbao.agent.secrets."spindle-oidc-key".path;
+        ingress.enable = true;
+      };
 
       deploy-rs = {
         enable = true;
@@ -144,6 +167,23 @@
             owner = "sam";
             group = "users";
             mode = "0400";
+          };
+          "cloudflared-token" = {
+            secretPath = "hosts/personal-desktop/cloudflared";
+            key = "token";
+            restartUnits = [ "cloudflared-tunnel.service" ];
+          };
+          "spindle-key" = {
+            secretPath = "hosts/personal-desktop/spindle";
+            key = "key";
+            mode = "0400";
+            restartUnits = [ "spindle.service" ];
+          };
+          "spindle-oidc-key" = {
+            secretPath = "hosts/personal-desktop/spindle";
+            key = "oidc-key";
+            mode = "0400";
+            restartUnits = [ "spindle.service" ];
           };
         };
       };

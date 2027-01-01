@@ -142,6 +142,9 @@ let
   operatorTokenTtl = 3600;
   operatorTokenMaxTtl = 28800;
 
+  spindleMount = "spindle";
+  spindleHosts = [ "personal-desktop" ];
+
   mkHostPolicy =
     hostName: sharedGroups:
     lib.concatStringsSep "\n" (
@@ -165,6 +168,28 @@ let
           capabilities = ["list", "read"]
         }
       '') sharedGroups
+      ++ lib.optional (builtins.elem hostName spindleHosts) ''
+        # Self-hosted Tangled Spindle secrets backend (spindle/secrets/policy.hcl).
+        path "${spindleMount}/*" {
+          capabilities = ["create", "read", "update", "delete", "list"]
+        }
+
+        path "${spindleMount}/data/*" {
+          capabilities = ["create", "read", "update", "delete"]
+        }
+
+        path "${spindleMount}/metadata/*" {
+          capabilities = ["list", "read", "delete"]
+        }
+
+        path "sys/mounts" {
+          capabilities = ["read"]
+        }
+
+        path "auth/token/lookup-self" {
+          capabilities = ["read"]
+        }
+      ''
     );
 
   mkAgentPolicy = agentName: ''
@@ -400,6 +425,15 @@ assert lib.assertMsg (
         };
       };
 
+      spindle = {
+        path = spindleMount;
+        type = "kv";
+        description = "Key-value v2 store for self-hosted Tangled Spindle repository secrets";
+        options = {
+          version = "2";
+        };
+      };
+
       ssh_client_signer = {
         path = settings.homeAssistantSshSignerPath;
         type = "ssh";
@@ -481,6 +515,10 @@ assert lib.assertMsg (
             }
 
             path "${settings.homeAssistantSshSignerPath}/*" {
+              capabilities = ["create", "read", "update", "delete", "list"]
+            }
+
+            path "${spindleMount}/*" {
               capabilities = ["create", "read", "update", "delete", "list"]
             }
 
