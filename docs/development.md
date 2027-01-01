@@ -12,12 +12,12 @@ nix develop
 ```
 
 The default shell is defined in [`flake.nix`](../flake.nix). It installs the
-pre-commit hook, exposes the configured checking tools and development utilities,
-and sets `SOPS_AGE_KEY_FILE` to the user's conventional SOPS age identity file.
-It does not generate that file, decrypt secrets, install the local application
-packages, or activate a host. See [secrets](../secrets/README.md) for identity
-bootstrap. With direnv installed, reviewing [`.envrc`](../.envrc) and running
-`direnv allow` activates the same environment on entering the checkout.
+pre-commit hook and exposes the configured checking tools and development
+utilities (including `openbao`). It does not authenticate to OpenBao, install
+the local application packages, or activate a host. See
+[OpenBao](openbao.md) for secret management. With direnv installed, reviewing
+[`.envrc`](../.envrc) and running `direnv allow` activates the same environment
+on entering the checkout.
 
 Discover shell names for a system returned by the root guide's package discovery:
 
@@ -51,7 +51,7 @@ These conventions follow the composition in
   combining independent conditional configuration blocks.
 - **Use the existing namespace and arguments.** Extend the relevant `my.*`
   feature rather than introducing another activation convention. Read the
-  platform module guide before assuming an argument such as `secretModules` or
+  platform module guide before assuming an argument such as `userModules` or
   `self` exists. Use the injected `pkgs`/`unstable` sets rather than an unpinned
   channel or ad hoc fetch in a module.
 - **Keep directory discovery unambiguous.** Prefer `<name>/default.nix` when a
@@ -66,10 +66,11 @@ These conventions follow the composition in
   `system.stateVersion`, users' `home.stateVersion`, persistent service paths,
   and account UID/GID ownership unless performing a deliberate migration.
   Updating a package/input is not a reason to bump a state version.
-- **Keep credentials out of the store.** Use encrypted SOPS files and runtime
-  paths. Nix strings, derivations, generated infrastructure JSON and activation
-  scripts are not private storage. Do not read plaintext secrets at evaluation
-  time. Follow the [secret guide](../secrets/README.md).
+- **Keep credentials out of the store.** Store runtime secrets in OpenBao and
+  deliver them through runtime files or systemd credentials. Nix strings,
+  derivations, generated infrastructure JSON and activation scripts are not
+  private storage. Do not read plaintext secrets at evaluation time. Follow the
+  [OpenBao guide](openbao.md).
 - **Keep sources reproducible.** Commit input lock changes intentionally; use
   the package's existing source/lock/hash workflow. Adding a package is explicit
   registration, not module discovery. See [packages](../packages/README.md).

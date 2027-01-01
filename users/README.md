@@ -67,7 +67,7 @@ Use Home Manager options and the shared `my.*` feature switches rather than impo
 
 Replace the placeholders with the real account name and the state version already established for that home. Preserve `home.stateVersion` when moving the same logical home between hosts; it is Home Manager compatibility history and is independent of each host's `system.stateVersion`. A deliberate state-version migration should be planned, not bundled into an ordinary package/input update.
 
-Integrated Home Manager modules receive `inputs`, `secretModules`, and `unstable` as extra arguments. A home module may import a narrowly scoped secret module with `secretModules.<name>` when needed, but secrets must not be printed or embedded in reusable account files. The host's `my.desktop.enable` and `my.work.enable` values are propagated into Home Manager and take precedence over conflicting user-level values.
+Integrated Home Manager modules receive `inputs` and `unstable` as extra arguments. Secrets must not be printed or embedded in reusable account files. The host's `my.desktop.enable` and `my.work.enable` values are propagated into Home Manager and take precedence over conflicting user-level values.
 
 ## Groups, identities, and platform differences
 

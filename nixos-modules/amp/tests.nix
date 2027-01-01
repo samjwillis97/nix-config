@@ -95,9 +95,9 @@ let
     test ! -r /run/secrets.d/amp-runner-host-readable
     test ! -r /run/openbao-secrets/amp-runner-host-readable
     test ! -r /run/openbao-agent/amp-runner-host-readable
-    test ! -r /var/lib/sops-nix/amp-runner-host-readable
     test ! -r /var/lib/deploy/amp-runner-host-readable
     test ! -r /var/lib/openbao/amp-runner-host-readable
+    test ! -r /var/lib/openbao-bootstrap/amp-runner-host-readable
     test ! -r /var/lib/ts-whois-jwt/amp-runner-host-readable
     test ! -r /var/log/openbao/amp-runner-host-readable
     test ! -r /data/amp-runner-host-readable
@@ -194,8 +194,6 @@ let
           "f /var/lib/jellyfin/amp-runner-host-readable 0444 root root - synthetic"
           "d /var/lib/deploy 0755 root root - -"
           "f /var/lib/deploy/amp-runner-host-readable 0444 root root - synthetic"
-          "d /var/lib/sops-nix 0755 root root - -"
-          "f /var/lib/sops-nix/amp-runner-host-readable 0444 root root - synthetic"
           "d /run/secrets 0755 root root - -"
           "f /run/secrets/amp-api-key 0444 root root - synthetic"
           "d /run/secrets.d 0755 root root - -"
@@ -206,6 +204,8 @@ let
           "f /run/openbao-agent/amp-runner-host-readable 0444 root root - synthetic"
           "d /var/lib/openbao 0755 root root - -"
           "f /var/lib/openbao/amp-runner-host-readable 0444 root root - synthetic"
+          "d /var/lib/openbao-bootstrap 0755 root root - -"
+          "f /var/lib/openbao-bootstrap/amp-runner-host-readable 0444 root root - synthetic"
           "d /var/lib/ts-whois-jwt 0755 root root - -"
           "f /var/lib/ts-whois-jwt/amp-runner-host-readable 0444 root root - synthetic"
           "d /var/log/openbao 0755 root root - -"
@@ -220,10 +220,6 @@ let
           "f /var/lib/victorialogs/amp-runner-host-readable 0444 root root - synthetic"
         ];
         services = {
-          sops-install-secrets.serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${pkgs.coreutils}/bin/true";
-          };
           # Dummy listeners so network isolation tests prove live sockets are
           # blocked for amp while remaining reachable for root.
           amp-isolation-fixtures = {

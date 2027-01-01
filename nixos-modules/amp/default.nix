@@ -74,9 +74,9 @@ let
     "/run/secrets.d"
     "/run/openbao-secrets"
     "/run/openbao-agent"
-    "/var/lib/sops-nix"
     "/var/lib/deploy"
     "/var/lib/openbao"
+    "/var/lib/openbao-bootstrap"
     "/var/lib/ts-whois-jwt"
     "/var/log/openbao"
     "/data"
@@ -274,10 +274,11 @@ in
         description = "Amp remote coding agent runner";
         wantedBy = [ "multi-user.target" ];
         wants = [ "network-online.target" ];
-        requires = [ "sops-install-secrets.service" ];
         after = [
           "network-online.target"
-          "sops-install-secrets.service"
+        ]
+        ++ lib.optionals (config.my.openbao.agent.enable or false) [
+          "openbao-agent.service"
         ];
 
         path =

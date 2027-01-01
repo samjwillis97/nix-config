@@ -142,9 +142,6 @@ pkgs.testers.runNixOSTest {
     source.succeed("mkdir -p '/data/media/movies/Synthetic Movie (2024)'")
     source.succeed("ln -s '/mnt/decypharr/__all__/Synthetic Movie (2024)/movie.mkv' '/data/media/movies/Synthetic Movie (2024)/movie.mkv'")
 
-    source.succeed("mkdir -p /var/lib/sops-nix")
-    source.succeed("echo synthetic-age-key > /var/lib/sops-nix/key.txt")
-
     for db in ["radarr", "sonarr", "prowlarr", "seerr"]:
         source.succeed(f"runuser -u postgres -- psql -d {db} -c \"CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('{db}');\"")
 
@@ -182,7 +179,6 @@ pkgs.testers.runNixOSTest {
     restore.succeed("test ! -e /var/lib/radarr/MediaCover/huge.jpg")
     restore.succeed("test \"$(cat /var/lib/sonarr/config.xml)\" = sonarr-config")
     restore.succeed("test \"$(cat /var/lib/prowlarr/config.xml)\" = prowlarr-config")
-    restore.succeed("test \"$(cat /var/lib/sops-nix/key.txt)\" = synthetic-age-key")
 
     # Symlinks must remain symlinks with the same target.
     restore.succeed("test -L '/data/media/movies/Synthetic Movie (2024)/movie.mkv'")

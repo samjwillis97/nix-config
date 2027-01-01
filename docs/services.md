@@ -49,8 +49,8 @@ systemctl list-unit-files --type=service
 ```
 
 Never print or put secret values in a Nix expression, shell history, or a
-maintenance transcript. The [secrets guide](../secrets/README.md) explains
-SOPS identities, runtime secret paths, rekeying, and machine bootstrap.
+maintenance transcript. The [OpenBao guide](openbao.md) explains
+runtime secret management, policies, and machine bootstrap.
 
 ## Supernote Open Private Cloud
 
@@ -114,11 +114,11 @@ public registration. A successful registration drops
 that marker to re-run against a fresh database. The registration is also a
 no-op when the server reports that the user already exists. If
 `bootstrap.enable` is false, register the first admin through the web UI on
-first open instead, and manage the password outside SOPS.
+first open instead, and manage the password outside OpenBao.
 
 ### Gemini OCR and the LLM Wiki
 
-`ai.gemini.enable` gives the server a Google Gemini API key from the SOPS
+`ai.gemini.enable` gives the server a Google Gemini API key from the OpenBao
 secret named by `ai.gemini.secret` (default `supernote-opc/gemini-api-key`).
 The key reaches the container as `SUPERNOTE_GEMINI_API_KEY` through a second
 rendered environment file, and the container restarts when the key changes.
@@ -146,7 +146,7 @@ enabling the corresponding feature.
 
 `my.supernoteOpc.webhooks.enable` makes the server POST a signed webhook when a
 notebook page has been processed. `url` is the receiver, `events` selects the
-events to deliver, and `secret` names the SOPS secret used to sign them
+events to deliver, and `secret` names the OpenBao secret used to sign them
 (default `supernote-opc/webhook-secret`). The receiver is the
 [Supernote bridge](#supernote-bridge), which runs on the host rather than in the
 OPC container.
@@ -163,7 +163,7 @@ test; it is not exercised by the module evaluation.
 OPC signs the request with the webhook secret and the bridge verifies it with
 the same value. Generate one value with `openssl rand -hex 32` and put it in
 `supernote-opc/webhook-secret`; the bridge's default `webhookSecretFile` points
-at that same SOPS secret. Do not configure a second, different value on either
+at that same OpenBao secret. Do not configure a second, different value on either
 side.
 
 ### Initial setup
@@ -254,7 +254,7 @@ by default and enabled in `nixos-hosts/teeny/default.nix`.
 
 The device token can list and decide reviews and create or list requests. The
 agent token can register and supersede reviews, read decisions, and claim or
-close requests. Both tokens are read from SOPS at runtime and compared in
+close requests. Both tokens are read from OpenBao at runtime and compared in
 constant time.
 
 Reviews move `pending` to `approved` or `changes_requested` on a device
@@ -323,7 +323,7 @@ Delivery retries with exponential backoff for about an hour, honours
 are logged with the subscriber name and event ID only. This fits Amp's
 `amp.createWebhook` limit of 1 MB per POST, 10 burst and 10 per minute: the
 event is tiny and a 429 is retried rather than dropped. Configure subscribers
-under `my.supernoteBridge.webhooks.subscribers`; each entry names two SOPS
+under `my.supernoteBridge.webhooks.subscribers`; each entry names two OpenBao
 secrets (`urlSecret` and `secretSecret`) rather than putting the URL or secret
 in the Nix store. The list may be empty.
 
@@ -436,7 +436,7 @@ sides. The OPC webhook options are described in
       domain = "supernote-bridge-teeny.williscloud.org";
     };
     webhooks.subscribers.amp = {
-      # SOPS values, not Nix strings:
+      # OpenBao secret names, not plaintext strings:
       urlSecret = "supernote-bridge/webhook-amp-url";
       secretSecret = "supernote-bridge/webhook-amp-secret";
     };
@@ -460,7 +460,7 @@ Both the `caldav` and `llm` blocks are optional. `caldav.user` requires the
 CalDAV app password secret; `llm.baseUrl` requires `llm.model`. OpenRouter is an
 example, not a requirement. Provider URLs, model names, dates, and paths are
 ordinary configuration; API keys are loaded as systemd credentials from the
-SOPS runtime files and do not enter the Nix store.
+OpenBao runtime files and do not enter the Nix store.
 
 ### Initialising and checking
 
@@ -468,7 +468,7 @@ The service does not create Fastmail collections until it starts, and a typo in
 the account or app password otherwise shows up as a failed unit. Run the
 `init` and `doctor` subcommands first. They read the same environment as the
 unit, including `%d` credential paths, so run them as a transient systemd unit
-with the unit's environment and credentials copied from the SOPS runtime files.
+with the unit's environment and credentials copied from the OpenBao runtime files.
 Run this while the service is running, so any credential path that
 `systemctl show` has already expanded still exists:
 
@@ -680,7 +680,7 @@ Cloudflare DNS/Tunnel route.
 
 [`nixos-modules/cloudflared.nix`](../nixos-modules/cloudflared.nix) runs the
 Tunnel connector as a systemd service. Its token is loaded as a credential from
-the configured SOPS path, and the connector starts after network-online and
+the configured OpenBao secret path, and the connector starts after network-online and
 Nginx. Enabling `my.cloudflared.connector` without `my.cloudflared.enable` is a
 configuration error. A tunnel token grants access to the remotely managed
 Tunnel; keep it secret and rotate it through the secrets workflow.
@@ -807,7 +807,7 @@ access, which matches the `jellyfin`, `radarr`, and `sonarr` service groups.
 (`news.newshosting.com`, TLS, `backbone = "omicron"`). Newshosting's connection
 limit depends on the plan; `maxConnections` defaults to 20 and should be raised
 only up to what the plan allows. Credentials are read from
-`newshosting/username` and `newshosting/password` in SOPS.
+`newshosting/username` and `newshosting/password` in OpenBao.
 
 Decypharr streams articles directly and does not download PAR2 recovery
 blocks, so a missing article fails the whole release with
@@ -823,7 +823,7 @@ content no longer verifies is deleted through the arr and searched again. Set
 Repair probes use NNTP connections from the same pool as streaming, so keep
 `workers` low.
 
-The Decypharr API token and the Newshosting credentials are read from SOPS at
+The Decypharr API token and the Newshosting credentials are read from OpenBao at
 service start and written to `/var/lib/decypharr/config.json` and `auth.json`;
 they are not placed in the Nix store. Decypharr's web interface stays on
 loopback unless `my.media.decypharr.ingress.enable` is set.
@@ -847,8 +847,8 @@ such as Backblaze B2 and keeps the small, irreplaceable part of the media stack:
   plus its config, metadata, and plugins.
 - Decypharr's `db/` and `usenet/` state, copied while Decypharr is stopped for
   the duration of the small copy.
-- Seerr's `settings.json`, the Radarr/Sonarr/Prowlarr config directories, the
-  `/data/media` and `/data/downloads` symlink trees, and the host SOPS key.
+- Seerr's `settings.json`, the Radarr/Sonarr/Prowlarr config directories, and the
+  `/data/media` and `/data/downloads` symlink trees.
 
 Jellyfin logs, *arr logs, `MediaCover`, local *arr `Backups`, and Decypharr's
 read cache are excluded. The restic cache lives at `/var/cache/restic-media`.
@@ -885,25 +885,20 @@ initialized on the first run.
 To restore on a replacement host:
 
 1. Deploy the same configuration with the media backup options enabled.
-2. Restore the host age identity from the snapshot, or rekey the SOPS files for
-   the new host. The restore unit restores `/var/lib/sops-nix/key.txt` before it
-   reinstalls the secrets, but a host that cannot decrypt the repository
-   secrets still needs a valid recovery identity.
-3. Run `sudo systemctl start media-backup-restore.service`. It stops the media
+2. Run `sudo systemctl start media-backup-restore.service`. It stops the media
    services, restores the latest snapshot, installs the staged Jellyfin
    databases and Decypharr state with the service ownership, recreates the four
-   PostgreSQL databases from the dumps, reinstalls the SOPS secrets, and starts
-   the services.
-4. Reboot to let `nixflix` reconcile any setup units that ran before the
+   PostgreSQL databases from the dumps, and starts the services.
+3. Reboot to let `nixflix` reconcile any setup units that ran before the
    restore.
-5. Check `systemctl status media-backup.service`, `restic snapshots`, the
+4. Check `systemctl status media-backup.service`, `restic snapshots`, the
    Jellyfin library, and the request stack.
 
 The restore unit overwrites existing media state. Run it on a fresh host or
-after taking a current backup. The repository contains the host SOPS identity
-and the media databases, so protect the bucket and keep the restic password in
-an offline recovery location; storing it only in SOPS on the same host makes a
-complete wipe unrecoverable. The backup is not a media archive: the symlinks
+after taking a current backup. The repository contains the media databases, so
+protect the bucket and keep the restic password in an offline recovery location;
+storing it only in OpenBao on the same host makes a complete wipe
+unrecoverable. The backup is not a media archive: the symlinks
 still point at upstream articles, so the library can be restored but the bytes
 depend on the provider's retention. The `media-backup` flake check exercises a
 source/backup/shutdown/restore cycle with separate source and restore VM nodes
@@ -933,7 +928,7 @@ To rehearse the real B2 restore on a Linux machine with Nix and KVM:
 
 The script builds a temporary 8 GiB RAM / 20 GiB disk NixOS VM, restores the
 latest B2 snapshot, checks Jellyfin's database integrity and ownership, the
-\*arr PostgreSQL tables, Seerr settings, Decypharr state, the SOPS key, and the
+\*arr PostgreSQL tables, Seerr settings, Decypharr state, and the
 media symlinks, then deletes the VM and its disk. It needs about 20 GiB free in
 `/var/tmp`; set `RESTORE_DRILL_TMPDIR` to use another directory. It downloads
 about 1.5 GiB from B2, so the bucket's download cap must allow it. The default repository is
@@ -947,7 +942,7 @@ and Decypharr services in the VM and wait for their HTTP endpoints. Add
 forward the web ports, and wait at a guest shell. The script prints the URLs and
 removes the VM when you press `Ctrl-D`; `--keep` requires an interactive
 terminal. The full stack mounts the plaintext recovery secret files directly at
-`/run/restore-drill` and does not run SOPS inside the VM.
+`/run/restore-drill` and does not run OpenBao inside the VM.
 
 The full stack exercises the real media services and users as well as the file
 checks. The media bytes are still symlinks; the library and request UIs can be
@@ -990,7 +985,7 @@ plumbing, not a blanket publication rule:
   address.
 - `openFirewall` or a Tailscale interface trust does not replace an explicit
   service listener, an ingress route, or Tailscale ACL policy.
-- The auth key is a bootstrap credential. Keep it in SOPS, use the narrowest
+- The auth key is an optional bootstrap credential. Use the narrowest
   scope and lifetime supported by the Tailscale control plane, and do not put it
   in the flake or a shell command line.
 
@@ -1005,7 +1000,7 @@ include 4096, so the LAN cannot reach it. Adding a rule that opens 4096 on
 another interface would expose the server there too.
 
 The server still requires HTTP basic auth: user `opencode`, password from the
-`opencode-server-password` SOPS secret. The password is not optional for a
+`opencode-server-password` OpenBao secret. The password is not optional for a
 wildcard bind; `my.opencode` rejects a non-loopback `hostname` without
 `passwordFile`. The server has no TLS of its own, so keep it on the tailnet
 rather than publishing it through the ingress or Cloudflare Tunnel.
@@ -1136,10 +1131,8 @@ nix build --no-link ".#nixosConfigurations.${host_name}.config.system.build.vm"
 
 The resulting launcher is useful for testing a new service configuration or a
 restore copy without touching the persistent host. A VM disk is not a backup:
-its machine identity, SOPS system key, and service data disappear with the disk
-unless they are stored and backed up separately. See the
-[secrets guide](../secrets/README.md) before cloning or replacing a secret-enabled
-VM.
+its machine identity and service data disappear with the disk unless they are
+stored and backed up separately.
 
 ## Source map
 
@@ -1151,5 +1144,4 @@ VM.
 - [Media wrapper](../nixos-modules/media/default.nix) and [Jellyfin wrapper](../nixos-modules/media/jellyfin.nix)
 - [Tailscale](../nixos-modules/tailscale.nix) and [container backend](../nixos-modules/virtualisation/default.nix)
 - [Host-specific service settings](../nixos-hosts/)
-- [SOPS runtime and recovery procedures](../secrets/README.md)
 - [Terranix/OpenTofu operations](../terranix/README.md)

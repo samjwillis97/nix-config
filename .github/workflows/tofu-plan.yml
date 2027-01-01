@@ -7,8 +7,8 @@ name: OpenTofu plan (Cloudflare)
 # The workflow assumes:
 #   - terranix/cloudflare.nix renders the S3 backend block, so `tofu init` in
 #     the generated workdir reads and locks the remote state.
-#   - The OpenTofu wrapper in flake.nix skips sops when CLOUDFLARE_API_TOKEN is
-#     already exported, because CI holds no age identity.
+#   - The OpenTofu wrapper in flake.nix skips OpenBao lookup when
+#     CLOUDFLARE_API_TOKEN is already exported, as in CI.
 #   - The GitHub environment `cloudflare-plan` exists with a required
 #     reviewer and three environment variables (zero static secrets):
 #     `AWS_TOFU_ROLE_ARN` (naming the NixConfigTofuPlan role),
@@ -159,7 +159,7 @@ jobs:
       # noise. `tofu init` lists workspaces, which the plan role may do.
       - name: Initialise the state backend
         env:
-          # The wrapper must skip sops when the token is already exported.
+          # The wrapper skips OpenBao lookup when the token is already exported.
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.value }}
           TF_INPUT: "0"
         run: nix run --impure .#cloudflare.init -- -input=false -no-color

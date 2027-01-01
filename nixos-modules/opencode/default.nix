@@ -132,9 +132,9 @@ let
     "/run/secrets.d"
     "/run/openbao-secrets"
     "/run/openbao-agent"
-    "/var/lib/sops-nix"
     "/var/lib/deploy"
     "/var/lib/openbao"
+    "/var/lib/openbao-bootstrap"
     "/var/lib/ts-whois-jwt"
     "/var/log/openbao"
     "/data"
@@ -537,23 +537,8 @@ in
       };
     })
 
-    # Order the server after secret installation only when the host declares
-    # runtime credential files and enables a secret provider.
-    (lib.mkIf
-      (
-        cfg.enable
-        && (cfg.passwordFile != null || cfg.githubTokenFile != null || cfg.environmentFile != null)
-        && config ? sops
-        && config.sops.secrets != { }
-      )
-      {
-        systemd.services.opencode-server = {
-          requires = [ "sops-install-secrets.service" ];
-          after = [ "sops-install-secrets.service" ];
-        };
-      }
-    )
-
+    # Order the server after OpenBao secret rendering when the host declares
+    # runtime credential files and enables the OpenBao agent.
     (lib.mkIf
       (
         cfg.enable

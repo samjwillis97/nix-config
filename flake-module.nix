@@ -52,8 +52,6 @@ let
     entryPoint = "darwin.nix";
   };
 
-  secretModules = readModules { dir = ./secrets; };
-
   nixosHosts = readModules { dir = ./nixos-hosts; };
   darwinHosts = readModules { dir = ./darwin-hosts; };
 
@@ -111,7 +109,6 @@ let
           sharedModules = allHomeModules ++ [
             noctaliaHomeModule
             sharedHostHomeModule
-            inputs.sops-nix.homeManagerModules.sops
             inputs.direnv-instant.homeModules.direnv-instant
           ];
 
@@ -122,7 +119,7 @@ let
           overwriteBackup = true;
 
           extraSpecialArgs = {
-            inherit inputs secretModules;
+            inherit inputs;
             unstable = mkUnstable pkgs;
           };
         };
@@ -166,7 +163,6 @@ in
             userHomeModules
             userModules
             groupModules
-            secretModules
             ;
         };
 
@@ -174,7 +170,6 @@ in
           unstablePackageModule
           inputs.noctalia-greeter.nixosModules.default
           inputs.home-manager.nixosModules.home-manager
-          inputs.sops-nix.nixosModules.sops
           inputs.nixflix.nixosModules.default
           inputs.stylix.nixosModules.stylix
           inputs.base16.nixosModule
@@ -205,7 +200,6 @@ in
         modules = allDarwinModules ++ [
           unstablePackageModule
           inputs.home-manager.darwinModules.home-manager
-          inputs.sops-nix.darwinModules.sops
           inputs.brew-nix.darwinModules.default
           inputs.stylix.darwinModules.stylix
           inputs.base16.nixosModule

@@ -10,7 +10,7 @@ The host scanner is the same `readModules` helper used for reusable modules:
 - A regular `.nix` placed directly under `nixos-hosts/` would also be discovered as a host, but the directory-per-host convention keeps hardware and related files together.
 - Files such as `hardware-configuration.nix` inside a host directory are not discovered automatically. Import them from that host's `default.nix`.
 
-Every discovered NixOS module is already imported before the host module, along with the repository overlays and the external NixOS integrations. Do not import files from [`nixos-modules/`](../nixos-modules/README.md) individually. Host modules receive normal module arguments and the NixOS special arguments `self`, `inputs`, `userHomeModules`, `userModules`, `groupModules`, and `secretModules`; use `secretModules.<name>` only for a module that actually exists under [`secrets/`](../secrets/README.md).
+Every discovered NixOS module is already imported before the host module, along with the repository overlays and the external NixOS integrations. Do not import files from [`nixos-modules/`](../nixos-modules/README.md) individually. Host modules receive normal module arguments and the NixOS special arguments `self`, `inputs`, `userHomeModules`, `userModules`, and `groupModules`.
 
 ## Add a hardware-aware host
 
@@ -63,6 +63,6 @@ my = {
 };
 ```
 
-Do not copy deployment keys, identities, routes, or secret paths from another host. `my.deploy-rs.githubActions.enable` requires `my.deploy-rs.enable` and the deploy module requires at least one authorized key. `my.cloudflared` connector settings require the parent feature and a token file. The generated deploy, ingress/Cloudflare, and closure-check outputs are wired from these options; use the [operations guide](../docs/operations.md) for workflows rather than duplicating them here.
+Do not copy deployment keys, identities, routes, or secret paths from another host. `my.deploy-rs.githubActions.enable` requires `my.deploy-rs.enable`, and the deploy module requires either at least one authorized key or Tailscale SSH (`my.tailscale.enable && my.tailscale.ssh.enable`). `my.cloudflared` connector settings require the parent feature and a token file. The generated deploy, ingress/Cloudflare, and closure-check outputs are wired from these options; use the [operations guide](../docs/operations.md) for workflows rather than duplicating them here.
 
 Host settings that are shared by several systems belong in [`nixos-modules/`](../nixos-modules/README.md). Account and group details belong in [`users/`](../users/README.md) and [`groups/`](../groups/README.md). Keep only machine-specific hardware, platform, imports, and feature selections in this directory.
