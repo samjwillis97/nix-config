@@ -214,6 +214,13 @@ let
   );
 
   ciEnvironments = {
+    ci = {
+      roleName = "ci";
+      policyName = "ci-build";
+      ttl = ciPlanApplyTtl;
+      maxTtl = ciPlanApplyMaxTtl;
+      pinMainWorkflow = null;
+    };
     cloudflare_plan = {
       roleName = stateSettings.planEnvironment;
       policyName = "ci-cloudflare-plan";

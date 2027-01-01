@@ -213,6 +213,18 @@ GitHub OIDC trust credentials declaratively.
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:production`
      - Scopes: `auth_keys`
      - Tags: `tag:ci-deploy`
+   - **`nvim-web-demo.yml` (`ci`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:ci`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-build`
+   - **`tofu-plan.yml` (`cloudflare-plan`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:cloudflare-plan`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-tofu`
+   - **`tofu-apply.yml` (`cloudflare-apply`)**:
+     - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:cloudflare-apply`
+     - Scopes: `auth_keys`
+     - Tags: `tag:ci-tofu`
    - **`tofu-tailscale-plan.yml` (`tailscale-plan`)**:
      - Subject: `repo:samjwillis97@37866085/nix-config@1340405325:environment:tailscale-plan`
      - Scopes: `policy_file:read`, `dns:read`, `feature_settings:read`,
@@ -226,7 +238,12 @@ GitHub OIDC trust credentials declaratively.
        needed for `https_enabled` on `tailscale_tailnet_settings`)
 3. Copy each generated **Client ID** and **Audience** into the corresponding
    GitHub Environment variables:
-   - `production` (`deploy.yml`): `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE`
+   - `production` (`deploy.yml`), `ci` (`nvim-web-demo.yml`),
+     `cloudflare-plan` (`tofu-plan.yml`), and `cloudflare-apply`
+     (`tofu-apply.yml`): `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE` (zero static
+     secrets; OpenBao `auth/jwt-github` supplies `CACHIX_AUTH_TOKEN` and
+     `CLOUDFLARE_API_TOKEN` from `kv/data/ci/<env>/*`, see
+     [docs/openbao.md](openbao.md))
    - `tailscale-plan` and `tailscale-apply` (`tofu-tailscale-*.yml`):
      `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OIDC_AUDIENCE` (alongside
      `AWS_TOFU_ROLE_ARN`)
@@ -306,18 +323,22 @@ read the `github_*_client_id` / `github_*_audience` outputs.
      job and validates `vars.TS_OAUTH_CLIENT_ID` and `vars.TS_AUDIENCE`.
    - Connects with
      `tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888`
-     (`v4.1.3`):
+     (`v4.1.3`) before `cachix-action`, pinging `teeny` so sleeping targets
+     (e.g. `personal-desktop`) still reach OpenBao to fetch the Cachix token:
      ```yaml
      - id: tailscale
        name: Connect to Tailscale
-       continue-on-error: true
        uses: tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888 # v4.1.3
        with:
          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
          audience: ${{ vars.TS_AUDIENCE }}
          tags: tag:ci-deploy
-         ping: ${{ matrix.name }}
+         ping: teeny
      ```
+   - Fetches `kv/data/ci/production/cachix` (`auth-token`) via
+     `.github/scripts/openbao-secret.sh`, runs the closure build, and then checks
+     target reachability with `tailscale ping --timeout=5s --c=3 "$DEPLOY_HOST"`
+     before configuring SSH and deploying.
    - Writes a minimal `~/.ssh/config` (`BatchMode yes`,
      `StrictHostKeyChecking no`, `UserKnownHostsFile /dev/null`) because
      WireGuard peer identity + Tailscale SSH authenticate the host and

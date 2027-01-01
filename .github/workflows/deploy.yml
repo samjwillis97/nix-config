@@ -118,18 +118,6 @@ jobs:
           extra_nix_config: |
             extra-substituters = https://nix-community.cachix.org https://cachix.cachix.org https://cache.numtide.com
             extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
-        with:
-          name: samjwillis97
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          pushFilter: "(-source$|nixpkgs\\.tar\\.gz$)"
-      # Hosts that build on the target only need their derivations copied, so
-      # skip the closure build that makes a desktop host too slow to deploy.
-      - name: Build deployment closure
-        if: matrix.remoteBuild != true
-        env:
-          NIX_ATTR: ${{ matrix.attr }}
-        run: nix build --no-link -L ".#$NIX_ATTR"
       - name: Check Tailscale OIDC variables
         env:
           TS_OAUTH_CLIENT_ID: ${{ vars.TS_OAUTH_CLIENT_ID }}
@@ -143,17 +131,48 @@ jobs:
             echo "::error::Missing variable(s) in the 'production' GitHub environment: ${missing[*]}. Configure TS_OAUTH_CLIENT_ID and TS_AUDIENCE for the tag:ci-deploy federated identity. See docs/tailscale.md."
             exit 1
           fi
+      # Ping teeny (which hosts OpenBao) rather than matrix.name so sleeping
+      # hosts like personal-desktop still connect to OpenBao for Cachix auth.
       - id: tailscale
         name: Connect to Tailscale
-        continue-on-error: true
         uses: tailscale/github-action@780049a30b6ff5c378a9e7b389d15ece7a204888 # v4.1.3
         with:
           oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
           audience: ${{ vars.TS_AUDIENCE }}
           tags: tag:ci-deploy
-          ping: ${{ matrix.name }}
+          ping: teeny
+      - id: cachix-token
+        name: Fetch Cachix auth token from OpenBao
+        env:
+          OPENBAO_ROLE: production
+          OPENBAO_SECRET_PATH: kv/data/ci/production/cachix
+          OPENBAO_FIELD: auth-token
+        run: .github/scripts/openbao-secret.sh
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: samjwillis97
+          authToken: ${{ steps.cachix-token.outputs.value }}
+          pushFilter: "(-source$|nixpkgs\\.tar\\.gz$)"
+      # Hosts that build on the target only need their derivations copied, so
+      # skip the closure build that makes a desktop host too slow to deploy.
+      - name: Build deployment closure
+        if: matrix.remoteBuild != true
+        env:
+          NIX_ATTR: ${{ matrix.attr }}
+        run: nix build --no-link -L ".#$NIX_ATTR"
+      - id: target
+        name: Check target host reachability
+        env:
+          DEPLOY_HOST: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          if tailscale ping --timeout=5s --c=3 "$DEPLOY_HOST"; then
+            echo "reachable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reachable=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Skip unreachable host
-        if: steps.tailscale.outcome == 'failure'
+        if: steps.target.outputs.reachable == 'false'
         env:
           DEPLOY_HOST: ${{ matrix.name }}
         run: echo "Skipping deployment because ${DEPLOY_HOST} is unreachable"
@@ -161,7 +180,7 @@ jobs:
       # WireGuard peer identity, so neither static SSH host keys nor a private
       # key file are used here.
       - name: Configure SSH
-        if: steps.tailscale.outcome == 'success'
+        if: steps.target.outputs.reachable == 'true'
         run: |
           set -euo pipefail
           install -d -m 0700 "$HOME/.ssh"
@@ -183,7 +202,7 @@ jobs:
       # copying this step, and it must join the Deploy host condition below.
       - id: playback
         name: Check for Jellyfin playback
-        if: steps.tailscale.outcome == 'success' && matrix.guard.jellyfin != null
+        if: steps.target.outputs.reachable == 'true' && matrix.guard.jellyfin != null
         env:
           DEPLOY_HOST: ${{ matrix.name }}
           FORCE: ${{ inputs.force }}
@@ -228,7 +247,7 @@ jobs:
       # shared `busy` output from the dispatcher rather than adding a second
       # output name.
       - name: Deploy host
-        if: steps.tailscale.outcome == 'success' && steps.playback.outputs.busy != 'true'
+        if: steps.target.outputs.reachable == 'true' && steps.playback.outputs.busy != 'true'
         env:
           DEPLOY_HOST: ${{ matrix.name }}
         run: nix run .#deploy -- ".#$DEPLOY_HOST"
