@@ -15,12 +15,13 @@ Tailscale SSH (zero static Tailscale or SSH secrets).
 > ([`nixos-modules/tailscale.nix`](../nixos-modules/tailscale.nix)), so
 > `tailscale0` is **not** in `networking.firewall.trustedInterfaces`. Host
 > firewalls enforce defense-in-depth behind Tailscale ACLs, opening explicit
-> per-interface `tailscale0` ports only where needed (for example,
-> `personal-desktop` allows TCP `4096` for `opencode-server`). `teeny:18090`
-> (`supernote-bridge` webhook) is allowed on `podman0` only, AdGuard Home Web UI
-> (`3001`) is bound to `127.0.0.1` on `teeny` and omitted from the tailnet
-> grants, and removed legacy Supernote ports (`18072`, `19072`, `19443`) remain
-> denied by ACL test as defense-in-depth.
+> per-interface `tailscale0` ports only where needed (`opencode-server` on
+> `personal-desktop` binds `127.0.0.1:4096` and is exposed over HTTPS via
+> `tailscale serve --https=4096` so it keeps its `IPAddressDeny` sandbox).
+> `teeny:18090` (`supernote-bridge` webhook) is allowed on `podman0` only,
+> AdGuard Home Web UI (`3001`) is bound to `127.0.0.1` on `teeny` and omitted
+> from the tailnet grants, and removed legacy Supernote ports (`18072`,
+> `19072`, `19443`) remain denied by ACL test as defense-in-depth.
 
 ## Design summary
 

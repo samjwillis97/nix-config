@@ -10,9 +10,6 @@
   config = {
     networking = {
       networkmanager.enable = true;
-      # Keep opencode-server (0.0.0.0:4096) reachable from group:admin over
-      # Tailscale while tailscale0 stays untrusted and LAN remains blocked.
-      firewall.interfaces.tailscale0.allowedTCPPorts = [ 4096 ];
     };
 
     # Enable 1Password CLI/GUI system-wide for native polkit and SSH agent integration.
@@ -200,12 +197,10 @@
 
       opencode = {
         enable = true;
-        # Bind all interfaces and let the firewall control reachability:
-        # tailscale0 explicitly allows TCP 4096, while the LAN stays blocked
-        # because openFirewall is off and all other unlisted ports remain
-        # blocked on tailscale0. Do not bind a Tailscale address here; it can
-        # change, and a wildcard bind has no boot-order dependency on it.
-        hostname = "0.0.0.0";
+        # Keep the listener loopback-only (default 127.0.0.1:4096) so
+        # opencode-server keeps its Tailscale IPAddressDeny sandbox while
+        # tailscale serve proxies HTTPS :4096 from group:admin over Tailscale.
+        tailscaleServe.enable = true;
         passwordFile = config.my.openbao.agent.secrets."opencode-server-password".path;
         githubTokenFile = config.my.openbao.agent.secrets."opencode-github-token".path;
         environmentFile = config.my.openbao.agent.secrets."opencode-env".path;

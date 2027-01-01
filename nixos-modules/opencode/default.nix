@@ -383,6 +383,17 @@ in
         OPENCODE_DISABLE_MODELS_FETCH = "true";
       };
     };
+
+    tailscaleServe = {
+      enable = lib.mkEnableOption "exposing the OpenCode server over HTTPS on the tailnet via tailscale serve (never public Funnel)";
+
+      httpsPort = lib.mkOption {
+        type = lib.types.port;
+        default = cfg.port;
+        defaultText = lib.literalExpression "config.my.opencode.port";
+        description = "HTTPS port exposed on the node's tailnet hostname.";
+      };
+    };
   };
 
   config = lib.mkMerge [
@@ -414,6 +425,19 @@ in
             || !(builtins.hasAttr cfg.user config.users.users)
             || config.users.users.${cfg.user}.home == cfg.stateDir;
           message = "my.opencode.stateDir must match the home directory of ${cfg.user} so Home Manager writes the OpenCode configuration the server reads.";
+        }
+        {
+          assertion = !cfg.enable || !cfg.tailscaleServe.enable || config.services.tailscale.enable;
+          message = "my.opencode.tailscaleServe.enable requires services.tailscale.enable.";
+        }
+        {
+          assertion = !cfg.enable || !cfg.tailscaleServe.enable || cfg.passwordFile != null;
+          message = "my.opencode.tailscaleServe.enable requires my.opencode.passwordFile so remote tailnet clients have a stable password.";
+        }
+        {
+          assertion =
+            !cfg.enable || !cfg.tailscaleServe.enable || builtins.elem cfg.hostname loopbackHostnames;
+          message = "my.opencode.tailscaleServe.enable requires a loopback my.opencode.hostname (such as 127.0.0.1) so tailscale serve proxies to loopback while opencode-server keeps its Tailscale IPAddressDeny sandbox.";
         }
       ];
     }
@@ -551,5 +575,34 @@ in
         };
       }
     )
+
+    (lib.mkIf (cfg.enable && cfg.tailscaleServe.enable) {
+      systemd.services.opencode-tailscale-serve = {
+        description = "Expose OpenCode over HTTPS on the tailnet via tailscale serve";
+        wantedBy = [ "multi-user.target" ];
+        wants = [
+          "tailscaled.service"
+          "opencode-server.service"
+        ];
+        after = [
+          "tailscaled.service"
+          "tailscaled-autoconnect.service"
+          "opencode-server.service"
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          TimeoutStartSec = "60s";
+          ExecStart = lib.escapeShellArgs [
+            (lib.getExe config.services.tailscale.package)
+            "serve"
+            "--bg"
+            "--https=${toString cfg.tailscaleServe.httpsPort}"
+            "http://${if cfg.hostname == "::1" then "[::1]" else cfg.hostname}:${toString cfg.port}"
+          ];
+          ExecStop = "-${lib.getExe config.services.tailscale.package} serve --https=${toString cfg.tailscaleServe.httpsPort} off";
+        };
+      };
+    })
   ];
 }
