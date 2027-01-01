@@ -166,7 +166,7 @@ jobs:
           DEPLOY_HOST: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          if tailscale ping --timeout=5s --c=3 "$DEPLOY_HOST"; then
+          if tailscale ping --timeout=5s --c=3 --until-direct=false "$DEPLOY_HOST"; then
             echo "reachable=true" >> "$GITHUB_OUTPUT"
           else
             echo "reachable=false" >> "$GITHUB_OUTPUT"
