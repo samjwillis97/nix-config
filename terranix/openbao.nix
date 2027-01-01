@@ -5,6 +5,7 @@ args@{
 }:
 let
   openbaoSettings = args.openbaoSettings or { };
+  openbaoHosts = args.openbaoHosts or { };
 
   # Defaults match the repo's Tailscale WhoIs JWT issuer, OpenBao server on
   # teeny, and GitHub Actions environment names in flake.nix / deploy.yml.
@@ -36,14 +37,10 @@ let
     # Override via extraArgs.openbaoSettings.tailnetSuffix to the real tailnet
     # suffix before applying (e.g. "tail12345.ts.net").
     tailnetSuffix = "example.ts.net";
-    # Expected Tailscale ACL tag bound alongside tailscale_node_name on every
-    # host JWT role (SEC-02).
-    hostTags = {
-      teeny = "tag:server";
-      personal-desktop = "tag:workstation";
-      staging-vm = "tag:staging";
-      wsl-personal = "tag:workstation";
-    };
+    # Optional extra hosts that do not enable my.openbao.agent in NixOS. Each
+    # entry matches the shape emitted by flake.nix's auto-discovered
+    # openbaoHosts: `{ tag = "tag:..."; sharedGroups = [ ... ]; }`.
+    extraHosts = { };
     # Optional map of hostName -> Tailscale StableID (tailscale_node_id) to pin
     # host JWT roles against node renames/re-registrations.
     hostNodeIds = { };
@@ -120,23 +117,9 @@ let
   #   kv/data/ci/<environment>/*
   kvMount = "kv";
 
-  hosts = {
-    teeny = [
-      "supernote-opc"
-      "supernote-bridge"
-      "media"
-      "media-backup"
-    ];
-    personal-desktop = [
-      "development"
-      "homeassistant"
-    ];
-    staging-vm = [
-      "development"
-      "media"
-    ];
-    wsl-personal = [ ];
-  };
+  allHosts = openbaoHosts // settings.extraHosts;
+  hosts = lib.mapAttrs (_name: host: host.sharedGroups or [ ]) allHosts;
+  hostTags = lib.mapAttrs (_name: host: host.tag) allHosts;
 
   agents = [
     "amp-teeny"
@@ -284,7 +267,7 @@ let
       bound_claims_type = "string";
       bound_claims = {
         tailscale_node_name = "${hostName}.${tailnetSuffix}";
-        tailscale_tags = settings.hostTags.${hostName};
+        tailscale_tags = hostTags.${hostName};
       }
       // lib.optionalAttrs (settings.hostNodeIds ? ${hostName}) {
         tailscale_node_id = settings.hostNodeIds.${hostName};

@@ -347,8 +347,7 @@ in
       openbao = {
         agent = {
           enable = true;
-          address = "https://teeny.tailfba7c.ts.net";
-          auth.jwt.tokenUrl = "https://ts-whois-jwt.tailfba7c.ts.net/token?format=raw&aud=openbao";
+          tailscaleTag = "tag:server";
           beforeUnits = [
             "decypharr.service"
             "jellyfin.service"

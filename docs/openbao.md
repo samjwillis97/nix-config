@@ -78,10 +78,12 @@ Key security properties:
   (or until seal migration is performed using the offline recovery keys).
 - **Least-privilege namespaces**: Policies in `terranix/openbao.nix` scope
   access by host, shared group, agent, and CI environment:
-  - `kv/data/hosts/<host>/*` — host-specific secrets (`teeny`,
-    `personal-desktop`, `staging-vm`, `wsl-personal`).
-  - `kv/data/shared/<group>/*` — shared service groups scoped explicitly per
-    host policy.
+  - `kv/data/hosts/<host>/*` — host-specific secrets auto-discovered from every
+    NixOS host with `my.openbao.agent.enable = true` via `openbaoHosts` in
+    `flake-module.nix` (plus optional `openbaoSettings.extraHosts`).
+  - `kv/data/shared/<group>/*` — shared service groups derived automatically
+    from each host's `my.openbao.agent.secrets.*.secretPath` entries under
+    `shared/<group>/...`.
   - `kv/data/agents/<agent>/*` — short-TTL agent roles (`token_ttl = 900`,
     `token_max_ttl = 3600`).
   - `kv/data/ci/<environment>/*` — GitHub Actions environments (`ci`,
@@ -96,8 +98,10 @@ Key security properties:
     `agent-*` HCL policies remain declared for use once agents run on dedicated
     `tsnet` nodes with `tag:agent-*` ACL tags (or via wrapped tokens).
   - Host JWT roles bind **both** `tailscale_node_name`
-    (`<host>.<tailnetSuffix>`) and `tailscale_tags` (plus optional
-    `tailscale_node_id` via `hostNodeIds`) instead of bare `sub` (`SEC-02`).
+    (`<host>.<tailnetSuffix>`) and `tailscale_tags` (from
+    `my.openbao.agent.tailscaleTag`, defaulting to the first entry of
+    `my.tailscale.tags`, plus optional `tailscale_node_id` via `hostNodeIds`)
+    instead of bare `sub` (`SEC-02`).
   - `openbaoSettings.operatorUsers` is asserted non-empty whenever `tsidpUrl` is
     set (`SEC-05`), and trailing slashes are stripped from `openbaoUiUrl`.
   - GitHub Actions apply/deploy roles (`cloudflare-apply`, `production`) pin
@@ -323,17 +327,48 @@ and `Seal Type` should be `awskms`.
 
 ### 5. Apply `terranix/openbao.nix`
 
-From a machine on the tailnet (or on `teeny`), export `VAULT_ADDR` and
-`VAULT_TOKEN`, then apply the declarative auth backends, roles, and policies.
+From a machine on the tailnet, the `openbao` flake wrapper provides a
+1-command local operator workflow:
+
+- Defaults `BAO_ADDR` and `VAULT_ADDR` to `https://teeny.tailfba7c.ts.net`.
+- Reuses `BAO_TOKEN` / an active `bao` token, or launches
+  `bao login -method=oidc role=operator` automatically when run interactively.
+- Fetches `TF_VAR_tsidp_client_secret` automatically from
+  `kv/operators/tsidp` (field `client-secret`) when unset.
+
+Seed `kv/operators/tsidp` once after bootstrapping `tsidp` so you never have
+to paste the client secret again:
+
+```console
+bao kv put kv/operators/tsidp client-secret=@<file>
+```
+
+Then run plan/apply directly without manually exporting `VAULT_*` or
+`TF_VAR_tsidp_client_secret`:
+
+```console
+nix run .#openbao.plan
+nix run .#openbao.apply
+```
+
 The `hashicorp/vault` provider (`~> 4.6`) does **not** read `BAO_ADDR` /
-`BAO_TOKEN` directly. The `openbao` flake wrapper automatically maps
-`BAO_ADDR` and `BAO_TOKEN` to `VAULT_ADDR` and `VAULT_TOKEN` when `VAULT_*` are
-unset, so operators using `bao login` can run `nix run .#openbao.plan`
-directly; exporting `VAULT_*` explicitly also works when calling `tofu`
-outside the wrapper.
+`BAO_TOKEN` directly; the wrapper handles translating them and fetching
+`TF_VAR_tsidp_client_secret` (explicit `VAULT_*` and
+`TF_VAR_tsidp_client_secret` env vars still take precedence for bootstrap or
+break-glass runs).
 
 Key defaults in `terranix/openbao.nix`:
 
+- **Hosts (`openbaoHosts`)**: auto-discovered from every NixOS host with
+  `my.openbao.agent.enable = true` (tag from `my.openbao.agent.tailscaleTag`,
+  defaulting to the first entry of `my.tailscale.tags`; shared groups derived
+  from `my.openbao.agent.secrets.*.secretPath` under `shared/<group>/...`).
+  Override or add non-agent hosts via `openbaoSettings.extraHosts`.
+  Inspect the current inventory with `nix eval --json .#openbaoHosts`.
+- **Agent defaults**: `nixos-modules/shared.nix` sets `lib.mkDefault` values
+  for `my.openbao.agent.address` and `my.openbao.agent.auth.jwt.tokenUrl` so
+  hosts only need to enable the agent, set their `tailscaleTag` (if not set
+  via `my.tailscale.tags`), and declare `secrets`.
 - **State**: shared S3 remote state by default (`useRemoteState = true`,
   `stateKey = stateSettings.openbaoKey`, i.e. `openbao/terraform.tfstate` in
   `stateSettings.bucket`, with `encrypt = true` and `use_lockfile = true`).
@@ -357,13 +392,16 @@ Key defaults in `terranix/openbao.nix`:
   `my.openbao.server`'s HCL.
 - **Human OIDC (`tsidp`)**: enabled when `openbaoSettings.tsidpUrl != null`;
   requires non-empty `openbaoSettings.operatorUsers` (enforced at eval time)
-  and the client secret via `TF_VAR_tsidp_client_secret`.
+  and the client secret via `TF_VAR_tsidp_client_secret` (auto-fetched from
+  `kv/operators/tsidp` by the wrapper).
+
+For the initial bootstrap run (before `auth/oidc` and `kv/operators/tsidp`
+exist), supply the initial root token and client secret explicitly:
 
 ```console
 export VAULT_ADDR="https://teeny.<tailnet>.ts.net"
 export VAULT_TOKEN="<initial-root-token-from-1password>"
-export BAO_ADDR="$VAULT_ADDR"
-export BAO_TOKEN="$VAULT_TOKEN"
+export TF_VAR_tsidp_client_secret="<client-secret>"
 
 nix run .#openbao.init -- -input=false
 nix run .#openbao.plan -- -input=false
