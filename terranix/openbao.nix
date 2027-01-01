@@ -83,6 +83,9 @@ let
     homeAssistantRepo = "samjwillis97/home-assistant";
     homeAssistantRepoId = "957019664";
     homeAssistantDeployEnvironment = "production";
+    homeAssistantSshUser = "root";
+    homeAssistantSshSignerPath = "ssh-client-signer";
+    homeAssistantSshRoleName = "homeassistant-deploy";
 
     # Dedicated tsnet node identities for AI agents. Empty by default so agents
     # never share a host's Tailscale WhoIs identity (SEC-01). The three agent
@@ -269,6 +272,10 @@ let
           path "${kvMount}/metadata/hosts/homeassistant/*" {
             capabilities = ["list", "read"]
           }
+
+          path "${settings.homeAssistantSshSignerPath}/sign/${settings.homeAssistantSshRoleName}" {
+            capabilities = ["create", "update"]
+          }
         '';
       };
     };
@@ -400,13 +407,41 @@ assert lib.assertMsg (
   };
 
   resource = {
-    vault_mount.kv = {
-      path = kvMount;
-      type = "kv";
-      description = "Key-value v2 secrets store scoped by host, shared group, agent, and CI environment";
-      options = {
-        version = "2";
+    vault_mount = {
+      kv = {
+        path = kvMount;
+        type = "kv";
+        description = "Key-value v2 secrets store scoped by host, shared group, agent, and CI environment";
+        options = {
+          version = "2";
+        };
       };
+
+      ssh_client_signer = {
+        path = settings.homeAssistantSshSignerPath;
+        type = "ssh";
+        description = "SSH CA signing short-lived client certificates for HAOS deploys";
+      };
+    };
+
+    vault_ssh_secret_backend_ca.homeassistant = {
+      backend = lib.tf.ref "vault_mount.ssh_client_signer.path";
+      generate_signing_key = true;
+      key_type = "ed25519";
+    };
+
+    vault_ssh_secret_backend_role.homeassistant_deploy = {
+      name = settings.homeAssistantSshRoleName;
+      backend = lib.tf.ref "vault_mount.ssh_client_signer.path";
+      key_type = "ca";
+      allow_user_certificates = true;
+      allow_host_certificates = false;
+      allowed_users = settings.homeAssistantSshUser;
+      default_user = settings.homeAssistantSshUser;
+      ttl = "5m";
+      max_ttl = "10m";
+      allowed_extensions = "";
+      default_extensions = { };
     };
 
     vault_jwt_auth_backend = {
@@ -459,6 +494,10 @@ assert lib.assertMsg (
           policy = ''
             # Day-to-day human operator administration without carrying a root token.
             path "${kvMount}/*" {
+              capabilities = ["create", "read", "update", "delete", "list"]
+            }
+
+            path "${settings.homeAssistantSshSignerPath}/*" {
               capabilities = ["create", "read", "update", "delete", "list"]
             }
 
@@ -573,6 +612,10 @@ assert lib.assertMsg (
 
     remote_state_enabled = {
       value = settings.useRemoteState;
+    };
+
+    homeassistant_ssh_ca_public_key = {
+      value = lib.tf.ref "vault_ssh_secret_backend_ca.homeassistant.public_key";
     };
   };
 }
