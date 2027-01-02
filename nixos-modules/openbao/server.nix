@@ -84,6 +84,23 @@ let
 
   pluginDirectory = "/run/openbao/plugins";
 
+  # Non-KMS plugins (such as openbao-plugin-secrets-aws) must not inherit
+  # openbao.service's KMS auto-unseal AWS_SHARED_CREDENTIALS_FILE: besides
+  # isolating KMS unseal creds from secrets engines, go-secure-stdlib/awsutil/v2
+  # crashes with `failed to get shared config profile, default` whenever
+  # AWS_SHARED_CREDENTIALS_FILE contains `[default]` and no `~/.aws/config`
+  # exists.
+  wrapPlugin =
+    plugin:
+    if plugin.pluginType == "kms" then
+      lib.getExe plugin
+    else
+      pkgs.writeShellScript "openbao-plugin-${plugin.meta.mainProgram}" ''
+        unset AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+        export AWS_EC2_METADATA_DISABLED=true
+        exec ${lib.escapeShellArg (lib.getExe plugin)} "$@"
+      '';
+
   pluginsConfigFile =
     pkgs.runCommand "openbao-plugins.hcl.json"
       {
@@ -98,7 +115,7 @@ let
           '{ plugin_directory: $dir, plugin_auto_register: true, plugin: {} }' > "$out"
 
         ${lib.concatMapStringsSep "\n" (plugin: ''
-          sha="$(sha256sum ${lib.escapeShellArg (lib.getExe plugin)} | cut -d' ' -f1)"
+          sha="$(sha256sum ${lib.escapeShellArg (wrapPlugin plugin)} | cut -d' ' -f1)"
           jq \
             --arg type ${lib.escapeShellArg plugin.pluginType} \
             --arg name ${lib.escapeShellArg plugin.pluginName} \
@@ -706,9 +723,10 @@ in
               && cfg.seal.awskms.credentialsEnvironmentFile != null
             ) [ (toString cfg.seal.awskms.credentialsEnvironmentFile) ];
             # OpenBao refuses plugins that resolve to a path outside plugin_directory,
-            # so binaries are bind-mounted read-only into /run/openbao/plugins.
+            # so binaries (or env-isolating wrappers) are bind-mounted read-only into
+            # /run/openbao/plugins.
             BindReadOnlyPaths = lib.mkIf (cfg.plugins != [ ]) (
-              map (plugin: "${lib.getExe plugin}:${pluginDirectory}/${plugin.meta.mainProgram}") cfg.plugins
+              map (plugin: "${wrapPlugin plugin}:${pluginDirectory}/${plugin.meta.mainProgram}") cfg.plugins
             );
             LoadCredential = lib.mkIf (openbaoCredentials != [ ]) openbaoCredentials;
             LogsDirectory = lib.mkIf cfg.auditLog.enable "openbao";

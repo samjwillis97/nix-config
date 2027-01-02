@@ -621,6 +621,14 @@ assert lib.assertMsg (
               capabilities = ["create", "read", "update", "delete", "list"]
             }
 
+            path "sys/plugins/catalog" {
+              capabilities = ["read", "list"]
+            }
+
+            path "sys/plugins/catalog/*" {
+              capabilities = ["read", "list", "sudo"]
+            }
+
             path "sys/audit" {
               capabilities = ["read"]
             }
