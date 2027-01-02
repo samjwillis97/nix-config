@@ -5,6 +5,20 @@
 }:
 let
   system = pkgs.stdenv.hostPlatform.system;
+  hasGithubPlugin = openbaoPlugins != null && openbaoPlugins ? secrets-github;
+  githubHelpers = import ../../lib/github-token-helpers.nix {
+    inherit pkgs;
+    inherit (pkgs) lib;
+  };
+  mockGithubTls = pkgs.runCommand "mock-github-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir -p "$out"
+    openssl req -x509 -newkey rsa:2048 -nodes \
+      -keyout "$out/key.pem" \
+      -out "$out/cert.pem" \
+      -days 365 \
+      -subj "/CN=127.0.0.1" \
+      -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+  '';
 
   # Evaluate the module in a throwaway NixOS configuration to assert that
   # invalid combinations fail assertions without breaking evaluation of the
@@ -160,6 +174,33 @@ let
       auth.jwt.tokenUrl = "http://127.0.0.1:8205/token";
     };
   };
+  badGithubTokenPermSetFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      githubTokens.agent = {
+        permissionSet = "bad/set";
+      };
+    };
+  };
+  badGithubTokenDirFailures = failedAssertions {
+    my.openbao.agent = {
+      enable = true;
+      githubTokens.agent = {
+        permissionSet = "agent";
+        dir = "/tmp/outside-run";
+      };
+    };
+  };
+  agentGithubTokenPath =
+    (evalOpenbao {
+      my.openbao.agent = {
+        enable = true;
+        githubTokens.agent = {
+          permissionSet = "agent";
+          group = "secretgroup";
+        };
+      };
+    }).my.openbao.agent.githubTokens.agent.path;
   agentHttpsRefreshConfig = evalOpenbao {
     my.openbao.agent = {
       enable = true;
@@ -534,6 +575,9 @@ assert badTemplateTraversalFailures == baselineFailures + 1;
 assert badTokenFileFailures == baselineFailures + 1;
 assert badTokenSinkFailures == baselineFailures + 1;
 assert badTokenUrlHttpFailures == baselineFailures + 1;
+assert badGithubTokenPermSetFailures == baselineFailures + 1;
+assert badGithubTokenDirFailures == baselineFailures + 1;
+assert agentGithubTokenPath == "/run/github-agent-tokens/agent";
 assert backupMissingPasswordFailures == baselineFailures + 1;
 assert backupB2MissingCredsFailures == baselineFailures + 1;
 assert backupPartialB2CredsFailures == baselineFailures + 1;
@@ -592,13 +636,16 @@ pkgs.testers.runNixOSTest {
       };
 
       services.logrotate.enable = true;
+      security.pki.certificateFiles = pkgs.lib.optional hasGithubPlugin "${mockGithubTls}/cert.pem";
 
       my.openbao.server = {
         enable = true;
         seal.type = "shamir";
         listenAddress = "127.0.0.1:8200";
         auditLog.enable = true;
-        plugins = pkgs.lib.optional (openbaoPlugins != null) openbaoPlugins.secrets-aws;
+        plugins =
+          pkgs.lib.optional (openbaoPlugins != null) openbaoPlugins.secrets-aws
+          ++ pkgs.lib.optional hasGithubPlugin openbaoPlugins.secrets-github;
         backup = {
           enable = true;
           repository = "/var/lib/openbao-test-restic";
@@ -658,6 +705,16 @@ pkgs.testers.runNixOSTest {
           group = "1000";
           mode = "0640";
         };
+        githubTokens = pkgs.lib.optionalAttrs hasGithubPlugin {
+          "agent" = {
+            permissionSet = "agent";
+            owner = "root";
+            group = "secretgroup";
+            mode = "0440";
+            dir = "/run/github-agent-tokens";
+            dirMode = "0750";
+          };
+        };
       };
 
       systemd.services = {
@@ -666,6 +723,90 @@ pkgs.testers.runNixOSTest {
         openbao.serviceConfig.Environment = [
           "AWS_SHARED_CREDENTIALS_FILE=/etc/openbao-test-aws-creds"
         ];
+
+        mock-github = pkgs.lib.mkIf hasGithubPlugin {
+          description = "Mock GitHub API for OpenBao github secrets engine test";
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "simple";
+            ExecStart =
+              pkgs.writers.writePython3 "mock-github-server"
+                {
+                  flakeIgnore = [
+                    "E501"
+                    "W503"
+                  ];
+                }
+                ''
+                  import datetime
+                  import http.server
+                  import json
+                  import socketserver
+                  import ssl
+
+                  state = {"counter": 0, "revoked": []}
+
+
+                  class Handler(http.server.BaseHTTPRequestHandler):
+                      def log_message(self, fmt, *args):
+                          return
+
+                      def do_POST(self):
+                          if self.path == "/app/installations/42/access_tokens":
+                              auth = self.headers.get("Authorization", "")
+                              if not auth.startswith("Bearer "):
+                                  self.send_response(401)
+                                  self.end_headers()
+                                  return
+                              length = int(self.headers.get("Content-Length", "0"))
+                              if length:
+                                  self.rfile.read(length)
+                              state["counter"] += 1
+                              tok = f"ghs_test_token_{state['counter']}"
+                              exp = (
+                                  datetime.datetime.now(datetime.timezone.utc)
+                                  + datetime.timedelta(seconds=12)
+                              ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                              body = json.dumps({
+                                  "token": tok,
+                                  "expires_at": exp,
+                                  "permissions": {"contents": "write", "pull_requests": "write"},
+                                  "repository_selection": "selected",
+                              }).encode()
+                              self.send_response(201)
+                              self.send_header("Content-Type", "application/json")
+                              self.send_header("Content-Length", str(len(body)))
+                              self.end_headers()
+                              self.wfile.write(body)
+                              return
+                          self.send_response(404)
+                          self.end_headers()
+
+                      def do_DELETE(self):
+                          if self.path == "/installation/token":
+                              state["revoked"].append(self.headers.get("Authorization", ""))
+                              self.send_response(204)
+                              self.end_headers()
+                              return
+                          self.send_response(404)
+                          self.end_headers()
+
+
+                  class Server(socketserver.TCPServer):
+                      allow_reuse_address = True
+
+
+                  httpd = Server(("127.0.0.1", 18443), Handler)
+                  ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                  ctx.load_cert_chain(
+                      certfile="${mockGithubTls}/cert.pem",
+                      keyfile="${mockGithubTls}/key.pem",
+                  )
+                  httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+                  httpd.serve_forever()
+                '';
+          };
+        };
 
         mock-oidc = {
           description = "Mock OIDC and JWKS server for OpenBao JWT auth test";
@@ -815,8 +956,7 @@ pkgs.testers.runNixOSTest {
           })
           machine.succeed(f"echo '{jwt_cfg}' | bao write auth/jwt/config -")
           machine.succeed(
-              'printf \'path "kv/data/hosts/test/*" { capabilities = ["read"] }\\n\' '
-              '| bao policy write test-host-policy -'
+              'printf \'path "kv/data/hosts/test/*" { capabilities = ["read"] }\\n${pkgs.lib.optionalString hasGithubPlugin ''path "github/token/agent" { capabilities = ["read"] }\\n''}\' | bao policy write test-host-policy -'
           )
           role_cfg = json.dumps({
               "role_type": "jwt",
@@ -862,6 +1002,29 @@ pkgs.testers.runNixOSTest {
             rotate_out = machine.fail("bao write -f aws/config/rotate-root 2>&1")
             assert "failed to get shared config profile" not in rotate_out, rotate_out
             assert "error calling GetUser" in rotate_out, rotate_out
+      ''}
+
+      ${pkgs.lib.optionalString hasGithubPlugin ''
+        with subtest("Verify declarative GitHub secrets plugin registration and configuration"):
+            gh_plugin_info = json.loads(
+                machine.succeed("bao plugin info -version v${openbaoPlugins.secrets-github.version} secret github")
+            )
+            assert gh_plugin_info["version"] == "v${openbaoPlugins.secrets-github.version}", gh_plugin_info
+            assert not gh_plugin_info["builtin"], gh_plugin_info
+            machine.succeed("bao secrets enable -path=github github")
+            github_info = json.loads(machine.succeed("bao read github/info"))
+            assert github_info["data"]["project_name"] == "vault-plugin-secrets-github", github_info
+            assert github_info["data"]["build_version"] == "${openbaoPlugins.secrets-github.version}", github_info
+
+            machine.wait_for_open_port(18443)
+            machine.succeed("${pkgs.openssl}/bin/openssl genrsa -traditional 2048 > /tmp/test-gh-app.pem 2>/dev/null")
+            machine.succeed(
+                "bao write github/config app_id=12345 base_url=https://127.0.0.1:18443 prv_key=@/tmp/test-gh-app.pem"
+            )
+            machine.succeed("rm -f /tmp/test-gh-app.pem")
+            gh_cfg = json.loads(machine.succeed("bao read github/config"))
+            assert gh_cfg["data"]["prv_key"] == "<configured>", gh_cfg
+            machine.succeed("bao write github/permissionset/agent installation_id=42")
       ''}
 
       with subtest("Verify logrotate service and real audit log rotation"):
@@ -1014,5 +1177,80 @@ pkgs.testers.runNixOSTest {
           machine.succeed(f"test -s {restored}")
           machine.succeed(f"${pkgs.gzip}/bin/gzip -t {restored}")
           machine.succeed(f"${pkgs.gnutar}/bin/tar -tzf {restored} | grep -q 'meta.json'")
+
+      ${pkgs.lib.optionalString hasGithubPlugin ''
+        with subtest("Verify OpenBao GitHub secrets engine auto-rotation and helper wrappers"):
+            machine.wait_until_succeeds("test -s /run/github-agent-tokens/agent", timeout=60)
+            stat_dir = machine.succeed("stat -c '%U:%G:%a' /run/github-agent-tokens").strip()
+            assert stat_dir == "root:secretgroup:750", stat_dir
+            stat_tok = machine.succeed("stat -c '%U:%G:%a' /run/github-agent-tokens/agent").strip()
+            assert stat_tok == "root:secretgroup:440", stat_tok
+
+            tok1 = machine.succeed("cat /run/github-agent-tokens/agent").strip()
+            assert tok1.startswith("ghs_test_token_"), repr(tok1)
+
+            # Host JWT policy must not allow reading github/config or minting unconstrained github/token.
+            host_login = json.dumps({
+                "role": "test-host",
+                "jwt": machine.succeed("cat /run/mock-oidc/test.jwt").strip(),
+            })
+            host_token = json.loads(
+                machine.succeed(
+                    "curl --fail --silent --request POST "
+                    "--header 'Content-Type: application/json' "
+                    f"--data '{host_login}' "
+                    "http://127.0.0.1:8200/v1/auth/jwt/login"
+                )
+            )["auth"]["client_token"]
+            cfg_status = machine.succeed(
+                "curl --silent --output /dev/null --write-out '%{http_code}' "
+                f"--header 'X-Vault-Token: {host_token}' "
+                "http://127.0.0.1:8200/v1/github/config"
+            ).strip()
+            assert cfg_status == "403", f"expected 403 on github/config, got {cfg_status}"
+            raw_tok_status = machine.succeed(
+                "curl --silent --output /dev/null --write-out '%{http_code}' "
+                "--request POST --header 'Content-Type: application/json' "
+                "--data '{\"installation_id\":42}' "
+                f"--header 'X-Vault-Token: {host_token}' "
+                "http://127.0.0.1:8200/v1/github/token"
+            ).strip()
+            assert raw_tok_status == "403", f"expected 403 on bare github/token, got {raw_tok_status}"
+
+            # Wait for OpenBao agent to automatically rotate the leased GitHub token before the 12s TTL expires.
+            machine.wait_until_succeeds(
+                f"test \"$(cat /run/github-agent-tokens/agent)\" != '{tok1}'",
+                timeout=40,
+            )
+            tok2 = machine.succeed("cat /run/github-agent-tokens/agent").strip()
+            assert tok2.startswith("ghs_test_token_") and tok2 != tok1, (tok1, tok2)
+
+            # Verify the git credential helper returns the rotated token ONLY for github.com.
+            cred_helper = "${
+              githubHelpers.mkGitCredentialHelper {
+                tokenFile = "/run/github-agent-tokens/agent";
+              }
+            }"
+            gh_cred_out = machine.succeed(
+                f"printf 'protocol=https\\nhost=github.com\\n\\n' | {cred_helper} get"
+            )
+            assert f"password={tok2}" in gh_cred_out and "username=x-access-token" in gh_cred_out, gh_cred_out
+            other_cred_out = machine.succeed(
+                f"printf 'protocol=https\\nhost=tangled.org\\n\\n' | {cred_helper} get"
+            )
+            assert other_cred_out == "", repr(other_cred_out)
+
+            # Verify the gh wrapper injects the rotated token into GH_TOKEN on demand.
+            mock_gh_wrapper = "${
+              githubHelpers.mkGhBinDir {
+                gh = pkgs.writeShellScriptBin "gh" ''
+                  printf 'GH_TOKEN=%s ARGS=%s\n' "''${GH_TOKEN:-}" "$*"
+                '';
+                tokenFile = "/run/github-agent-tokens/agent";
+              }
+            }/bin/gh"
+            gh_out = machine.succeed(f"{mock_gh_wrapper} pr list").strip()
+            assert gh_out == f"GH_TOKEN={tok2} ARGS=pr list", repr(gh_out)
+      ''}
     '';
 }

@@ -8,6 +8,26 @@
 let
   cfg = config.my.amp;
   inherit (cfg) runner;
+  githubHelpers = import ../../lib/github-token-helpers.nix { inherit pkgs lib; };
+  useDynamicGithubToken = runner.githubTokenFile != null && runner.githubTokenMode == "dynamic-file";
+  ghPackage =
+    if useDynamicGithubToken then
+      githubHelpers.mkGhBinDir {
+        name = "amp-gh-github-app";
+        tokenFile = runner.githubTokenFile;
+      }
+    else
+      pkgs.gh;
+  gitCredentialHelper =
+    if useDynamicGithubToken then
+      toString (
+        githubHelpers.mkGitCredentialHelper {
+          name = "amp-github-app-git-credential";
+          tokenFile = runner.githubTokenFile;
+        }
+      )
+    else
+      "${lib.getExe pkgs.gh} auth git-credential";
   ampPackage = lib.attrByPath [
     "packages"
     pkgs.stdenv.hostPlatform.system
@@ -26,32 +46,43 @@ let
       name = ${runner.gitName}
       email = ${runner.gitEmail}
     [credential "https://github.com"]
-      helper = !${lib.getExe pkgs.gh} auth git-credential
+      helper = !${gitCredentialHelper}
     [url "https://github.com/"]
       insteadOf = git@github.com:
       insteadOf = ssh://git@github.com/
   '';
-  runnerStart = pkgs.writeShellScript "amp-runner-start" ''
-    set -euo pipefail
+  runnerStart = pkgs.writeShellScript "amp-runner-start" (
+    ''
+      set -euo pipefail
 
-    : "''${CREDENTIALS_DIRECTORY:?systemd credentials directory is required}"
-    AMP_API_KEY="$(< "$CREDENTIALS_DIRECTORY/amp-api-key")"
-    GH_TOKEN="$(< "$CREDENTIALS_DIRECTORY/github-token")"
-    if [[ -z "$AMP_API_KEY" || -z "$GH_TOKEN" ]]; then
-      printf '%s\n' "Amp runner credentials must not be empty" >&2
-      exit 1
-    fi
-    export AMP_API_KEY GH_TOKEN
+      : "''${CREDENTIALS_DIRECTORY:?systemd credentials directory is required}"
+      AMP_API_KEY="$(< "$CREDENTIALS_DIRECTORY/amp-api-key")"
+      if [[ -z "$AMP_API_KEY" ]]; then
+        printf '%s\n' "Amp runner API key credential must not be empty" >&2
+        exit 1
+      fi
+      export AMP_API_KEY
+    ''
+    + lib.optionalString (!useDynamicGithubToken) ''
+      GH_TOKEN="$(< "$CREDENTIALS_DIRECTORY/github-token")"
+      if [[ -z "$GH_TOKEN" ]]; then
+        printf '%s\n' "Amp runner GitHub token credential must not be empty" >&2
+        exit 1
+      fi
+      export GH_TOKEN
+    ''
+    + ''
 
-    exec ${lib.getExe runner.package} \
-      --settings-file ${lib.escapeShellArg (toString ampRunnerSettings)} \
-      --no-tui \
-      --runner-id ${lib.escapeShellArg runner.runnerId} \
-      --remote-control-terminal \
-      ${lib.optionalString runner.desktop.enable "--desktop"} \
-      --discover-dirs \
-      --discover-depth ${toString runner.discoverDepth}
-  '';
+      exec ${lib.getExe runner.package} \
+        --settings-file ${lib.escapeShellArg (toString ampRunnerSettings)} \
+        --no-tui \
+        --runner-id ${lib.escapeShellArg runner.runnerId} \
+        --remote-control-terminal \
+        ${lib.optionalString runner.desktop.enable "--desktop"} \
+        --discover-dirs \
+        --discover-depth ${toString runner.discoverDepth}
+    ''
+  );
   paths = with pkgs; [
     bashInteractive
     coreutils
@@ -62,7 +93,7 @@ let
     gnugrep
     gnused
     git
-    gh
+    ghPackage
     jq
     nix
     unzip
@@ -170,6 +201,26 @@ in
         );
         default = null;
         description = "Runtime file containing a repository-scoped GitHub token.";
+      };
+
+      githubTokenMode = lib.mkOption {
+        type = lib.types.enum [
+          "credential"
+          "dynamic-file"
+        ];
+        default = "credential";
+        description = ''
+          How `githubTokenFile` is consumed: `"credential"` loads it once at
+          start via `LoadCredential` into `GH_TOKEN`; `"dynamic-file"` reads the
+          auto-rotated file on demand via a `git` credential helper and `gh`
+          wrapper.
+        '';
+      };
+
+      extraSupplementaryGroups = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "Additional supplementary groups granted to the amp-runner unit (for example to read a shared dynamic GitHub token directory).";
       };
 
       gitName = lib.mkOption {
@@ -308,6 +359,9 @@ in
         serviceConfig = {
           User = "amp";
           Group = "amp";
+          SupplementaryGroups = lib.mkIf (
+            runner.extraSupplementaryGroups != [ ]
+          ) runner.extraSupplementaryGroups;
           WorkingDirectory = "/var/lib/amp/code";
           StateDirectory = [
             "amp"
@@ -316,8 +370,8 @@ in
           StateDirectoryMode = "0700";
           LoadCredential = [
             "amp-api-key:${runner.apiKeyFile}"
-            "github-token:${runner.githubTokenFile}"
-          ];
+          ]
+          ++ lib.optional (!useDynamicGithubToken) "github-token:${runner.githubTokenFile}";
           ExecStart = runnerStart;
           Restart = "always";
           RestartSec = "5s";

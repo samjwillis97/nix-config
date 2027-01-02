@@ -7,6 +7,26 @@
 }:
 let
   cfg = config.my.opencode;
+  githubHelpers = import ../../lib/github-token-helpers.nix { inherit pkgs lib; };
+  useDynamicGithubToken = cfg.githubTokenFile != null && cfg.githubTokenMode == "dynamic-file";
+  ghPackage =
+    if useDynamicGithubToken then
+      githubHelpers.mkGhBinDir {
+        name = "opencode-gh-github-app";
+        tokenFile = cfg.githubTokenFile;
+      }
+    else
+      pkgs.gh;
+  gitCredentialHelper =
+    if useDynamicGithubToken then
+      toString (
+        githubHelpers.mkGitCredentialHelper {
+          name = "opencode-github-app-git-credential";
+          tokenFile = cfg.githubTokenFile;
+        }
+      )
+    else
+      "${lib.getExe pkgs.gh} auth git-credential";
 
   # Hoisted defaults so the option declarations, the assertion messages, and
   # the service definition all describe the same server.
@@ -58,7 +78,7 @@ let
       environmentVariable = passwordEnvironmentVariable;
       file = cfg.passwordFile;
     }
-    ++ lib.optional (cfg.githubTokenFile != null) {
+    ++ lib.optional (cfg.githubTokenFile != null && !useDynamicGithubToken) {
       name = githubTokenCredentialName;
       environmentVariable = "GH_TOKEN";
       file = cfg.githubTokenFile;
@@ -89,7 +109,7 @@ let
     ''
     + lib.optionalString (cfg.githubTokenFile != null) ''
       [credential "https://github.com"]
-        helper = !${lib.getExe pkgs.gh} auth git-credential
+        helper = !${gitCredentialHelper}
       [url "https://github.com/"]
         insteadOf = git@github.com:
         insteadOf = ssh://git@github.com/
@@ -109,7 +129,7 @@ let
     gnugrep
     gnused
     git
-    gh
+    ghPackage
     jq
     nix
     unzip
@@ -322,11 +342,32 @@ in
       );
       default = null;
       description = ''
-        Runtime file containing a fine-grained GitHub token. The file is
-        loaded as the `github-token` systemd credential and exported as
-        `GH_TOKEN`, which also enables the GitHub credential helper and URL
-        rewrites in the generated gitconfig.
+        Runtime file containing a GitHub token. In `credential` mode the file is
+        loaded once via systemd `LoadCredential` and exported as `GH_TOKEN`. In
+        `dynamic-file` mode `git` and `gh` read the file fresh on every
+        invocation so OpenBao-rotated GitHub App installation tokens never
+        expire mid-session.
       '';
+    };
+
+    githubTokenMode = lib.mkOption {
+      type = lib.types.enum [
+        "credential"
+        "dynamic-file"
+      ];
+      default = "credential";
+      description = ''
+        How `githubTokenFile` is consumed: `"credential"` loads it once at start
+        via `LoadCredential` into `GH_TOKEN`; `"dynamic-file"` reads the
+        auto-rotated file on demand via a `git` credential helper and `gh`
+        wrapper.
+      '';
+    };
+
+    extraSupplementaryGroups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional supplementary groups granted to the opencode-server unit (for example to read a shared dynamic GitHub token directory).";
     };
 
     gitName = lib.mkOption {
@@ -514,6 +555,7 @@ in
         serviceConfig = {
           User = cfg.user;
           Group = cfg.group;
+          SupplementaryGroups = lib.mkIf (cfg.extraSupplementaryGroups != [ ]) cfg.extraSupplementaryGroups;
           WorkingDirectory = cfg.workingDirectory;
           StateDirectory = [
             stateDirectoryName

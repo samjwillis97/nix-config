@@ -101,6 +101,16 @@ let
     awsDefaultStsTtl = 900;
     awsMaxStsTtl = 3600;
 
+    # OpenBao github secrets engine (vault-plugin-secrets-github) for
+    # minting short-lived, lease-backed GitHub App installation tokens without
+    # distributing the App private key to hosts or agents.
+    githubApp = {
+      enable = false;
+      mountPath = "github";
+      # Map of permissionSetName -> { installation_id / org_name, repositories?, repository_ids?, permissions? }.
+      permissionSets = { };
+    };
+
     # Dedicated tsnet node identities for AI agents. Empty by default so agents
     # never share a host's Tailscale WhoIs identity (SEC-01). The three agent
     # HCL policies remain declared below for dedicated agent identities or
@@ -139,8 +149,28 @@ let
 
   allHosts = openbaoHosts // settings.extraHosts;
   hosts = lib.mapAttrs (_name: host: host.sharedGroups or [ ]) allHosts;
+  hostGithubTokenPaths = lib.mapAttrs (_name: host: host.githubTokenPaths or [ ]) allHosts;
   hostTags = lib.mapAttrs (_name: host: host.tag or null) allHosts;
   hostUsers = lib.mapAttrs (_name: host: host.user or null) allHosts;
+
+  githubAppSettings = {
+    enable = false;
+    mountPath = "github";
+    permissionSets = { };
+  }
+  // (settings.githubApp or { });
+
+  githubPermissionSetEndpoints = lib.optionalAttrs githubAppSettings.enable (
+    lib.mapAttrs' (
+      name: ps:
+      lib.nameValuePair "github_permissionset_${lib.replaceStrings [ "-" ] [ "_" ] name}" {
+        path = "${githubAppSettings.mountPath}/permissionset/${name}";
+        ignore_absent_fields = true;
+        data_json = builtins.toJSON ps;
+        depends_on = [ "vault_mount.github" ];
+      }
+    ) githubAppSettings.permissionSets
+  );
 
   agents = [
     "amp-teeny"
@@ -186,6 +216,11 @@ let
           capabilities = ["list", "read"]
         }
       '') sharedGroups
+      ++ map (tokenPath: ''
+        path "${tokenPath}" {
+          capabilities = ["read"]
+        }
+      '') (hostGithubTokenPaths.${hostName} or [ ])
       ++ lib.optional (builtins.elem hostName spindleHosts) ''
         # Self-hosted Tangled Spindle secrets backend (spindle/secrets/policy.hcl).
         path "${spindleMount}/*" {
@@ -478,6 +513,13 @@ assert lib.assertMsg (
         default_lease_ttl_seconds = settings.awsDefaultStsTtl;
         max_lease_ttl_seconds = settings.awsMaxStsTtl;
       };
+    }
+    // lib.optionalAttrs githubAppSettings.enable {
+      github = {
+        path = githubAppSettings.mountPath;
+        type = "github";
+        description = "GitHub App secrets engine minting short-lived, lease-backed installation tokens";
+      };
     };
 
     vault_aws_secret_backend_role = lib.optionalAttrs settings.enableAwsSecrets {
@@ -499,6 +541,11 @@ assert lib.assertMsg (
         max_sts_ttl = settings.awsMaxStsTtl;
       };
     };
+  }
+  // lib.optionalAttrs (githubPermissionSetEndpoints != { }) {
+    vault_generic_endpoint = githubPermissionSetEndpoints;
+  }
+  // {
 
     vault_ssh_secret_backend_ca.homeassistant = {
       backend = lib.tf.ref "vault_mount.ssh_client_signer.path";
@@ -596,6 +643,12 @@ assert lib.assertMsg (
                 capabilities = ["create", "read", "update", "delete", "list"]
               }
             ''}
+            ${lib.optionalString githubAppSettings.enable ''
+
+              path "${githubAppSettings.mountPath}/*" {
+                capabilities = ["create", "read", "update", "delete", "list"]
+              }
+            ''}
 
             path "sys/policies/acl/*" {
               capabilities = ["create", "read", "update", "delete", "list"]
@@ -627,6 +680,10 @@ assert lib.assertMsg (
 
             path "sys/plugins/catalog/*" {
               capabilities = ["read", "list", "sudo"]
+            }
+
+            path "sys/plugins/reload/backend" {
+              capabilities = ["update", "sudo"]
             }
 
             path "sys/audit" {

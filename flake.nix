@@ -389,6 +389,7 @@
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             decypharr = pkgs.callPackage ./packages/decypharr { };
+            vault-plugin-secrets-github = pkgs.callPackage ./packages/vault-plugin-secrets-github { };
             # Browser demo root image with this repository's demo profile.
             # Needs the aarch64 neovim-demo closure, so an x86_64 host can
             # only build it once CI has pushed that closure to the cache.
@@ -456,12 +457,17 @@
             jellyfin-playing = import ./.github/scripts/tests.nix { inherit pkgs; };
           }
           // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+            vault-plugin-secrets-github = config.packages.vault-plugin-secrets-github;
             amp-runner = import ./nixos-modules/amp/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
             openbao = import ./nixos-modules/openbao/tests.nix {
               inherit pkgs;
-              openbaoPlugins = inputs.unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.openbaoPlugins;
+              openbaoPlugins =
+                inputs.unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.openbaoPlugins
+                // {
+                  secrets-github = config.packages.vault-plugin-secrets-github;
+                };
             };
             tangled-spindle = import ./nixos-modules/tangled-spindle/tests.nix {
               inherit inputs pkgs;
@@ -605,6 +611,9 @@
                   tsidpUrl = "https://idp.tailfba7c.ts.net";
                   tsidpClientId = "78ef12841547f3d29d01cddf10ad068a";
                   enableAwsSecrets = true;
+                  githubApp = {
+                    enable = true;
+                  };
                   # Pin host and snapshot JWT roles to immutable Tailscale StableIDs (SEC-02).
                   hostNodeIds = {
                     teeny = "n21Mx8qdW311CNTRL";
