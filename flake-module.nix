@@ -243,6 +243,20 @@ in
             )
           );
 
+        extractGithubTokenPaths =
+          githubTokens:
+          baseLib.sort builtins.lessThan (
+            baseLib.unique (
+              map (
+                tok:
+                let
+                  mountPath = baseLib.removePrefix "/" (baseLib.removeSuffix "/" tok.mount);
+                in
+                "${mountPath}/token/${tok.permissionSet}"
+              ) (builtins.attrValues githubTokens)
+            )
+          );
+
         nixosOpenbaoHosts = builtins.mapAttrs (
           name: host:
           let
@@ -254,6 +268,7 @@ in
             tag = cfg.tailscaleTag;
             user = null;
             sharedGroups = extractSharedGroups cfg.secrets;
+            githubTokenPaths = extractGithubTokenPaths cfg.githubTokens;
           }
         ) (baseLib.filterAttrs (_name: host: host.config.my.openbao.agent.enable) nixosConfigurations);
 
@@ -271,6 +286,7 @@ in
             tag = cfg.tailscaleTag;
             user = cfg.tailscaleUser;
             sharedGroups = extractSharedGroups cfg.secrets;
+            githubTokenPaths = [ ];
           }
         ) (baseLib.filterAttrs (_name: host: host.config.my.openbao.agent.enable) darwinConfigurations);
 

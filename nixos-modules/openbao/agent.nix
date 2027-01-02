@@ -29,6 +29,12 @@ let
     && !(lib.hasInfix ".." p)
     && builtins.match "[^[:space:][:cntrl:]]+" p != null;
 
+  isSafeRunDir =
+    p:
+    lib.hasPrefix "/run/" p
+    && !(lib.hasInfix ".." p)
+    && builtins.match "[^[:space:][:cntrl:]]+" p != null;
+
   secretTemplate =
     secret:
     let
@@ -54,6 +60,8 @@ let
       owner,
       group,
       mode,
+      dirGroup ? "root",
+      dirMode ? "0751",
       reloadUnits,
       restartUnits,
     }:
@@ -64,7 +72,7 @@ let
       staging=${lib.escapeShellArg stagingPath}
       dest=${lib.escapeShellArg destPath}
       dest_dir="$(${lib.getExe' pkgs.coreutils "dirname"} "$dest")"
-      ${lib.getExe' pkgs.coreutils "install"} -d -o root -g root -m 0751 "$dest_dir"
+      ${lib.getExe' pkgs.coreutils "install"} -d -o root -g ${lib.escapeShellArg dirGroup} -m ${lib.escapeShellArg dirMode} "$dest_dir"
 
       tmp="$(${lib.getExe' pkgs.coreutils "mktemp"} "$dest_dir/.openbao-tmp.XXXXXX")"
       trap '${lib.getExe' pkgs.coreutils "rm"} -f "$tmp"' EXIT
@@ -151,7 +159,42 @@ let
     }
   ) cfg.templates;
 
-  allTemplates = secretTemplateEntries ++ customTemplateEntries;
+  githubTokenTemplateEntries = lib.mapAttrsToList (
+    name: tok:
+    let
+      safeName = "github-token-${sanitizeName name}";
+      stagingPath = "/run/openbao-agent/rendered/${safeName}";
+      mountPath = lib.removePrefix "/" (lib.removeSuffix "/" tok.mount);
+      tokenPathExpr = builtins.toJSON "${mountPath}/token/${tok.permissionSet}";
+      applyScript = mkApplyScript {
+        scriptName = safeName;
+        inherit stagingPath;
+        destPath = tok.path;
+        inherit (tok)
+          owner
+          group
+          mode
+          dirMode
+          reloadUnits
+          restartUnits
+          ;
+        dirGroup = tok.group;
+      };
+    in
+    {
+      contents = "{{- with secret ${tokenPathExpr} }}{{ .Data.token }}{{ end -}}";
+      destination = stagingPath;
+      perms = "0400";
+      create_dest_dirs = true;
+      error_on_missing_key = tok.errorOnMissingKey;
+      exec = {
+        command = [ (toString applyScript) ];
+        timeout = "30s";
+      };
+    }
+  ) cfg.githubTokens;
+
+  allTemplates = secretTemplateEntries ++ customTemplateEntries ++ githubTokenTemplateEntries;
 
   autoAuthMethod =
     if cfg.auth.method == "jwt" then
@@ -216,13 +259,22 @@ let
   agentConfigFile = settingsFormat.generate "openbao-agent.json" agentSettings;
 
   allRenderedPaths =
-    map (s: s.path) (lib.attrValues cfg.secrets) ++ map (t: t.path) (lib.attrValues cfg.templates);
+    map (s: s.path) (lib.attrValues cfg.secrets)
+    ++ map (t: t.path) (lib.attrValues cfg.templates)
+    ++ map (g: g.path) (lib.attrValues cfg.githubTokens);
 
   allBeforeUnits = lib.unique (
     cfg.beforeUnits
     ++ lib.concatMap (s: s.restartUnits ++ s.reloadUnits) (lib.attrValues cfg.secrets)
     ++ lib.concatMap (t: t.restartUnits ++ t.reloadUnits) (lib.attrValues cfg.templates)
+    ++ lib.concatMap (g: g.restartUnits ++ g.reloadUnits) (lib.attrValues cfg.githubTokens)
   );
+
+  githubTokenDirs = lib.unique (map (g: g.dir) (lib.attrValues cfg.githubTokens));
+
+  githubTokenTmpfilesRules = lib.mapAttrsToList (
+    _name: g: "d ${g.dir} ${g.dirMode} root ${g.group} - -"
+  ) cfg.githubTokens;
 
   waitForSecretsEnabled = cfg.waitForSecretsTimeoutSeconds > 0 && allRenderedPaths != [ ];
 
@@ -445,6 +497,86 @@ let
       };
     }
   );
+
+  githubTokenSubmodule = lib.types.submodule (
+    { name, config, ... }:
+    {
+      options = {
+        mount = lib.mkOption {
+          type = lib.types.str;
+          default = "github";
+          description = "OpenBao github secrets engine mount path.";
+        };
+
+        permissionSet = lib.mkOption {
+          type = lib.types.str;
+          description = "Server-side permission set name under <mount>/permissionset/<name>.";
+          example = "agent";
+        };
+
+        dir = lib.mkOption {
+          type = lib.types.str;
+          default = "/run/github-agent-tokens";
+          description = ''
+            Runtime directory outside /run/openbao-secrets where the rotated
+            GitHub App installation token file is installed, so sandboxed
+            agents can read the token without gaining access to other host
+            secrets.
+          '';
+        };
+
+        dirMode = lib.mkOption {
+          type = lib.types.str;
+          default = "0750";
+          description = "File mode of the runtime directory containing the token file.";
+        };
+
+        owner = lib.mkOption {
+          type = lib.types.str;
+          default = "root";
+          description = "Owner user of the rendered token file.";
+        };
+
+        group = lib.mkOption {
+          type = lib.types.str;
+          default = "root";
+          description = "Owner group of the rendered token file and its directory.";
+        };
+
+        mode = lib.mkOption {
+          type = lib.types.str;
+          default = "0440";
+          description = "File mode of the rendered token file.";
+        };
+
+        restartUnits = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          description = "Optional systemd units to try-restart when the token rotates (usually empty when consumers read the file on demand).";
+        };
+
+        reloadUnits = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          description = "Optional systemd units to try-reload-or-restart when the token rotates.";
+        };
+
+        errorOnMissingKey = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Whether a missing token field should be treated as a template rendering error.";
+        };
+
+        path = lib.mkOption {
+          type = lib.types.str;
+          readOnly = true;
+          default = "${config.dir}/${name}";
+          defaultText = lib.literalExpression ''"''${dir}/<name>"'';
+          description = "Computed filesystem path where the auto-rotated GitHub installation token is placed.";
+        };
+      };
+    }
+  );
 in
 {
   options.my.openbao.agent = {
@@ -626,6 +758,16 @@ in
       default = { };
       description = "Declarative Go templates rendered by OpenBao agent to /run/openbao-secrets/<name>.";
     };
+
+    githubTokens = lib.mkOption {
+      type = lib.types.attrsOf githubTokenSubmodule;
+      default = { };
+      description = ''
+        Declarative short-lived GitHub App installation tokens minted from
+        OpenBao's github secrets engine (<mount>/token/<permissionSet>) and
+        automatically rotated by OpenBao agent before lease expiry.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -654,6 +796,20 @@ in
         message = "my.openbao.agent.templates.<name> entries must not contain \"..\", leading \"/\", or whitespace/control characters.";
       }
       {
+        assertion = lib.all isSafeEntryName (builtins.attrNames cfg.githubTokens);
+        message = "my.openbao.agent.githubTokens.<name> entries must not contain \"..\", leading \"/\", or whitespace/control characters.";
+      }
+      {
+        assertion = lib.all (g: isSafeEntryName g.permissionSet && !(lib.hasInfix "/" g.permissionSet)) (
+          lib.attrValues cfg.githubTokens
+        );
+        message = "my.openbao.agent.githubTokens.<name>.permissionSet must be a plain segment name without '/', '..', or whitespace.";
+      }
+      {
+        assertion = lib.all (g: isSafeRunDir g.dir) (lib.attrValues cfg.githubTokens);
+        message = "my.openbao.agent.githubTokens.<name>.dir must live beneath /run/ without path traversal.";
+      }
+      {
         assertion = cfg.auth.method != "jwt" || isUnderOpenbaoAgentRun cfg.auth.jwt.tokenFile;
         message = "my.openbao.agent.auth.jwt.tokenFile must live beneath /run/openbao-agent/ without path traversal.";
       }
@@ -675,7 +831,8 @@ in
         "d ${cfg.secretsDir} 0751 root root - -"
         "d /run/openbao-agent 0700 root root - -"
         "d /run/openbao-agent/rendered 0700 root root - -"
-      ];
+      ]
+      ++ lib.unique githubTokenTmpfilesRules;
 
       timers.openbao-agent-jwt-refresh = lib.mkIf jwtRefreshEnabled {
         wantedBy = [ "timers.target" ];
@@ -803,7 +960,8 @@ in
             ReadWritePaths = [
               cfg.secretsDir
               "/run/openbao-agent"
-            ];
+            ]
+            ++ githubTokenDirs;
             RestrictAddressFamilies = [
               "AF_INET"
               "AF_INET6"

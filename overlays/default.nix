@@ -36,7 +36,9 @@ in
       }
       // prev.lib.optionalAttrs prev.stdenv.hostPlatform.isLinux {
         decypharr = self.packages.${system}.decypharr;
-        openbaoPlugins = inputs.unstable.legacyPackages.${system}.openbaoPlugins;
+        openbaoPlugins = inputs.unstable.legacyPackages.${system}.openbaoPlugins // {
+          secrets-github = self.packages.${system}.vault-plugin-secrets-github;
+        };
         supernote-opc-image = self.packages.${system}.supernote-opc-image;
       }
     )

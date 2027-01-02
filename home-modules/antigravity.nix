@@ -8,12 +8,86 @@
 }:
 let
   cfg = config.my.antigravity;
+  githubHelpers = import ../lib/github-token-helpers.nix { inherit pkgs lib; };
   jsonFormat = pkgs.formats.json { };
   llmAgentsPackages = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
   pythonExecutable = lib.getExe pkgs.python3;
 
   # Drop packages that llm-agents does not build for this platform.
   filterPackages = lib.filter (lib.meta.availableOn pkgs.stdenv.hostPlatform);
+
+  githubAppGhBin =
+    if cfg.githubApp.enable then
+      githubHelpers.mkGhBinDir {
+        name = "antigravity-gh-github-app";
+        tokenFile = cfg.githubApp.tokenFile;
+      }
+    else
+      null;
+
+  githubAppGitCredHelper =
+    if cfg.githubApp.enable then
+      githubHelpers.mkGitCredentialHelper {
+        name = "antigravity-github-app-git-credential";
+        tokenFile = cfg.githubApp.tokenFile;
+      }
+    else
+      null;
+
+  githubAppGitConfigPairs = lib.optionals cfg.githubApp.enable (
+    lib.optional (cfg.githubApp.gitName != null) {
+      key = "user.name";
+      value = cfg.githubApp.gitName;
+    }
+    ++ lib.optional (cfg.githubApp.gitEmail != null) {
+      key = "user.email";
+      value = cfg.githubApp.gitEmail;
+    }
+    ++ lib.optional cfg.githubApp.disableCommitSigning {
+      key = "commit.gpgsign";
+      value = "false";
+    }
+    ++ [
+      {
+        key = "url.https://github.com/.insteadOf";
+        value = "git@github.com:";
+      }
+      {
+        key = "url.https://github.com/.insteadOf";
+        value = "ssh://git@github.com/";
+      }
+      {
+        key = "credential.https://github.com.helper";
+        value = "";
+      }
+      {
+        key = "credential.https://github.com.helper";
+        value = "!${githubAppGitCredHelper}";
+      }
+    ]
+  );
+
+  githubAppWrapArgs = lib.optionals cfg.githubApp.enable (
+    [
+      "--prefix"
+      "PATH"
+      ":"
+      "${githubAppGhBin}/bin"
+      "--set"
+      "GIT_CONFIG_COUNT"
+      (toString (builtins.length githubAppGitConfigPairs))
+    ]
+    ++ lib.concatLists (
+      lib.imap0 (i: pair: [
+        "--set"
+        "GIT_CONFIG_KEY_${toString i}"
+        pair.key
+        "--set"
+        "GIT_CONFIG_VALUE_${toString i}"
+        pair.value
+      ]) githubAppGitConfigPairs
+    )
+  );
 
   wrapArgs =
     lib.optionals (config.my.agents.standardPackages != [ ]) [
@@ -26,7 +100,8 @@ let
       "--set-default"
       "ANTIGRAVITY_PYTHON"
       pythonExecutable
-    ];
+    ]
+    ++ githubAppWrapArgs;
 
   # Both the CLI and the desktop app start shell commands and MCP servers from
   # the environment they inherit. Suffix the shared agent tool PATH so project
@@ -122,11 +197,55 @@ in
         };
       };
     };
+
+    githubApp = {
+      enable = lib.mkEnableOption ''
+        autonomous GitHub App authentication for Antigravity (CLI, desktop app,
+        and Remote Control daemon) using an OpenBao-rotated installation token
+        file, without altering the user's interactive shell Git/1Password config
+      '';
+
+      tokenFile = lib.mkOption {
+        type = lib.types.nullOr (
+          lib.types.oneOf [
+            lib.types.path
+            lib.types.str
+          ]
+        );
+        default = null;
+        description = "Path to the dynamically rotated GitHub App installation token file rendered by OpenBao agent.";
+      };
+
+      gitName = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional Git author name override (for example '<app-slug>[bot]').";
+      };
+
+      gitEmail = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional Git author email override (for example '<id>+<app-slug>[bot]@users.noreply.github.com').";
+      };
+
+      disableCommitSigning = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Override commit.gpgsign=false inside Antigravity so headless commits do not block waiting on 1Password op-ssh-sign.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       {
+        assertions = [
+          {
+            assertion = !cfg.githubApp.enable || cfg.githubApp.tokenFile != null;
+            message = "my.antigravity.githubApp.tokenFile must be set when my.antigravity.githubApp.enable is true.";
+          }
+        ];
+
         # Antigravity SSH sessions download and run a standalone language_server
         # outside the Nix store, bypassing wrapAntigravityPackage. Installing
         # the shared agent packages in the user profile puts node (required by

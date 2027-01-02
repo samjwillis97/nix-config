@@ -50,7 +50,7 @@ let
   # the same symlink reason as the f plugin, and keep the source filenames so
   # the relative imports resolve.
   githubPrsPluginFile = pkgs.replaceVars ./github-prs.ts.in {
-    gh = lib.getExe pkgs.gh;
+    gh = lib.getExe config.my.opencode.githubPrs.ghPackage;
   };
 
   githubPrsPluginDir = pkgs.runCommand "opencode-github-prs" { } ''
@@ -146,8 +146,16 @@ in
       enable = lib.mkEnableOption ''
         the OpenCode GitHub PR watcher plugin. The plugin shells out to the
         GitHub CLI, so the OpenCode process needs a working `gh` authentication
-        (for example a `GH_TOKEN` from the server's environment file)
+        (for example a `GH_TOKEN` from the server's environment file or a
+        dynamic token-file `gh` wrapper via `ghPackage`)
       '';
+
+      ghPackage = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.gh;
+        defaultText = lib.literalExpression "pkgs.gh";
+        description = "GitHub CLI package (or wrapper) invoked by the PR watcher plugin.";
+      };
     };
 
     settings = lib.mkOption {
