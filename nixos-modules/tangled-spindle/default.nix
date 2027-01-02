@@ -41,6 +41,40 @@ let
 
   proxyConfigFile = (pkgs.formats.json { }).generate "spindle-openbao-proxy.json" proxyConfig;
 
+  oidcIssuer = lib.removeSuffix "/" cfg.oidc.issuer;
+
+  # Upstream Tangled Spindle currently emits only issuer, jwks_uri, and
+  # id_token_signing_alg_values_supported. AWS IAM CreateOpenIDConnectProvider
+  # validates OpenID Connect Discovery 1.0 required fields (such as
+  # response_types_supported, subject_types_supported, and
+  # authorization_endpoint), so serve the complete discovery document from nginx
+  # while continuing to proxy /jwks directly to Spindle.
+  oidcDiscoveryFile = pkgs.writeText "spindle-openid-configuration.json" (
+    builtins.toJSON {
+      issuer = oidcIssuer;
+      jwks_uri = "${oidcIssuer}/jwks";
+      authorization_endpoint = "${oidcIssuer}/authorize";
+      response_types_supported = [ "id_token" ];
+      subject_types_supported = [ "public" ];
+      id_token_signing_alg_values_supported = [ "ES256" ];
+      claims_supported = [
+        "sub"
+        "aud"
+        "exp"
+        "iat"
+        "iss"
+        "jti"
+        "nbf"
+        "repository"
+        "ref"
+        "sha"
+        "actor"
+        "engine"
+      ];
+      scopes_supported = [ "openid" ];
+    }
+  );
+
   proxyJwtRefreshScript = pkgs.writeShellScript "spindle-openbao-proxy-jwt-refresh" ''
     set -euo pipefail
     umask 0077
@@ -378,6 +412,17 @@ in
           upstream = "http://${cfg.listenAddr}";
           websockets = true;
         };
+
+        services.nginx.virtualHosts.spindle.locations."= /.well-known/openid-configuration" =
+          lib.mkIf cfg.oidc.enable
+            {
+              alias = oidcDiscoveryFile;
+              extraConfig = ''
+                types { }
+                default_type application/json;
+                add_header Cache-Control "public, max-age=300" always;
+              '';
+            };
       })
 
       (lib.mkIf cfg.openbao.enable {
