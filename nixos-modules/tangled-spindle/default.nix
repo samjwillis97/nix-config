@@ -222,24 +222,19 @@ in
     nixCache = {
       readUrls = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [
-          "https://cache.nixos.org"
-          "https://nix-community.cachix.org"
-          "https://cachix.cachix.org"
-          "https://cache.numtide.com"
-        ];
-        description = "Binary cache URLs configured inside Spindle microVM guests.";
+        default = [ ];
+        description = ''
+          Optional binary cache URLs routed through Spindle's host-side vsock
+          substituter proxy. Leave empty so microVM guests use Nix's default
+          https://cache.nixos.org directly without Spindle's parallel racing
+          proxy cancelling HTTP/2 streams across multiple upstreams.
+        '';
       };
 
       trustedPublicKeys = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [
-          "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
-          "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
-          "cachix.cachix.org-1:eWNHQldwUO7G2VkjpnjDbWwy4KQ/HNxht7H4SSoMckM="
-          "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
-        ];
-        description = "Public keys trusted for nixCache.readUrls.";
+        default = [ ];
+        description = "Additional public keys trusted for nixCache.readUrls.";
       };
     };
 
