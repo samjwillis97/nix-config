@@ -88,6 +88,19 @@ let
     homeAssistantSshSignerPath = "ssh-client-signer";
     homeAssistantSshRoleName = "homeassistant-deploy";
 
+    # Dynamic AWS STS secrets engine (openbao-plugin-secrets-aws).
+    # Requires the `aws` secret plugin to be registered on the OpenBao server
+    # via my.openbao.server.plugins. Broker root credentials are configured
+    # out-of-band via `bao write aws/config/root` and immediately rotated with
+    # `bao write -f aws/config/rotate-root` so no AWS secret key ever lands in
+    # OpenTofu state.
+    enableAwsSecrets = false;
+    awsMountPath = "aws";
+    awsOperatorStateRoleArn = "arn:aws:iam::${stateSettings.accountId}:role/OpenBaoOperatorState";
+    awsOperatorAdminRoleArn = "arn:aws:iam::${stateSettings.accountId}:role/OpenBaoOperatorAdmin";
+    awsDefaultStsTtl = 900;
+    awsMaxStsTtl = 3600;
+
     # Dedicated tsnet node identities for AI agents. Empty by default so agents
     # never share a host's Tailscale WhoIs identity (SEC-01). The three agent
     # HCL policies remain declared below for dedicated agent identities or
@@ -456,6 +469,35 @@ assert lib.assertMsg (
         type = "ssh";
         description = "SSH CA signing short-lived client certificates for HAOS deploys";
       };
+    }
+    // lib.optionalAttrs settings.enableAwsSecrets {
+      aws = {
+        path = settings.awsMountPath;
+        type = "aws";
+        description = "Dynamic AWS STS credentials brokered via openbao-plugin-secrets-aws";
+        default_lease_ttl_seconds = settings.awsDefaultStsTtl;
+        max_lease_ttl_seconds = settings.awsMaxStsTtl;
+      };
+    };
+
+    vault_aws_secret_backend_role = lib.optionalAttrs settings.enableAwsSecrets {
+      tofu_state = {
+        backend = lib.tf.ref "vault_mount.aws.path";
+        name = "tofu-state";
+        credential_type = "assumed_role";
+        role_arns = [ settings.awsOperatorStateRoleArn ];
+        default_sts_ttl = settings.awsDefaultStsTtl;
+        max_sts_ttl = settings.awsMaxStsTtl;
+      };
+
+      operator_admin = {
+        backend = lib.tf.ref "vault_mount.aws.path";
+        name = "operator-admin";
+        credential_type = "assumed_role";
+        role_arns = [ settings.awsOperatorAdminRoleArn ];
+        default_sts_ttl = settings.awsDefaultStsTtl;
+        max_sts_ttl = settings.awsMaxStsTtl;
+      };
     };
 
     vault_ssh_secret_backend_ca.homeassistant = {
@@ -548,6 +590,12 @@ assert lib.assertMsg (
             path "${spindleMount}/*" {
               capabilities = ["create", "read", "update", "delete", "list"]
             }
+            ${lib.optionalString settings.enableAwsSecrets ''
+
+              path "${settings.awsMountPath}/*" {
+                capabilities = ["create", "read", "update", "delete", "list"]
+              }
+            ''}
 
             path "sys/policies/acl/*" {
               capabilities = ["create", "read", "update", "delete", "list"]
@@ -685,6 +733,15 @@ assert lib.assertMsg (
 
     homeassistant_ssh_ca_public_key = {
       value = lib.tf.ref "vault_ssh_secret_backend_ca.homeassistant.public_key";
+    };
+
+    aws_secrets_enabled = {
+      value = settings.enableAwsSecrets;
+    };
+  }
+  // lib.optionalAttrs settings.enableAwsSecrets {
+    aws_mount_path = {
+      value = lib.tf.ref "vault_mount.aws.path";
     };
   };
 }

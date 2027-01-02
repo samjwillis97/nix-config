@@ -1,4 +1,8 @@
-{ pkgs, ... }:
+{
+  pkgs,
+  openbaoPlugins ? null,
+  ...
+}:
 let
   system = pkgs.stdenv.hostPlatform.system;
 
@@ -258,6 +262,81 @@ let
       seal.type = "static";
     };
   };
+  invalidPluginFailures = failedAssertions {
+    my.openbao.server = {
+      enable = true;
+      seal.type = "shamir";
+      plugins = [ pkgs.hello ];
+    };
+  };
+  duplicatePluginNameFailures = failedAssertions (
+    let
+      mkDummyPlugin =
+        {
+          pluginName,
+          mainProgram,
+        }:
+        pkgs.hello.overrideAttrs (old: {
+          passthru = (old.passthru or { }) // {
+            pluginType = "secret";
+            inherit pluginName;
+          };
+          meta = (old.meta or { }) // {
+            inherit mainProgram;
+          };
+        });
+    in
+    {
+      my.openbao.server = {
+        enable = true;
+        seal.type = "shamir";
+        plugins = [
+          (mkDummyPlugin {
+            pluginName = "dummy";
+            mainProgram = "dummy-a";
+          })
+          (mkDummyPlugin {
+            pluginName = "dummy";
+            mainProgram = "dummy-b";
+          })
+        ];
+      };
+    }
+  );
+  duplicatePluginBinaryFailures = failedAssertions (
+    let
+      mkDummyPlugin =
+        {
+          pluginName,
+          mainProgram,
+        }:
+        pkgs.hello.overrideAttrs (old: {
+          passthru = (old.passthru or { }) // {
+            pluginType = "secret";
+            inherit pluginName;
+          };
+          meta = (old.meta or { }) // {
+            inherit mainProgram;
+          };
+        });
+    in
+    {
+      my.openbao.server = {
+        enable = true;
+        seal.type = "shamir";
+        plugins = [
+          (mkDummyPlugin {
+            pluginName = "dummy-a";
+            mainProgram = "same-bin";
+          })
+          (mkDummyPlugin {
+            pluginName = "dummy-b";
+            mainProgram = "same-bin";
+          })
+        ];
+      };
+    }
+  );
   agentSecretPath =
     (evalOpenbao {
       my.openbao.agent = {
@@ -445,6 +524,9 @@ assert whoisJwtMissingPkgFailures == baselineFailures + 1;
 assert tailscaleServeWithoutTailscaleFailures == baselineFailures + 1;
 assert approleMissingFilesFailures == baselineFailures + 1;
 assert staticSealMissingKeyFailures == baselineFailures + 1;
+assert invalidPluginFailures == baselineFailures + 1;
+assert duplicatePluginNameFailures == baselineFailures + 1;
+assert duplicatePluginBinaryFailures == baselineFailures + 1;
 assert badSecretTraversalFailures == baselineFailures + 1;
 assert badSecretAbsFailures == baselineFailures + 1;
 assert badSecretWhitespaceFailures == baselineFailures + 1;
@@ -511,6 +593,7 @@ pkgs.testers.runNixOSTest {
         seal.type = "shamir";
         listenAddress = "127.0.0.1:8200";
         auditLog.enable = true;
+        plugins = pkgs.lib.optional (openbaoPlugins != null) openbaoPlugins.secrets-aws;
         backup = {
           enable = true;
           repository = "/var/lib/openbao-test-restic";
@@ -734,6 +817,27 @@ pkgs.testers.runNixOSTest {
           })
           machine.succeed(f"echo '{role_cfg}' | bao write auth/jwt/role/test-host -")
           machine.succeed("bao kv put kv/hosts/test/app api-key=initial-secret-value")
+
+      ${pkgs.lib.optionalString (openbaoPlugins != null) ''
+        with subtest("Verify declarative AWS secrets plugin registration and mount"):
+            aws_plugin_info = json.loads(
+                machine.succeed("bao plugin info -version v${openbaoPlugins.secrets-aws.version} secret aws")
+            )
+            assert aws_plugin_info["version"] == "v${openbaoPlugins.secrets-aws.version}", aws_plugin_info
+            assert not aws_plugin_info["builtin"], aws_plugin_info
+            machine.succeed("bao secrets enable -path=aws aws")
+            mounts = json.loads(machine.succeed("bao secrets list"))
+            assert "aws/" in mounts, mounts
+            machine.succeed(
+                "bao write aws/roles/test-state "
+                "credential_type=assumed_role "
+                "role_arns=arn:aws:iam::123456789012:role/OpenBaoOperatorState "
+                "default_sts_ttl=900 max_sts_ttl=3600"
+            )
+            aws_role = json.loads(machine.succeed("bao read aws/roles/test-state"))
+            assert aws_role["data"]["credential_type"] == "assumed_role", aws_role
+            assert aws_role["data"]["role_arns"] == ["arn:aws:iam::123456789012:role/OpenBaoOperatorState"], aws_role
+      ''}
 
       with subtest("Verify logrotate service and real audit log rotation"):
           machine.succeed("systemctl start logrotate.service")

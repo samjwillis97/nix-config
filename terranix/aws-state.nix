@@ -8,6 +8,7 @@ let
     accountId
     bucket
     cloudflareKey
+    openbaoKey
     openbaoKmsKey
     region
     spindleOidcUrl
@@ -58,6 +59,8 @@ let
   lockObjectArn = "${stateObjectArn}.tflock";
   openbaoKmsStateArn = "${bucketArn}/${openbaoKmsKey}";
   openbaoKmsLockArn = "${openbaoKmsStateArn}.tflock";
+  openbaoStateArn = "${bucketArn}/${openbaoKey}";
+  openbaoLockArn = "${openbaoStateArn}.tflock";
   waybookLocationStateArn = "${bucketArn}/${waybookLocationKey}";
   waybookLocationLockArn = "${waybookLocationStateArn}.tflock";
   tailscaleStateArn = "${bucketArn}/${tailscaleKey}";
@@ -87,11 +90,23 @@ let
   # aws-openbao-kms.nix and aws-waybook-location.nix can reference their ARNs
   # without reading aws-state's state.
   openbaoUnsealBoundaryName = "NixConfigOpenBaoUnsealBoundary";
+  openbaoAwsBrokerBoundaryName = "NixConfigOpenBaoAwsBrokerBoundary";
   waybookLocationBoundaryName = "NixConfigWaybookLocationBoundary";
   waybookCircuitBreakerBoundaryName = "NixConfigWaybookCircuitBreakerBoundary";
   openbaoUnsealBoundaryArn = "arn:aws:iam::${accountId}:policy/${openbaoUnsealBoundaryName}";
   waybookLocationBoundaryArn = "arn:aws:iam::${accountId}:policy/${waybookLocationBoundaryName}";
   waybookCircuitBreakerBoundaryArn = "arn:aws:iam::${accountId}:policy/${waybookCircuitBreakerBoundaryName}";
+
+  # OpenBao AWS secrets engine broker user and operator STS roles.
+  # openbao-aws-broker has zero direct AWS service permissions; its Permissions
+  # Boundary caps it to sts:AssumeRole on the explicit OpenBaoOperator* role
+  # ARNs plus self access-key rotation (bao write -f aws/config/rotate-root).
+  openbaoAwsBrokerUserName = "openbao-aws-broker";
+  openbaoAwsBrokerUserArn = "arn:aws:iam::${accountId}:user/${openbaoAwsBrokerUserName}";
+  openbaoOperatorStateRoleName = "OpenBaoOperatorState";
+  openbaoOperatorAdminRoleName = "OpenBaoOperatorAdmin";
+  openbaoOperatorStateRoleArn = "arn:aws:iam::${accountId}:role/${openbaoOperatorStateRoleName}";
+  openbaoOperatorAdminRoleArn = "arn:aws:iam::${accountId}:role/${openbaoOperatorAdminRoleName}";
 
   # Retention for superseded state versions and unfinished multipart uploads.
   noncurrentVersionRetentionDays = 90;
@@ -967,6 +982,96 @@ in
         ];
       };
 
+      # Permissions Boundary and inline policy for openbao-aws-broker:
+      # strictly caps the OpenBao AWS secrets engine to assuming explicit
+      # OpenBaoOperator* roles and rotating its own access keys.
+      openbao_aws_broker_boundary = {
+        statement = [
+          {
+            sid = "AssumeOpenBaoOperatorRoles";
+            effect = "Allow";
+            actions = [ "sts:AssumeRole" ];
+            resources = [
+              openbaoOperatorStateRoleArn
+              openbaoOperatorAdminRoleArn
+            ];
+          }
+          {
+            sid = "RotateOwnAccessKeys";
+            effect = "Allow";
+            actions = [
+              "iam:CreateAccessKey"
+              "iam:DeleteAccessKey"
+              "iam:GetUser"
+              "iam:ListAccessKeys"
+            ];
+            resources = [ openbaoAwsBrokerUserArn ];
+          }
+        ];
+      };
+
+      # Trust policy shared by AWS IAM roles brokered by OpenBao's AWS secrets
+      # engine. Only openbao-aws-broker may assume these roles.
+      openbao_broker_trust = {
+        statement = [
+          {
+            sid = "OpenBaoAwsBrokerAssumeRole";
+            effect = "Allow";
+            actions = [ "sts:AssumeRole" ];
+
+            principals = [
+              {
+                type = "AWS";
+                identifiers = [ (lib.tf.ref "aws_iam_user.openbao_aws_broker.arn") ];
+              }
+            ];
+          }
+        ];
+      };
+
+      # Least-privilege S3 state permissions for OpenBaoOperatorState:
+      # read/write every non-bootstrap OpenTofu state key and lockfile (notably
+      # excluding aws-state/terraform.tfstate).
+      openbao_operator_state_permissions = {
+        statement = [
+          {
+            sid = "ReadWriteOperatorStates";
+            effect = "Allow";
+            actions = [
+              "s3:GetObject"
+              "s3:PutObject"
+              "s3:DeleteObject"
+            ];
+            resources = [
+              openbaoStateArn
+              openbaoLockArn
+              stateObjectArn
+              lockObjectArn
+              tailscaleStateArn
+              tailscaleLockArn
+              openbaoKmsStateArn
+              openbaoKmsLockArn
+              waybookStateArn
+              waybookLockArn
+              waybookLocationStateArn
+              waybookLocationLockArn
+            ];
+          }
+          {
+            sid = "ListStateBucket";
+            effect = "Allow";
+            actions = [ "s3:ListBucket" ];
+            resources = [ bucketArn ];
+          }
+          {
+            sid = "IdentifyCredentials";
+            effect = "Allow";
+            actions = [ "sts:GetCallerIdentity" ];
+            resources = [ "*" ];
+          }
+        ];
+      };
+
       # Permissions Boundary for waybook-location-proxy (SEC-03): mirrors the
       # exact Amazon Location v2 actions in terranix/aws-waybook-location.nix.
       waybook_location_boundary = {
@@ -1288,6 +1393,12 @@ in
         policy = lib.tf.ref "data.aws_iam_policy_document.openbao_unseal_boundary.json";
       };
 
+      openbao_aws_broker_boundary = {
+        name = openbaoAwsBrokerBoundaryName;
+        description = "Permissions boundary capping openbao-aws-broker to AssumeRole on OpenBao operator roles and self key rotation.";
+        policy = lib.tf.ref "data.aws_iam_policy_document.openbao_aws_broker_boundary.json";
+      };
+
       waybook_location_boundary = {
         name = waybookLocationBoundaryName;
         description = "Permissions boundary capping waybook-location-proxy to pinned Amazon Location v2 actions.";
@@ -1299,6 +1410,21 @@ in
         description = "Permissions boundary capping waybook-location-circuit-breaker to PutUserPolicy and its log group.";
         policy = lib.tf.ref "data.aws_iam_policy_document.waybook_circuit_breaker_boundary.json";
       };
+    };
+
+    # Access keys for openbao-aws-broker are intentionally NOT managed in
+    # OpenTofu state: bootstrap once via `aws iam create-access-key`, seed
+    # `aws/config/root`, then immediately run `bao write -f aws/config/rotate-root`
+    # so only OpenBao's encrypted Raft storage holds the active key.
+    aws_iam_user.openbao_aws_broker = {
+      name = openbaoAwsBrokerUserName;
+      permissions_boundary = lib.tf.ref "aws_iam_policy.openbao_aws_broker_boundary.arn";
+    };
+
+    aws_iam_user_policy.openbao_aws_broker = {
+      name = "assume-openbao-roles";
+      user = lib.tf.ref "aws_iam_user.openbao_aws_broker.name";
+      policy = lib.tf.ref "data.aws_iam_policy_document.openbao_aws_broker_boundary.json";
     };
 
     aws_iam_role = {
@@ -1335,6 +1461,18 @@ in
       tailscale_apply = {
         name = tailscaleApplyRoleName;
         assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_apply_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
+
+      openbao_operator_state = {
+        name = openbaoOperatorStateRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.openbao_broker_trust.json";
+        max_session_duration = tokenSessionSeconds;
+      };
+
+      openbao_operator_admin = {
+        name = openbaoOperatorAdminRoleName;
+        assume_role_policy = lib.tf.ref "data.aws_iam_policy_document.openbao_broker_trust.json";
         max_session_duration = tokenSessionSeconds;
       };
     }
@@ -1400,6 +1538,12 @@ in
         role = lib.tf.ref "aws_iam_role.tailscale_apply.id";
         policy = lib.tf.ref "data.aws_iam_policy_document.tailscale_apply_permissions.json";
       };
+
+      openbao_operator_state = {
+        name = inlinePolicyName;
+        role = lib.tf.ref "aws_iam_role.openbao_operator_state.id";
+        policy = lib.tf.ref "data.aws_iam_policy_document.openbao_operator_state_permissions.json";
+      };
     }
     // lib.optionalAttrs (waybookRepoDid != null) {
       waybook_plan = {
@@ -1413,6 +1557,11 @@ in
         role = lib.tf.ref "aws_iam_role.waybook_apply.id";
         policy = lib.tf.ref "data.aws_iam_policy_document.waybook_apply_permissions.json";
       };
+    };
+
+    aws_iam_role_policy_attachment.openbao_operator_admin = {
+      role = lib.tf.ref "aws_iam_role.openbao_operator_admin.name";
+      policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess";
     };
   };
 
@@ -1450,6 +1599,22 @@ in
 
     openbao_unseal_boundary_arn = {
       value = lib.tf.ref "aws_iam_policy.openbao_unseal_boundary.arn";
+    };
+
+    openbao_aws_broker_user_name = {
+      value = lib.tf.ref "aws_iam_user.openbao_aws_broker.name";
+    };
+
+    openbao_aws_broker_boundary_arn = {
+      value = lib.tf.ref "aws_iam_policy.openbao_aws_broker_boundary.arn";
+    };
+
+    openbao_operator_state_role_arn = {
+      value = lib.tf.ref "aws_iam_role.openbao_operator_state.arn";
+    };
+
+    openbao_operator_admin_role_arn = {
+      value = lib.tf.ref "aws_iam_role.openbao_operator_admin.arn";
     };
 
     waybook_location_boundary_arn = {

@@ -320,6 +320,43 @@
               tailscalePlanEnvironment = "tailscale-plan";
               tailscaleApplyEnvironment = "tailscale-apply";
             };
+
+          # Shared Terranix wrapper snippet: when no ambient AWS credentials,
+          # profile, or CI OIDC token file are present, mint short-lived AWS
+          # STS credentials from OpenBao's `aws/sts/<stsRole>` endpoint (reusing
+          # an active bao token or prompting for interactive tsidp OIDC login).
+          mkOpenbaoAwsPrefix = stsRole: ''
+            if [[ -z "''${AWS_ACCESS_KEY_ID:-}" && -z "''${AWS_WEB_IDENTITY_TOKEN_FILE:-}" && -z "''${AWS_PROFILE:-}" && -z "''${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}" ]]; then
+              _bao_bin=${pkgs.lib.escapeShellArg (pkgs.lib.getExe pkgs.openbao)}
+              _jq_bin=${pkgs.lib.escapeShellArg (pkgs.lib.getExe pkgs.jq)}
+              _bao_addr="''${BAO_ADDR:-''${VAULT_ADDR:-https://teeny.tailfba7c.ts.net}}"
+              _bao_token="''${BAO_TOKEN:-''${VAULT_TOKEN:-}}"
+
+              if [[ -z "$_bao_token" ]]; then
+                if BAO_ADDR="$_bao_addr" "$_bao_bin" token lookup >/dev/null 2>&1; then
+                  _bao_token="$(BAO_ADDR="$_bao_addr" "$_bao_bin" print token)"
+                elif [[ -t 0 ]]; then
+                  echo "No active OpenBao token found for $_bao_addr; starting OIDC login..." >&2
+                  BAO_ADDR="$_bao_addr" "$_bao_bin" login -method=oidc role=operator
+                  _bao_token="$(BAO_ADDR="$_bao_addr" "$_bao_bin" print token)"
+                fi
+              fi
+
+              if [[ -n "$_bao_token" ]]; then
+                if _aws_json="$(BAO_ADDR="$_bao_addr" BAO_TOKEN="$_bao_token" "$_bao_bin" read -format=json ${pkgs.lib.escapeShellArg "aws/sts/${stsRole}"} 2>/dev/null)"; then
+                  AWS_ACCESS_KEY_ID="$(printf '%s\n' "$_aws_json" | "$_jq_bin" -er '.data.access_key')"
+                  AWS_SECRET_ACCESS_KEY="$(printf '%s\n' "$_aws_json" | "$_jq_bin" -er '.data.secret_key')"
+                  AWS_SESSION_TOKEN="$(printf '%s\n' "$_aws_json" | "$_jq_bin" -er '.data.security_token')"
+                  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+                  export AWS_REGION="''${AWS_REGION:-${stateSettings.region}}"
+                else
+                  echo "warning: could not read OpenBao aws/sts/${stsRole}; falling back to ambient AWS credentials." >&2
+                fi
+                unset _aws_json
+              fi
+              unset _bao_bin _jq_bin _bao_addr _bao_token
+            fi
+          '';
         in
         {
           packages = {
@@ -422,7 +459,10 @@
             amp-runner = import ./nixos-modules/amp/tests.nix { inherit pkgs; };
             media-backup = import ./nixos-modules/media-backup/tests.nix { inherit pkgs; };
             observability = import ./nixos-modules/observability/tests.nix { inherit pkgs; };
-            openbao = import ./nixos-modules/openbao/tests.nix { inherit pkgs; };
+            openbao = import ./nixos-modules/openbao/tests.nix {
+              inherit pkgs;
+              openbaoPlugins = inputs.unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.openbaoPlugins;
+            };
             tangled-spindle = import ./nixos-modules/tangled-spindle/tests.nix {
               inherit inputs pkgs;
             };
@@ -478,14 +518,16 @@
                   pkgs.openbao
                 ];
 
-                # CI exports CLOUDFLARE_API_TOKEN directly. Locally, reuse the
-                # env var or fetch it from OpenBao when a session is active.
+                # CI exports AWS OIDC + CLOUDFLARE_API_TOKEN directly. Locally,
+                # mint short-lived AWS S3-state STS credentials and fetch
+                # CLOUDFLARE_API_TOKEN from OpenBao.
                 prefixText = ''
+                  ${mkOpenbaoAwsPrefix "tofu-state"}
                   if [[ -z "''${CLOUDFLARE_API_TOKEN:-}" ]]; then
-                    if [[ -n "''${BAO_ADDR:-}" || -n "''${VAULT_ADDR:-}" ]] && [[ -n "''${BAO_TOKEN:-}" || -n "''${VAULT_TOKEN:-}" || -f "''${HOME:-}/.vault-token" ]]; then
+                    _bao_addr="''${BAO_ADDR:-''${VAULT_ADDR:-https://teeny.tailfba7c.ts.net}}"
+                    if [[ -n "''${BAO_TOKEN:-}" || -n "''${VAULT_TOKEN:-}" ]] || BAO_ADDR="$_bao_addr" bao token lookup >/dev/null 2>&1; then
                       CLOUDFLARE_API_TOKEN="$(
-                        VAULT_ADDR="''${VAULT_ADDR:-''${BAO_ADDR:-}}"
-                        export BAO_ADDR="''${BAO_ADDR:-$VAULT_ADDR}"
+                        export BAO_ADDR="$_bao_addr"
                         bao kv get -field=api-token kv/ci/cloudflare-plan/cloudflare
                       )"
                       export CLOUDFLARE_API_TOKEN
@@ -493,6 +535,7 @@
                       echo "error: set CLOUDFLARE_API_TOKEN or log into OpenBao (BAO_ADDR/BAO_TOKEN) to fetch kv/ci/cloudflare-plan/cloudflare." >&2
                       exit 1
                     fi
+                    unset _bao_addr
                   fi
                 '';
               };
@@ -514,7 +557,10 @@
 
               workdir = ".terranix/aws-state";
 
-              terraformWrapper.package = pkgs.opentofu;
+              terraformWrapper = {
+                package = pkgs.opentofu;
+                prefixText = mkOpenbaoAwsPrefix "operator-admin";
+              };
             };
 
             # Dedicated AWS KMS auto-unseal key and least-privilege IAM user for
@@ -532,7 +578,10 @@
 
               workdir = ".terranix/aws-openbao-kms";
 
-              terraformWrapper.package = pkgs.opentofu;
+              terraformWrapper = {
+                package = pkgs.opentofu;
+                prefixText = mkOpenbaoAwsPrefix "operator-admin";
+              };
             };
 
             # Declarative OpenBao mounts, JWT/OIDC auth backends, roles, and
@@ -555,6 +604,7 @@
                   operatorUsers = [ "samjwillis97@github.idp.tailfba7c.ts.net" ];
                   tsidpUrl = "https://idp.tailfba7c.ts.net";
                   tsidpClientId = "78ef12841547f3d29d01cddf10ad068a";
+                  enableAwsSecrets = true;
                   # Pin host and snapshot JWT roles to immutable Tailscale StableIDs (SEC-02).
                   hostNodeIds = {
                     teeny = "n21Mx8qdW311CNTRL";
@@ -608,6 +658,8 @@
                     fi
                     unset tsidp_client_secret
                   fi
+
+                  ${mkOpenbaoAwsPrefix "tofu-state"}
                 '';
               };
             };
@@ -627,7 +679,10 @@
 
               workdir = ".terranix/tailscale";
 
-              terraformWrapper.package = pkgs.opentofu;
+              terraformWrapper = {
+                package = pkgs.opentofu;
+                prefixText = mkOpenbaoAwsPrefix "tofu-state";
+              };
             };
           };
 

@@ -520,6 +520,95 @@ bao token revoke -self
 - **Workload / service secrets**: Write the new version to `kv/` with
   `bao kv put`; `bao agent` polls for updates, re-renders the target file, and
   triggers configured `reloadUnits` / `restartUnits`.
+- **AWS secrets broker key (`openbao-aws-broker`)**: Rotate in place at any
+  time with `bao write -f aws/config/rotate-root` (OpenBao creates a new IAM
+  access key on `openbao-aws-broker`, stores it encrypted in Raft, and deletes
+  the previous key in AWS).
+
+## AWS secrets engine (`openbao-plugin-secrets-aws`)
+
+OpenBao on `teeny` loads `pkgs.openbaoPlugins.secrets-aws` (from `unstable` via
+`my.openbao.server.plugins`) using NixOS `BindReadOnlyPaths` into
+`/run/openbao/plugins` with a build-time SHA-256 declarative plugin config.
+This keeps `teeny` on OpenBao `2.6.x` (preserving built-in `awskms`
+auto-unseal) while brokering short-lived AWS STS credentials (`assumed_role`,
+15m default / 1h max TTL) behind `tsidp` OIDC:
+
+| OpenBao role             | AWS IAM role           | Scope                                                                                                                                          |
+| ------------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aws/sts/tofu-state`     | `OpenBaoOperatorState` | Read/write S3 state + `.tflock` for `openbao`, `cloudflare`, `tailscale`, `openbao-kms`, `waybook`, `waybook-location` (excludes `aws-state`). |
+| `aws/sts/operator-admin` | `OpenBaoOperatorAdmin` | Operator `AdministratorAccess` for `aws-state`, `aws-waybook-location`, and break-glass `aws` CLI (replaces `aws login` as `:root`).           |
+
+Only the human `operator-admin` policy (`tsidp` OIDC) has access to `aws/*`.
+Host, agent, CI, and snapshot policies receive zero access to `aws/*` unless
+explicitly granted a dedicated narrow role.
+
+### One-time AWS broker bootstrap
+
+1. **Deploy `teeny` and restart OpenBao** (`services.openbao` sets
+   `restartIfChanged = false` so deploys never disrupt active clients):
+
+   ```sh
+   ssh teeny 'sudo systemctl restart openbao && bao status && bao plugin list secret'
+   ```
+
+   Confirm `aws` (`v0.3.3`) appears in `bao plugin list secret`.
+
+2. **Apply `aws-state`** (one last time with ambient AWS admin credentials) to
+   create the permissions-bounded `openbao-aws-broker` IAM user and the
+   `OpenBaoOperatorState` / `OpenBaoOperatorAdmin` roles:
+
+   ```console
+   nix run .#aws-state.apply
+   ```
+
+3. **Apply `openbao`** to mount `aws/` and declare `tofu-state` and
+   `operator-admin`:
+
+   ```console
+   nix run .#openbao.apply
+   ```
+
+4. **Create a temporary bootstrap key, configure `aws/config/root`, and
+   immediately rotate it** so the bootstrap key is deleted in AWS and no secret
+   key ever lands in OpenTofu state or shell history:
+
+   ```sh
+   export BAO_ADDR="https://teeny.tailfba7c.ts.net"
+   bao login -method=oidc role=operator
+
+   key_json="$(aws iam create-access-key --user-name openbao-aws-broker --output json)"
+   bao write aws/config/root \
+     access_key="$(printf '%s\n' "$key_json" | jq -er '.AccessKey.AccessKeyId')" \
+     secret_key="$(printf '%s\n' "$key_json" | jq -er '.AccessKey.SecretAccessKey')" \
+     region="ap-southeast-2"
+   unset key_json
+
+   # Wait briefly for IAM eventual consistency, then rotate so OpenBao owns the sole key:
+   sleep 10
+   bao write -f aws/config/rotate-root
+   ```
+
+5. **Verify STS issuance and client profiles:**
+
+   ```sh
+   bao read aws/sts/tofu-state
+   aws sts get-caller-identity                    # default profile -> OpenBaoOperatorState
+   aws --profile openbao-admin sts get-caller-identity
+   ```
+
+### Local client and Terranix integration
+
+- **AWS CLI (`home-modules/aws-openbao.nix`, enabled for `sam` only):**
+  Installs `aws-openbao-creds` and configures `~/.aws/config` with `[default]`
+  and `[profile openbao-state]` bound to `aws/sts/tofu-state`, plus
+  `[profile openbao-admin]` bound to `aws/sts/operator-admin`.
+- **Terranix wrappers (`flake.nix`):** When no ambient `AWS_ACCESS_KEY_ID`,
+  `AWS_PROFILE`, or `AWS_WEB_IDENTITY_TOKEN_FILE` is set, local runs of
+  `openbao`, `cloudflare`, and `tailscale` automatically mint STS credentials
+  from `aws/sts/tofu-state`, and `aws-state` / `aws-openbao-kms` mint from
+  `aws/sts/operator-admin`. GitHub Actions OIDC and explicit break-glass env
+  vars always take precedence.
 
 ## Zero-secret CI integration
 
