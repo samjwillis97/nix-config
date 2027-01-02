@@ -583,6 +583,11 @@ pkgs.testers.runNixOSTest {
             agentHttpsRefreshConfig.systemd.services.openbao-agent-jwt-refresh.serviceConfig.ExecStart;
           "openbao-https-backup-script".source =
             backupHttpsConfig.systemd.services.openbao-backup.serviceConfig.ExecStart;
+          "openbao-test-aws-creds".text = ''
+            [default]
+            aws_access_key_id = AKIAKMSDUMMY
+            aws_secret_access_key = kmsdummysecret
+          '';
         };
       };
 
@@ -656,6 +661,12 @@ pkgs.testers.runNixOSTest {
       };
 
       systemd.services = {
+        # Mirror teeny's awskms environment so the VM test catches regressions
+        # where openbao-plugin-secrets-aws inherits AWS_SHARED_CREDENTIALS_FILE.
+        openbao.serviceConfig.Environment = [
+          "AWS_SHARED_CREDENTIALS_FILE=/etc/openbao-test-aws-creds"
+        ];
+
         mock-oidc = {
           description = "Mock OIDC and JWKS server for OpenBao JWT auth test";
           wantedBy = [ "multi-user.target" ];
@@ -837,6 +848,20 @@ pkgs.testers.runNixOSTest {
             aws_role = json.loads(machine.succeed("bao read aws/roles/test-state"))
             assert aws_role["data"]["credential_type"] == "assumed_role", aws_role
             assert aws_role["data"]["role_arns"] == ["arn:aws:iam::123456789012:role/OpenBaoOperatorState"], aws_role
+
+            # Regression test: even when openbao.service has AWS_SHARED_CREDENTIALS_FILE
+            # pointing to a [default] INI file (as on teeny for awskms auto-unseal),
+            # openbao-plugin-secrets-aws must strip it so awsutil/v2 does not fail with
+            # `failed to get shared config profile, default` before dialing IAM.
+            machine.succeed(
+                "bao write aws/config/root "
+                "access_key=AKIAEXAMPLE secret_key=examplesecret "
+                "region=ap-southeast-2 max_retries=0 "
+                "iam_endpoint=http://127.0.0.1:1"
+            )
+            rotate_out = machine.fail("bao write -f aws/config/rotate-root 2>&1")
+            assert "failed to get shared config profile" not in rotate_out, rotate_out
+            assert "error calling GetUser" in rotate_out, rotate_out
       ''}
 
       with subtest("Verify logrotate service and real audit log rotation"):
