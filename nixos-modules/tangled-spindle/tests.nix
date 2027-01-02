@@ -130,6 +130,17 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("test -e /run/spindle-openbao-proxy/jwt-token", timeout=30)
     machine.wait_until_succeeds("test -e /var/lib/spindle/spindle-started", timeout=30)
     machine.succeed("test $(stat -c %a /run/spindle-openbao-proxy/jwt-token) = 600")
+    discovery = machine.succeed(
+        "curl -fsS -H 'Host: spindle' http://127.0.0.1:8080/.well-known/openid-configuration"
+    )
+    assert '"issuer":"https://spindle.example.test"' in discovery, discovery
+    assert '"jwks_uri":"https://spindle.example.test/jwks"' in discovery, discovery
+    assert '"response_types_supported":["id_token"]' in discovery, discovery
+    assert '"subject_types_supported":["public"]' in discovery, discovery
+    assert '"authorization_endpoint":"https://spindle.example.test/authorize"' in discovery, discovery
+    machine.succeed(
+        "curl -fsSI -H 'Host: spindle' http://127.0.0.1:8080/.well-known/openid-configuration | grep -iq '^content-type: application/json'"
+    )
 
     disabled.start()
     disabled.succeed("! systemctl list-unit-files | grep -q '^spindle'")
