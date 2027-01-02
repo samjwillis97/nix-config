@@ -222,34 +222,65 @@ in
       }) host.config.my.ingress.routes;
     }) (baseLib.filterAttrs (_name: host: host.config.my.cloudflared.enable) nixosConfigurations);
 
-    openbaoHosts = builtins.mapAttrs (
-      name: host:
+    openbaoHosts =
       let
-        cfg = host.config.my.openbao.agent;
-        sharedGroups = baseLib.sort builtins.lessThan (
-          baseLib.unique (
-            baseLib.concatMap (
-              secret:
-              let
-                parts = baseLib.splitString "/" (baseLib.removePrefix "/" secret.secretPath);
-              in
-              if
-                builtins.length parts >= 2 && builtins.head parts == "shared" && builtins.elemAt parts 1 != ""
-              then
-                [ (builtins.elemAt parts 1) ]
-              else
-                [ ]
-            ) (builtins.attrValues cfg.secrets)
-          )
+        extractSharedGroups =
+          secrets:
+          baseLib.sort builtins.lessThan (
+            baseLib.unique (
+              baseLib.concatMap (
+                secret:
+                let
+                  parts = baseLib.splitString "/" (baseLib.removePrefix "/" secret.secretPath);
+                in
+                if
+                  builtins.length parts >= 2 && builtins.head parts == "shared" && builtins.elemAt parts 1 != ""
+                then
+                  [ (builtins.elemAt parts 1) ]
+                else
+                  [ ]
+              ) (builtins.attrValues secrets)
+            )
+          );
+
+        nixosOpenbaoHosts = builtins.mapAttrs (
+          name: host:
+          let
+            cfg = host.config.my.openbao.agent;
+          in
+          assert baseLib.assertMsg (cfg.tailscaleTag != null)
+            "Host ${name} enables my.openbao.agent but does not set my.openbao.agent.tailscaleTag (or my.tailscale.tags).";
+          {
+            tag = cfg.tailscaleTag;
+            user = null;
+            sharedGroups = extractSharedGroups cfg.secrets;
+          }
+        ) (baseLib.filterAttrs (_name: host: host.config.my.openbao.agent.enable) nixosConfigurations);
+
+        darwinOpenbaoHosts = baseLib.mapAttrs' (
+          name: host:
+          let
+            cfg = host.config.my.openbao.agent;
+          in
+          assert baseLib.assertMsg (cfg.tailscaleHostName != null && cfg.tailscaleHostName != "")
+            "Darwin host ${name} enables my.openbao.agent but does not set my.openbao.agent.tailscaleHostName.";
+          assert baseLib.assertMsg (
+            cfg.tailscaleTag != null || cfg.tailscaleUser != null
+          ) "Darwin host ${name} enables my.openbao.agent but sets neither tailscaleTag nor tailscaleUser.";
+          baseLib.nameValuePair cfg.tailscaleHostName {
+            tag = cfg.tailscaleTag;
+            user = cfg.tailscaleUser;
+            sharedGroups = extractSharedGroups cfg.secrets;
+          }
+        ) (baseLib.filterAttrs (_name: host: host.config.my.openbao.agent.enable) darwinConfigurations);
+
+        overlappingHosts = builtins.filter (name: nixosOpenbaoHosts ? ${name}) (
+          builtins.attrNames darwinOpenbaoHosts
         );
       in
-      assert baseLib.assertMsg (cfg.tailscaleTag != null)
-        "Host ${name} enables my.openbao.agent but does not set my.openbao.agent.tailscaleTag (or my.tailscale.tags).";
-      {
-        tag = cfg.tailscaleTag;
-        inherit sharedGroups;
-      }
-    ) (baseLib.filterAttrs (_name: host: host.config.my.openbao.agent.enable) nixosConfigurations);
+      assert baseLib.assertMsg (overlappingHosts == [ ])
+        "Duplicate OpenBao host name(s) across NixOS and Darwin configurations: ${builtins.concatStringsSep ", " overlappingHosts}";
+      nixosOpenbaoHosts // darwinOpenbaoHosts;
 
     deploy.nodes = builtins.mapAttrs (
       name: host:

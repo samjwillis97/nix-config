@@ -126,7 +126,8 @@ let
 
   allHosts = openbaoHosts // settings.extraHosts;
   hosts = lib.mapAttrs (_name: host: host.sharedGroups or [ ]) allHosts;
-  hostTags = lib.mapAttrs (_name: host: host.tag) allHosts;
+  hostTags = lib.mapAttrs (_name: host: host.tag or null) allHosts;
+  hostUsers = lib.mapAttrs (_name: host: host.user or null) allHosts;
 
   agents = [
     "amp-teeny"
@@ -294,6 +295,13 @@ let
 
   hostRoles = lib.mapAttrs' (
     hostName: _sharedGroups:
+    let
+      tag = hostTags.${hostName};
+      user = hostUsers.${hostName};
+    in
+    assert lib.assertMsg (
+      tag != null || user != null
+    ) "OpenBao host ${hostName} must define at least one of tag or user for auth/jwt binding.";
     lib.nameValuePair "tailscale_host_${lib.replaceStrings [ "-" ] [ "_" ] hostName}" {
       backend = lib.tf.ref "vault_jwt_auth_backend.tailscale.path";
       role_name = hostName;
@@ -303,7 +311,12 @@ let
       bound_claims_type = "string";
       bound_claims = {
         tailscale_node_name = "${hostName}.${tailnetSuffix}";
-        tailscale_tags = hostTags.${hostName};
+      }
+      // lib.optionalAttrs (tag != null) {
+        tailscale_tags = tag;
+      }
+      // lib.optionalAttrs (user != null) {
+        tailscale_user = user;
       }
       // lib.optionalAttrs (settings.hostNodeIds ? ${hostName}) {
         tailscale_node_id = settings.hostNodeIds.${hostName};

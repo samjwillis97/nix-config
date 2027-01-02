@@ -191,11 +191,12 @@ let
         ip = serverOperatorPorts;
       }
 
-      # Human admins -> OpenBao UI/API and tsidp OIDC over HTTPS.
+      # Human admins -> OpenBao UI/API, ts-whois-jwt, and tsidp OIDC over HTTPS.
       {
         src = [ "group:admin" ];
         dst = [
           "tag:openbao"
+          "tag:openbao-whois"
           "tag:idp"
         ];
         ip = [ "tcp:443" ];
@@ -403,6 +404,7 @@ let
           "tag:server:5055"
           "tag:server:8096"
           "tag:openbao:443"
+          "tag:openbao-whois:443"
           "tag:idp:443"
           "tag:workstation:22"
           "tag:workstation:4096"
