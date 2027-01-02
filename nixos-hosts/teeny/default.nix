@@ -538,6 +538,7 @@ in
         server = {
           enable = true;
           apiAddress = "https://teeny.tailfba7c.ts.net";
+          plugins = [ pkgs.openbaoPlugins.secrets-aws ];
           seal = {
             type = "awskms";
             awskms = {

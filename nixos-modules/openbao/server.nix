@@ -82,6 +82,35 @@ let
 
   mergedSettings = lib.recursiveUpdate baseSettings cfg.extraSettings;
 
+  pluginDirectory = "/run/openbao/plugins";
+
+  pluginsConfigFile =
+    pkgs.runCommand "openbao-plugins.hcl.json"
+      {
+        nativeBuildInputs = [
+          pkgs.coreutils
+          pkgs.jq
+        ];
+      }
+      ''
+        jq -n \
+          --arg dir ${lib.escapeShellArg pluginDirectory} \
+          '{ plugin_directory: $dir, plugin_auto_register: true, plugin: {} }' > "$out"
+
+        ${lib.concatMapStringsSep "\n" (plugin: ''
+          sha="$(sha256sum ${lib.escapeShellArg (lib.getExe plugin)} | cut -d' ' -f1)"
+          jq \
+            --arg type ${lib.escapeShellArg plugin.pluginType} \
+            --arg name ${lib.escapeShellArg plugin.pluginName} \
+            --arg cmd ${lib.escapeShellArg plugin.meta.mainProgram} \
+            --arg ver ${lib.escapeShellArg "v${plugin.version}"} \
+            --arg sha "$sha" \
+            '.plugin[$type][$name] = { command: $cmd, version: $ver, sha256sum: $sha }' \
+            "$out" > "$out.tmp"
+          mv "$out.tmp" "$out"
+        '') cfg.plugins}
+      '';
+
   openbaoCredentials =
     lib.optionals (!cfg.tls.disable) [
       "tls.crt:${toString cfg.tls.certFile}"
@@ -342,6 +371,17 @@ in
       description = "Extra settings merged into services.openbao.settings.";
     };
 
+    plugins = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      example = lib.literalExpression "[ pkgs.openbaoPlugins.secrets-aws ]";
+      description = ''
+        External OpenBao plugins (such as `pkgs.openbaoPlugins.secrets-aws`)
+        bind-mounted read-only into `/run/openbao/plugins` and registered
+        declaratively with build-time SHA-256 verification.
+      '';
+    };
+
     tailscaleServe = {
       enable = lib.mkEnableOption "exposing OpenBao over HTTPS on the tailnet via tailscale serve (never public Funnel)";
 
@@ -570,6 +610,24 @@ in
             assertion = !cfg.tsidp.enable || !cfg.tsidp.enableFunnel || cfg.tsidp.allowPublicFunnel;
             message = "my.openbao.server.tsidp.enableFunnel requires explicit opt-in via my.openbao.server.tsidp.allowPublicFunnel = true.";
           }
+          {
+            assertion = lib.all (
+              plugin:
+              plugin ? pluginType
+              && plugin ? pluginName
+              && plugin ? version
+              && (plugin.meta.mainProgram or null) != null
+            ) cfg.plugins;
+            message = "Every package in my.openbao.server.plugins must set pluginType, pluginName, version, and meta.mainProgram.";
+          }
+          {
+            assertion = lib.allUnique (map (plugin: "${plugin.pluginType}/${plugin.pluginName}") cfg.plugins);
+            message = "my.openbao.server.plugins contains more than one plugin with the same type and name.";
+          }
+          {
+            assertion = lib.allUnique (map (plugin: plugin.meta.mainProgram) cfg.plugins);
+            message = "my.openbao.server.plugins contains more than one plugin with the same binary name.";
+          }
         ];
 
         warnings =
@@ -585,6 +643,10 @@ in
           enable = true;
           inherit (cfg) package;
           settings = mergedSettings;
+          extraArgs = lib.optionals (cfg.plugins != [ ]) [
+            "-config"
+            "${pluginsConfigFile}"
+          ];
         };
 
         services.logrotate.settings.openbao = lib.mkIf cfg.auditLog.enable {
@@ -643,6 +705,11 @@ in
               && cfg.seal.awskms.sharedCredentialsFile == null
               && cfg.seal.awskms.credentialsEnvironmentFile != null
             ) [ (toString cfg.seal.awskms.credentialsEnvironmentFile) ];
+            # OpenBao refuses plugins that resolve to a path outside plugin_directory,
+            # so binaries are bind-mounted read-only into /run/openbao/plugins.
+            BindReadOnlyPaths = lib.mkIf (cfg.plugins != [ ]) (
+              map (plugin: "${lib.getExe plugin}:${pluginDirectory}/${plugin.meta.mainProgram}") cfg.plugins
+            );
             LoadCredential = lib.mkIf (openbaoCredentials != [ ]) openbaoCredentials;
             LogsDirectory = lib.mkIf cfg.auditLog.enable "openbao";
             LogsDirectoryMode = lib.mkIf cfg.auditLog.enable "0700";

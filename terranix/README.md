@@ -172,12 +172,15 @@ table):
 | `cloudflare`      | `cloudflare/terraform.tfstate`  | `NixConfigTofuPlan` / `NixConfigTofuApply` and operator                 |
 | `aws-openbao-kms` | `openbao-kms/terraform.tfstate` | `NixConfigAwsTofuPlan` / `NixConfigAwsTofuApply` / operator             |
 
-AWS credentials come from the ambient environment: the CI roles assume
-themselves through GitHub OIDC, and an operator uses an AWS profile or
-environment variables. None of the CI roles (`NixConfigTofu*`,
-`NixConfigAwsTofu*`, `NixConfigTailscaleTofu*`) grant access to
-`aws-state/terraform.tfstate` or `openbao/terraform.tfstate`, and each stack's
-roles can read only its own state key(s).
+AWS credentials come from the ambient environment in CI (GitHub OIDC), and
+locally either from ambient AWS credentials/profiles or automatically from
+OpenBao's AWS secrets engine (`aws/sts/tofu-state` for `openbao`, `cloudflare`,
+and `tailscale`; `aws/sts/operator-admin` for `aws-state` and
+`aws-openbao-kms` — see the [OpenBao runbook](../docs/openbao.md#aws-secrets-engine-openbao-plugin-secrets-aws)).
+None of the CI roles (`NixConfigTofu*`, `NixConfigAwsTofu*`,
+`NixConfigTailscaleTofu*`) grant access to `aws-state/terraform.tfstate` or
+`openbao/terraform.tfstate`, and each stack's roles can read only its own state
+key(s).
 
 The `cloudflare` state no longer stores `cloudflared` tunnel connector tokens
 (the token data source and output were removed so plans stay read-only and
@@ -442,9 +445,13 @@ AWS account and the GitHub repository.
    `terranix/aws-state.nix`, apply to create the bucket, then restore the block
    and run `nix run .#aws-state.init -- -migrate-state`.
 
-   The `aws login` browser flow stores its session in `~/.aws/config` as a
-   `login_session`, which only the AWS CLI can resolve, so export the resolved
-   credentials into the environment and drop the profile before invoking
+   Once OpenBao's AWS secrets engine is bootstrapped (see
+   [AWS secrets engine](../docs/openbao.md#aws-secrets-engine-openbao-plugin-secrets-aws)),
+   `nix run .#aws-state.apply` automatically mints short-lived STS credentials
+   from `aws/sts/operator-admin` using your `tsidp` OpenBao session. For
+   day-0 bootstrap or break-glass runs without OpenBao, export temporary AWS
+   credentials from `aws login` (whose `login_session` format `hashicorp/aws`
+   v5 does not resolve directly) and unset `AWS_PROFILE` before invoking
    OpenTofu:
 
    ```console

@@ -29,6 +29,8 @@ _: {
 
       _1password.enable = true;
 
+      awsOpenbao.enable = true;
+
       development.enable = true;
 
       agents.provider = "openai-codex";
